@@ -1400,6 +1400,25 @@ def test_is_kombi_dflash_rejects_fpke_83a_and_1703_and_accepts_dynamic_137_id_ko
     assert is_kombi_dflash(bytes(df_with_rsa)) is False
 
 
+def test_kombi_sa1_0x23_nrc33_clear_error_and_auto_discovered_ram_immo_poll() -> None:
+    """Issues #77, #63, #73: handle NRC 0x33 on 0x23 after SA1 cleanly, and probe shifted EEL/staging immo_mode on auto_discovered_ram."""
+    import pytest
+    from contitool.can.kombi import _poll_ram_immo_mode_zero, kombi_extract_sl7_key
+    from contitool.can.transport import UdsNegativeResponse
+
+    class Locked23Link(_FakeKombiCanLink):
+        def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:
+            if req[:1] == b"\x23":
+                raise UdsNegativeResponse(0x23, 0x33, b"\x7f\x23\x33")
+            return super().request_uds(req, expected_first_byte, timeout=timeout)
+
+    link = Locked23Link(_build_synthetic_kombi_records())
+    with pytest.raises(RuntimeError, match="NRC 0x33"):
+        kombi_extract_sl7_key(link, s3_wait_s=0.0, ecu_reset_wait_s=0.0)  # type: ignore[arg-type]
+    assert _poll_ram_immo_mode_zero(link, timeout_s=0.05) == -1  # type: ignore[arg-type]
+
+
+
 
 
 

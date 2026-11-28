@@ -527,12 +527,15 @@ def kombi_extract_sl7_key(
             link.request_uds(b"\x27\x04" + sa1_key, 0x67, timeout=2.0)
         return needs_restage
 
+    sa1_0x23_denied = False
+
     def _unlock_sa1_and_read_20(
         *,
         allow_session_reset: bool = True,
         restage_on_reset: bool = False,
         clear_delay_timer: bool = True,
     ) -> tuple[bytes, int, int]:
+        nonlocal sa1_0x23_denied
         needs_restage = _unlock_sa1(
             allow_session_reset=allow_session_reset,
             clear_delay_timer=clear_delay_timer,
@@ -540,7 +543,14 @@ def kombi_extract_sl7_key(
         if needs_restage and restage_on_reset:
             _stage_eel63()
             _unlock_sa1(allow_session_reset=False, clear_delay_timer=False)
-        staged_20 = fpke_read_memory_0x23(link, sl7_key_addr, 20, timeout=2.0)
+        try:
+            staged_20 = fpke_read_memory_0x23(link, sl7_key_addr, 20, timeout=2.0)
+        except UdsNegativeResponse as exc:
+            if exc.nrc in (0x31, 0x33):
+                if exc.nrc == 0x33:
+                    sa1_0x23_denied = True
+                return b"", 0, 1
+            raise
         k16 = bytes(staged_20[:16])
         c_stored = int.from_bytes(staged_20[16:20], "little")
         c_calc = zlib.crc32(k16) & 0xFFFFFFFF
@@ -604,6 +614,17 @@ def kombi_extract_sl7_key(
                 )
             )
         else:
+            if sa1_0x23_denied:
+                raise RuntimeError(
+                    tr(
+                        f"Прошивка панели {prof['target_label']} отклоняет чтение ОЗУ UDS 0x23 после SA1 (10 4F + 27 03/04 → NRC 0x33 SecurityAccessDenied). "
+                        "На более новых ревизиях ПО Kombi (2018+) прямой доступ к буферу NvM staging через SA1 заблокирован в прошивке; "
+                        "для работы с FD11 Level 7 укажите 16-байтный ключ SL 7 вручную.",
+                        f"Cluster firmware {prof['target_label']} rejects UDS 0x23 RAM reads after SA1 (10 4F + 27 03/04 → NRC 0x33 SecurityAccessDenied). "
+                        "On newer Kombi firmware revisions (2018+), direct SA1 access to the NvM staging buffer is locked by firmware; "
+                        "provide the 16-byte FD11 SL 7 key manually.",
+                    )
+                )
             raise RuntimeError(
                 tr(
                     f"Не удалось извлечь валидный ключ FD11 Level 7 из 0x{sl7_key_addr:08X}: "
@@ -1475,23 +1496,39 @@ def _poll_ram_immo_mode_zero(
     *,
     timeout_s: float = 2.5,
 ) -> int:
-    """Poll `ram_immo_mode_addr` until `2E FD 3A 00 4D` reloads `0x00` into RAM."""
+    """Poll `ram_immo_mode_addr` (or virtual EEL / staging fallback on auto-discovered RAM layouts) until `2E FD 3A 00 4D` reloads `0x00`."""
     prof = _get_link_kombi_profile(link)
     ram_immo_addr = int(prof["ram_immo_mode_addr"])
+    auto_ram = bool(prof.get("auto_discovered_ram"))
+    staging_addr = int(prof["ram_staging_addr"])
+    eel_delta = int(prof.get("ram_eel_phys_table_addr", KOMBI_RAM_EEL_PHYS_TABLE_ADDR)) - KOMBI_RAM_EEL_PHYS_TABLE_ADDR
+    cand_addrs = [ram_immo_addr]
+    if auto_ram and eel_delta != 0:
+        cand_addrs.append(ram_immo_addr + eel_delta)
     deadline = time.monotonic() + timeout_s
     last_val = -1
     while True:
-        try:
-            raw = fpke_read_memory_0x23(link, ram_immo_addr, 1, timeout=1.5)
-            if raw:
-                last_val = raw[0]
-                if last_val == 0x00:
+        for addr in cand_addrs:
+            try:
+                raw = fpke_read_memory_0x23(link, addr, 1, timeout=1.5)
+                if raw:
+                    last_val = raw[0]
+                    if last_val == 0x00:
+                        return 0x00
+            except UdsNegativeResponse as exc:
+                if exc.nrc != 0x33:
+                    raise
+            except Exception:
+                pass
+        if auto_ram:
+            with contextlib.suppress(Exception):
+                raw_v = fpke_read_memory_0x23(link, KOMBI_EEL_IMMO_MODE_VADDR, 1, timeout=1.5)
+                if raw_v and raw_v[0] == 0x00:
                     return 0x00
-        except UdsNegativeResponse as exc:
-            if exc.nrc != 0x33:
-                raise
-        except Exception:
-            pass
+            with contextlib.suppress(Exception):
+                raw_stg = fpke_read_memory_0x23(link, staging_addr + 0x49, 1, timeout=1.5)
+                if raw_stg and raw_stg[0] == 0x00:
+                    return 0x00
         if time.monotonic() >= deadline:
             return last_val
         time.sleep(0.05)
@@ -1509,20 +1546,39 @@ def _poll_ram_immo_mode_restored(
         return _poll_ram_immo_mode_zero(link, timeout_s=timeout_s)
     prof = _get_link_kombi_profile(link)
     ram_immo_addr = int(prof["ram_immo_mode_addr"])
+    auto_ram = bool(prof.get("auto_discovered_ram"))
+    staging_addr = int(prof["ram_staging_addr"])
+    eel_delta = int(prof.get("ram_eel_phys_table_addr", KOMBI_RAM_EEL_PHYS_TABLE_ADDR)) - KOMBI_RAM_EEL_PHYS_TABLE_ADDR
+    cand_addrs = [ram_immo_addr]
+    if auto_ram and eel_delta != 0:
+        cand_addrs.append(ram_immo_addr + eel_delta)
     deadline = time.monotonic() + timeout_s
+    last_val = -1
     while True:
-        try:
-            raw = fpke_read_memory_0x23(link, ram_immo_addr, 1, timeout=1.5)
-            if raw and raw[0] == exp:
-                return exp
-        except UdsNegativeResponse as exc:
-            if exc.nrc == 0x33:
-                return exp
-            raise
-        except Exception:
-            pass
+        for addr in cand_addrs:
+            try:
+                raw = fpke_read_memory_0x23(link, addr, 1, timeout=1.5)
+                if raw:
+                    last_val = raw[0]
+                    if last_val == exp:
+                        return exp
+            except UdsNegativeResponse as exc:
+                if exc.nrc == 0x33:
+                    return exp
+                raise
+            except Exception:
+                pass
+        if auto_ram:
+            with contextlib.suppress(Exception):
+                raw_v = fpke_read_memory_0x23(link, KOMBI_EEL_IMMO_MODE_VADDR, 1, timeout=1.5)
+                if raw_v and raw_v[0] == exp:
+                    return exp
+            with contextlib.suppress(Exception):
+                raw_stg = fpke_read_memory_0x23(link, staging_addr + 0x49, 1, timeout=1.5)
+                if raw_stg and raw_stg[0] == exp:
+                    return exp
         if time.monotonic() >= deadline:
-            return exp
+            return last_val
         time.sleep(0.05)
 
 
@@ -1706,7 +1762,7 @@ def kombi_temporary_immo_mode0(
         elif afeid == 0x0068:
             state["eel68_written"] = True
             cur_ram = _poll_ram_immo_mode_zero(link, timeout_s=1.0)
-            if cur_ram != 0x00:
+            if cur_ram != 0x00 and not prof.get("auto_discovered_ram"):
                 fpke_write_memory_0x3d(link, ram_immo_addr, b"\x00", timeout=2.0)
         elif afeid in KOMBI_NVM_STAGED_EEL_MAP:
             kombi_nvm_reload_block(link, KOMBI_NVM_STAGED_EEL_MAP[afeid][0])
@@ -1764,10 +1820,12 @@ def kombi_temporary_immo_mode0(
                 pending_fde3_restore.update(KOMBI_2220_FDE3_AFFECTED_EEL_IDS)
                 cur_val = _poll_ram_immo_mode_zero(link, timeout_s=2.5)
                 if cur_val != 0x00:
+                    got_ru = "NRC 0x33 / недоступно" if cur_val < 0 else f"0x{cur_val & 0xFF:02X}"
+                    got_en = "NRC 0x33 / unavailable" if cur_val < 0 else f"0x{cur_val & 0xFF:02X}"
                     raise RuntimeError(
                         tr(
-                            f"Не удалось переключить RAM 0x{ram_immo_addr:08X} в 0x00 через 2E FD E3 (ответ: 0x{cur_val & 0xFF:02X}).",
-                            f"Failed to switch RAM 0x{ram_immo_addr:08X} to 0x00 via 2E FD E3 (got: 0x{cur_val & 0xFF:02X}).",
+                            f"Не удалось переключить RAM 0x{ram_immo_addr:08X} в 0x00 через 2E FD E3 (ответ: {got_ru}).",
+                            f"Failed to switch RAM 0x{ram_immo_addr:08X} to 0x00 via 2E FD E3 (got: {got_en}).",
                         )
                     )
                 for afeid in KOMBI_2220_FDE3_AFFECTED_EEL_IDS:
@@ -1785,10 +1843,12 @@ def kombi_temporary_immo_mode0(
                 kombi_nvm_reload_block(link, KOMBI_NVM_BLOCK_IMMO)
                 cur_val = _poll_ram_immo_mode_zero(link, timeout_s=2.5)
                 if cur_val != 0x00:
+                    got_ru = "NRC 0x33 / недоступно" if cur_val < 0 else f"0x{cur_val & 0xFF:02X}"
+                    got_en = "NRC 0x33 / unavailable" if cur_val < 0 else f"0x{cur_val & 0xFF:02X}"
                     raise RuntimeError(
                         tr(
-                            f"Не удалось переключить RAM 0x{ram_immo_addr:08X} в 0x00 через 2E FD 3A 00 4D (ответ: 0x{cur_val & 0xFF:02X}).",
-                            f"Failed to switch RAM 0x{ram_immo_addr:08X} to 0x00 via 2E FD 3A 00 4D (got: 0x{cur_val & 0xFF:02X}).",
+                            f"Не удалось переключить RAM 0x{ram_immo_addr:08X} в 0x00 через 2E FD 3A 00 4D (ответ: {got_ru}).",
+                            f"Failed to switch RAM 0x{ram_immo_addr:08X} to 0x00 via 2E FD 3A 00 4D (got: {got_en}).",
                         )
                     )
         entered_yield = True
@@ -1835,10 +1895,11 @@ def kombi_temporary_immo_mode0(
                 fpke_write_memory_0x3d(link, KOMBI_EEL_IMMO_MODE_VADDR, bytes([restore_val_eff]), timeout=4.0)
             kombi_nvm_reload_block(link, KOMBI_NVM_BLOCK_IMMO)
             restored_val = _poll_ram_immo_mode_restored(link, restore_val_eff, timeout_s=2.5)
+            disp_restored = restore_val_eff if restored_val < 0 else (restored_val & 0xFF)
             reporter.can_log(
                 tr(
-                    f"Статус immo_mode восстановлен: EEL 0x0068+0x4B / RAM 0x{ram_immo_addr:08X} = 0x{restored_val:02X}",
-                    f"Restored immo_mode: EEL 0x0068+0x4B / RAM 0x{ram_immo_addr:08X} = 0x{restored_val:02X}",
+                    f"Статус immo_mode восстановлен: EEL 0x0068+0x4B / RAM 0x{ram_immo_addr:08X} = 0x{disp_restored:02X}",
+                    f"Restored immo_mode: EEL 0x0068+0x4B / RAM 0x{ram_immo_addr:08X} = 0x{disp_restored:02X}",
                 )
             )
 
@@ -2039,9 +2100,10 @@ def can_kombi_write_dflash(
                                 kombi_nvm_reload_block(link, KOMBI_NVM_BLOCK_ODO)
                                 if 0x0035 in eel_updates:
                                     kombi_nvm_reload_block(link, KOMBI_NVM_BLOCK_ODO_REPAIR)
-                                fpke_write_memory_0x3d(link, ram_meters_addr, m_bytes, timeout=3.0)
-                                fpke_write_memory_0x3d(link, ram_dpool_addr, m_bytes, timeout=3.0)
-                                fpke_write_memory_0x3d(link, retain_dpool_addr, m_bytes, timeout=3.0)
+                                if not prof.get("auto_discovered_ram"):
+                                    fpke_write_memory_0x3d(link, ram_meters_addr, m_bytes, timeout=3.0)
+                                    fpke_write_memory_0x3d(link, ram_dpool_addr, m_bytes, timeout=3.0)
+                                    fpke_write_memory_0x3d(link, retain_dpool_addr, m_bytes, timeout=3.0)
                                 odometer_sync_meta = {
                                     "target_km": int(target_km),
                                     "target_meters": target_meters,
@@ -2254,7 +2316,19 @@ def kombi_extract_live_s0_s1_from_coil(
     slot_a_addr = int(prof["ram_slot_a_addr"])
     slot_b_addr = int(prof["ram_slot_b_addr"])
     eel69_addr = int(prof["ram_eel69_addr"])
+    auto_ram = bool(prof.get("auto_discovered_ram"))
+    eel_delta = int(prof.get("ram_eel_phys_table_addr", KOMBI_RAM_EEL_PHYS_TABLE_ADDR)) - KOMBI_RAM_EEL_PHYS_TABLE_ADDR
+    stg_delta = staging_addr - KOMBI_RAM_STAGING_ADDR
+    shift_deltas = [0]
+    if auto_ram:
+        for d in (eel_delta, stg_delta):
+            if d != 0 and d not in shift_deltas:
+                shift_deltas.append(d)
     scan_start, scan_end = prof["secdata_scan_range"]
+    if auto_ram:
+        eel_tbl = int(prof.get("ram_eel_phys_table_addr", scan_start))
+        scan_start = min(int(scan_start), eel_tbl - 0x600)
+        scan_end = max(int(scan_end), eel_tbl + 0x1200)
 
     last_recog_state: int | None = None
     last_slots_flag: int | None = None
@@ -2299,34 +2373,47 @@ def kombi_extract_live_s0_s1_from_coil(
                         coil_key_id = raw_kid[::-1].hex().upper()
 
             # 1. Raw decrypted Slot A (16 B) + Slot B (16 B) buffers (unwiped by 2E FD E3 on SW 2220!)
-            with contextlib.suppress(Exception):
-                raw_slot_a = fpke_read_memory_0x23(link, slot_a_addr, 16)
-                raw_slot_b = fpke_read_memory_0x23(link, slot_b_addr, 16)
-                if len(raw_slot_a) == 16 and len(raw_slot_b) == 16:
-                    s0_ab, s1_ab = fpke_s0_s1_from_slots(raw_slot_a, raw_slot_b)
-                    ver_ab = fpke_verify_s0_s1(s0_ab, s1_ab, expected_crc_a_le, expected_crc_b_le)
-                    if ver_ab["valid"] and (expected_crc_a_le is not None or last_slots_flag == 0x03):
-                        return _finish_hit(
-                            ver_ab,
-                            f"{sw_label} Slot A/B RAM (0x{slot_a_addr:08X}/0x{slot_b_addr:08X})",
-                            slot_a_addr,
-                        )
+            for d in shift_deltas:
+                if d != 0 and expected_crc_a_le is None:
+                    continue
+                sa_cand = slot_a_addr + d
+                sb_cand = slot_b_addr + d
+                with contextlib.suppress(Exception):
+                    raw_slot_a = fpke_read_memory_0x23(link, sa_cand, 16)
+                    raw_slot_b = fpke_read_memory_0x23(link, sb_cand, 16)
+                    if len(raw_slot_a) == 16 and len(raw_slot_b) == 16:
+                        s0_ab, s1_ab = fpke_s0_s1_from_slots(raw_slot_a, raw_slot_b)
+                        ver_ab = fpke_verify_s0_s1(s0_ab, s1_ab, expected_crc_a_le, expected_crc_b_le)
+                        if ver_ab["valid"] and (expected_crc_a_le is not None or last_slots_flag == 0x03):
+                            return _finish_hit(
+                                ver_ab,
+                                f"{sw_label} Slot A/B RAM (0x{sa_cand:08X}/0x{sb_cand:08X})",
+                                sa_cand,
+                            )
 
             # 2. Interleaved S0 || S1 Slot RAM buffer (32 B)
-            with contextlib.suppress(Exception):
-                raw_32 = fpke_read_memory_0x23(link, s0_addr, 32)
-                if len(raw_32) == 32:
-                    ver_s0 = fpke_verify_s0_s1(raw_32[:16], raw_32[16:32], expected_crc_a_le, expected_crc_b_le)
-                    if ver_s0["valid"] and (expected_crc_a_le is not None or last_slots_flag == 0x03):
-                        return _finish_hit(ver_s0, f"{sw_label} Slot RAM (0x{s0_addr:08X})", s0_addr)
+            for d in shift_deltas:
+                if d != 0 and expected_crc_a_le is None:
+                    continue
+                s0_cand = s0_addr + d
+                with contextlib.suppress(Exception):
+                    raw_32 = fpke_read_memory_0x23(link, s0_cand, 32)
+                    if len(raw_32) == 32:
+                        ver_s0 = fpke_verify_s0_s1(raw_32[:16], raw_32[16:32], expected_crc_a_le, expected_crc_b_le)
+                        if ver_s0["valid"] and (expected_crc_a_le is not None or last_slots_flag == 0x03):
+                            return _finish_hit(ver_s0, f"{sw_label} Slot RAM (0x{s0_cand:08X})", s0_cand)
 
             # 3. EEL 0x0069 RAM mirror (32 B)
-            with contextlib.suppress(Exception):
-                raw_69 = fpke_read_memory_0x23(link, eel69_addr, 32)
-                if len(raw_69) == 32:
-                    ver_e69 = fpke_verify_s0_s1(raw_69[:16], raw_69[16:32], expected_crc_a_le, expected_crc_b_le)
-                    if ver_e69["valid"]:
-                        return _finish_hit(ver_e69, f"{sw_label} EEL 0x69 RAM (0x{eel69_addr:08X})", eel69_addr)
+            for d in shift_deltas:
+                if d != 0 and expected_crc_a_le is None:
+                    continue
+                e69_cand = eel69_addr + d
+                with contextlib.suppress(Exception):
+                    raw_69 = fpke_read_memory_0x23(link, e69_cand, 32)
+                    if len(raw_69) == 32:
+                        ver_e69 = fpke_verify_s0_s1(raw_69[:16], raw_69[16:32], expected_crc_a_le, expected_crc_b_le)
+                        if ver_e69["valid"]:
+                            return _finish_hit(ver_e69, f"{sw_label} EEL 0x69 RAM (0x{e69_cand:08X})", e69_cand)
 
             # 4. Fallback scan of .secdata RAM if expected CRC-32(A/B) are known
             if allow_scan and expected_crc_a_le and expected_crc_b_le:
@@ -2361,7 +2448,7 @@ def kombi_extract_live_s0_s1_from_coil(
                                     )
         return None
 
-    hit = _probe_slots_under_mode0(allow_scan=False)
+    hit = _probe_slots_under_mode0(allow_scan=auto_ram)
     if hit is not None:
         return hit
 
@@ -2540,13 +2627,14 @@ def kombi_prepare_additive_coil_learning(
             pending_fde3.discard(0x0067)
 
         # Populate live RAM mirrors & Slot A/B buffers while immo_mode == 0 in RAM
-        with contextlib.suppress(Exception):
-            fpke_write_memory_0x3d(link, r69_base, s0 + s1, timeout=3.0)
-            fpke_write_memory_0x3d(link, r67_base, bytes(r67_payload), timeout=3.0)
-            fpke_write_memory_0x3d(link, slot_a_addr, slot_a, timeout=3.0)
-            fpke_write_memory_0x3d(link, slot_b_addr, slot_b, timeout=3.0)
-            fpke_write_memory_0x3d(link, s0_addr, s0 + s1, timeout=3.0)
-            fpke_write_memory_0x3d(link, flag_addr, b"\x03", timeout=3.0)
+        if not prof.get("auto_discovered_ram"):
+            with contextlib.suppress(Exception):
+                fpke_write_memory_0x3d(link, r69_base, s0 + s1, timeout=3.0)
+                fpke_write_memory_0x3d(link, r67_base, bytes(r67_payload), timeout=3.0)
+                fpke_write_memory_0x3d(link, slot_a_addr, slot_a, timeout=3.0)
+                fpke_write_memory_0x3d(link, slot_b_addr, slot_b, timeout=3.0)
+                fpke_write_memory_0x3d(link, s0_addr, s0 + s1, timeout=3.0)
+                fpke_write_memory_0x3d(link, flag_addr, b"\x03", timeout=3.0)
 
         fpke_write_memory_0x3d(link, KOMBI_EEL_VIRTUAL_BASE | (0x0068 << 8) | 0x02, bytes(r68_payload), timeout=6.0)
         mode_state["eel68_written"] = True
