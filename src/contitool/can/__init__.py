@@ -253,6 +253,7 @@ from contitool.can.hw_applets import (
     build_j533_can_bridge_applet,
 )
 from contitool.can.ports import SUPPORTED_CAN_INTERFACES, DetectedCanPort, FoundAdapter, discover_adapters, discover_serial_ports
+from contitool.can.canhacker import CanHackerBus, CarBusError, default_channel, default_terminator, parse_device_info
 from contitool.can.j2534 import J2534Device, discover_j2534
 from contitool.can.transport import J533CanLink
 from contitool.can.workflows import (
@@ -299,6 +300,11 @@ __all__ = [
     "DFLASH_ICUS_RESERVED_OFFSET",
     "DFLASH_READER_STUB",
     "DetectedCanPort",
+    "CanHackerBus",
+    "CarBusError",
+    "default_channel",
+    "default_terminator",
+    "parse_device_info",
     "EEPROM_M95640_READER_STUB",
     "EXPECTED_BEACON_SHA256",
     "EXPECTED_CFLASH_FACI_STUB_SHA256",
