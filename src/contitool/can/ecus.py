@@ -1133,6 +1133,8 @@ def can_scan_bus(
                     )
                     if ecu.support_warning:
                         reporter.warning(ecu.support_warning)
+                    if explicit_slave_only and ecu.memory_unavailable_reason and not ecu.can_read_memory:
+                        reporter.warning(ecu.memory_unavailable_reason)
                 if is_fixed_dpdu and uds_driver_refused and not any(not e.spec.is_gateway for e in ecus):
                     note = tr(
                         "Адаптер D-PDU открыл фиксированный канал только для шлюза 0x710/0x77A — опрос ведомых блоков недоступен.",

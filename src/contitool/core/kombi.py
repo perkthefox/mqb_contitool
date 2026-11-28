@@ -254,7 +254,7 @@ def get_kombi_sw_profile(
     """Return the verified V850E2 Kombi firmware profile (`0310` for `5NA 920 740 B` or `2220` for `8V0 920 860 E`)."""
     sw_norm = "".join((sw_version or "").split()).upper()
     pn_norm = "".join((part_number or "").split()).upper()
-    if sw_norm == "2220" or pn_norm.startswith("8V0920860"):
+    if sw_norm.startswith("22") or pn_norm.startswith("8V0920860"):
         return {
             "sw_profile": "2220",
             "platform": "V850E2-KOMBI-2220",

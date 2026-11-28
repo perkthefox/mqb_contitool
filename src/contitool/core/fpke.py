@@ -516,6 +516,7 @@ FPKE_VERIFIED_SW_VERSIONS: tuple[str, ...] = (
     "6181",
     "5400",
     "4320",
+    "4310",
     "1711",
     "1703",
     "1701",
@@ -651,9 +652,9 @@ def fpke_support_info(
         unit_id_en = f"{pn} (SW {sw})" if (pn and sw) else (pn or f"SW {sw}")
         warning = tr(
             f"Блок {unit_id_ru} официально не поддерживается. Можно попробовать чтение по UDS и Level 8 "
-            "(проверены Continental FPK_E с ПО 0510, 0640, 1651, 1701, 1703, 1711, 4320, 5400 и 6181); перед записью в память будьте осторожны.",
+            "(проверены Continental FPK_E с ПО 0510, 0640, 1651, 1701, 1703, 1711, 4310, 4320, 5400 и 6181); перед записью в память будьте осторожны.",
             f"Unit {unit_id_en} is not officially supported. You can still try UDS and Level 8 reading "
-            "(verified Continental FPK_E SW: 0510, 0640, 1651, 1701, 1703, 1711, 4320, 5400, 6181); use caution before writing to memory.",
+            "(verified Continental FPK_E SW: 0510, 0640, 1651, 1701, 1703, 1711, 4310, 4320, 5400, 6181); use caution before writing to memory.",
         )
 
     return {
@@ -767,7 +768,7 @@ def validate_fpke_extra_area(data: bytes) -> None:
     has_trim_prefix = (
         data[:4] == b"\x5a\xa5\xa5\x5a"
         and data[0x44:0x50] == b"\xff" * 12
-        and data[0x64:0x70] == b"\xff" * 12
+        and data[0x64:0x70] in (b"\xff" * 12, b"\x00" * 12)
         and data[0x74:0x80] == b"\xff" * 12
     )
     if not (has_erased_prefix or has_trim_prefix):

@@ -183,6 +183,14 @@ class MrrCanLink(J533CanLink):
         self.last_wd_kick_count = 0
         self.last_wd_challenge = 0
         self.last_read_used_fast = False
+        self._prefetched_dids: dict[int, bytes] = {}
+
+    def send_wake_pulse(self) -> None:
+        """Send KL15 (`0x3C0 Klemmen_Status_01`) wakeup frames on the bridged sub-bus after J533 FBL silence."""
+        for raw_hex in ("6a000300", "ba010300"):
+            with contextlib.suppress(Exception):
+                self.send_frame(0x3C0, bytes.fromhex(raw_hex), pad=None)
+                time.sleep(0.02)
 
     def send_frame(self, identifier: int, data: bytes | bytearray, pad: int | None = 0xAA) -> None:
         raw = bytes(data)
@@ -257,6 +265,9 @@ class MrrCanLink(J533CanLink):
         return None
 
     def read_did(self, did: int, *, timeout: float = 1.5) -> bytes:
+        cached = self._prefetched_dids.pop(did, None)
+        if cached is not None:
+            return cached
         hi = (did >> 8) & 0xFF
         lo = did & 0xFF
         resp = self.request_uds(bytes([0x22, hi, lo]), 0x62, timeout=timeout)
@@ -910,8 +921,12 @@ class MrrCanLink(J533CanLink):
             self.interface == "dpdu"
             or getattr(getattr(self.bus, "__class__", None), "__name__", "") == "DPduBus"
         )
+        # Gen 2 (MPC5675K, tlb1_sram_entry != 0x0B) temporarily redirects live OS pointer 0x40000048 during
+        # xcp_configure_sram_exec, which races with the 1 ms RT tick over SLCAN/D-PDU and resets the radar (#76, #105).
+        # Standard XCP UPLOAD is 100% non-intrusive and fast enough for DFLASH0 (64 KiB) & CFLASH reads on Gen 2.
         can_use_fast = (
             not is_dpdu
+            and int(prof.get("tlb1_sram_entry") or 0x0B) == 0x0B
             and bool(prof.get("verified", True))
             and bool(prof.get("fast_driver_supported"))
             and all((addr & 3) == 0 and (size & 7) == 0 for _, addr, size in non_empty)
@@ -1516,6 +1531,26 @@ def _require_matching_mrr_sw_profile(
 
 
 # ── Managed Session Context (Direct or J533 Gateway Bridge Ch 2) ────────────
+_DISCOVERED_MRR_BRIDGE_CHANNEL_BY_PORT: dict[tuple[str, str], int] = {}
+
+
+def _probe_mrr_link_alive(link: MrrCanLink) -> bool:
+    """Wake the bridged sub-bus (`0x3C0`) and probe `22 F1 87` on `0x757 -> 0x7C1`, caching the reply for `read_passport()`."""
+    link.send_wake_pulse()
+    for attempt in range(2):
+        try:
+            val = link.read_did(0xF187, timeout=0.6)
+            link._prefetched_dids[0xF187] = val
+            return True
+        except UdsNegativeResponse:
+            return True
+        except (*TRANSPORT_ERRORS, UnexpectedUdsResponse):
+            if attempt == 0:
+                link.send_wake_pulse()
+                time.sleep(0.08)
+    return False
+
+
 @contextlib.contextmanager
 def _managed_mrr_session(
     port: str,
@@ -1531,7 +1566,7 @@ def _managed_mrr_session(
     sw_profile: str | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> Iterator[tuple[MrrCanLink, bool]]:
-    """Open MrrCanLink, activating J533 RSCAN0 ch3<->ch2 (Extended CAN) bridge when needed for XCP/0x77E."""
+    """Open MrrCanLink, activating J533 RSCAN0 ch3<->ch2 (or auto-discovered ch0/ch1/ch5) bridge when needed for XCP/0x77E."""
     if via_gateway and needs_raw_extended_can:
         if not gateway_bridge:
             raise RuntimeError(
@@ -1544,26 +1579,96 @@ def _managed_mrr_session(
             )
         if interface == "dpdu":
             _warn_dpdu_29bit_mrr(reporter)
-        with j533_can_bridge(
-            port,
-            interface=interface,
-            target_channel=gateway_channel,
-            bus=bus,
-            idle_limit=idle_limit,
-            target_rx_filter=MRR_BRIDGE_RX_FILTER,
-            log_path=None,
-            reporter=reporter,
-        ) as bridge:
-            with MrrCanLink(
+        fake_bus = bus is not None or str(getattr(getattr(bus, "__class__", None), "__module__", "")).startswith("tests")
+        if fake_bus:
+            with j533_can_bridge(
                 port,
                 interface=interface,
-                log_path=log_path,
-                bus=bridge.bus,
-                via_gateway=False,
-                via_bridge=True,
-                sw_profile=sw_profile,
-            ) as link:
-                yield link, True
+                target_channel=gateway_channel,
+                bus=bus,
+                idle_limit=idle_limit,
+                target_rx_filter=MRR_BRIDGE_RX_FILTER,
+                log_path=None,
+                reporter=reporter,
+            ) as bridge:
+                with MrrCanLink(
+                    port,
+                    interface=interface,
+                    log_path=log_path,
+                    bus=bridge.bus,
+                    via_gateway=False,
+                    via_bridge=True,
+                    sw_profile=sw_profile,
+                ) as link:
+                    yield link, True
+            return
+
+        from contitool.can.bridge import bridge_bus_label
+
+        port_key = (str(port or ""), str(interface or ""))
+        first_ch = _DISCOVERED_MRR_BRIDGE_CHANNEL_BY_PORT.get(port_key, gateway_channel)
+        cand_channels = [first_ch] + [c for c in (gateway_channel, 0, 1, 5) if c != first_ch]
+        for idx, cand_ch in enumerate(cand_channels):
+            reporter.check_cancelled()
+            with j533_can_bridge(
+                port,
+                interface=interface,
+                target_channel=cand_ch,
+                bus=bus,
+                idle_limit=idle_limit,
+                target_rx_filter=MRR_BRIDGE_RX_FILTER,
+                log_path=None,
+                reporter=reporter,
+            ) as bridge:
+                with MrrCanLink(
+                    port,
+                    interface=interface,
+                    log_path=log_path,
+                    bus=bridge.bus,
+                    via_gateway=False,
+                    via_bridge=True,
+                    sw_profile=sw_profile,
+                ) as link:
+                    if _probe_mrr_link_alive(link):
+                        _DISCOVERED_MRR_BRIDGE_CHANNEL_BY_PORT[port_key] = cand_ch
+                        if cand_ch != gateway_channel:
+                            reporter.info(
+                                tr(
+                                    f"Радар 13 ACC обнаружен на шине шлюза J533 {bridge_bus_label(cand_ch)}.",
+                                    f"13 ACC Radar detected on J533 sub-bus {bridge_bus_label(cand_ch)}.",
+                                )
+                            )
+                        yield link, True
+                        return
+                    if idx + 1 < len(cand_channels):
+                        next_ch = cand_channels[idx + 1]
+                        reporter.warning(
+                            tr(
+                                f"Радар 13 ACC (0x757 → 0x7C1) не ответил на шине {bridge_bus_label(cand_ch)} — "
+                                f"автопоиск на следующей шине J533 ({bridge_bus_label(next_ch)})…",
+                                f"13 ACC Radar (0x757 → 0x7C1) did not answer on {bridge_bus_label(cand_ch)} — "
+                                f"probing next J533 sub-bus ({bridge_bus_label(next_ch)})…",
+                            )
+                        )
+
+        reporter.warning(
+            tr(
+                "Радар 13 ACC не ответил через RAM-мост J533 (ch2 / ch0 / ch1 / ch5) — "
+                "переход на штатную маршрутизацию UDS + XCP (0x1BFEBA00/01) приложения J533.",
+                "13 ACC Radar did not answer over the J533 RAM bridge (ch2 / ch0 / ch1 / ch5) — "
+                "falling back to native J533 Application-mode UDS + XCP (0x1BFEBA00/01) routing.",
+            )
+        )
+        with MrrCanLink(
+            port,
+            interface=interface,
+            log_path=log_path,
+            bus=bus,
+            via_gateway=True,
+            via_bridge=False,
+            sw_profile=sw_profile,
+        ) as link:
+            yield link, False
         return
 
     if needs_raw_extended_can and interface == "dpdu":

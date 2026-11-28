@@ -3163,8 +3163,8 @@ def test_mrr_read_passport_via_bridge_timeout_mentions_extended_can_ch2_pins() -
 
 
 def test_mrr_xcp_sram_exec_minimizes_hook_window_and_disables_fast_read_on_dpdu() -> None:
-    """Issue #76: xcp_configure_sram_exec writes synch_slot before 0x40000048 using unchecked RAM write,
-    and xcp_read_fast_regions disables the custom 0x6F1 fast reader on D-PDU (VAS 6154)."""
+    """Issues #76 & #105: xcp_read_fast_regions disables the custom 0x77E fast reader on D-PDU (VAS 6154)
+    and on Gen 2 (MPC5675K, tlb1_sram_entry != 0x0B) so 0x40000048 is never redirected over SLCAN/D-PDU."""
     from contitool.can.mrr import MrrCanLink
 
     bus = FakeMrrBus(xcp_gate_open=True)
@@ -3173,6 +3173,15 @@ def test_mrr_xcp_sram_exec_minimizes_hook_window_and_disables_fast_read_on_dpdu(
         regions = link.xcp_read_fast_regions([("sram", 0x40001000, 16)])
         assert len(regions[0][1]) == 16
         assert link.last_read_used_fast is False
+
+    # Gen 2 (0682 / X720) over SLCAN must also use safe standard XCP UPLOAD (no 0x40000048 MMU hook)
+    for sw_gen2 in ("0682", "X720"):
+        bus_g2 = FakeMrrBus(sw_profile=sw_gen2, xcp_gate_open=True)
+        with MrrCanLink("fake", interface="slcan", bus=bus_g2, sw_profile=sw_gen2) as link_g2:
+            link_g2.xcp_connect_and_unlock()
+            regs_g2 = link_g2.xcp_read_fast_regions([("dflash0", 0x00800000, 64)], profile=MRR_PROFILES[sw_gen2])
+            assert len(regs_g2[0][1]) == 64
+            assert link_g2.last_read_used_fast is False
 
 
 

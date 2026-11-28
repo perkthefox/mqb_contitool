@@ -3688,6 +3688,8 @@ def test_fpke_new_sw_profiles_trimmed_extra_area_bosch_rejection_and_level8_reco
         close_active_fpke_link,
         fpke_detect_sw_profile,
         fpke_establish_level8,
+        fpke_read_memory_0x23,
+        fpke_write_memory_0x3d,
     )
     from contitool.can.transport import IsoTpConsecutiveFrameError, J533CanLink
     from contitool.core.fpke import fpke_is_non_continental, fpke_support_info
@@ -3780,6 +3782,46 @@ def test_fpke_new_sw_profiles_trimmed_extra_area_bosch_rejection_and_level8_reco
         FpkeCanLink("COM4", interface="gs_usb")
     with pytest.raises(RuntimeError, match="slcan"):
         J533CanLink("COM4", interface="gs_usb")
+
+    # 6. RC4 regressions (#92, #95, #96, #97, #98, #100, #102):
+    # - 83A920800B SW 4192 / 4310 / 4320 -> '4320' (#97); 83A920700D SW 5320 -> '5400' (#98); 17A920790 SW 0620 -> '0640' (#102)
+    assert fpke_detect_sw_profile(f189="4192", f187="83A920800B") == "4320"
+    assert fpke_detect_sw_profile(f189="4310", f187="83A920800B") == "4320"
+    assert fpke_detect_sw_profile(f189="", f187="83A920800B") == "4320"
+    assert fpke_detect_sw_profile(f189="5320", f187="83A920700D") == "5400"
+    assert fpke_detect_sw_profile(f189="0620", f187="17A920790") == "0640"
+
+    # - Extra Area with 5a a5 a5 5a + floating-gate noise in 0x04..0x3F + 0x00*16 reset vector at 0x60..0x6F (#100, 5E0920790A)
+    ex_100 = bytearray(build_synthetic_extra_area())
+    ex_100[:16] = bytes.fromhex("5aa5a55affe5efbaf1dfdff7ff9fbebe")
+    ex_100[0x60:0x70] = b"\x00" * 16
+    assert is_fpke_extra_area(bytes(ex_100))
+    validate_fpke_extra_area(bytes(ex_100))
+
+    # - Automatic 10 03 -> 10 60 session recovery on 7F 23 7F / 7F 3D 7F after S3 timeout (#95)
+    class S3TimeoutBus(FakeFpkeBus):
+        def __init__(self) -> None:
+            super().__init__()
+            self.session = 0x01
+            self.vendor_level = 8
+
+        def _handle_uds(self, req: bytes) -> None:
+            if req[0] == 0x10:
+                self.session = req[1]
+            elif req[0] in (0x23, 0x3D) and self.session != 0x60:
+                self._push_uds_reply(bytes([0x7F, req[0], 0x7F]))
+                return
+            super()._handle_uds(req)
+
+    s3_bus = S3TimeoutBus()
+    with FpkeCanLink("fake", bus=s3_bus) as s3_link:
+        data_16 = fpke_read_memory_0x23(s3_link, FPKE_CFLASH_ADDR, 16)
+        assert data_16[:4] == FPKE_CFLASH_CONTROL_PREFIX
+        assert s3_bus.session == 0x60
+        s3_bus.session = 0x01
+        fpke_write_memory_0x3d(s3_link, 0xFEDF4000, b"\x11\x22\x33\x44")
+        assert s3_bus.session == 0x60
+
 
 
 

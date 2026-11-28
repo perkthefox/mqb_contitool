@@ -715,13 +715,13 @@ def fpke_detect_sw_profile(
         return "1711"
     if sw.startswith("1651"):
         return "1651"
-    if sw.startswith("0510") or (sw.startswith("05") and pn.startswith("17A")):
+    if sw.startswith("0510") or (sw.startswith("05") and pn.startswith(("17A", "5F0", "5E0", "6V0", "2GA"))):
         return "0510"
-    if sw.startswith("0640") or (sw.startswith("06") and pn.startswith(("5F0", "5E0", "6V0"))):
+    if sw.startswith(("0640", "0620")) or (sw.startswith("06") and pn.startswith(("5F0", "5E0", "6V0", "17A", "2GA"))):
         return "0640"
-    if sw.startswith("4320") or (sw.startswith("43") and pn.startswith("83A")):
+    if sw.startswith(("4320", "4310")) or (sw.startswith(("41", "42", "43")) and pn.startswith("83A")):
         return "4320"
-    if sw.startswith("5400") or (sw.startswith("54") and pn.startswith("83A")):
+    if sw.startswith(("5400", "5320")) or (sw.startswith(("52", "53", "54")) and pn.startswith("83A")):
         return "5400"
     if sw.startswith(("1703", "1701", "17", "16")):
         return "1703"
@@ -730,9 +730,9 @@ def fpke_detect_sw_profile(
             return "1651"
         if pn.startswith("17A920790"):
             return "0510"
-        if pn.startswith("83A920700B"):
+        if pn.startswith(("83A920700B", "83A920800B")):
             return "4320"
-        if pn.startswith(("83A920700D", "83A920800B")):
+        if pn.startswith("83A920700D"):
             return "5400"
     if pn.startswith(("5E0", "5G0", "5G1", "5NA", "3G0", "565", "5F0", "17A", "2GA", "6VA")):
         return "1703"
@@ -1956,6 +1956,19 @@ def _managed_fpke_session(
         # table (which depends on the firmware profile) goes into its RAM with the bridge applet. It is built only for
         # the profile the cluster reports itself: a guessed one forges the wrong pointer into its RAM.
         burst_profile = _read_sw_profile(probe) if gateway_sends_stream else None
+        sup_pre = _check_fpke_link_support(probe, reporter=reporter)
+        if sup_pre.get("non_continental"):
+            raise RuntimeError(
+                str(
+                    sup_pre.get("warning")
+                    or tr(
+                        "Подключена приборная панель стороннего производителя (Bosch / Visteon / JCI). "
+                        "Модуль FPK_E поддерживает только приборные панели Continental RH850.",
+                        "Connected instrument cluster is not a Continental unit (Bosch / Visteon / JCI). "
+                        "The FPK_E module only supports Continental RH850 instrument clusters.",
+                    )
+                )
+            )
     finally:
         probe.close()
     if gateway_sends_stream and burst_profile is None:
@@ -2063,7 +2076,17 @@ def can_fpke_run_level8_action(
 def fpke_read_memory_0x23(link: FpkeCanLink, address: int, size: int, *, timeout: float = 4.0) -> bytes:
     """Read `size` bytes at `address` via UDS `23 44 <addr:4BE> <size:4BE>`, verifying SID `0x63` and exact length."""
     req = b"\x23\x44" + address.to_bytes(4, "big") + size.to_bytes(4, "big")
-    resp = link.request_uds(req, 0x63, timeout=timeout)
+    try:
+        resp = link.request_uds(req, 0x63, timeout=timeout)
+    except UdsNegativeResponse as exc:
+        if exc.nrc != 0x7F:
+            raise
+        try:
+            link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
+            link.request_uds(b"\x10\x60", 0x50, timeout=1.5)
+        except Exception:
+            raise exc from None
+        resp = link.request_uds(req, 0x63, timeout=timeout)
     data = resp[1:]
     if len(data) != size:
         raise RuntimeError(f"Short UDS 0x23 memory read at 0x{address:08X}: got {len(data)} != {size} bytes")
@@ -2073,7 +2096,17 @@ def fpke_read_memory_0x23(link: FpkeCanLink, address: int, size: int, *, timeout
 def fpke_write_memory_0x3d(link: FpkeCanLink, address: int, data: bytes, *, timeout: float = 6.0) -> None:
     """Write `data` to RAM `address` via UDS `3D 44 <addr:4BE> <len:4BE> <data>`."""
     req = b"\x3d\x44" + address.to_bytes(4, "big") + len(data).to_bytes(4, "big") + bytes(data)
-    link.request_uds(req, 0x7D, timeout=timeout)
+    try:
+        link.request_uds(req, 0x7D, timeout=timeout)
+    except UdsNegativeResponse as exc:
+        if exc.nrc != 0x7F:
+            raise
+        try:
+            link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
+            link.request_uds(b"\x10\x60", 0x50, timeout=1.5)
+        except Exception:
+            raise exc from None
+        link.request_uds(req, 0x7D, timeout=timeout)
 
 
 def fpke_idauth(link: FpkeCanLink, idcode_16b: bytes) -> bytes:
@@ -2336,7 +2369,22 @@ def fpke_establish_level8(
     ptr_frame = int(prof["pointer_frame"])
     total_burst_frames = ptr_frame + 3
 
-    seed_resp = link.request_uds(b"\x27\x03", 0x67, timeout=2.0)
+    try:
+        seed_resp = link.request_uds(b"\x27\x03", 0x67, timeout=2.0)
+    except UdsNegativeResponse as exc:
+        if exc.nrc in (0x11, 0x12, 0x7F):
+            pn_lbl = getattr(link, "_last_ident_pn", "") or "17"
+            sw_lbl = getattr(link, "_last_ident_sw", "")
+            unit_lbl = f"{pn_lbl} (SW {sw_lbl})" if sw_lbl else pn_lbl
+            raise RuntimeError(
+                tr(
+                    f"Приборная панель {unit_lbl} отклонила UDS SecurityAccess 27 03 (7F 27 {exc.nrc:02X}) "
+                    "и не поддерживает протокол разблокировки памяти Continental FPK_E Level 8 (27 03/04 + DID 0514).",
+                    f"Instrument cluster {unit_lbl} rejected UDS SecurityAccess 27 03 (7F 27 {exc.nrc:02X}) "
+                    "and does not support the Continental FPK_E Level 8 memory unlock protocol (27 03/04 + DID 0514).",
+                )
+            ) from exc
+        raise
     if len(seed_resp) != 6:
         raise RuntimeError(f"Unexpected SecurityAccess 27 03 response: {seed_resp.hex()}")
     seed_int = int.from_bytes(seed_resp[2:6], "big")

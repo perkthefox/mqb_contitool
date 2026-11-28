@@ -1417,6 +1417,46 @@ def test_kombi_sa1_0x23_nrc33_clear_error_and_auto_discovered_ram_immo_poll() ->
         kombi_extract_sl7_key(link, s3_wait_s=0.0, ecu_reset_wait_s=0.0)  # type: ignore[arg-type]
     assert _poll_ram_immo_mode_zero(link, timeout_s=0.05) == -1  # type: ignore[arg-type]
 
+    # Issue #93 / #94 / #101:
+    # 1) _get_link_kombi_profile(link, ident=...) preserves auto-discovered ram_staging_addr (0xFEDD5708)
+    from contitool.can.kombi import _get_link_kombi_profile
+
+    link_6420 = _FakeKombiCanLink(_build_synthetic_kombi_records())
+    prof0 = _get_link_kombi_profile(link_6420)  # type: ignore[arg-type]
+    prof0["ram_staging_addr"] = 0xFEDD5708
+    prof0["ram_sl7_key_addr"] = 0xFEDD5730
+    prof0["auto_discovered_ram"] = True
+    prof1 = _get_link_kombi_profile(
+        link_6420,  # type: ignore[arg-type]
+        ident=[{"did": "F187", "value": "3V0920711"}, {"did": "F189", "value": "6421"}],
+    )
+    assert prof1["ram_staging_addr"] == 0xFEDD5708
+    assert prof1["ram_sl7_key_addr"] == 0xFEDD5730
+    assert prof1["auto_discovered_ram"] is True
+
+    # 2) When ram_immo_mode_addr reads 0xFF (5F0920750E SW 0310 in #101) or 0x19 (5G1920958A SW 6420 in #93),
+    # _poll_ram_immo_mode_zero automatically switches to auto_discovered_ram and checks staging / EEL immo_mode.
+    class ShiftedSecdataLink(_FakeKombiCanLink):
+        def uds_request(self, req: bytes, timeout: float = 2.0) -> bytes:
+            if req[:2] == bytes.fromhex("2344") and len(req) == 10:
+                addr, size = struct.unpack(">II", req[2:10])
+                if addr == KOMBI_RAM_IMMO_MODE_ADDR and size == 1:
+                    return b"\x63\xff"
+            return super().uds_request(req, timeout=timeout)
+
+    link_5f0 = ShiftedSecdataLink(_build_synthetic_kombi_records())
+    link_5f0.session = 0x60
+    link_5f0.sl_level = 7
+    link_5f0.ram_staging[0x49] = 0x00
+    assert _poll_ram_immo_mode_zero(link_5f0, timeout_s=0.2) == 0x00  # type: ignore[arg-type]
+    assert _get_link_kombi_profile(link_5f0)["auto_discovered_ram"] is True  # type: ignore[arg-type]
+
+    # 3) Issue #107: early MQB Kombi SW 2210 (5F0920861) uses 0x4E87 SA1 delta (same as SW 2220)
+    from contitool.core.kombi import KOMBI_2220_SA1_DELTA, get_kombi_sw_profile
+
+    assert get_kombi_sw_profile(sw_version="2210", part_number="5F0920861")["sa1_delta"] == KOMBI_2220_SA1_DELTA
+
+
 
 
 
