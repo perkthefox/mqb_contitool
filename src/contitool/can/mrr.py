@@ -877,14 +877,19 @@ class MrrCanLink(J533CanLink):
         saved_ptr_48: bytes | None = None
         if tlb1_entry != 0x0B:
             saved_ptr_48 = self.xcp_read_memory(0x40000048, 4)
-            self.xcp_write_ram(0x40000048, (MRR_DRIVER_CONTROL + 0x14).to_bytes(4, "big"), ram_end=ram_end)
+        self.xcp_write_ram(synch_slot, mmu_wrapper.to_bytes(4, "big"), ram_end=ram_end)
         try:
-            self.xcp_write_ram(synch_slot, mmu_wrapper.to_bytes(4, "big"), ram_end=ram_end)
+            if saved_ptr_48 is not None:
+                self.xcp_write_ram_unchecked(
+                    0x40000048,
+                    (MRR_DRIVER_CONTROL + 0x14).to_bytes(4, "big"),
+                    ram_end=ram_end,
+                )
             self.xcp_request(b"\xFC\x00", timeout=1.0)
         finally:
             if saved_ptr_48 is not None:
                 with contextlib.suppress(Exception):
-                    self.xcp_write_ram(0x40000048, saved_ptr_48, ram_end=ram_end)
+                    self.xcp_write_ram_unchecked(0x40000048, saved_ptr_48, ram_end=ram_end)
 
     def xcp_read_fast_regions(
         self,
@@ -901,8 +906,13 @@ class MrrCanLink(J533CanLink):
         if not non_empty:
             return [(name, b"", 0, 0.0) for name, _, _ in regions]
 
+        is_dpdu = (
+            self.interface == "dpdu"
+            or getattr(getattr(self.bus, "__class__", None), "__name__", "") == "DPduBus"
+        )
         can_use_fast = (
-            bool(prof.get("verified", True))
+            not is_dpdu
+            and bool(prof.get("verified", True))
             and bool(prof.get("fast_driver_supported"))
             and all((addr & 3) == 0 and (size & 7) == 0 for _, addr, size in non_empty)
         )

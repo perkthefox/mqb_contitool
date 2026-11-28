@@ -67,6 +67,52 @@ class UnexpectedUdsResponse(RuntimeError):
     """An answer arrived, but not to this request (wrong SID) — e.g. a late reply to an earlier one."""
 
 
+class IsoTpConsecutiveFrameError(TimeoutError):
+    """FirstFrame arrived, but a ConsecutiveFrame was dropped or arrived out of sequence."""
+
+
+def _validate_and_open_can_bus(kwargs: dict[str, Any]) -> Any:
+    """Open `can.interface.Bus(**kwargs)` with clear diagnostics for SLCAN vs gs_usb port/driver mismatches (#55)."""
+    interface = str(kwargs.get("interface") or "")
+    port_str = str(kwargs.get("channel") or "").strip()
+    if interface == "gs_usb" and (
+        port_str.upper().startswith("COM")
+        or port_str.startswith(("/dev/tty", "/dev/cu."))
+    ):
+        raise RuntimeError(
+            tr(
+                f"Порт «{port_str}» — виртуальный COM/серийный порт (прошивка SLCAN). "
+                "Для работы через COM-порт выберите интерфейс «slcan», либо прошейте адаптер в режим candleLight (WinUSB) для «gs_usb».",
+                f"Port “{port_str}” is a virtual COM/serial port (SLCAN firmware). "
+                "Select interface “slcan” to use a serial port, or flash candleLight (WinUSB) firmware to use “gs_usb”.",
+            )
+        )
+    try:
+        return can.interface.Bus(**kwargs)
+    except (ModuleNotFoundError, ImportError) as exc:
+        if interface == "gs_usb" or "usb" in str(exc).lower():
+            raise RuntimeError(
+                tr(
+                    f"Для интерфейса «gs_usb» (candleLight) требуется пакет pyusb и системная библиотека libusb ({exc}). "
+                    "Установите pyusb/libusb (или Zadig WinUSB на Windows), либо используйте интерфейс «slcan» (COM-порт).",
+                    f"Interface “gs_usb” (candleLight) requires pyusb and the libusb backend ({exc}). "
+                    "Install pyusb/libusb (or Zadig WinUSB on Windows), or switch to interface “slcan” (serial COM port).",
+                )
+            ) from exc
+        raise
+    except ValueError as exc:
+        if interface == "gs_usb" and port_str and not port_str.isdigit():
+            raise RuntimeError(
+                tr(
+                    f"Некорректный канал gs_usb «{port_str}»: для gs_usb укажите номер USB-канала (например 0) "
+                    "или переключите интерфейс на «slcan» для работы с COM-портом.",
+                    f"Invalid gs_usb channel “{port_str}”: specify a numeric USB channel index (e.g. 0) for gs_usb, "
+                    "or switch the interface to “slcan” for a serial COM port.",
+                )
+            ) from exc
+        raise
+
+
 ECHO_BYTES = {0x22: 2, 0x2E: 2, 0x31: 3, 0x36: 1}  # DID, DID, sub-function + routine id, block sequence counter
 
 
@@ -274,7 +320,7 @@ class J533CanLink:
                     if interface == "slcan":
                         kwargs["tty_baudrate"] = tty_baudrate
                         kwargs["listen_only"] = listen_only
-                    self.bus = can.interface.Bus(**kwargs)
+                    self.bus = _validate_and_open_can_bus(kwargs)
                     self._owns_bus = True
                     if interface == "slcan":
                         _tune_slcan_bus(self.bus)
@@ -644,12 +690,27 @@ class J533CanLink:
         length = ((raw0[0] & 0x0F) << 8) | raw0[1]
         output = bytearray(raw0[2:])
         pad = self.UDS_FC_PAD if fc_pad is None else fc_pad
-        self.send_frame(self.UDS_TX_ID, b"\x30\x00\x00", pad=pad)
+        st_min = 0x01 if (length > 64 and getattr(self.bus, "serialPortOrig", None) is not None) else 0x00
+        self.send_frame(self.UDS_TX_ID, bytes([0x30, 0x00, st_min]), pad=pad)
+        expected_seq = 1
         while len(output) < length:
-            msg = self.receive_frame(self.UDS_RX_ID, timeout=timeout)
+            try:
+                msg = self.receive_frame(self.UDS_RX_ID, timeout=timeout)
+            except TimeoutError as exc:
+                raise IsoTpConsecutiveFrameError(
+                    f"ISO-TP ConsecutiveFrame timeout after {len(output)}/{length} bytes on 0x{self.UDS_RX_ID:03X} "
+                    f"(expected CF seq 0x{expected_seq:X})"
+                ) from exc
             cf = bytes(msg.data)
             if (cf[0] >> 4) != 2:
                 raise RuntimeError(f"Expected ISO-TP ConsecutiveFrame on 0x{self.UDS_RX_ID:03X}, got: {cf.hex()}")
+            seq = cf[0] & 0x0F
+            if seq != expected_seq:
+                raise IsoTpConsecutiveFrameError(
+                    f"Dropped ISO-TP ConsecutiveFrame on 0x{self.UDS_RX_ID:03X}: "
+                    f"expected seq 0x{expected_seq:X}, got 0x{seq:X} ({len(output)}/{length} bytes)"
+                )
+            expected_seq = (expected_seq + 1) & 0x0F
             output.extend(cf[1:])
         return bytes(output[:length])
 

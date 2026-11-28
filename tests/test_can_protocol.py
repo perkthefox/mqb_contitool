@@ -1033,3 +1033,43 @@ def test_programming_session_7f1022_reports_precondition_codes_and_does_not_prob
         assert err.precondition_codes == b"\x0a"
         assert "7F 10 22" in str(err) and "0A" in str(err) and needle in str(err)
         assert not bus.saw_loader_tx
+
+
+def test_isotp_consecutive_frame_drop_raises_and_retries_in_stage_loader() -> None:
+    """Issue #75: when a multi-frame response drops a Consecutive Frame (e.g. 0x26 -> 0x28 on slcan),
+    receive_uds raises IsoTpConsecutiveFrameError, and enter_ram_loader retries 27 11 cleanly."""
+    import pytest
+    from contitool.can.transport import IsoTpConsecutiveFrameError
+
+    class DropFirst2711CfBus(_MockGatewayBus):
+        def __init__(self) -> None:
+            super().__init__()
+            self.attempts_2711 = 0
+
+        def send(self, message: can.Message, timeout: float = 1.0) -> None:
+            if message.arbitration_id == 0x6F0 and not self._in_loader:
+                return
+            super().send(message, timeout=timeout)
+
+        def _handle_uds(self, req: bytes) -> None:
+            if req == b"\x27\x11":
+                self.attempts_2711 += 1
+                if self.attempts_2711 == 1:
+                    # Drop CF 0x22 (skip 0x21 -> 0x23) on the first 802-byte 67 11 challenge
+                    self._reply(0x77A, b"\x13\x22\x67\x11\x01\x02\x03\x04")
+                    self._reply(0x77A, b"\x21\x05\x06\x07\x08\x09\x0a\x0b")
+                    self._reply(0x77A, b"\x23\x0c\x0d\x0e\x0f\x10\x11\x12")
+                    return
+            super()._handle_uds(req)
+
+    bus = DropFirst2711CfBus()
+    with J533CanLink("mock", bus=bus) as link:
+        enter_ram_loader(link)
+    assert bus.attempts_2711 == 2
+
+    # Direct receive_uds sequence mismatch check
+    bus2 = DropFirst2711CfBus()
+    with J533CanLink("mock", bus=bus2) as link2:
+        with pytest.raises(IsoTpConsecutiveFrameError):
+            link2.request_uds(b"\x27\x11", 0x67, timeout=0.2)
+

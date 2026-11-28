@@ -20,6 +20,8 @@ dependencies = [
     "PySide6-Essentials>=6.6.0",
     "python-can>=4.3.0",
     "pyserial>=3.5",
+    "pyusb>=1.2.1",
+    "gs_usb>=0.3.0",
 ]
 
 [project.optional-dependencies]

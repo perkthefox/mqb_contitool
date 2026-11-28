@@ -58,6 +58,7 @@ from contitool.can.fpke import (
 from contitool.can.transport import (
     LOADER_ERR_FRAMES,
     TRANSPORT_ERRORS,
+    IsoTpConsecutiveFrameError,
     J533CanLink,
     UdsNegativeResponse,
     describe_loader_error,
@@ -523,18 +524,44 @@ def _stage_and_trigger_loader(
     trigger: bytes,
 ) -> dict[str, Any]:
     """`27 11`, both staged DID reads and the trigger, then the beacon: the timing-critical half of the entry."""
-    info["seed"] = _fbl_seed(link, reporter).hex()
-    info["write_0410_05"] = link.request_uds(bytes.fromhex("2e041005"), 0x6E, timeout=2.0).hex()
-    try:
-        resp1 = link.request_uds(stage1, 0x62, timeout=1.0)  # the answer starts within 60 ms on every log
-    except TimeoutError:
-        # Stop here, and do not send the trigger. The trigger is a `27 12` whose key is deliberately wrong: it
-        # only works because the staged overrun diverts the bootloader before the key is ever checked. On a
-        # gateway that did not answer stage 1 there is no evidence the overrun landed, and if it did not, the
-        # bootloader takes it as a wrong key and answers 0x37 to `27 11` from then on (see _fbl_seed).
-        _note_silent_stage1(link, reporter, info)
-        f15b = f" F15B: {info['f15b']}." if "f15b" in info else ""
-        raise Stage1SilentError(tr(*STAGE1_SILENT) + f15b) from None
+    resp1: bytes | None = None
+    last_cf_err: IsoTpConsecutiveFrameError | None = None
+    for attempt in range(3):
+        if attempt > 0:
+            link.drain_rx(max_frames=64, max_time=0.15)
+            reporter.can_log(
+                tr(
+                    f"Повтор Stage 1 ({attempt + 1}/3) после потери кадра ISO-TP CF...",
+                    f"Retrying Stage 1 ({attempt + 1}/3) after dropped ISO-TP CF...",
+                )
+            )
+            info["session_1002_retry"] = link.request_uds(b"\x10\x02", 0x50, timeout=5.0, allow_pending=True).hex()
+            time.sleep(0.2)
+        info["seed"] = _fbl_seed(link, reporter).hex()
+        info["write_0410_05"] = link.request_uds(bytes.fromhex("2e041005"), 0x6E, timeout=2.0).hex()
+        try:
+            resp1 = link.request_uds(stage1, 0x62, timeout=1.0)  # the answer starts within 60 ms on every log
+            break
+        except IsoTpConsecutiveFrameError as exc:
+            last_cf_err = exc
+            continue
+        except TimeoutError:
+            # Stop here, and do not send the trigger. The trigger is a `27 12` whose key is deliberately wrong: it
+            # only works because the staged overrun diverts the bootloader before the key is ever checked. On a
+            # gateway that did not answer stage 1 there is no evidence the overrun landed, and if it did not, the
+            # bootloader takes it as a wrong key and answers 0x37 to `27 11` from then on (see _fbl_seed).
+            _note_silent_stage1(link, reporter, info)
+            f15b = f" F15B: {info['f15b']}." if "f15b" in info else ""
+            raise Stage1SilentError(tr(*STAGE1_SILENT) + f15b) from None
+    if resp1 is None:
+        raise RuntimeError(
+            tr(
+                f"Адаптер потерял кадр ISO-TP ConsecutiveFrame при приёме 49-кадрового ответа Stage 1 от J533 ({last_cf_err}). "
+                "Проверьте USB-кабель / буфер адаптера и повторите попытку.",
+                f"CAN adapter dropped an ISO-TP ConsecutiveFrame during the 49-frame J533 Stage 1 response ({last_cf_err}). "
+                "Check the USB cable / adapter buffer and retry.",
+            )
+        ) from last_cf_err
     if len(resp1) != STAGE1_TOTAL or resp1[-3:] != bytes.fromhex("041005"):
         raise RuntimeError(f"Unexpected multi-DID stage 1 response ({len(resp1)} bytes)")
     info["stage1_length"] = len(resp1)

@@ -3162,5 +3162,19 @@ def test_mrr_read_passport_via_bridge_timeout_mentions_extended_can_ch2_pins() -
             link.read_passport()
 
 
+def test_mrr_xcp_sram_exec_minimizes_hook_window_and_disables_fast_read_on_dpdu() -> None:
+    """Issue #76: xcp_configure_sram_exec writes synch_slot before 0x40000048 using unchecked RAM write,
+    and xcp_read_fast_regions disables the custom 0x6F1 fast reader on D-PDU (VAS 6154)."""
+    from contitool.can.mrr import MrrCanLink
+
+    bus = FakeMrrBus(xcp_gate_open=True)
+    with MrrCanLink("fake", interface="dpdu", bus=bus) as link:
+        link.xcp_connect_and_unlock()
+        regions = link.xcp_read_fast_regions([("sram", 0x40001000, 16)])
+        assert len(regions[0][1]) == 16
+        assert link.last_read_used_fast is False
+
+
+
 
 

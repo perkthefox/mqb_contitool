@@ -120,7 +120,11 @@ def build() -> None:
         f"--specpath={build_dir}",
         "--collect-submodules=can.interfaces",
         "--collect-submodules=openpdu",
+        "--collect-submodules=usb",
+        "--collect-submodules=gs_usb",
         "--hidden-import=serial.tools.list_ports",
+        "--hidden-import=usb",
+        "--hidden-import=gs_usb",
     ]
     # inside the bundle, so they are part of what PyInstaller signs on macOS
     pyi_args += [f"--add-data={ROOT_DIR / name}{os.pathsep}{name if name == 'LICENSES' else '.'}" for name in LEGAL_FILES]
