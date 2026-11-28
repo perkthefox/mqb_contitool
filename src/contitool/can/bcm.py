@@ -51,6 +51,7 @@ from contitool.core.bcm import (
     bcm_encrypt_ffb_key_record,
     bcm_extract_cluster_ffb_material,
     bcm_gfa_raw_to_working,
+    bcm_is_non_continental,
     bcm_recover_ika_from_job3,
     bcm_support_info,
 )
@@ -360,7 +361,7 @@ class BcmCanLink(J533CanLink):
     ) -> bytes:
         """Send a WFS Channel 3 request on `0x17F8140E` and wait for the `0x17FA0E14` reply."""
         self.drain_rx(quick=True)
-        self.send_isotp_channel(BCM_WFS_TX_ID, BCM_WFS_RX_ID, payload, st_min_floor=0.005, timeout=timeout)
+        self.send_isotp_channel(BCM_WFS_TX_ID, BCM_WFS_RX_ID, payload, st_min_floor=0.008, timeout=timeout)
         wait = timeout
         pending_count = 0
         overall_deadline = time.monotonic() + max(timeout + P2_STAR_WAIT * max(1, max_pending_retries), 30.0)
@@ -755,7 +756,18 @@ def _require_verified_bcm_profile(
     *,
     sw_profile: str | None = None,
 ) -> None:
-    """Refuse XCP / Job 3 / WFS `80 01` reads on unknown BCM SW versions to prevent wrong SRAM reads and FFB key loss."""
+    """Refuse XCP / Job 3 / WFS `80 01` reads on unknown or non-Continental BCM units to prevent wrong SRAM reads and FFB key loss."""
+    if passport and bcm_is_non_continental(passport):
+        pn = passport.get("part_number") or "—"
+        sw = passport.get("sw_version") or "—"
+        raise RuntimeError(
+            tr(
+                f"Блок 09 BCM {pn} (ПО {sw}) производства Bosch (EV_BCMBOSCHMQB), а не Continental: "
+                "чтение ключей через Continental XCP / Job 3 неприменимо.",
+                f"09 BCM unit {pn} (SW {sw}) is manufactured by Bosch (EV_BCMBOSCHMQB), not Continental: "
+                "Continental XCP / Job 3 key extraction is not applicable.",
+            )
+        )
     if sw_profile:
         return
     if not passport:
@@ -1059,7 +1071,7 @@ def _read_bcm_job3_target_in_session(
     template_size = (job3_state_addr - buf_addr) + 1
 
     pre_state = link.xcp_read_memory(job3_state_addr, 17, timeout=1.2)
-    if len(pre_state) == 17 and pre_state[1:17] != bytes(16):
+    if len(pre_state) == 17 and pre_state[0] not in (0, 1):
         if _hard_reset_and_wait_bcm(link, profile=profile):
             link.xcp_connect(profile=profile, timeout=1.2)
 
@@ -1068,6 +1080,8 @@ def _read_bcm_job3_target_in_session(
 
     for attempt in range(2):
         try:
+            if not link.via_gateway:
+                link.send_komfort_wake_burst()
             link.drain_rx(quick=True)
             link.send_isotp_channel(
                 BCM_WFS_TX_ID,
@@ -1075,7 +1089,7 @@ def _read_bcm_job3_target_in_session(
                 stage1,
                 wait_desc_addr=desc_addr,
                 expected_desc_val=buf_addr,
-                st_min_floor=0.005,
+                st_min_floor=0.008,
                 timeout=2.5,
             )
             break
@@ -1090,6 +1104,8 @@ def _read_bcm_job3_target_in_session(
             raise
 
     time.sleep(0.02 if _is_in_memory_bus(link) else 0.25)
+    if not link.via_gateway:
+        link.send_komfort_wake_burst()
     armed_state = link.xcp_read_memory(job3_state_addr, 17, timeout=1.2)
     if armed_state[0] != 3:
         raise RuntimeError(
@@ -1099,6 +1115,8 @@ def _read_bcm_job3_target_in_session(
             )
         )
 
+    if not link.via_gateway:
+        link.send_komfort_wake_burst()
     link.drain_rx(quick=True)
     link.send_isotp_channel(
         BCM_WFS_TX_ID,
@@ -1106,23 +1124,44 @@ def _read_bcm_job3_target_in_session(
         stage2,
         wait_desc_addr=desc_addr,
         expected_desc_val=buf_addr,
-        st_min_floor=0.005,
+        st_min_floor=0.008,
         timeout=2.5,
     )
+    if not _is_in_memory_bus(link):
+        time.sleep(0.05)
     pdu_trigger = trigger_80_01_pdu if trigger_80_01_pdu is not None else (b"\x80\x01" + bytes(16))
     wfs_resp_hex = ""
     with contextlib.suppress(Exception):
         wfs_resp = link.request_wfs(pdu_trigger, expected_first_byte=0xC0, timeout=3.5)
         wfs_resp_hex = wfs_resp.hex()
+    if not link.via_gateway:
+        link.send_komfort_wake_burst()
 
     final_state = b""
     poll_delays = (0.01,) if _is_in_memory_bus(link) else (0.05, 0.1, 0.2, 0.5, 1.0, 2.0)
     for delay in poll_delays:
         time.sleep(delay)
-        final_state = link.xcp_read_memory(job3_state_addr, 17, timeout=1.2)
-        if final_state[0] == 1 and final_state[1:17] != bytes(16):
+        try:
+            final_state = link.xcp_read_memory(job3_state_addr, 17, timeout=1.2)
+        except (*TRANSPORT_ERRORS, RuntimeError):
+            if not link.via_gateway:
+                link.send_komfort_wake_burst()
+            with contextlib.suppress(Exception):
+                link.xcp_connect(profile=profile, timeout=1.2)
+            continue
+        if (
+            len(final_state) == 17
+            and final_state[0] == 1
+            and final_state[1:17] != bytes(16)
+            and (armed_state[1:17] == bytes(16) or final_state[1:17] != armed_state[1:17])
+        ):
             break
-    if len(final_state) < 17 or final_state[0] != 1 or final_state[1:17] == bytes(16):
+    if (
+        len(final_state) < 17
+        or final_state[0] != 1
+        or final_state[1:17] == bytes(16)
+        or (armed_state[1:17] != bytes(16) and final_state[1:17] == armed_state[1:17])
+    ):
         raise RuntimeError(
             tr(
                 f"Планировщик Crypto Job 3 не завершился (состояние @ 0x{job3_state_addr:08X}: {final_state.hex()})",
@@ -1130,8 +1169,17 @@ def _read_bcm_job3_target_in_session(
             )
         )
 
-    gfa_raw = link.xcp_read_memory(int(profile["gfa_aes_buf"]), 16, timeout=1.2)
-    last_rk = link.xcp_read_memory(int(profile["last_round_key_addr"]), 16, timeout=1.2)
+    def _xcp_read_with_reconnect(addr: int, size: int) -> bytes:
+        try:
+            return link.xcp_read_memory(addr, size, timeout=1.2)
+        except (*TRANSPORT_ERRORS, RuntimeError):
+            if not link.via_gateway:
+                link.send_komfort_wake_burst()
+            link.xcp_connect(profile=profile, timeout=1.2)
+            return link.xcp_read_memory(addr, size, timeout=1.2)
+
+    gfa_raw = _xcp_read_with_reconnect(int(profile["gfa_aes_buf"]), 16)
+    last_rk = _xcp_read_with_reconnect(int(profile["last_round_key_addr"]), 16)
     gfa_working = bcm_gfa_raw_to_working(gfa_raw)
     recovered = bcm_recover_ika_from_job3(final_state[1:17], last_rk, gfa_working)
     return {
@@ -1252,12 +1300,13 @@ def _read_bcm_keys_in_session(
         )
     except Exception:
         if preserve_ffb and len(ffb_backup.get("k_ffb") or b"") == 16:
-            with contextlib.suppress(Exception):
-                gfa_restore = pass1_gfa_working
-                if gfa_restore is None:
+            gfa_restore = pass1_gfa_working
+            if gfa_restore is None:
+                with contextlib.suppress(Exception):
                     gfa_err_raw = link.xcp_read_memory(int(profile["gfa_aes_buf"]), 16, timeout=1.2)
                     if gfa_err_raw not in (bytes(16), b"\xff" * 16):
                         gfa_restore = bcm_gfa_raw_to_working(gfa_err_raw)
+            with contextlib.suppress(Exception):
                 _hard_reset_and_wait_bcm(link, profile=profile)
                 if gfa_restore is not None:
                     _restore_bcm_ffb_after_read(link, gfa_restore, ffb_backup, reporter=reporter)

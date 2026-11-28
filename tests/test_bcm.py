@@ -379,7 +379,7 @@ class FakeBcmBus:
             q0 = self._read_ram(int(self.profile["queue_base_addr"]), 8)
             j3_state_addr = int(self.profile["job3_state_addr"])
             j3_status = self._read_ram(j3_state_addr, 1)[0]
-            if q0[:4] == b"\x03\x01\x01\x0a" and j3_status == 3:
+            if q0[:4] in (b"\x03\x01\x00\x0a", b"\x03\x01\x01\x0a") and j3_status == 3:
                 src_addr = int.from_bytes(q0[4:8], "big")
                 src_plain = self._read_ram(src_addr, 16)
                 final_block = bcm_aes128_ecb_decrypt(self.gfa, src_plain)
@@ -1867,6 +1867,64 @@ def test_bcm_review_core_detect_aliases_short_serial_and_kombi_dispatch() -> Non
         assert mat["vin"] == "XW8ZZZ5NZJG235992"
         assert mat["learned_keys"] == 2
         assert len(mat["active_transponders"]) == 2
+
+
+def test_bcm_rejects_non_continental_bosch_even_with_manual_sw_profile() -> None:
+    """Issue #66: Bosch BCM (EV_BodyContrModul1UDSBosc / FAZIT ZSC-...) must be rejected before XCP RAM writes."""
+    from contitool.can.bcm import _require_verified_bcm_profile
+    from contitool.core.bcm import bcm_detect_profile, bcm_is_non_continental, bcm_support_info
+
+    bosch_passport = {
+        "part_number": "5Q0937084DG",
+        "hw_part_number": "5Q0937084CF",
+        "sw_version": "0253",
+        "system_name": "BCM MQBAB H",
+        "fazit_id": "ZSC-00001.01.2000000001",
+        "odx_file_id": "EV_BodyContrModul1UDSBosc",
+    }
+    assert bcm_is_non_continental(bosch_passport) is True
+    sup = bcm_support_info(bosch_passport, sw_profile="dd_0273")
+    assert sup["verified"] is False
+    assert sup["non_continental"] is True
+    prof = bcm_detect_profile(bosch_passport, sw_profile="dd_0273")
+    with pytest.raises(RuntimeError, match="Bosch"):
+        _require_verified_bcm_profile(bosch_passport, prof, sw_profile="dd_0273")
+
+
+def test_bcm_dd_0273_and_bq_0212_verified_ram_addresses_and_job3_priority() -> None:
+    """Issues #82, #83, #86: verify exact firmware working IKA/GFA/CommonKey addresses and Job 3 priority 0x00."""
+    assert BCM_PROFILES["ea_0511"]["gfa_working_addr"] == 0x4000028B
+    assert BCM_PROFILES["ea_0511"]["ika_working_addr"] == 0x4000029B
+    assert BCM_PROFILES["ea_0511"]["common_key_addr"] == 0x4000025B
+
+    assert BCM_PROFILES["dd_0273"]["gfa_working_addr"] == 0x40000287
+    assert BCM_PROFILES["dd_0273"]["ika_working_addr"] == 0x40000297
+    assert BCM_PROFILES["dd_0273"]["common_key_addr"] == 0x40000257
+
+    assert BCM_PROFILES["bq_0212"]["gfa_working_addr"] == 0x40000237
+    assert BCM_PROFILES["bq_0212"]["ika_working_addr"] == 0x40000247
+    assert BCM_PROFILES["bq_0212"]["common_key_addr"] == 0x40000217
+
+    assert BCM_PROFILES["bl_0175"]["gfa_working_addr"] == 0x4000E170
+    assert BCM_PROFILES["bl_0175"]["ika_working_addr"] == 0x4000E180
+    assert BCM_PROFILES["bl_0175"]["common_key_addr"] == 0x4000E190
+
+    dd_prof = BCM_PROFILES["dd_0273"]
+    buf_base = int(dd_prof["wfs_rx_buf"])
+    sel_off = int(dd_prof["selected_queue_addr"]) - buf_base
+    q0_off = int(dd_prof["queue_base_addr"]) - buf_base
+    j3_off = int(dd_prof["job3_state_addr"]) - buf_base
+    # Simulate snapshot containing leftover 80 01 and non-zero lock byte at sel_off + 1
+    dirty_snap = bytearray(b"\x80\x01" + b"\xff" * (j3_off + 1))
+    stage1, stage2 = bcm_build_job3_injection_stages(dd_prof, bytes(dirty_snap))
+    assert stage1[:2] == b"\x80\x00"
+    assert stage2[:2] == b"\x80\x00"
+    assert stage1[sel_off:q0_off] == b"\x00\x00\x00\x00"
+    assert stage1[q0_off : q0_off + 8] == bytes.fromhex("ffffff0000000000")
+    # Priority byte must be 0x00 so Job 5 (prio 0x00) does not preempt queue[0]
+    assert stage2[q0_off : q0_off + 8] == b"\x03\x01\x00\x0a" + (0x40000297).to_bytes(4, "big")
+
+
 
 
 
