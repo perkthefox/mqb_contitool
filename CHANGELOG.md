@@ -1,5 +1,44 @@
 # Changelog / История изменений
 
+## 2.3.0-rc6 — 2026-11-29
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc6` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc6` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc6` (поверх `2.3.0-rc5`)
+- **`17 Kombi VDD (V850E2)` — автовычисление `.secdata` через `22 FE 30`, исправление порчи `FD11 ID`, `7F 2E 33` / `7F 3D 33` и вывод из `Key mode 2-3` ([#69](https://github.com/perkthefox/mqb_contitool/issues/69), [#109](https://github.com/perkthefox/mqb_contitool/issues/109), [#110](https://github.com/perkthefox/mqb_contitool/issues/110), [#111](https://github.com/perkthefox/mqb_contitool/issues/111), [#112](https://github.com/perkthefox/mqb_contitool/issues/112), [#113](https://github.com/perkthefox/mqb_contitool/issues/113)):**
+  - По прошивке `FL_5F0920759E__0312_S.frf` (`5F0 920 759 E` `SW 0312` / `5F0 920 750 E` `SW 0310`) реализована функция `kombi_derive_secdata_addresses()`, детерминированно вычисляющая все RAM-адреса `.secdata` (`EEL 0x0067 / 0x0068 / 0x0069`, `immo_mode`, `Slot A / Slot B`, `S0 / S1`, `slots_flag`) из адреса таблицы `.EEL_Data` (`22 FE 30`), и исправлены смещения `KOMBI_RAM_SLOTS_FLAG_ADDR` (`0xFEDC83F9`) и `KOMBI_RAM_EEL67_ADDR` (`0xFEDC807A`).
+  - Устранён баг с порчей `FD11 ID` при чтении `DataFlash` на прошивках, где `2E FD 11 08 00` отклоняется с `7F 2E 33` (`5F0 920 750 E SW 0310`): `FD11 ID` теперь извлекается через `2E FD 11 0A 02` + `2E FD 11 03/04`, а при записи дампа, сохранённого в `rc5` с битым `FD11 ID` (`3d00ffffffff000003000001000000`), `EEL 0x0063+0x02` ремонтируется автоматически.
+  - Исправлено зависание стейт-машины `FD11` после незакрытого `2E FD 11 03` (`7F 2E 33` при чтении `S0 / S1` и повторной авторизации).
+  - В `kombi_temporary_immo_mode0()` и `_poll_ram_immo_mode_zero()` проверка разблокировки `immo_mode == 0` переведена на аппаратный оракул `RD_tbl0[5]` (`0x02000000`), добавлен автопоиск сдвинутого NvM-блока `EEL 0x0068` (`0x004A..0x0052`) и резервный переход на `2E FD E3` (`3V0 920 711 SW 6421`, `5G1 920 958 A SW 4090 / 6420`).
+  - Исправлено обучение ключей по катушке (`kombi_prepare_additive_coil_learning`) для сдвинутых `.secdata`, а в `kombi_finish_coil_key_learning()` добавлен прямой выход из застрявшего `Key mode 2-3` на уровне `SL 7`, если `2E 02E1 00 00 80 00` отклоняется приборкой.
+  - Цифровые панели FPK `5G1 920 895 B` (`SW 4191`) и `3G0 920 320 B` (`SW 5176`) исключены из `is_kombi_ident()`.
+- **`17 FPK_E / AID` — выделенный профиль `SW 1701` (`5F0 920 790 A` / `2G0 920 790 A`) и стабилизация USB-таймингов Level 8 ([#106](https://github.com/perkthefox/mqb_contitool/issues/106), [#108](https://github.com/perkthefox/mqb_contitool/issues/108)):**
+  - По прошивке `FL_5F0920790A_1701___S.frf` добавлен точный профиль `1701` (`FPKE_1701_TEMPLATE`, `g_CurrentSecLevel = 0xFEDCA5C6`, `forged_ptr = 0xFEDCA5A5`), а `SW 5320` (`83A 920 700 D`) добавлено в подтверждённые версии ПО.
+  - В цикл прямой отправки `fpke_establish_level8()` добавлено ограничение накопленного джиттера USB и минимальный интервал `1.2 мс` вокруг финальных 4 кадров перезаписи указателя CanTp.
+- **`09 BCM (MPC5607B)` — пробуждение через шлюз `J533` ([#112](https://github.com/perkthefox/mqb_contitool/issues/112)):**
+  - При таймауте первого `10 03` на `0x70E` через шлюз (`via_gateway=True`) автоматически отправляется wake-кадр шлюза `0x710` (`10 03`) и пакет пробуждения CAN Komfort перед повторной попыткой.
+
+### 🇬🇧 What's New in `2.3.0-rc6` (since `2.3.0-rc5`)
+- **`17 Kombi VDD (V850E2)` — deterministic `.secdata` derivation via `22 FE 30`, `FD11 ID` integrity & auto-repair, `7F 2E 33` / `7F 3D 33` fixes, and `Key mode 2-3` recovery ([#69](https://github.com/perkthefox/mqb_contitool/issues/69), [#109](https://github.com/perkthefox/mqb_contitool/issues/109), [#110](https://github.com/perkthefox/mqb_contitool/issues/110), [#111](https://github.com/perkthefox/mqb_contitool/issues/111), [#112](https://github.com/perkthefox/mqb_contitool/issues/112), [#113](https://github.com/perkthefox/mqb_contitool/issues/113)):**
+  - Added `kombi_derive_secdata_addresses()` (verified against `FL_5F0920759E__0312_S.frf` for `5F0 920 759 E SW 0312` / `5F0 920 750 E SW 0310`) to compute all `.secdata` RAM mirror & LF coil buffer addresses directly from `.EEL_Data` (`22 FE 30`), and fixed `KOMBI_RAM_SLOTS_FLAG_ADDR` (`0xFEDC83F9`) and `KOMBI_RAM_EEL67_ADDR` (`0xFEDC807A`).
+  - Fixed `FD11 ID` corruption during `SL 7` DataFlash reads when `2E FD 11 08 00` returns `7F 2E 33` (`5F0 920 750 E SW 0310`): `FD11 ID` is now recovered via `2E FD 11 0A 02` + `2E FD 11 03/04`, and `can_kombi_write_dflash()` automatically repairs dumps saved by `rc5` with corrupted `FD11 ID` (`3d00ffffffff000003000001000000`) when the `SL 7` key or `VIN` matches the connected cluster.
+  - Eliminated unclosed `2E FD 11 03` challenge states that caused `7F 2E 33` during `S0 / S1` RAM extraction and re-authentication.
+  - Switched `immo_mode == 0` unlock verification to the firmware-independent `RD_tbl0[5]` (`0x02000000`) hardware oracle, added automatic shifted NvM block probing (`0x004A..0x0052`) with `2E FD E3` fallback (`3V0 920 711 SW 6421`, `5G1 920 958 A SW 4090 / 6420`).
+  - Fixed coil key learning (`kombi_prepare_additive_coil_learning`) on shifted `.secdata` layouts and added direct `SL 7` learning-mode finalization in `kombi_finish_coil_key_learning()` to cleanly exit stuck `Key mode 2-3` when `2E 02E1 00 00 80 00` is rejected.
+  - Excluded FPK part numbers `5G1 920 895 B` (`SW 4191`) and `3G0 920 320 B` (`SW 5176`) from `is_kombi_ident()`.
+- **`17 FPK_E / AID` — dedicated `SW 1701` profile (`5F0 920 790 A` / `2G0 920 790 A`) & Level-8 USB pacing ([#106](https://github.com/perkthefox/mqb_contitool/issues/106), [#108](https://github.com/perkthefox/mqb_contitool/issues/108)):**
+  - Added dedicated profile `1701` from `FL_5F0920790A_1701___S.frf` (`FPKE_1701_TEMPLATE`, `g_CurrentSecLevel = 0xFEDCA5C6`, `forged_ptr = 0xFEDCA5A5`) and marked `SW 5320` (`83A 920 700 D`) as verified.
+  - Added accumulated USB lag clamping and a `1.2 ms` minimum frame floor around the final 4 CanTp pointer-overwrite frames in `fpke_establish_level8()`.
+- **`09 BCM (MPC5607B)` — J533 gateway wakeup retry ([#112](https://github.com/perkthefox/mqb_contitool/issues/112)):**
+  - Added automatic `0x710` (`10 03`) gateway wake + Komfort wake burst retry when the initial `10 03` on `0x70E` times out over a gateway.
+
+---
+
 ## 2.3.0-rc5 — 2026-11-29
 
 > [!WARNING]
