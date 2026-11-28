@@ -1,5 +1,44 @@
 # Changelog / История изменений
 
+## 2.3.0-rc5 — 2026-11-29
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc5` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc5` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc5` (поверх `2.3.0-rc4`)
+- **`17 FPK_E / AID` — поддержка `83A 920 800 B` (`SW 4310 / 4320 / 4192`), `SW 5320 / 0620`, `Extra Area` и автовосстановление сессии `10 60` ([#92](https://github.com/perkthefox/mqb_contitool/issues/92), [#95](https://github.com/perkthefox/mqb_contitool/issues/95), [#96](https://github.com/perkthefox/mqb_contitool/issues/96), [#97](https://github.com/perkthefox/mqb_contitool/issues/97), [#98](https://github.com/perkthefox/mqb_contitool/issues/98), [#99](https://github.com/perkthefox/mqb_contitool/issues/99), [#100](https://github.com/perkthefox/mqb_contitool/issues/100), [#102](https://github.com/perkthefox/mqb_contitool/issues/102)):**
+  - Проверены по `.frf` и добавлены в маршрутизацию профилей **`83A 920 800 B` (`SW 4310 / 4320`, а также `41xx/42xx/43xx` → профиль `4320`)**, **`83A 920 700 D` (`52xx/53xx/54xx` → профиль `5400`)** и **`17A 920 790 / 890` (`06xx` → профиль `0640`)**.
+  - В `validate_fpke_extra_area()` поддержаны дампы `Extra Area` с калибровочным префиксом `5A A5 A5 5A` и нулевым полем вектора сброса `0x60..0x6F` (`5E0 920 790 A SW 1711`, `3VD 920 790 SW 1710`).
+  - В `0x23` / `0x3D` добавлено автоматическое восстановление сессии `10 03 → 10 60` при `NRC 0x7F` (`7F 23 7F` / `7F 3D 7F` после таймаута S3 во время подготовки записи `DataFlash`).
+  - Проверка сторонних панелей (JCI `EV_DashBoardJCIMQBAB`, Bosch `BVX`) выполняется **до** запуска RAM-моста `J533`; при отказе `27 03 → 7F 27 11` (FPK Basic `3G0 920 320 F`) и на ограниченных клонах VAS 6154A (`RawMode со стартом через ISO-TP`) сразу выводится понятное объяснение.
+- **`17 Kombi VDD (V850E2)` — стабильная запись `DataFlash` и извлечение `S0/S1` на прошивках со смещённым ОЗУ и `SW 2210` ([#91](https://github.com/perkthefox/mqb_contitool/issues/91), [#93](https://github.com/perkthefox/mqb_contitool/issues/93), [#94](https://github.com/perkthefox/mqb_contitool/issues/94), [#101](https://github.com/perkthefox/mqb_contitool/issues/101), [#107](https://github.com/perkthefox/mqb_contitool/issues/107)):**
+  - Сохраняется найденный адрес буфера `NvM staging` (`0xFEDD5708` на `SW 6420 / 6421`) между чтением и записью с автокоррекцией по `CRC-32`, что устраняет ложную ошибку несовпадения `FD11 ID` при записи.
+  - В `_poll_ram_immo_mode_zero()` / `_poll_ram_immo_mode_restored()` при смещённом `.secdata` (`0xFF` на `5F0 920 750 E`, `0x19` на `5G1 920 958 A`) автоматически включается режим `auto_discovered_ram` с проверкой `staging_addr + 0x49`, а при `7F 3D 33` при записи выполняется резервная разблокировка через `2E FD E3`.
+  - В `_stage_eel63()` добавлена прямая подгрузка `2E FD 11 08 00` и увеличено ожидание таймера `FD11` до 35 с; для ранних прошивок `SW 22xx` (`5F0 920 861 SW 2210`) выбрана дельта `SA1 +0x4E87` с автоматическим перебором `0x4E87 / 0xB80B` при `7F 27 35`.
+- **`13 ACC Radar (MRR1Plus / MRRevo14F)` — автопоиск подшины моста `J533` и безопасное чтение `Gen 2` ([#76](https://github.com/perkthefox/mqb_contitool/issues/76), [#88](https://github.com/perkthefox/mqb_contitool/issues/88), [#89](https://github.com/perkthefox/mqb_contitool/issues/89), [#103](https://github.com/perkthefox/mqb_contitool/issues/103), [#105](https://github.com/perkthefox/mqb_contitool/issues/105)):**
+  - В `_managed_mrr_session()` добавлены пробуждение `0x3C0` (`KL15`) после запуска моста `J533`, автоматический поиск подшины радара (`ch2 → ch0 → ch1 → ch5` с кэшированием) и откат на нативную маршрутизацию `UDS + XCP` приложения `J533`.
+  - На радарах `Gen 2` (`MPC5675K`: `0682`, `X720`, `0771`, `0780`) для чтения памяти и ключей используется безопасный стандартный `XCP UPLOAD` без перенаправления указателя `0x40000048`, что исключает перезагрузку радара на `fc00` через `SLCAN` / `D-PDU`.
+
+### 🇬🇧 What's New in `2.3.0-rc5` (since `2.3.0-rc4`)
+- **`17 FPK_E / AID` — `83A 920 800 B` (`SW 4310 / 4320 / 4192`), `SW 5320 / 0620`, `Extra Area` & `10 60` session recovery ([#92](https://github.com/perkthefox/mqb_contitool/issues/92), [#95](https://github.com/perkthefox/mqb_contitool/issues/95), [#96](https://github.com/perkthefox/mqb_contitool/issues/96), [#97](https://github.com/perkthefox/mqb_contitool/issues/97), [#98](https://github.com/perkthefox/mqb_contitool/issues/98), [#99](https://github.com/perkthefox/mqb_contitool/issues/99), [#100](https://github.com/perkthefox/mqb_contitool/issues/100), [#102](https://github.com/perkthefox/mqb_contitool/issues/102)):**
+  - Verified **`83A 920 800 B` (`SW 4310 / 4320`)** from `.frf` and expanded profile detection for `83A` `41xx/42xx/43xx` → `4320`, `83A` `52xx/53xx/54xx` → `5400`, and `17A` `06xx` → `0640`.
+  - Accepted `5A A5 A5 5A`-trimmed `Extra Area` dumps with zeroed `0x60..0x6F` reset-vector fields (`5E0 920 790 A SW 1711`, `3VD 920 790 SW 1710`).
+  - Added automatic `10 03 → 10 60` session recovery on `NRC 0x7F` (`7F 23 7F` / `7F 3D 7F`) after S3 timeout during `DataFlash` write preparation.
+  - Moved non-Continental cluster detection (JCI `EV_DashBoardJCIMQBAB`, Bosch `BVX`) before J533 RAM-bridge startup, added clear diagnostics on `27 03 → 7F 27 11` (FPK Basic `3G0 920 320 F`), and surfaced gateway bridge limitations on primed-RawMode VAS 6154A adapters during targeted scans.
+- **`17 Kombi VDD (V850E2)` — reliable `DataFlash` writes & `S0/S1` extraction on shifted RAM layouts and `SW 2210` ([#91](https://github.com/perkthefox/mqb_contitool/issues/91), [#93](https://github.com/perkthefox/mqb_contitool/issues/93), [#94](https://github.com/perkthefox/mqb_contitool/issues/94), [#101](https://github.com/perkthefox/mqb_contitool/issues/101), [#107](https://github.com/perkthefox/mqb_contitool/issues/107)):**
+  - Persisted auto-discovered `NvM staging` addresses (`0xFEDD5708` on `SW 6420 / 6421`) across read/write sessions with `CRC-32` auto-relocation, eliminating false `FD11 ID` mismatches during writes.
+  - Auto-enabled `auto_discovered_ram` in `_poll_ram_immo_mode_zero()` / `_poll_ram_immo_mode_restored()` when static `.secdata` reads out-of-range values (`0xFF` / `0x19`), with automatic `2E FD E3` fallback on `7F 3D 33` writes.
+  - Added direct `2E FD 11 08 00` staging and 35 s FD11 timer wait, mapped early `SW 22xx` (`5F0 920 861 SW 2210`) to `SA1 +0x4E87`, and added automatic `0x4E87 / 0xB80B` fallback on `7F 27 35`.
+- **`13 ACC Radar (MRR1Plus / MRRevo14F)` — J533 sub-bus auto-discovery & safe `Gen 2` XCP reads ([#76](https://github.com/perkthefox/mqb_contitool/issues/76), [#88](https://github.com/perkthefox/mqb_contitool/issues/88), [#89](https://github.com/perkthefox/mqb_contitool/issues/89), [#103](https://github.com/perkthefox/mqb_contitool/issues/103), [#105](https://github.com/perkthefox/mqb_contitool/issues/105)):**
+  - Added `0x3C0` (`KL15`) wakeup burst after J533 bridge startup, automatic J533 sub-bus discovery (`ch2 → ch0 → ch1 → ch5`, cached per port), and fallback to native J533 Application-mode `UDS + XCP` routing.
+  - Switched `Gen 2` (`MPC5675K`: `0682`, `X720`, `0771`, `0780`) reads to safe standard `XCP UPLOAD` without redirecting OS pointer `0x40000048`, preventing `fc00` watchdog resets over `SLCAN` / `D-PDU`.
+
+---
+
 ## 2.3.0-rc4 — 2026-11-28
 
 > [!WARNING]
