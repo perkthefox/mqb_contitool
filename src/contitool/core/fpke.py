@@ -515,6 +515,7 @@ def build_fd11_proof(
 FPKE_VERIFIED_SW_VERSIONS: tuple[str, ...] = (
     "6181",
     "5400",
+    "5320",
     "4320",
     "4310",
     "1711",
@@ -533,6 +534,8 @@ FPKE_VERIFIED_PART_NUMBERS: tuple[str, ...] = (
     "5E0920790A",
     "5F0920790A",
     "5F0920790",
+    "2G0920790A",
+    "2G0920790",
     "17A920790A",
     "17A920790",
     "5NA920790D",

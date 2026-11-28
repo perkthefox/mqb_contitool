@@ -314,6 +314,32 @@ FPKE_1703_TEMPLATE_B85 = (
 )
 FPKE_1703_TEMPLATE = zlib.decompress(base64.b85decode("".join(FPKE_1703_TEMPLATE_B85.split())))
 
+# 8192-byte (1024 x 8B) CAN-descriptor-preserving block-stream template for SEAT/VW SW 1701 (5F0920790A / 2G0920790A)
+FPKE_1701_TEMPLATE_SHA256 = "d0e9a0daa27aa96662bf1337766cbb12843e54efba1a76a975da9be7e9052c38"
+FPKE_1701_TEMPLATE_B85 = (
+    "c-rllUu+ab9LHyGw|Ccnch{qqf`3|sQmkmvYY`EplvYtIw%Suv)LKysR;^mKR%|b(519C1;-7*su`xU#F$5E1d;ld{"
+    "wIE^>eJ~NZJ~YaMhK3k(rm*YmpKHJSy%t(RYZLmr?Cp2wvopIpGdthe5n?uGV>T}2P?Y07bDypJ;Zr=xw0<kiBizT%"
+    "UP<OP^O&2HWSHj%<Q57?y8UvW|Mf9ldrcK#p(<HnnJ&{x(u6QsnPkaw)JnUAI)~MoETUOVtF-UqWSYHimMobuO)^#P"
+    "*Lv-I+su5Pkj1=`nI)`u*iN{fPcm7Y=&t|hU6UQK*q{&{@|h&dhI=_m_hLq-YO{o7A<fnv$uiAn58BV3+j~q`zfwg|"
+    "c>Njj*@H5zG#Y)+WXmKI1BQ_}vPgtvKCfA+*^zGZ`D!Ga<6I|Q=JUbxHTAlm&kyz4)$6X$bn{+v?0e~vOsiByj?k1$"
+    "S!Nd0%f4QBz2rdO_yw35VbFgQn*%!Zjhp3yUP|mD(Cdihf!;)HF6bDse9-R`n+N)HV)H@&OzdLNL&Poto%OAoT?%>$"
+    "vCBYL5i0=QK&%k-R$>c4Zzpy+=ue3)1l><;5$HdO6@m7D=Vpts3}VHgD~K%ty^+`zpxcO*fPS0Um7w<$TMGIxv8zBI"
+    "Cw4Vxt<TL$vAu{b1HFpaHJ~>TyB2gSu?XlliIsu=m{>XJK4Qy34-&f$4-UH73Vb(+U61DxTM4?J*bSgth^+$s2C*AK"
+    "?;>^+=w4#0K@SkC0DX$s8XSiXxmhK)39+@HYl&5XZYEX@dK<BuLGL7X3+MyH)`31s>{ieTVz=R#|Gk^tj{Tol4QgU{"
+    "fNmnT9&{J6J3;pls|CG}SRMKwvAfX!h~16;ci7G9ajYR0#d;@p5BeXmd(r=hZ9xAcb|3m5vHQ{gh&_P*M{Fbd-w$r~"
+    "Adc(A9>P9O>|yjjVh!kj#2!KaBi4xiN9<AbKVqBE|A;+?{&&R99!LKp_5_Y6#G0^fiET#zBen(okJyvwf5e*6|A;+>"
+    "{zvR-^uHh7>>2bwVl6m!6MGi>F|p^+|A;-0{zt48{g2oS=zqjsME@i95+3xsSsVHvv6s>Rh_&OGLF^T*KVn<a|A@Vc"
+    "{zt3>{g0S|{zvTGLRAHPJbDzxJV-mA-?FiwwbPZ<Yo9sez?a6PFE&u1%Q<??8V{4j51Ga2^3Uiz9ZZ}s^b_NkJLJA*"
+    "os-j^ROqAiZ4Ac^-7s`tB5oLQ%rowoIMK+;&nY<DInfE0RYJ%Aw45@mF4oXFvW{TiwGs5&Dll$gwNdew(^WpOs?{fU"
+    "4B0a>?OfM6WSfjJuPFR%jQO6^zMP^9J#L68ij0gsnNv{gZ(W}hw8eaVeS>@LFYVPQ7rM_djFiU|%Cs#%1<pqy5#gUP"
+    ">uJVWW70+H({tyFn8^`x*11L--5Cj-^)PVGHD*r_&CRwJ`D*t3WEAKzeXuz3uhC4Wf&muVi&U}Xy4*y=a|X73Vnwt#"
+    "jU2Pbq0-b2(9z+p3u_$I$LtrU?WR<$=1lHK(-cq&aAl+eC@J|BDu=J&Ix2IW8%e!d>ea_j=MI`mXLhHZ=1?x6Us%rR"
+    "8s&db{x?ePw|<I9mz!#>uxaCj*V)EGUV9rk&NIU+)0}YQv7)G`s91*lFY*@4qyMclXi7T29KnoWFsP)yGQ+J$Q^t~>"
+    "mGMdY&Vnz>tM~hM@Ak`9Xj+~w+hJ%@`9~)}qn`!dsefxmf`)We)>bghj0u#IE2>mKtSy1l%MNK5{?3ZL-w#%AX(~^Y"
+    "5APqG*B;f>;rNc%8-E@6@K8muCSr><5!#g}Hiz4-@2`|Op~oZo=$DMYI(ZIl{mhP_S`XyUns09bd&>?4{sV;|i^2"
+)
+FPKE_1701_TEMPLATE = zlib.decompress(base64.b85decode("".join(FPKE_1701_TEMPLATE_B85.split())))
+
 FPKE_4320_TEMPLATE_SHA256 = "d2ce147c17e08f94e069d9b5153a82d2126e0103b0f5ca7f45fb375f16db168d"
 FPKE_4320_TEMPLATE_B85 = (
     "c-rlmZ){y-"
@@ -553,7 +579,7 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
     },
     "1703": {
         "name": "1703",
-        "target_label": "VW/Škoda/SEAT FPK_E SW 1703/1701 (5E0920790A / 5F0920790A)",
+        "target_label": "VW/Škoda FPK_E SW 1703 (5E0920790A)",
         "block_buffer": FPKE_1703_BLOCK_BUFFER,
         "cantp_channel": 3,
         "cantp_ptr": FPKE_1703_CANTP_PTR,
@@ -563,6 +589,34 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
         "forged_ptr": FPKE_1703_FORGED_PTR,
         "template": FPKE_1703_TEMPLATE,
         "template_sha256": FPKE_1703_TEMPLATE_SHA256,
+        "applet_entry": FPKE_1703_APPLET_ENTRY,
+        "source_param": FPKE_1703_SOURCE_PARAM,
+        "result_addr": FPKE_1703_RESULT_ADDR,
+        "marker_addr": FPKE_1703_MARKER_ADDR,
+        "saved_mpua3_addr": FPKE_1703_SAVED_MPUA3_ADDR,
+        "saved_return": FPKE_1703_SAVED_RETURN,
+        "caller_return": FPKE_1703_CALLER_RETURN,
+        "caller_r29": FPKE_1703_CALLER_R29,
+        "ram_s0_addr": FPKE_1703_RAM_S0_ADDR,
+        "ram_slots_flag_addr": FPKE_1703_RAM_SLOTS_FLAG_ADDR,
+        "ram_recog_state_addr": FPKE_1703_RAM_RECOG_STATE_ADDR,
+        "ram_last_key_id_addr": FPKE_1703_RAM_LAST_KEY_ID_ADDR,
+        "ram_eel67_addr": FPKE_1703_RAM_EEL67_ADDR,
+        "ram_eel68_addr": FPKE_1703_RAM_EEL68_ADDR,
+        "ram_eel69_addr": FPKE_1703_RAM_EEL69_ADDR,
+    },
+    "1701": {
+        "name": "1701",
+        "target_label": "SEAT/VW FPK_E SW 1701 (5F0920790A / 2G0920790A)",
+        "block_buffer": FPKE_1703_BLOCK_BUFFER,
+        "cantp_channel": 3,
+        "cantp_ptr": FPKE_1703_CANTP_PTR,
+        "pointer_frame": FPKE_1703_POINTER_FRAME,
+        "pointer_offset": 0,
+        "level_address": FPKE_1703_LEVEL_ADDRESS,
+        "forged_ptr": FPKE_1703_FORGED_PTR,
+        "template": FPKE_1701_TEMPLATE,
+        "template_sha256": FPKE_1701_TEMPLATE_SHA256,
         "applet_entry": FPKE_1703_APPLET_ENTRY,
         "source_param": FPKE_1703_SOURCE_PARAM,
         "result_addr": FPKE_1703_RESULT_ADDR,
@@ -707,34 +761,38 @@ def fpke_detect_sw_profile(
     f189: str | None = None,
     f187: str | None = None,
 ) -> str:
-    """Detect FPK_E software profile (`'83a'`, `'5400'`, `'4320'`, `'1703'`, `'1711'`, `'1651'`, `'0640'`, `'0510'`) from UDS identification DIDs (`F189`, `F187`, `F191`)."""
+    """Detect FPK_E software profile (`'83a'`, `'5400'`, `'4320'`, `'1703'`, `'1701'`, `'1711'`, `'1651'`, `'0640'`, `'0510'`) from UDS identification DIDs (`F189`, `F187`, `F191`)."""
     vals = {str(it.get("did", "")).upper(): str(it.get("value", "")).strip() for it in (ident or [])}
     sw = "".join((f189 if f189 is not None else vals.get("F189", "")).split()).upper()
     pn = "".join((f187 if f187 is not None else (vals.get("F187") or vals.get("F191") or "")).split()).upper()
     if sw.startswith("1711"):
         return "1711"
+    if sw.startswith("1701"):
+        return "1701"
     if sw.startswith("1651"):
         return "1651"
-    if sw.startswith("0510") or (sw.startswith("05") and pn.startswith(("17A", "5F0", "5E0", "6V0", "2GA"))):
+    if sw.startswith("0510") or (sw.startswith("05") and pn.startswith(("17A", "5F0", "5E0", "6V0", "2GA", "2G0"))):
         return "0510"
-    if sw.startswith(("0640", "0620")) or (sw.startswith("06") and pn.startswith(("5F0", "5E0", "6V0", "17A", "2GA"))):
+    if sw.startswith(("0640", "0620")) or (sw.startswith("06") and pn.startswith(("5F0", "5E0", "6V0", "17A", "2GA", "2G0"))):
         return "0640"
     if sw.startswith(("4320", "4310")) or (sw.startswith(("41", "42", "43")) and pn.startswith("83A")):
         return "4320"
     if sw.startswith(("5400", "5320")) or (sw.startswith(("52", "53", "54")) and pn.startswith("83A")):
         return "5400"
-    if sw.startswith(("1703", "1701", "17", "16")):
+    if sw.startswith(("1703", "17", "16")):
         return "1703"
     if not sw:
         if pn.startswith("17A920790A"):
             return "1651"
         if pn.startswith("17A920790"):
             return "0510"
+        if pn.startswith(("5F0920790A", "2G0920790A")):
+            return "1701"
         if pn.startswith(("83A920700B", "83A920800B")):
             return "4320"
         if pn.startswith("83A920700D"):
             return "5400"
-    if pn.startswith(("5E0", "5G0", "5G1", "5NA", "3G0", "565", "5F0", "17A", "2GA", "6VA")):
+    if pn.startswith(("5E0", "5G0", "5G1", "5NA", "3G0", "565", "5F0", "17A", "2GA", "2G0", "6VA")):
         return "1703"
     return "83a"
 
@@ -2217,11 +2275,11 @@ def _refine_link_profile_from_stack(link: FpkeCanLink, *, force: bool = False) -
     for s_addr in probe_addrs:
         with contextlib.suppress(Exception):
             ret_word = fpke_read_memory_0x23(link, s_addr, 4, timeout=1.0)
-            for p_name, c_bytes in by_saved_ret[s_addr]:
-                if ret_word == c_bytes:
-                    link.sw_profile = p_name
-                    link._stack_profile_verified = True
-                    return _resolve_link_profile(link)
+            matching = [p_name for p_name, c_bytes in by_saved_ret[s_addr] if ret_word == c_bytes]
+            if matching:
+                link.sw_profile = str(cur) if cur in matching else matching[0]
+                link._stack_profile_verified = True
+                return _resolve_link_profile(link)
     return _resolve_link_profile(link)
 
 
@@ -2455,11 +2513,18 @@ def fpke_establish_level8(
         link.gateway_burst(frames)  # the J533 bridge sends them itself: a VAS 6154 cannot keep this pace
     else:
         next_frame = time.perf_counter()
-        for arb_id, frame_bytes in frames:
+        n_frames = len(frames)
+        for idx, (arb_id, frame_bytes) in enumerate(frames):
             link.send_frame(arb_id, frame_bytes, extended=True)
             if frame_delay > 0:
-                next_frame += frame_delay
-                delay = next_frame - time.perf_counter()
+                # Enforce a 1.2 ms minimum gap around the final 4 CanTp pointer-overwrite frames (FF, ED[ptr], CF)
+                # and clamp accumulated USB lag so the pointer overwrite is never blasted back-to-back at 0 ms gap.
+                step_delay = max(frame_delay, 0.0012) if idx >= n_frames - 4 else frame_delay
+                now = time.perf_counter()
+                if now - next_frame > step_delay * 2:
+                    next_frame = now
+                next_frame += step_delay
+                delay = next_frame - now
                 if delay > 0:
                     time.sleep(delay)
     stream_elapsed = round(time.monotonic() - t_start, 3)

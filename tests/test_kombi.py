@@ -1457,6 +1457,178 @@ def test_kombi_sa1_0x23_nrc33_clear_error_and_auto_discovered_ram_immo_poll() ->
     assert get_kombi_sw_profile(sw_version="2210", part_number="5F0920861")["sa1_delta"] == KOMBI_2220_SA1_DELTA
 
 
+def test_kombi_rc5_fixes_secdata_derivation_fd11_recovery_and_coil_exit(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """Verify RC5 fixes:
+    1) kombi_derive_secdata_addresses matches 0310 (5NA920740B), 0312 (5F0920759E / 5F0920750E), and 2220 (8V0920860E).
+    2) 2E FD 11 08 00 returning 7F 2E 33 with garbage in staging_addr[:15] recovers real FD11 ID via 0A 02 + 03/04,
+       and can_kombi_write_dflash auto-repairs a corrupted rc5 dump with cand_fd11 == 3d00ffffffff000003000001000000.
+    3) kombi_finish_coil_key_learning exits stuck Key mode 2-3 via _direct_sl7_exit_learning_mode when 2E 02E1 is rejected.
+    4) is_kombi_ident excludes FPK part numbers 5G1920895B (#112) and 3G0920320B (#69).
+    """
+    import contextlib as _ctx
+    import contitool.can.kombi as can_kombi_mod
+    from contitool.can.kombi import (
+        can_kombi_write_dflash,
+        kombi_finish_coil_key_learning,
+        kombi_read_all_eel_in_session,
+    )
+    from contitool.core.kombi import (
+        EEL_KOMBI_0310_IDS,
+        EEL_KOMBI_2220_IDS,
+        KOMBI_0312_RAM_EEL67_ADDR,
+        KOMBI_0312_RAM_EEL68_ADDR,
+        KOMBI_0312_RAM_EEL69_ADDR,
+        KOMBI_0312_RAM_EEL_PHYS_TABLE_ADDR,
+        KOMBI_0312_RAM_IMMO_MODE_ADDR,
+        KOMBI_0312_RAM_S0_ADDR,
+        KOMBI_0312_RAM_SLOTS_FLAG_ADDR,
+        KOMBI_0312_RAM_SLOT_A_ADDR,
+        KOMBI_0312_RAM_SLOT_B_ADDR,
+        KOMBI_2220_RAM_EEL67_ADDR,
+        KOMBI_2220_RAM_EEL68_ADDR,
+        KOMBI_2220_RAM_EEL69_ADDR,
+        KOMBI_2220_RAM_EEL_PHYS_TABLE_ADDR,
+        KOMBI_2220_RAM_IMMO_MODE_ADDR,
+        KOMBI_2220_RAM_S0_ADDR,
+        KOMBI_2220_RAM_SLOTS_FLAG_ADDR,
+        KOMBI_2220_RAM_SLOT_A_ADDR,
+        KOMBI_2220_RAM_SLOT_B_ADDR,
+        KOMBI_RAM_EEL67_ADDR,
+        KOMBI_RAM_EEL68_ADDR,
+        KOMBI_RAM_EEL69_ADDR,
+        KOMBI_RAM_EEL_PHYS_TABLE_ADDR,
+        KOMBI_RAM_IMMO_MODE_ADDR,
+        KOMBI_RAM_S0_ADDR,
+        KOMBI_RAM_SLOTS_FLAG_ADDR,
+        KOMBI_RAM_SLOT_A_ADDR,
+        KOMBI_RAM_SLOT_B_ADDR,
+        analyze_kombi_dflash,
+        apply_kombi_dflash_edits,
+        build_kombi_eel_dflash,
+        is_kombi_ident,
+        kombi_derive_secdata_addresses,
+    )
+
+    # 1) Verify deterministic .secdata derivation across all 3 reference V850E2 firmwares
+    d_0310 = kombi_derive_secdata_addresses(KOMBI_RAM_EEL_PHYS_TABLE_ADDR, EEL_KOMBI_0310_IDS)
+    assert d_0310["ram_eel69_addr"] == KOMBI_RAM_EEL69_ADDR
+    assert d_0310["ram_eel68_addr"] == KOMBI_RAM_EEL68_ADDR
+    assert d_0310["ram_immo_mode_addr"] == KOMBI_RAM_IMMO_MODE_ADDR
+    assert d_0310["ram_eel67_addr"] == KOMBI_RAM_EEL67_ADDR
+    assert d_0310["ram_slot_a_addr"] == KOMBI_RAM_SLOT_A_ADDR
+    assert d_0310["ram_slot_b_addr"] == KOMBI_RAM_SLOT_B_ADDR
+    assert d_0310["ram_s0_addr"] == KOMBI_RAM_S0_ADDR
+    assert d_0310["ram_slots_flag_addr"] == KOMBI_RAM_SLOTS_FLAG_ADDR
+
+    d_0312 = kombi_derive_secdata_addresses(KOMBI_0312_RAM_EEL_PHYS_TABLE_ADDR, EEL_KOMBI_0310_IDS)
+    assert d_0312["ram_eel69_addr"] == KOMBI_0312_RAM_EEL69_ADDR
+    assert d_0312["ram_eel68_addr"] == KOMBI_0312_RAM_EEL68_ADDR
+    assert d_0312["ram_immo_mode_addr"] == KOMBI_0312_RAM_IMMO_MODE_ADDR
+    assert d_0312["ram_eel67_addr"] == KOMBI_0312_RAM_EEL67_ADDR
+    assert d_0312["ram_slot_a_addr"] == KOMBI_0312_RAM_SLOT_A_ADDR
+    assert d_0312["ram_slot_b_addr"] == KOMBI_0312_RAM_SLOT_B_ADDR
+    assert d_0312["ram_s0_addr"] == KOMBI_0312_RAM_S0_ADDR
+    assert d_0312["ram_slots_flag_addr"] == KOMBI_0312_RAM_SLOTS_FLAG_ADDR
+
+    d_2220 = kombi_derive_secdata_addresses(KOMBI_2220_RAM_EEL_PHYS_TABLE_ADDR, EEL_KOMBI_2220_IDS)
+    assert d_2220["ram_eel69_addr"] == KOMBI_2220_RAM_EEL69_ADDR
+    assert d_2220["ram_eel68_addr"] == KOMBI_2220_RAM_EEL68_ADDR
+    assert d_2220["ram_immo_mode_addr"] == KOMBI_2220_RAM_IMMO_MODE_ADDR
+    assert d_2220["ram_eel67_addr"] == KOMBI_2220_RAM_EEL67_ADDR
+    assert d_2220["ram_slot_a_addr"] == KOMBI_2220_RAM_SLOT_A_ADDR
+    assert d_2220["ram_slot_b_addr"] == KOMBI_2220_RAM_SLOT_B_ADDR
+    assert d_2220["ram_s0_addr"] == KOMBI_2220_RAM_S0_ADDR
+    assert d_2220["ram_slots_flag_addr"] == KOMBI_2220_RAM_SLOTS_FLAG_ADDR
+
+    # 2) Simulate 5F0920750E SW 0310 where 2E FD 11 08 00 returns 7F 2E 33 and staging_addr has leftover garbage
+    class No0800KombiLink(_FakeKombiCanLink):
+        def uds_request(self, req: bytes, timeout: float = 2.0) -> bytes:
+            if req == bytes.fromhex("2efd110800"):
+                self.ram_staging[:16] = bytes.fromhex("3d00ffffffff000003000001000000ff")
+                return bytes.fromhex("7f2e33")
+            if req[:2] == bytes.fromhex("2344") and len(req) == 10:
+                addr, _sz = struct.unpack(">II", req[2:10])
+                # Force staged fallback for 0x0063/0x0064
+                if 0xEF006300 <= addr <= 0xEF006429:
+                    return bytes.fromhex("7f2333")
+            return super().uds_request(req, timeout=timeout)
+
+    recs = _build_synthetic_kombi_records(
+        fd11_id=bytes.fromhex("100e100606003f0019031803695541"),
+    )
+    link_no08 = No0800KombiLink(recs)
+    link_no08.session = 0x60
+    link_no08.sl_level = 7
+    df_read, _log_read, _meta_read = kombi_read_all_eel_in_session(link_no08, read_physical_dflash=False)
+    an_read = analyze_kombi_dflash(df_read)
+    assert an_read["fd11_identifier"] == "100e100606003f0019031803695541"
+
+    # Also verify can_kombi_write_dflash auto-repairs a dump previously saved by rc5 with corrupted cand_fd11
+    corrupted_recs = dict(recs)
+    r63_corrupt = bytearray(corrupted_recs[0x0063])
+    bad_id16 = bytes.fromhex("3d00ffffffff000003000001000000ff")
+    r63_corrupt[0x02:0x12] = bad_id16
+    r63_corrupt[0x12:0x16] = struct.pack("<I", zlib.crc32(bad_id16) & 0xFFFFFFFF)
+    corrupted_recs[0x0063] = bytes(r63_corrupt)
+    corrupted_df = apply_kombi_dflash_edits(build_kombi_eel_dflash(corrupted_recs), immo_mode=1)
+
+    @_ctx.contextmanager
+    def _fake_session(*_a: Any, **_kw: Any) -> Any:
+        yield link_no08
+
+    monkeypatch.setattr(can_kombi_mod, "_managed_kombi_session", _fake_session)
+    rep_write = can_kombi_write_dflash(
+        "MOCK",
+        corrupted_df,
+        session_dir=tmp_path / "rc5_repair_write",
+        wake_seconds=0.0,
+        reset_after=False,
+    )
+    assert rep_write["ok"] is True
+
+    # 3) Verify kombi_finish_coil_key_learning recovers a cluster stuck in Key mode 2-3 when 2E 02E1 is rejected
+    class StuckLearningKombiLink(_FakeKombiCanLink):
+        def __init__(self) -> None:
+            super().__init__(_build_synthetic_kombi_records())
+            r68_mut = bytearray(self.records[0x0068])
+            r68_mut[0x4B] = 0x02
+            self.records[0x0068] = bytes(r68_mut)
+            self.ram_immo_mode = 0x02
+
+        def uds_request(self, req: bytes, timeout: float = 2.0) -> bytes:
+            if req[:3] == bytes.fromhex("2e02e1"):
+                return bytes.fromhex("7f2e22")
+            if req == bytes.fromhex("2202ed"):
+                mode = self.ram_immo_mode
+                life_st = 2 if mode == 1 else 3
+                return bytes([0x62, 0x02, 0xED, life_st, 1, 0, 0x37, 2, 0, 0, 0, 0, 0])
+            if req == bytes.fromhex("2202ef"):
+                return bytes([0x62, 0x02, 0xEF, 0, 0, 0, 0, 0, 0])
+            if req == bytes.fromhex("2202e0"):
+                return bytes.fromhex("6202e011223344")
+            if req == bytes.fromhex("2202e4"):
+                return bytes.fromhex("6202e420055e76")
+            if req == bytes.fromhex("2202ee"):
+                return bytes.fromhex("6202ee0000")
+            if len(req) == 3 and req[0] == 0x22 and 0x02E5 <= int.from_bytes(req[1:3], "big") <= 0x02EC:
+                return req[:3].replace(b"\x22", b"\x62", 1) + b"\x00\x00\x00\x00"
+            return super().uds_request(req, timeout=timeout)
+
+    stuck_link = StuckLearningKombiLink()
+    fin = kombi_finish_coil_key_learning(stuck_link)
+    assert fin["direct_sl7_finalized"] is True
+    assert stuck_link.records[0x0068][0x4B] == 0x01
+    assert stuck_link.ram_immo_mode == 0x01
+
+    # 4) Verify FPK part numbers 5G1920895B (#112) and 3G0920320B (#69) are excluded from V850E2 Kombi
+    assert is_kombi_ident([{"did": "F187", "value": "5G1920895B"}, {"did": "F189", "value": "4191"}]) is False
+    assert is_kombi_ident([{"did": "F187", "value": "3G0920320B"}, {"did": "F189", "value": "5176"}]) is False
+
+
+
 
 
 

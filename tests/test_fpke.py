@@ -492,6 +492,7 @@ class FakeFpkeBus:
         self.dtcs_cleared = False
         ident_by_profile = {
             "1703": (b"5E0920790A ", b"5E0920790  ", b"1703", b"EV_DashBoardVDDMQBAB"),
+            "1701": (b"5F0920790A ", b"5F0920790A ", b"1701", b"EV_DashBoardVDDMQBA0"),
             "1711": (b"5E0920790A ", b"5E0920790  ", b"1711", b"EV_DashBoardVDDMQBAB"),
             "1651": (b"17A920790A ", b"17A920790A ", b"1651", b"EV_DashBoardVDDMQBA0"),
             "0640": (b"5F0920790  ", b"5F0920790  ", b"0640", b"EV_DashBoardVDDMQBAB"),
@@ -3821,6 +3822,27 @@ def test_fpke_new_sw_profiles_trimmed_extra_area_bosch_rejection_and_level8_reco
         s3_bus.session = 0x01
         fpke_write_memory_0x3d(s3_link, 0xFEDF4000, b"\x11\x22\x33\x44")
         assert s3_bus.session == 0x60
+
+    # 7. Dedicated SW 1701 profile (5F0920790A / 2G0920790A, #106) and SW 5320 verified support (#108)
+    assert fpke_detect_sw_profile(f189="1701", f187="5F0920790A") == "1701"
+    assert fpke_detect_sw_profile(f189="1701", f187="2G0920790A") == "1701"
+    assert fpke_support_info([{"did": "F187", "value": "5F0920790A"}, {"did": "F189", "value": "1701"}])["verified"] is True
+    assert fpke_support_info([{"did": "F187", "value": "2G0920790A"}, {"did": "F189", "value": "1701"}])["verified"] is True
+    assert fpke_support_info([{"did": "F187", "value": "83A920700D"}, {"did": "F189", "value": "5320"}])["verified"] is True
+    close_active_fpke_link()
+    bus_1701 = FakeFpkeBus(sw_profile="1701")
+    res_1701 = can_fpke_read_region(
+        "fake",
+        mode="dflash",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        use_stream=True,
+        output_path=tmp_path / "df_1701.bin",
+        bus=bus_1701,
+    )
+    assert res_1701["sw_profile"] == "1701"
+    assert (tmp_path / "df_1701.bin").read_bytes() == bus_1701.dflash
+
 
 
 

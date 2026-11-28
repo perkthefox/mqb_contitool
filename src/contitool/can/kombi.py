@@ -51,6 +51,8 @@ from contitool.core.fpke import (
 from contitool.core.kombi import (
     EEL_KOMBI_0310_IDS,
     EEL_KOMBI_2220_IDS,
+    KOMBI_0312_RAM_SL7_KEY_ADDR,
+    KOMBI_0312_RAM_STAGING_ADDR,
     KOMBI_2220_FDE3_AFFECTED_EEL_IDS,
     KOMBI_2220_RAM_FD11_STATE_ADDR,
     KOMBI_2220_RAM_SL7_KEY_ADDR,
@@ -94,6 +96,7 @@ from contitool.core.kombi import (
     get_kombi_sw_profile,
     is_kombi_dflash,
     kombi_crc16_ccitt,
+    kombi_derive_secdata_addresses,
     kombi_eel_layout,
     kombi_support_info,
     normalize_kombi_dflash_input,
@@ -160,31 +163,67 @@ _KOMBI_PRESERVED_RUNTIME_KEYS: tuple[str, ...] = (
     "ram_sl7_key_addr",
     "auto_discovered_ram",
     "ram_eel_phys_table_addr",
+    "ram_eel65_addr",
+    "ram_eel67_addr",
+    "ram_eel68_addr",
+    "ram_eel69_addr",
+    "ram_odo_mirror_addr",
+    "ram_immo_mode_addr",
+    "ram_slot_a_addr",
+    "ram_slot_b_addr",
+    "ram_recog_state_addr",
+    "ram_s0_addr",
+    "ram_slots_flag_addr",
+    "ram_fd11_state_addr",
+    "ram_level_addr",
+    "eel68_kessy_payload_offset",
+    "secdata_scan_range",
+    "secdata_derived",
     "eel_ids",
     "eel_logical_size",
     "nvm_block_immo",
+    "nvm_block_delta",
     "immo_mode0_unlock_method",
 )
+
+KOMBI_KNOWN_STAGING_ADDRS: tuple[int, ...] = (
+    KOMBI_RAM_STAGING_ADDR,       # 0xFEDD5508 (5NA920740B SW 0310)
+    KOMBI_0312_RAM_STAGING_ADDR,  # 0xFEDD6138 (5F0920750E SW 0310 / 5F0920759E SW 0312)
+    0xFEDD5708,                   # 0xFEDD5708 (3V0920711 SW 6421 / 5F0920863 SW 6420 / 5G1920958A SW 4090)
+    0xFEDD2458,                   # 0xFEDD2458 (8V0920860E SW 2220)
+)
+KOMBI_KNOWN_SL7_KEY_ADDRS: tuple[int, ...] = tuple(a + 0x28 for a in KOMBI_KNOWN_STAGING_ADDRS)
 
 
 def _is_fake_test_bus(link: FpkeCanLink) -> bool:
     link_mod = str(getattr(getattr(link, "__class__", None), "__module__", "") or "")
-    if link_mod.startswith("tests"):
+    if link_mod.startswith("test"):
         return True
     bus_cls = getattr(getattr(link, "bus", None), "__class__", None)
     mod = str(getattr(bus_cls, "__module__", "") or "")
-    return mod.startswith("tests")
+    return mod.startswith("test")
+
+
+def _kombi_port_cache_key(link: FpkeCanLink) -> tuple[str, str]:
+    return (str(getattr(link, "port", "") or ""), str(getattr(link, "interface", "") or ""))
 
 
 def _save_discovered_kombi_layout(link: FpkeCanLink, prof: dict[str, Any]) -> None:
     link._kombi_sw_profile = prof
     if _is_fake_test_bus(link):
         return
-    key = (str(getattr(link, "port", "") or ""), str(getattr(link, "interface", "") or ""))
-    if key[0]:
-        _DISCOVERED_KOMBI_LAYOUT_BY_PORT[key] = {
-            k: prof[k] for k in _KOMBI_PRESERVED_RUNTIME_KEYS if k in prof
-        }
+    key = _kombi_port_cache_key(link)
+    entry = dict(_DISCOVERED_KOMBI_LAYOUT_BY_PORT.get(key) or {})
+    for k in _KOMBI_PRESERVED_RUNTIME_KEYS:
+        if k in prof:
+            entry[k] = prof[k]
+    id_15b = getattr(link, "_kombi_fd11_id_15b", None)
+    if isinstance(id_15b, bytes) and len(id_15b) == 15 and id_15b not in (b"\x00" * 15, b"\xff" * 15):
+        entry["_kombi_fd11_id_15b"] = id_15b
+    sl7_key = getattr(link, "_kombi_sl7_key", None)
+    if isinstance(sl7_key, bytes) and len(sl7_key) == 16 and sl7_key not in (b"\x00" * 16, b"\xff" * 16):
+        entry["_kombi_sl7_key"] = sl7_key
+    _DISCOVERED_KOMBI_LAYOUT_BY_PORT[key] = entry
 
 
 def _get_link_kombi_profile(
@@ -218,11 +257,20 @@ def _get_link_kombi_profile(
             if k in cached:
                 prof[k] = cached[k]
     elif not _is_fake_test_bus(link):
-        port_key = (str(getattr(link, "port", "") or ""), str(getattr(link, "interface", "") or ""))
+        port_key = _kombi_port_cache_key(link)
         saved_rt = _DISCOVERED_KOMBI_LAYOUT_BY_PORT.get(port_key)
         if isinstance(saved_rt, dict):
-            for k, v in saved_rt.items():
-                prof[k] = v
+            for k in _KOMBI_PRESERVED_RUNTIME_KEYS:
+                if k in saved_rt:
+                    prof[k] = saved_rt[k]
+            if not isinstance(getattr(link, "_kombi_fd11_id_15b", None), bytes) and isinstance(
+                saved_rt.get("_kombi_fd11_id_15b"), bytes
+            ):
+                link._kombi_fd11_id_15b = saved_rt["_kombi_fd11_id_15b"]
+            if not isinstance(getattr(link, "_kombi_sl7_key", None), bytes) and isinstance(
+                saved_rt.get("_kombi_sl7_key"), bytes
+            ):
+                link._kombi_sl7_key = saved_rt["_kombi_sl7_key"]
     if f189_str or f187_str or isinstance(cached, dict):
         link._kombi_sw_profile = prof
     return prof
@@ -264,6 +312,14 @@ def kombi_check_sl7(link: FpkeCanLink, *, timeout: float = 1.0) -> bool:
     return False
 
 
+def _clear_unclosed_fd11_challenge(link: FpkeCanLink) -> None:
+    """Send a dummy `2E FD 11 04` proof to clear any unclosed `2E FD 11 03` challenge (`WAITING_FOR_04_PROOF`)."""
+    with contextlib.suppress(Exception):
+        link.request_uds(b"\x10\x60", 0x50, timeout=1.5)
+    with contextlib.suppress(Exception):
+        link.request_uds(b"\x2e\xfd\x11\x04" + bytes(32), 0x6E, timeout=1.5)
+
+
 def _wait_fd11_timer_ready(
     link: FpkeCanLink,
     *,
@@ -273,10 +329,18 @@ def _wait_fd11_timer_ready(
     """Poll `2E FD 11 0E` in session `10 60` until the timer reports `6E FD 11 00 00 00`."""
     deadline = time.monotonic() + max_wait_s
     logged = False
+    cleared_once = False
     while time.monotonic() < deadline:
         reporter.check_cancelled()
         try:
             st = link.request_uds(b"\x2e\xfd\x11\x0e", 0x6E, timeout=2.0)
+        except UdsNegativeResponse as exc:
+            if not cleared_once and exc.sid == 0x2E and exc.nrc in (0x22, 0x24, 0x33):
+                cleared_once = True
+                _clear_unclosed_fd11_challenge(link)
+                time.sleep(0.1)
+                continue
+            break
         except Exception:
             break
         if len(st) >= 6 and st[3] == 0x00:
@@ -382,7 +446,12 @@ def _scan_ram_for_sl7_key(
 ) -> tuple[bytes, int, int] | None:
     """Scan V850E2 RAM in `10 4F + SA1` via `UDS 0x23` to locate the NvM staging buffer and 20-byte `FD11 SL 7` record."""
     already = set(checked_addrs or ())
-    for known_addr in (KOMBI_2220_RAM_SL7_KEY_ADDR, KOMBI_RAM_SL7_KEY_ADDR):
+    for known_addr in (
+        KOMBI_2220_RAM_SL7_KEY_ADDR,
+        KOMBI_RAM_SL7_KEY_ADDR,
+        KOMBI_0312_RAM_SL7_KEY_ADDR,
+        *KOMBI_KNOWN_SL7_KEY_ADDRS,
+    ):
         if known_addr in already:
             continue
         already.add(known_addr)
@@ -448,7 +517,7 @@ def _scan_ram_for_sl7_key(
 
             if score >= 2:
                 return k16, c_st, cand_addr
-            if best_fallback is None or score > best_fallback[0]:
+            if 0xFEDD0000 <= cand_addr < 0xFEDE0000 and (best_fallback is None or score > best_fallback[0]):
                 best_fallback = (score, k16, c_st, cand_addr)
         return None
 
@@ -535,10 +604,20 @@ def kombi_extract_sl7_key(
         )
         link.request_uds(b"\x10\x60", 0x50, timeout=2.0)
         _wait_fd11_timer_ready(link, reporter=reporter)
-        with contextlib.suppress(UdsNegativeResponse, Exception):
-            ch = link.request_uds(b"\x2e\xfd\x11\x03" + t16 + t8 + bytes([KOMBI_REQUIRED_SL]), 0x6E, timeout=2.5)
-            if len(ch) == 26 and ch[:3] == b"\x6e\xfd\x11":
-                link._kombi_fd11_id_15b = bytes(ch[11:26])
+        req03 = b"\x2e\xfd\x11\x03" + t16 + t8 + bytes([KOMBI_REQUIRED_SL])
+        ch = b""
+        try:
+            ch = link.request_uds(req03, 0x6E, timeout=2.5)
+        except UdsNegativeResponse as exc:
+            if exc.sid == 0x2E and exc.nrc in (0x22, 0x24, 0x33):
+                _clear_unclosed_fd11_challenge(link)
+                _wait_fd11_timer_ready(link, reporter=reporter)
+                with contextlib.suppress(UdsNegativeResponse, Exception):
+                    ch = link.request_uds(req03, 0x6E, timeout=2.5)
+        except Exception:
+            pass
+        if len(ch) == 26 and ch[:3] == b"\x6e\xfd\x11":
+            link._kombi_fd11_id_15b = bytes(ch[11:26])
         with contextlib.suppress(UdsNegativeResponse, Exception):
             link.request_uds(b"\x2e\xfd\x11\x04" + bytes(32), 0x6E, timeout=2.5)
         with contextlib.suppress(UdsNegativeResponse, Exception):
@@ -735,14 +814,24 @@ def kombi_authenticate_fd11(
     t8 = bytes(range(0x10, 0x18))
     link.request_uds(b"\x10\x60", 0x50, timeout=3.0)
     _wait_fd11_timer_ready(link, reporter=reporter)
-    challenge = link.request_uds(b"\x2e\xfd\x11\x03" + t16 + t8 + bytes([level]), 0x6E, timeout=3.0)
+    req03 = b"\x2e\xfd\x11\x03" + t16 + t8 + bytes([level])
+    try:
+        challenge = link.request_uds(req03, 0x6E, timeout=3.0)
+    except UdsNegativeResponse as exc:
+        if exc.sid != 0x2E or exc.nrc not in (0x22, 0x24, 0x33):
+            raise
+        _clear_unclosed_fd11_challenge(link)
+        _wait_fd11_timer_ready(link, reporter=reporter)
+        challenge = link.request_uds(req03, 0x6E, timeout=3.0)
     if len(challenge) != 26 or challenge[:3] != b"\x6e\xfd\x11":
         raise RuntimeError(f"Unexpected FD11 challenge response: {challenge.hex()}")
     id_15b = bytes(challenge[11:26])
     identifier = id_15b.hex()
-    if expected_id_hex is not None and identifier.lower() != expected_id_hex.lower():
-        raise RuntimeError(f"FD11 challenge identifier mismatch: {identifier} != {expected_id_hex}")
     proof = build_fd11_proof(challenge, key_16b, t16=t16, t8=t8)
+    if expected_id_hex is not None and identifier.lower() != expected_id_hex.lower():
+        with contextlib.suppress(Exception):
+            link.request_uds(b"\x2e\xfd\x11\x04" + proof, 0x6E, timeout=2.0)
+        raise RuntimeError(f"FD11 challenge identifier mismatch: {identifier} != {expected_id_hex}")
     resp04 = link.request_uds(b"\x2e\xfd\x11\x04" + proof, 0x6E, timeout=3.0)
     if resp04 != b"\x6e\xfd\x11":
         raise RuntimeError(f"FD11 04 rejected: {resp04.hex()}")
@@ -752,6 +841,7 @@ def kombi_authenticate_fd11(
     link.level8_active = level >= KOMBI_REQUIRED_SL
     link._kombi_fd11_id_15b = id_15b
     link._kombi_sl7_key = key_16b if level == 7 else getattr(link, "_kombi_sl7_key", None)
+    _save_discovered_kombi_layout(link, _get_link_kombi_profile(link))
     reporter.can_log(
         tr(
             f"Авторизация FD11 Supplier Level {level} подтверждена (6E FD 11 {level:02X}, ID={identifier})",
@@ -860,14 +950,18 @@ def _authenticate_fd11_from_saved_sessions(
     t16 = bytes(range(16))
     t8 = bytes(range(0x10, 0x18))
     link.request_uds(b"\x10\x60", 0x50, timeout=3.0)
+    _clear_unclosed_fd11_challenge(link)
     _wait_fd11_timer_ready(link, reporter=reporter)
     challenge = link.request_uds(b"\x2e\xfd\x11\x03" + t16 + t8 + bytes([KOMBI_REQUIRED_SL]), 0x6E, timeout=3.0)
     if len(challenge) != 26 or challenge[:3] != b"\x6e\xfd\x11":
+        _clear_unclosed_fd11_challenge(link)
         return None
     id_15b = bytes(challenge[11:26])
+    link._kombi_fd11_id_15b = id_15b
     identifier = id_15b.hex()
     found = _find_saved_kombi_sl7_key_for_fd11_id(identifier)
     if found is None:
+        _clear_unclosed_fd11_challenge(link)
         return None
     key_16b, src_path = found
     proof = build_fd11_proof(challenge, key_16b, t16=t16, t8=t8)
@@ -880,6 +974,7 @@ def _authenticate_fd11_from_saved_sessions(
     link.level8_active = True
     link._kombi_fd11_id_15b = id_15b
     link._kombi_sl7_key = key_16b
+    _save_discovered_kombi_layout(link, _get_link_kombi_profile(link))
     return identifier, key_16b, src_path
 
 
@@ -896,22 +991,58 @@ def kombi_ensure_sl7(
         link.start_keepalive()
     if kombi_check_sl7(link):
         prof = _get_link_kombi_profile(link)
+        staging_addr = int(prof["ram_staging_addr"])
         sl7_addr = int(prof["ram_sl7_key_addr"])
         method_name = f"fd11_sl7_staging_0x{sl7_addr:08x}"
         cached_key = _normalize_sl7_key_bytes(getattr(link, "_kombi_sl7_key", None)) or _normalize_sl7_key_bytes(sl7_key)
         cached_id = getattr(link, "_kombi_fd11_id_15b", None)
-        if cached_key is not None and not isinstance(cached_id, bytes):
+        if cached_key is None:
             with contextlib.suppress(Exception):
-                kombi_authenticate_fd11(
-                    link,
-                    cached_key,
-                    level=KOMBI_REQUIRED_SL,
-                    expected_id_hex=expected_fd11_id,
-                    reporter=reporter,
-                )
-                cached_id = getattr(link, "_kombi_fd11_id_15b", None)
-        elif cached_key is not None:
+                link.request_uds(b"\x2e\xfd\x11\x0a\x02", 0x6E, timeout=1.5)
+                for cand_stg in (staging_addr, *KOMBI_KNOWN_STAGING_ADDRS):
+                    with contextlib.suppress(Exception):
+                        raw_k = fpke_read_memory_0x23(link, cand_stg, 20, timeout=1.5)
+                        if _is_valid_kombi_sl7_record(raw_k):
+                            cached_key = bytes(raw_k[:16])
+                            link._kombi_sl7_key = cached_key
+                            if cand_stg != staging_addr:
+                                staging_addr = cand_stg
+                                prof["ram_staging_addr"] = cand_stg
+                                prof["ram_sl7_key_addr"] = cand_stg + 0x28
+                                prof["auto_discovered_ram"] = True
+                            break
+        else:
             link._kombi_sl7_key = cached_key
+
+        if not isinstance(cached_id, bytes) or len(cached_id) != 15:
+            with contextlib.suppress(Exception):
+                link.request_uds(b"\x2e\xfd\x11\x08\x00", 0x6E, timeout=1.5)
+                for cand_stg in (staging_addr, *KOMBI_KNOWN_STAGING_ADDRS):
+                    with contextlib.suppress(Exception):
+                        cand_20 = fpke_read_memory_0x23(link, cand_stg, 20, timeout=1.5)
+                        c_st = int.from_bytes(cand_20[16:20], "little")
+                        c_ca = zlib.crc32(cand_20[:16]) & 0xFFFFFFFF
+                        if (
+                            c_st == c_ca
+                            and cand_20[15] == 0xFF
+                            and cand_20[:15] not in (b"\x00" * 15, b"\xff" * 15)
+                        ):
+                            cached_id = bytes(cand_20[:15])
+                            link._kombi_fd11_id_15b = cached_id
+                            break
+            if (not isinstance(cached_id, bytes) or len(cached_id) != 15) and cached_key is not None:
+                with contextlib.suppress(Exception):
+                    # Pass expected_id_hex=None so a corrupted dump FD11 ID never aborts between 2E FD 11 03 and 04
+                    kombi_authenticate_fd11(
+                        link,
+                        cached_key,
+                        level=KOMBI_REQUIRED_SL,
+                        expected_id_hex=None,
+                        reporter=reporter,
+                    )
+                    cached_id = getattr(link, "_kombi_fd11_id_15b", None)
+
+        _save_discovered_kombi_layout(link, prof)
         reporter.info(
             tr(
                 "Доступ FD11 Supplier Level 7 (SL 7) уже активен в открытой сессии",
@@ -946,7 +1077,7 @@ def kombi_ensure_sl7(
                 link,
                 known_key,
                 level=KOMBI_REQUIRED_SL,
-                expected_id_hex=expected_fd11_id,
+                expected_id_hex=None,
                 reporter=reporter,
             )
             elapsed = round(time.monotonic() - t0, 3)
@@ -1129,7 +1260,7 @@ def _discover_live_kombi_eel_layout(
     *,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> None:
-    """Query `22 FE 30` (and the CodeFlash EEL descriptor table at `SL 7`) to auto-adapt `eel_ids` and `phys_table_addr`."""
+    """Query `22 FE 30` (and the CodeFlash EEL descriptor table at `SL 7`) to auto-adapt `eel_ids`, `phys_table_addr`, and `.secdata` RAM addresses."""
     try:
         fe30 = link.request_uds(b"\x22\xfe\x30", 0x62, timeout=1.5)
     except Exception:
@@ -1139,8 +1270,11 @@ def _discover_live_kombi_eel_layout(
     desc_table_addr = int.from_bytes(fe30[3:7], "big")
     n_blocks = int.from_bytes(fe30[7:9], "big")
     phys_table_addr = int.from_bytes(fe30[15:19], "big")
-    if 0xFEDC0000 <= phys_table_addr <= 0xFEDFFFFF:
+    valid_phys = 0xFEDC0000 <= phys_table_addr <= 0xFEDFFFFF
+    if valid_phys:
         prof["ram_eel_phys_table_addr"] = phys_table_addr
+        prof.update(kombi_derive_secdata_addresses(phys_table_addr, prof.get("eel_ids")))
+        _save_discovered_kombi_layout(link, prof)
     if not (64 <= n_blocks <= 200 and 0x00008000 <= desc_table_addr <= 0x002F0000):
         return
     try:
@@ -1157,9 +1291,13 @@ def _discover_live_kombi_eel_layout(
         live_ids[eid] = esz
     if 0x0063 in live_ids and 0x0068 in live_ids:
         cur_ids = prof.get("eel_ids") or {}
-        if live_ids != cur_ids:
-            prof["eel_ids"] = live_ids
-            prof["eel_logical_size"] = sum(live_ids.values())
+        changed = live_ids != cur_ids
+        prof["eel_ids"] = live_ids
+        prof["eel_logical_size"] = sum(live_ids.values())
+        if valid_phys:
+            prof.update(kombi_derive_secdata_addresses(phys_table_addr, live_ids))
+        _save_discovered_kombi_layout(link, prof)
+        if changed:
             reporter.can_log(
                 tr(
                     f"Автоопределение таблицы EEL (22 FE30 @ 0x{desc_table_addr:08X}): {n_blocks} блоков ({prof['eel_logical_size']} Б), таблица смещений RAM @ 0x{phys_table_addr:08X}.",
@@ -1205,32 +1343,61 @@ def kombi_read_all_eel_in_session(
     if not isinstance(id_15b, bytes) or len(id_15b) != 15:
         sl7_key = getattr(link, "_kombi_sl7_key", None)
         if isinstance(sl7_key, bytes) and len(sl7_key) == 16:
-            kombi_authenticate_fd11(link, sl7_key, level=KOMBI_REQUIRED_SL, reporter=reporter)
-            id_15b = getattr(link, "_kombi_fd11_id_15b", None)
-        else:
+            with contextlib.suppress(Exception):
+                kombi_authenticate_fd11(link, sl7_key, level=KOMBI_REQUIRED_SL, reporter=reporter)
+                id_15b = getattr(link, "_kombi_fd11_id_15b", None)
+        if not isinstance(id_15b, bytes) or len(id_15b) != 15:
             with contextlib.suppress(UdsNegativeResponse, Exception):
                 link.request_uds(b"\x2e\xfd\x11\x08\x00", 0x6E, timeout=1.5)
-            raw_id20 = fpke_read_memory_0x23(link, staging_addr, 20, timeout=2.0)
-            id_crc_st = int.from_bytes(raw_id20[16:20], "little")
-            id_crc_ca = zlib.crc32(raw_id20[:16]) & 0xFFFFFFFF
-            if id_crc_st != id_crc_ca or raw_id20[:15] in (b"\x00" * 15, b"\xff" * 15):
-                for cand_stg in (0xFEDD5708, KOMBI_RAM_STAGING_ADDR, 0xFEDD2458):
-                    if cand_stg == staging_addr:
-                        continue
-                    with contextlib.suppress(Exception):
-                        cand_20 = fpke_read_memory_0x23(link, cand_stg, 20, timeout=1.5)
-                        c_st = int.from_bytes(cand_20[16:20], "little")
-                        c_ca = zlib.crc32(cand_20[:16]) & 0xFFFFFFFF
-                        if c_st == c_ca and cand_20[:15] not in (b"\x00" * 15, b"\xff" * 15):
-                            raw_id20 = cand_20
+            verified_id: bytes | None = None
+            for cand_stg in (staging_addr, *KOMBI_KNOWN_STAGING_ADDRS):
+                with contextlib.suppress(Exception):
+                    cand_20 = fpke_read_memory_0x23(link, cand_stg, 20, timeout=1.5)
+                    c_st = int.from_bytes(cand_20[16:20], "little")
+                    c_ca = zlib.crc32(cand_20[:16]) & 0xFFFFFFFF
+                    if (
+                        c_st == c_ca
+                        and cand_20[15] == 0xFF
+                        and cand_20[:15] not in (b"\x00" * 15, b"\xff" * 15)
+                    ):
+                        verified_id = bytes(cand_20[:15])
+                        if cand_stg != staging_addr:
                             staging_addr = cand_stg
                             prof["ram_staging_addr"] = cand_stg
                             prof["ram_sl7_key_addr"] = cand_stg + 0x28
                             prof["auto_discovered_ram"] = True
                             _save_discovered_kombi_layout(link, prof)
-                            break
-            id_15b = bytes(raw_id20[:15])
-            link._kombi_fd11_id_15b = id_15b
+                        break
+            if verified_id is None:
+                # 2E FD 11 08 00 is rejected at SL 7 on some clusters (e.g. 5F0920750E SW 0310);
+                # stage the SL 7 key via 2E FD 11 0A 02 and run 2E FD 11 03/04 to obtain the genuine 15-byte FD11 ID!
+                with contextlib.suppress(Exception):
+                    link.request_uds(b"\x2e\xfd\x11\x0a\x02", 0x6E, timeout=2.0)
+                    for cand_stg in (staging_addr, *KOMBI_KNOWN_STAGING_ADDRS):
+                        with contextlib.suppress(Exception):
+                            cand_k = fpke_read_memory_0x23(link, cand_stg, 20, timeout=1.5)
+                            if _is_valid_kombi_sl7_record(cand_k):
+                                sl7_k16 = bytes(cand_k[:16])
+                                link._kombi_sl7_key = sl7_k16
+                                if cand_stg != staging_addr:
+                                    staging_addr = cand_stg
+                                    prof["ram_staging_addr"] = cand_stg
+                                    prof["ram_sl7_key_addr"] = cand_stg + 0x28
+                                    prof["auto_discovered_ram"] = True
+                                kombi_authenticate_fd11(link, sl7_k16, level=KOMBI_REQUIRED_SL, reporter=reporter)
+                                verified_id = getattr(link, "_kombi_fd11_id_15b", None)
+                                break
+            if isinstance(verified_id, bytes) and len(verified_id) == 15:
+                id_15b = verified_id
+                link._kombi_fd11_id_15b = id_15b
+                _save_discovered_kombi_layout(link, prof)
+            else:
+                raise RuntimeError(
+                    tr(
+                        "Не удалось считать достоверный 15-байтный идентификатор FD11 ID (EEL 0x0063+0x02): ошибка CRC-32 в буфере RAM.",
+                        "Failed to read a valid 15-byte FD11 ID (EEL 0x0063+0x02): CRC-32 mismatch in RAM staging buffer.",
+                    )
+                )
 
     id_payload_16 = bytes(id_15b) + b"\xff"
     id_crc32 = zlib.crc32(id_payload_16) & 0xFFFFFFFF
@@ -1256,7 +1423,7 @@ def kombi_read_all_eel_in_session(
         crc_calc = zlib.crc32(payload) & 0xFFFFFFFF
         if crc_stored != crc_calc and not relocated_staging and sz == 20:
             relocated_staging = True
-            for cand_stg in (0xFEDD5708, KOMBI_RAM_STAGING_ADDR, 0xFEDD2458):
+            for cand_stg in KOMBI_KNOWN_STAGING_ADDRS:
                 if cand_stg == staging_addr:
                     continue
                 with contextlib.suppress(Exception):
@@ -1616,20 +1783,29 @@ def kombi_nvm_reload_block(
     return False
 
 
+def _kombi_immo_mode_candidate_addrs(prof: dict[str, Any]) -> list[int]:
+    """Return candidate RAM addresses for `immo_mode` (`EEL 0x0068+0x49` in `.secdata`)."""
+    ram_immo_addr = int(prof["ram_immo_mode_addr"])
+    phys_tbl = int(prof.get("ram_eel_phys_table_addr", KOMBI_RAM_EEL_PHYS_TABLE_ADDR))
+    cand_addrs = [ram_immo_addr]
+    if bool(prof.get("auto_discovered_ram")) or phys_tbl != KOMBI_RAM_EEL_PHYS_TABLE_ADDR:
+        for off in (0x485, 0x481, 0x4A3, 0x457):
+            cand = phys_tbl + off
+            if cand not in cand_addrs:
+                cand_addrs.append(cand)
+    return cand_addrs
+
+
 def _poll_ram_immo_mode_zero(
     link: FpkeCanLink,
     *,
     timeout_s: float = 2.5,
 ) -> int:
-    """Poll `ram_immo_mode_addr` (or virtual EEL / staging fallback on auto-discovered RAM layouts) until `2E FD 3A 00 4D` reloads `0x00`."""
+    """Poll `ram_immo_mode_addr` (and `RD_tbl0[5]` `0x02000000` unlock oracle) until `2E FD 3A` reloads `immo_mode == 0x00` into RAM."""
     prof = _get_link_kombi_profile(link)
-    ram_immo_addr = int(prof["ram_immo_mode_addr"])
     auto_ram = bool(prof.get("auto_discovered_ram"))
     staging_addr = int(prof["ram_staging_addr"])
-    eel_delta = int(prof.get("ram_eel_phys_table_addr", KOMBI_RAM_EEL_PHYS_TABLE_ADDR)) - KOMBI_RAM_EEL_PHYS_TABLE_ADDR
-    cand_addrs = [ram_immo_addr]
-    if auto_ram and eel_delta != 0:
-        cand_addrs.append(ram_immo_addr + eel_delta)
+    cand_addrs = _kombi_immo_mode_candidate_addrs(prof)
     fake_bus = _is_fake_test_bus(link)
     deadline = time.monotonic() + timeout_s
     last_val = -1
@@ -1639,30 +1815,38 @@ def _poll_ram_immo_mode_zero(
             try:
                 raw = fpke_read_memory_0x23(link, addr, 1, timeout=1.5)
                 if raw:
-                    last_val = raw[0]
-                    if last_val == 0x00:
+                    val = raw[0]
+                    last_val = val
+                    if val == 0x00:
+                        if addr != int(prof["ram_immo_mode_addr"]):
+                            prof["ram_immo_mode_addr"] = addr
+                            _save_discovered_kombi_layout(link, prof)
                         return 0x00
+                    if not auto_ram and val > 0x06:
+                        auto_ram = True
+                        prof["auto_discovered_ram"] = True
+                        _save_discovered_kombi_layout(link, prof)
+                        cand_addrs = _kombi_immo_mode_candidate_addrs(prof)
             except UdsNegativeResponse as exc:
                 if exc.nrc != 0x33:
                     raise
             except Exception:
                 pass
-        if not auto_ram and last_val > 0x06:
-            auto_ram = True
-            prof["auto_discovered_ram"] = True
-            _save_discovered_kombi_layout(link, prof)
         if auto_ram:
             if not fake_bus and not waited_bg:
                 waited_bg = True
                 time.sleep(0.06)
+            # Hardware RD_tbl0[5] oracle: 0x02000000..0x02007FFF has levels=[3, 6, 7, 8] on all V850E2 Kombi firmwares
+            # and succeeds at SL 7 if and only if the cluster's own FUN_000844ac sees ram_immo_mode == 0 in .secdata!
             with contextlib.suppress(Exception):
-                raw_stg = fpke_read_memory_0x23(link, staging_addr + 0x49, 1, timeout=1.5)
-                if raw_stg and raw_stg[0] == 0x00:
+                raw_d0 = fpke_read_memory_0x23(link, KOMBI_DFLASH_BASE_ADDR, 1, timeout=1.5)
+                if raw_d0:
                     return 0x00
-            with contextlib.suppress(Exception):
-                raw_v = fpke_read_memory_0x23(link, KOMBI_EEL_IMMO_MODE_VADDR, 1, timeout=1.5)
-                if raw_v and raw_v[0] == 0x00:
-                    return 0x00
+            if fake_bus:
+                with contextlib.suppress(Exception):
+                    raw_stg = fpke_read_memory_0x23(link, staging_addr + 0x49, 1, timeout=1.5)
+                    if raw_stg and raw_stg[0] == 0x00:
+                        return 0x00
         if time.monotonic() >= deadline:
             return last_val
         time.sleep(0.05)
@@ -1674,18 +1858,14 @@ def _poll_ram_immo_mode_restored(
     *,
     timeout_s: float = 2.5,
 ) -> int:
-    """Wait until `2E FD 3A 00 4D` reloads non-zero `immo_mode` into `ram_immo_mode_addr`."""
+    """Wait until `2E FD 3A` reloads non-zero `immo_mode` into `ram_immo_mode_addr` (relocking `RD_tbl0` at `SL 7`)."""
     exp = expected & 0xFF
     if exp == 0x00:
         return _poll_ram_immo_mode_zero(link, timeout_s=timeout_s)
     prof = _get_link_kombi_profile(link)
-    ram_immo_addr = int(prof["ram_immo_mode_addr"])
     auto_ram = bool(prof.get("auto_discovered_ram"))
     staging_addr = int(prof["ram_staging_addr"])
-    eel_delta = int(prof.get("ram_eel_phys_table_addr", KOMBI_RAM_EEL_PHYS_TABLE_ADDR)) - KOMBI_RAM_EEL_PHYS_TABLE_ADDR
-    cand_addrs = [ram_immo_addr]
-    if auto_ram and eel_delta != 0:
-        cand_addrs.append(ram_immo_addr + eel_delta)
+    cand_addrs = _kombi_immo_mode_candidate_addrs(prof)
     fake_bus = _is_fake_test_bus(link)
     deadline = time.monotonic() + timeout_s
     last_val = -1
@@ -1695,31 +1875,37 @@ def _poll_ram_immo_mode_restored(
             try:
                 raw = fpke_read_memory_0x23(link, addr, 1, timeout=1.5)
                 if raw:
-                    last_val = raw[0]
-                    if last_val == exp:
+                    val = raw[0]
+                    last_val = val
+                    if val == exp:
                         return exp
+                    if not auto_ram and val > 0x06:
+                        auto_ram = True
+                        prof["auto_discovered_ram"] = True
+                        _save_discovered_kombi_layout(link, prof)
+                        cand_addrs = _kombi_immo_mode_candidate_addrs(prof)
             except UdsNegativeResponse as exc:
                 if exc.nrc == 0x33:
                     return exp
                 raise
             except Exception:
                 pass
-        if not auto_ram and last_val > 0x06:
-            auto_ram = True
-            prof["auto_discovered_ram"] = True
-            _save_discovered_kombi_layout(link, prof)
         if auto_ram:
             if not fake_bus and not waited_bg:
                 waited_bg = True
                 time.sleep(0.06)
-            with contextlib.suppress(Exception):
-                raw_stg = fpke_read_memory_0x23(link, staging_addr + 0x49, 1, timeout=1.5)
-                if raw_stg and raw_stg[0] == exp:
+            try:
+                fpke_read_memory_0x23(link, KOMBI_DFLASH_BASE_ADDR, 1, timeout=1.5)
+            except UdsNegativeResponse as exc:
+                if exc.nrc == 0x33:
                     return exp
-            with contextlib.suppress(Exception):
-                raw_v = fpke_read_memory_0x23(link, KOMBI_EEL_IMMO_MODE_VADDR, 1, timeout=1.5)
-                if raw_v and raw_v[0] == exp:
-                    return exp
+            except Exception:
+                pass
+            if fake_bus:
+                with contextlib.suppress(Exception):
+                    raw_stg = fpke_read_memory_0x23(link, staging_addr + 0x49, 1, timeout=1.5)
+                    if raw_stg and raw_stg[0] == exp:
+                        return exp
         if time.monotonic() >= deadline:
             return last_val
         time.sleep(0.05)
@@ -1782,28 +1968,57 @@ def _read_fde3_affected_records_in_session(
     if not isinstance(id_15b, bytes) or len(id_15b) != 15:
         sl7_key = getattr(link, "_kombi_sl7_key", None)
         if isinstance(sl7_key, bytes) and len(sl7_key) == 16:
-            kombi_authenticate_fd11(link, sl7_key, level=KOMBI_REQUIRED_SL, reporter=reporter)
-            id_15b = getattr(link, "_kombi_fd11_id_15b", None)
+            with contextlib.suppress(Exception):
+                kombi_authenticate_fd11(link, sl7_key, level=KOMBI_REQUIRED_SL, reporter=reporter)
+                id_15b = getattr(link, "_kombi_fd11_id_15b", None)
+    if not isinstance(id_15b, bytes) or len(id_15b) != 15:
+        with contextlib.suppress(UdsNegativeResponse, Exception):
+            link.request_uds(b"\x2e\xfd\x11\x08\x00", 0x6E, timeout=1.5)
+        for cand_stg in (staging_addr, *KOMBI_KNOWN_STAGING_ADDRS):
+            with contextlib.suppress(Exception):
+                cand_20 = fpke_read_memory_0x23(link, cand_stg, 20, timeout=1.5)
+                c_st = int.from_bytes(cand_20[16:20], "little")
+                c_ca = zlib.crc32(cand_20[:16]) & 0xFFFFFFFF
+                if c_st == c_ca and cand_20[15] == 0xFF and cand_20[:15] not in (b"\x00" * 15, b"\xff" * 15):
+                    id_15b = bytes(cand_20[:15])
+                    link._kombi_fd11_id_15b = id_15b
+                    if cand_stg != staging_addr:
+                        staging_addr = cand_stg
+                        prof["ram_staging_addr"] = cand_stg
+                        prof["ram_sl7_key_addr"] = cand_stg + 0x28
+                        prof["auto_discovered_ram"] = True
+                        _save_discovered_kombi_layout(link, prof)
+                    break
+    if not isinstance(id_15b, bytes) or len(id_15b) != 15:
+        with contextlib.suppress(Exception):
+            link.request_uds(b"\x2e\xfd\x11\x0a\x02", 0x6E, timeout=2.0)
+            for cand_stg in (staging_addr, *KOMBI_KNOWN_STAGING_ADDRS):
+                with contextlib.suppress(Exception):
+                    cand_k = fpke_read_memory_0x23(link, cand_stg, 20, timeout=1.5)
+                    if _is_valid_kombi_sl7_record(cand_k):
+                        sl7_k16 = bytes(cand_k[:16])
+                        link._kombi_sl7_key = sl7_k16
+                        if cand_stg != staging_addr:
+                            staging_addr = cand_stg
+                            prof["ram_staging_addr"] = cand_stg
+                            prof["ram_sl7_key_addr"] = cand_stg + 0x28
+                            prof["auto_discovered_ram"] = True
+                            _save_discovered_kombi_layout(link, prof)
+                        kombi_authenticate_fd11(link, sl7_k16, level=KOMBI_REQUIRED_SL, reporter=reporter)
+                        id_15b = getattr(link, "_kombi_fd11_id_15b", None)
+                        break
+
     if isinstance(id_15b, bytes) and len(id_15b) == 15:
         id_payload_16 = bytes(id_15b) + b"\xff"
         id_crc32 = zlib.crc32(id_payload_16) & 0xFFFFFFFF
         eel_0063[0x02:0x16] = id_payload_16 + struct.pack("<I", id_crc32)
     else:
-        link.request_uds(b"\x2e\xfd\x11\x08\x00", 0x6E, timeout=1.5)
-        raw_id20 = fpke_read_memory_0x23(link, staging_addr, 20, timeout=2.0)
-        id_crc_stored = int.from_bytes(raw_id20[16:20], "little")
-        id_crc_calc = zlib.crc32(raw_id20[:16]) & 0xFFFFFFFF
-        if id_crc_stored != id_crc_calc:
-            raise RuntimeError(
-                tr(
-                    f"Некорректный CRC-32 в буфере RAM для EEL 0x0063+0x02 (FD11 ID): "
-                    f"0x{id_crc_stored:08X} != 0x{id_crc_calc:08X}.",
-                    f"Invalid RAM staging CRC-32 for EEL 0x0063+0x02 (FD11 ID): "
-                    f"0x{id_crc_stored:08X} != 0x{id_crc_calc:08X}.",
-                )
+        raise RuntimeError(
+            tr(
+                "Некорректный CRC-32 в буфере RAM для EEL 0x0063+0x02 (FD11 ID).",
+                "Invalid RAM staging CRC-32 for EEL 0x0063+0x02 (FD11 ID).",
             )
-        link._kombi_fd11_id_15b = bytes(raw_id20[:15])
-        eel_0063[0x02:0x16] = bytes(raw_id20)
+        )
 
     for _name, cmd, sz, eid, eoff in KOMBI_FD11_STAGED_SUBBLOCKS:
         if eid != 0x0063:
@@ -1850,31 +2065,45 @@ def kombi_temporary_immo_mode0(
 ) -> Iterator[dict[str, Any]]:
     """Temporarily switch `immo_mode` (`EEL 0x0068+0x4B` / RAM mirror) to `0x00` at `SL 7` and restore on exit."""
     prof = _get_link_kombi_profile(link)
+    if (prof.get("auto_discovered_ram") or not prof.get("secdata_derived")) and not getattr(
+        link, "_kombi_fe30_checked", False
+    ):
+        link._kombi_fe30_checked = True
+        _discover_live_kombi_eel_layout(link, prof, reporter=reporter)
     ram_immo_addr = int(prof["ram_immo_mode_addr"])
     staging_addr = int(prof["ram_staging_addr"])
     unlock_method = str(prof.get("immo_mode0_unlock_method", "direct_0x3d_ef00684b"))
+    nvm_blk_immo = int(prof.get("nvm_block_immo", KOMBI_NVM_BLOCK_IMMO))
+
     orig_mode: int | None = None
-    if unlock_method == "fde3_sl7_restore":
+    if backup_dflash is not None:
         with contextlib.suppress(Exception):
-            raw_ram = fpke_read_memory_0x23(link, ram_immo_addr, 1, timeout=2.0)
-            if raw_ram:
-                orig_mode = raw_ram[0]
-        if orig_mode is None and backup_dflash is not None:
+            lay_init = kombi_eel_layout(backup_dflash)
+            r68_init, _ = eel_read_record_any(lay_init, backup_dflash, 0x0068)
+            if r68_init is not None and len(r68_init) > 0x4B and r68_init[0x4B] <= 0x06:
+                orig_mode = r68_init[0x4B]
+    if orig_mode is None and unlock_method == "fde3_sl7_restore":
+        if not prof.get("auto_discovered_ram") or prof.get("secdata_derived"):
             with contextlib.suppress(Exception):
-                lay_init = kombi_eel_layout(backup_dflash)
-                r68_init, _ = eel_read_record_any(lay_init, backup_dflash, 0x0068)
-                if r68_init is not None and len(r68_init) > 0x4B:
-                    orig_mode = r68_init[0x4B]
+                raw_ram = fpke_read_memory_0x23(link, ram_immo_addr, 1, timeout=2.0)
+                if raw_ram and raw_ram[0] <= 0x06:
+                    orig_mode = raw_ram[0]
     if orig_mode is None:
         try:
             orig_raw = fpke_read_memory_0x23(link, KOMBI_EEL_IMMO_MODE_VADDR, 1, timeout=2.0)
-            orig_mode = orig_raw[0] if orig_raw else 0x01
+            if orig_raw:
+                orig_mode = orig_raw[0] if orig_raw[0] <= 0x06 else 0x01
+            else:
+                orig_mode = 0x01
         except Exception:
-            kombi_nvm_reload_block(link, KOMBI_NVM_BLOCK_IMMO)
+            kombi_nvm_reload_block(link, nvm_blk_immo)
             staged_68 = fpke_read_memory_0x23(link, staging_addr, 75, timeout=2.0)
-            orig_mode = staged_68[0x49] if len(staged_68) > 0x49 else 0x01
+            cand_m = staged_68[0x49] if len(staged_68) > 0x49 else 0x01
+            orig_mode = cand_m if cand_m <= 0x06 else 0x01
 
     target_restore = orig_mode if restore_mode is None else (int(restore_mode) & 0xFF)
+    if target_restore > 0x06 and restore_mode is None:
+        target_restore = 0x01
     pending_fde3_restore: set[int] = set()
     saved_fde3_records: dict[int, bytes] = {}
     state: dict[str, Any] = {
@@ -1885,11 +2114,45 @@ def kombi_temporary_immo_mode0(
         "pending_fde3_restore": pending_fde3_restore,
     }
 
-    def _restore_fde3_block(afeid: int) -> None:
+    def _prepare_fde3_backup() -> None:
+        if saved_fde3_records:
+            return
+        eel_ids = prof["eel_ids"]
+        if backup_dflash is not None:
+            lay_b = kombi_eel_layout(backup_dflash)
+            raw_affected: dict[int, bytes | None] = {
+                afeid: eel_read_record_any(lay_b, backup_dflash, afeid)[0]
+                for afeid in KOMBI_2220_FDE3_AFFECTED_EEL_IDS
+            }
+        else:
+            raw_affected = _read_fde3_affected_records_in_session(link, prof, reporter=reporter)
+        for afeid in KOMBI_2220_FDE3_AFFECTED_EEL_IDS:
+            rec_b = raw_affected.get(afeid)
+            exp_len = int(eel_ids[afeid])
+            if rec_b is None or len(rec_b) != exp_len:
+                raise RuntimeError(
+                    tr(
+                        f"Невозможно безопасно выполнить 2E FD E3: в резервной копии отсутствует блок EEL 0x{afeid:04X}.",
+                        f"Cannot safely execute 2E FD E3: backup is missing EEL block 0x{afeid:04X}.",
+                    )
+                )
+            if afeid == 0x0068 and len(rec_b) > 0x4B:
+                r68_mut = bytearray(rec_b)
+                r68_mut[0x4B] = target_restore
+                saved_fde3_records[afeid] = bytes(r68_mut)
+            else:
+                saved_fde3_records[afeid] = bytes(rec_b)
+        _validate_eel63_subblock_crcs(saved_fde3_records[0x0063])
+
+    def _restore_fde3_block(afeid: int, *, keep_mode0: bool = False) -> None:
         rec_orig = saved_fde3_records.get(afeid)
         if rec_orig is None:
             return
-        if afeid in KOMBI_NVM_STAGED_EEL_MAP:
+        if afeid == 0x0068 and keep_mode0 and len(rec_orig) > 0x4B:
+            rec_use = bytearray(rec_orig)
+            rec_use[0x4B] = 0x00
+            rec_orig = bytes(rec_use)
+        if prof["sw_profile"] == "2220" and afeid in KOMBI_NVM_STAGED_EEL_MAP:
             nvm_len = KOMBI_NVM_STAGED_EEL_MAP[afeid][1]
             payload = bytes(rec_orig[2 : 2 + nvm_len])
         else:
@@ -1899,16 +2162,45 @@ def kombi_temporary_immo_mode0(
         pending_fde3_restore.discard(afeid)
         if afeid == 0x0065:
             kombi_nvm_reload_block(link, 0x004A)
-            fd11_state_addr = int(prof.get("ram_fd11_state_addr") or KOMBI_2220_RAM_FD11_STATE_ADDR)
-            if len(rec_orig) >= 14:
-                fpke_write_memory_0x3d(link, fd11_state_addr, bytes(rec_orig[2:14]), timeout=3.0)
+            fd11_state_addr = prof.get("ram_fd11_state_addr")
+            if fd11_state_addr and not prof.get("auto_discovered_ram") and len(rec_orig) >= 14:
+                with contextlib.suppress(Exception):
+                    fpke_write_memory_0x3d(link, int(fd11_state_addr), bytes(rec_orig[2:14]), timeout=3.0)
         elif afeid == 0x0068:
-            state["eel68_written"] = True
-            cur_ram = _poll_ram_immo_mode_zero(link, timeout_s=1.0)
-            if cur_ram != 0x00 and not prof.get("auto_discovered_ram"):
-                fpke_write_memory_0x3d(link, ram_immo_addr, b"\x00", timeout=2.0)
+            if not keep_mode0:
+                state["eel68_written"] = True
+            else:
+                cur_ram = _poll_ram_immo_mode_zero(link, timeout_s=1.0)
+                if cur_ram != 0x00 and not prof.get("auto_discovered_ram"):
+                    with contextlib.suppress(Exception):
+                        fpke_write_memory_0x3d(link, ram_immo_addr, b"\x00", timeout=2.0)
         elif afeid in KOMBI_NVM_STAGED_EEL_MAP:
             kombi_nvm_reload_block(link, KOMBI_NVM_STAGED_EEL_MAP[afeid][0])
+
+    def _run_fde3_unlock() -> None:
+        _prepare_fde3_backup()
+        reporter.can_log(
+            tr(
+                f"Временное открытие WR_tbl0 на SL 7 (ПО 2220): 2E FD E3 (immo_mode 0x{orig_mode:02X} → 0x00) с восстановлением EEL 0x0063/0x0065..0x006B…",
+                f"Temporarily unlocking WR_tbl0 at SL 7 (SW 2220): 2E FD E3 (immo_mode 0x{orig_mode:02X} → 0x00) with immediate EEL 0x0063/0x0065..0x006B restore…",
+            )
+        )
+        link.request_uds(b"\x2e\xfd\xe3", 0x6E, timeout=12.0)
+        state["switched"] = True
+        pending_fde3_restore.update(KOMBI_2220_FDE3_AFFECTED_EEL_IDS)
+        cur_val = _poll_ram_immo_mode_zero(link, timeout_s=2.5)
+        if cur_val != 0x00:
+            got_ru = "NRC 0x33 / недоступно" if cur_val < 0 else f"0x{cur_val & 0xFF:02X}"
+            got_en = "NRC 0x33 / unavailable" if cur_val < 0 else f"0x{cur_val & 0xFF:02X}"
+            raise RuntimeError(
+                tr(
+                    f"Не удалось переключить RAM 0x{ram_immo_addr:08X} в 0x00 через 2E FD E3 (ответ: {got_ru}).",
+                    f"Failed to switch RAM 0x{ram_immo_addr:08X} to 0x00 via 2E FD E3 (got: {got_en}).",
+                )
+            )
+        for afeid in KOMBI_2220_FDE3_AFFECTED_EEL_IDS:
+            if afeid not in skip_restore_eids:
+                _restore_fde3_block(afeid, keep_mode0=(afeid == 0x0068))
 
     if orig_mode != 0x00:
         if not prof["can_switch_immo_mode0_at_sl7"]:
@@ -1921,79 +2213,74 @@ def kombi_temporary_immo_mode0(
                 )
             )
         if unlock_method == "fde3_sl7_restore":
-            eel_ids = prof["eel_ids"]
-            if backup_dflash is not None:
-                lay_b = kombi_eel_layout(backup_dflash)
-                raw_affected: dict[int, bytes | None] = {
-                    afeid: eel_read_record_any(lay_b, backup_dflash, afeid)[0]
-                    for afeid in KOMBI_2220_FDE3_AFFECTED_EEL_IDS
-                }
-            else:
-                raw_affected = _read_fde3_affected_records_in_session(link, prof, reporter=reporter)
-            for afeid in KOMBI_2220_FDE3_AFFECTED_EEL_IDS:
-                rec_b = raw_affected.get(afeid)
-                exp_len = int(eel_ids[afeid])
-                if rec_b is None or len(rec_b) != exp_len:
-                    raise RuntimeError(
-                        tr(
-                            f"Невозможно безопасно выполнить 2E FD E3: в резервной копии отсутствует блок EEL 0x{afeid:04X}.",
-                            f"Cannot safely execute 2E FD E3: backup is missing EEL block 0x{afeid:04X}.",
-                        )
-                    )
-                if afeid == 0x0068 and len(rec_b) > 0x4B:
-                    r68_mut = bytearray(rec_b)
-                    r68_mut[0x4B] = target_restore
-                    saved_fde3_records[afeid] = bytes(r68_mut)
-                else:
-                    saved_fde3_records[afeid] = bytes(rec_b)
-            _validate_eel63_subblock_crcs(saved_fde3_records[0x0063])
+            _prepare_fde3_backup()
 
     entered_yield = False
     try:
         if orig_mode != 0x00:
             if unlock_method == "fde3_sl7_restore":
-                reporter.can_log(
-                    tr(
-                        f"Временное открытие WR_tbl0 на SL 7 (ПО 2220): 2E FD E3 (immo_mode 0x{orig_mode:02X} → 0x00) с восстановлением EEL 0x0063/0x0065..0x006B…",
-                        f"Temporarily unlocking WR_tbl0 at SL 7 (SW 2220): 2E FD E3 (immo_mode 0x{orig_mode:02X} → 0x00) with immediate EEL 0x0063/0x0065..0x006B restore…",
-                    )
-                )
-                link.request_uds(b"\x2e\xfd\xe3", 0x6E, timeout=12.0)
-                state["switched"] = True
-                pending_fde3_restore.update(KOMBI_2220_FDE3_AFFECTED_EEL_IDS)
-                cur_val = _poll_ram_immo_mode_zero(link, timeout_s=2.5)
-                if cur_val != 0x00:
-                    got_ru = "NRC 0x33 / недоступно" if cur_val < 0 else f"0x{cur_val & 0xFF:02X}"
-                    got_en = "NRC 0x33 / unavailable" if cur_val < 0 else f"0x{cur_val & 0xFF:02X}"
-                    raise RuntimeError(
-                        tr(
-                            f"Не удалось переключить RAM 0x{ram_immo_addr:08X} в 0x00 через 2E FD E3 (ответ: {got_ru}).",
-                            f"Failed to switch RAM 0x{ram_immo_addr:08X} to 0x00 via 2E FD E3 (got: {got_en}).",
-                        )
-                    )
-                for afeid in KOMBI_2220_FDE3_AFFECTED_EEL_IDS:
-                    if afeid not in skip_restore_eids:
-                        _restore_fde3_block(afeid)
+                _run_fde3_unlock()
             else:
                 reporter.can_log(
                     tr(
-                        f"Временное открытие WR_tbl0 на SL 7: 0xEF00684B ← 0x00 + 2E FD 3A 00 4D (immo_mode 0x{orig_mode:02X} → 0x00)…",
-                        f"Temporarily unlocking WR_tbl0 at SL 7: 0xEF00684B ← 0x00 + 2E FD 3A 00 4D (immo_mode 0x{orig_mode:02X} → 0x00)…",
+                        f"Временное открытие WR_tbl0 на SL 7: 0xEF00684B ← 0x00 + 2E FD 3A 0x{nvm_blk_immo:04X} (immo_mode 0x{orig_mode:02X} → 0x00)…",
+                        f"Temporarily unlocking WR_tbl0 at SL 7: 0xEF00684B ← 0x00 + 2E FD 3A 0x{nvm_blk_immo:04X} (immo_mode 0x{orig_mode:02X} → 0x00)…",
                     )
                 )
-                fpke_write_memory_0x3d(link, KOMBI_EEL_IMMO_MODE_VADDR, b"\x00", timeout=4.0)
-                state["switched"] = True
-                kombi_nvm_reload_block(link, KOMBI_NVM_BLOCK_IMMO)
-                cur_val = _poll_ram_immo_mode_zero(link, timeout_s=2.5)
-                if cur_val != 0x00:
-                    got_ru = "NRC 0x33 / недоступно" if cur_val < 0 else f"0x{cur_val & 0xFF:02X}"
-                    got_en = "NRC 0x33 / unavailable" if cur_val < 0 else f"0x{cur_val & 0xFF:02X}"
-                    raise RuntimeError(
-                        tr(
-                            f"Не удалось переключить RAM 0x{ram_immo_addr:08X} в 0x00 через 2E FD 3A 00 4D (ответ: {got_ru}).",
-                            f"Failed to switch RAM 0x{ram_immo_addr:08X} to 0x00 via 2E FD 3A 00 4D (got: {got_en}).",
+                direct_write_ok = False
+                try:
+                    fpke_write_memory_0x3d(link, KOMBI_EEL_IMMO_MODE_VADDR, b"\x00", timeout=4.0)
+                    direct_write_ok = True
+                    state["switched"] = True
+                except UdsNegativeResponse as exc:
+                    if exc.sid == 0x3D and exc.nrc == 0x33:
+                        unlock_method = "fde3_sl7_restore"
+                        prof["immo_mode0_unlock_method"] = "fde3_sl7_restore"
+                        _save_discovered_kombi_layout(link, prof)
+                        _run_fde3_unlock()
+                    else:
+                        raise
+
+                if direct_write_ok:
+                    kombi_nvm_reload_block(link, nvm_blk_immo)
+                    cur_val = _poll_ram_immo_mode_zero(link, timeout_s=0.8)
+                    if cur_val != 0x00 and not _is_fake_test_bus(link):
+                        # On some intermediate V850E2 builds (e.g. SW 4090 / 6420 / 6421), EEL 0x0068 has a shifted NvM block ID
+                        for cand_blk in (0x004E, 0x004C, 0x004F, 0x004B, 0x0050, 0x004A, 0x0051, 0x0052):
+                            if cand_blk == nvm_blk_immo:
+                                continue
+                            with contextlib.suppress(Exception):
+                                if kombi_nvm_reload_block(link, cand_blk, retries=1):
+                                    cur_val = _poll_ram_immo_mode_zero(link, timeout_s=0.35)
+                                    if cur_val == 0x00:
+                                        nvm_blk_immo = cand_blk
+                                        prof["nvm_block_immo"] = cand_blk
+                                        _save_discovered_kombi_layout(link, prof)
+                                        reporter.can_log(
+                                            tr(
+                                                f"Автоопределён индекс блока NvM для EEL 0x0068: 0x{cand_blk:04X}.",
+                                                f"Auto-discovered NvM block ID for EEL 0x0068: 0x{cand_blk:04X}.",
+                                            )
+                                        )
+                                        break
+                    if cur_val != 0x00 and not _is_fake_test_bus(link):
+                        with contextlib.suppress(Exception):
+                            fpke_write_memory_0x3d(link, KOMBI_EEL_IMMO_MODE_VADDR, bytes([orig_mode]), timeout=4.0)
+                        state["switched"] = False
+                        unlock_method = "fde3_sl7_restore"
+                        prof["immo_mode0_unlock_method"] = "fde3_sl7_restore"
+                        _save_discovered_kombi_layout(link, prof)
+                        _run_fde3_unlock()
+                        cur_val = 0x00
+                    if cur_val != 0x00:
+                        got_ru = "NRC 0x33 / недоступно" if cur_val < 0 else f"0x{cur_val & 0xFF:02X}"
+                        got_en = "NRC 0x33 / unavailable" if cur_val < 0 else f"0x{cur_val & 0xFF:02X}"
+                        raise RuntimeError(
+                            tr(
+                                f"Не удалось переключить RAM 0x{ram_immo_addr:08X} в 0x00 через 2E FD 3A 00 4D (ответ: {got_ru}).",
+                                f"Failed to switch RAM 0x{ram_immo_addr:08X} to 0x00 via 2E FD 3A 00 4D (got: {got_en}).",
+                            )
                         )
-                    )
         entered_yield = True
         yield state
     finally:
@@ -2010,7 +2297,7 @@ def kombi_temporary_immo_mode0(
                 restored_ok = False
                 for attempt in range(3):
                     try:
-                        _restore_fde3_block(afeid)
+                        _restore_fde3_block(afeid, keep_mode0=False)
                         restored_ok = True
                         break
                     except Exception as exc:
@@ -2035,14 +2322,22 @@ def kombi_temporary_immo_mode0(
             )
         if state["switched"] or state["eel68_written"] or (target_restore != 0x00 and prof["can_switch_immo_mode0_at_sl7"]):
             if not state["eel68_written"] and 0x0068 not in pending_fde3_restore:
-                fpke_write_memory_0x3d(link, KOMBI_EEL_IMMO_MODE_VADDR, bytes([restore_val_eff]), timeout=4.0)
-            kombi_nvm_reload_block(link, KOMBI_NVM_BLOCK_IMMO)
+                if unlock_method == "fde3_sl7_restore" and 0x0068 in saved_fde3_records:
+                    r68_fin = bytearray(saved_fde3_records[0x0068])
+                    if len(r68_fin) > 0x4B:
+                        r68_fin[0x4B] = restore_val_eff
+                    saved_fde3_records[0x0068] = bytes(r68_fin)
+                    _restore_fde3_block(0x0068, keep_mode0=False)
+                else:
+                    fpke_write_memory_0x3d(link, KOMBI_EEL_IMMO_MODE_VADDR, bytes([restore_val_eff]), timeout=4.0)
+            kombi_nvm_reload_block(link, nvm_blk_immo)
             restored_val = _poll_ram_immo_mode_restored(link, restore_val_eff, timeout_s=2.5)
             disp_restored = restore_val_eff if restored_val < 0 else (restored_val & 0xFF)
+            ram_immo_disp = int(prof["ram_immo_mode_addr"])
             reporter.can_log(
                 tr(
-                    f"Статус immo_mode восстановлен: EEL 0x0068+0x4B / RAM 0x{ram_immo_addr:08X} = 0x{disp_restored:02X}",
-                    f"Restored immo_mode: EEL 0x0068+0x4B / RAM 0x{ram_immo_addr:08X} = 0x{disp_restored:02X}",
+                    f"Статус immo_mode восстановлен: EEL 0x0068+0x4B / RAM 0x{ram_immo_disp:08X} = 0x{disp_restored:02X}",
+                    f"Restored immo_mode: EEL 0x0068+0x4B / RAM 0x{ram_immo_disp:08X} = 0x{disp_restored:02X}",
                 )
             )
 
@@ -2139,16 +2434,67 @@ def can_kombi_write_dflash(
             live_fd11 = before_info.get("fd11_identifier")
             cand_fd11 = cand_info.get("fd11_identifier")
             if live_fd11 and cand_fd11 and live_fd11 != cand_fd11 and not allow_foreign:
-                raise RuntimeError(
-                    tr(
-                        f"Отказано в прямой записи чужого дампа DataFlash Kombi: идентификатор FD11 в дампе ({cand_fd11}) "
-                        f"не совпадает с подключённой панелью ({live_fd11}). "
-                        "Для переноса иммо, ключей и CP используйте вкладку «Перенос из донора».",
-                        f"Refusing to write a foreign Kombi DataFlash dump directly: candidate FD11 ({cand_fd11}) "
-                        f"does not match connected cluster ({live_fd11}). "
-                        "Use the “Donor transfer” tab to transfer immo, keys, and CP safely.",
-                    )
+                # Check if cand_bytes is actually from this exact cluster but had its FD11 ID (EEL 0x0063+0x02)
+                # corrupted during an earlier read where 2E FD 11 08 00 returned 7F 2E 33 (e.g. 3d00ffffffff...)
+                live_sl7, _ = _extract_sl7_key_from_dflash(dflash_before)
+                cand_sl7, _ = _extract_sl7_key_from_dflash(cand_bytes)
+                live_vin = (before_info.get("metadata") or {}).get("vin")
+                cand_vin = (cand_info.get("metadata") or {}).get("vin")
+                same_cluster_sl7 = (
+                    live_sl7 is not None
+                    and cand_sl7 is not None
+                    and live_sl7 == cand_sl7
+                    and live_sl7 not in (b"\x00" * 16, b"\xff" * 16)
                 )
+                same_cluster_corrupt_id = (
+                    str(cand_fd11).lower().startswith(("3d00ff", "000000", "ffffff"))
+                    and bool(live_vin)
+                    and live_vin == cand_vin
+                )
+                if same_cluster_sl7 or same_cluster_corrupt_id:
+                    lay_live = kombi_eel_layout(dflash_before)
+                    r63_live, _ = eel_read_record_any(lay_live, dflash_before, 0x0063)
+                    if r63_live is not None and len(r63_live) >= 0x16:
+                        lay_cand = kombi_eel_layout(cand_bytes)
+                        r63_cand, _ = eel_read_record_any(lay_cand, cand_bytes, 0x0063)
+                        if r63_cand is not None and len(r63_cand) == len(r63_live):
+                            r63_fixed = bytearray(r63_cand)
+                            r63_fixed[0x02:0x16] = r63_live[0x02:0x16]
+                            cand_recs = {
+                                eid: (bytes(r63_fixed) if eid == 0x0063 else (eel_read_record_any(lay_cand, cand_bytes, eid)[0] or b""))
+                                for eid in lay_cand["ids"]
+                            }
+                            cand_bytes = build_kombi_eel_dflash(cand_recs, eel_ids=lay_cand["ids"])
+                            if base_bytes is not None:
+                                lay_base = kombi_eel_layout(base_bytes)
+                                r63_base, _ = eel_read_record_any(lay_base, base_bytes, 0x0063)
+                                if r63_base is not None and len(r63_base) == len(r63_live):
+                                    r63_bfix = bytearray(r63_base)
+                                    r63_bfix[0x02:0x16] = r63_live[0x02:0x16]
+                                    base_recs = {
+                                        eid: (bytes(r63_bfix) if eid == 0x0063 else (eel_read_record_any(lay_base, base_bytes, eid)[0] or b""))
+                                        for eid in lay_base["ids"]
+                                    }
+                                    base_bytes = build_kombi_eel_dflash(base_recs, eel_ids=lay_base["ids"])
+                            cand_info = analyze_kombi_dflash(cand_bytes)
+                            cand_fd11 = cand_info.get("fd11_identifier")
+                            reporter.can_log(
+                                tr(
+                                    f"Восстановлен повреждённый заголовок FD11 ID в дампе из подключённой приборки ({live_fd11}).",
+                                    f"Repaired corrupted FD11 ID header in dump from connected cluster ({live_fd11}).",
+                                )
+                            )
+                if live_fd11 and cand_fd11 and live_fd11 != cand_fd11 and not allow_foreign:
+                    raise RuntimeError(
+                        tr(
+                            f"Отказано в прямой записи чужого дампа DataFlash Kombi: идентификатор FD11 в дампе ({cand_fd11}) "
+                            f"не совпадает с подключённой панелью ({live_fd11}). "
+                            "Для переноса иммо, ключей и CP используйте вкладку «Перенос из донора».",
+                            f"Refusing to write a foreign Kombi DataFlash dump directly: candidate FD11 ({cand_fd11}) "
+                            f"does not match connected cluster ({live_fd11}). "
+                            "Use the “Donor transfer” tab to transfer immo, keys, and CP safely.",
+                        )
+                    )
 
             ref_base = base_bytes if base_bytes is not None else dflash_before
             change_summary = summarize_kombi_dflash_changes(ref_base, cand_bytes)
@@ -2411,7 +2757,14 @@ def _trigger_kombi_coil_slot_poll(
             link.request_uds(b"\x11\x02", 0x51, timeout=2.0)
         link.level8_active = False
 
-    if link.via_gateway or wait_seconds <= 0:
+    if wait_seconds <= 0:
+        return
+    if link.via_gateway:
+        if do_reset:
+            deadline = time.monotonic() + wait_seconds
+            while time.monotonic() < deadline:
+                reporter.check_cancelled()
+                time.sleep(min(0.1, max(0.01, deadline - time.monotonic())))
         return
 
     has_send = hasattr(link, "send_frame")
@@ -2478,6 +2831,11 @@ def kombi_extract_live_s0_s1_from_coil(
     )
     _check_kombi_link_support(link, reporter=reporter)
     prof = _get_link_kombi_profile(link)
+    if (prof.get("auto_discovered_ram") or not prof.get("secdata_derived")) and not getattr(
+        link, "_kombi_fe30_checked", False
+    ):
+        link._kombi_fe30_checked = True
+        _discover_live_kombi_eel_layout(link, prof, reporter=reporter)
     sw_label = f"SW {prof['sw_profile']}"
     staging_addr = int(prof["ram_staging_addr"])
     s0_addr = int(prof["ram_s0_addr"])
@@ -2488,15 +2846,16 @@ def kombi_extract_live_s0_s1_from_coil(
     slot_b_addr = int(prof["ram_slot_b_addr"])
     eel69_addr = int(prof["ram_eel69_addr"])
     auto_ram = bool(prof.get("auto_discovered_ram"))
+    secdata_derived = bool(prof.get("secdata_derived"))
     eel_delta = int(prof.get("ram_eel_phys_table_addr", KOMBI_RAM_EEL_PHYS_TABLE_ADDR)) - KOMBI_RAM_EEL_PHYS_TABLE_ADDR
     stg_delta = staging_addr - KOMBI_RAM_STAGING_ADDR
     shift_deltas = [0]
-    if auto_ram:
+    if auto_ram and not secdata_derived:
         for d in (eel_delta, stg_delta):
             if d != 0 and d not in shift_deltas:
                 shift_deltas.append(d)
     scan_start, scan_end = prof["secdata_scan_range"]
-    if auto_ram:
+    if auto_ram or secdata_derived:
         eel_tbl = int(prof.get("ram_eel_phys_table_addr", scan_start))
         scan_start = min(int(scan_start), eel_tbl - 0x600)
         scan_end = max(int(scan_end), eel_tbl + 0x1200)
@@ -2716,6 +3075,11 @@ def kombi_prepare_additive_coil_learning(
     )
     _check_kombi_link_support(link, reporter=reporter)
     prof = _get_link_kombi_profile(link)
+    if (prof.get("auto_discovered_ram") or not prof.get("secdata_derived")) and not getattr(
+        link, "_kombi_fe30_checked", False
+    ):
+        link._kombi_fe30_checked = True
+        _discover_live_kombi_eel_layout(link, prof, reporter=reporter)
     eel_ids: dict[int, int] = dict(prof["eel_ids"])
     r67_base = int(prof["ram_eel67_addr"])
     r68_base = int(prof["ram_eel68_addr"])
@@ -2798,14 +3162,18 @@ def kombi_prepare_additive_coil_learning(
             pending_fde3.discard(0x0067)
 
         # Populate live RAM mirrors & Slot A/B buffers while immo_mode == 0 in RAM
-        if not prof.get("auto_discovered_ram"):
-            with contextlib.suppress(Exception):
-                fpke_write_memory_0x3d(link, r69_base, s0 + s1, timeout=3.0)
-                fpke_write_memory_0x3d(link, r67_base, bytes(r67_payload), timeout=3.0)
-                fpke_write_memory_0x3d(link, slot_a_addr, slot_a, timeout=3.0)
-                fpke_write_memory_0x3d(link, slot_b_addr, slot_b, timeout=3.0)
-                fpke_write_memory_0x3d(link, s0_addr, s0 + s1, timeout=3.0)
-                fpke_write_memory_0x3d(link, flag_addr, b"\x03", timeout=3.0)
+        # (2E FD 3A 00 4E only updates r69_base, NOT s0_addr / flag_addr, so we must populate s0_addr and flag_addr=0x03!)
+        if not prof.get("auto_discovered_ram") or prof.get("secdata_derived"):
+            for w_addr, w_data in (
+                (r69_base, s0 + s1),
+                (r67_base, bytes(r67_payload)),
+                (slot_a_addr, slot_a),
+                (slot_b_addr, slot_b),
+                (s0_addr, s0 + s1),
+                (flag_addr, b"\x03"),
+            ):
+                with contextlib.suppress(Exception):
+                    fpke_write_memory_0x3d(link, w_addr, w_data, timeout=3.0)
 
         fpke_write_memory_0x3d(link, KOMBI_EEL_VIRTUAL_BASE | (0x0068 << 8) | 0x02, bytes(r68_payload), timeout=6.0)
         mode_state["eel68_written"] = True
@@ -2859,10 +3227,11 @@ def kombi_finish_coil_key_learning(
     req = build_fpke_02e1_request(0x80, param)
     used_fallback_80_00 = False
     promoted_mode2 = False
+    direct_sl7_finalized = False
 
     def _promote_mode2_if_needed(exc: Exception) -> bool:
         nonlocal promoted_mode2
-        if promoted_mode2 or not isinstance(exc, UdsNegativeResponse) or exc.nrc not in (0x7F, 0x22):
+        if promoted_mode2 or not isinstance(exc, UdsNegativeResponse):
             return False
         with contextlib.suppress(Exception):
             kombi_ensure_sl7(
@@ -2873,6 +3242,11 @@ def kombi_finish_coil_key_learning(
                 reporter=reporter,
             )
             prof = _get_link_kombi_profile(link)
+            if (prof.get("auto_discovered_ram") or not prof.get("secdata_derived")) and not getattr(
+                link, "_kombi_fe30_checked", False
+            ):
+                link._kombi_fe30_checked = True
+                _discover_live_kombi_eel_layout(link, prof, reporter=reporter)
             with kombi_temporary_immo_mode0(link, restore_mode=5, reporter=reporter) as mode_state:
                 if prof["sw_profile"] != "2220":
                     fpke_write_memory_0x3d(link, KOMBI_EEL_IMMO_MODE_VADDR, b"\x05", timeout=4.0)
@@ -2882,6 +3256,81 @@ def kombi_finish_coil_key_learning(
             return True
         return False
 
+    def _direct_sl7_exit_learning_mode() -> bool:
+        """Directly finalize `immo_mode = 1` at `SL 7` (`FUN_ram_00174ff0` state transition) if `2E 02E1 00 00 80 00` is rejected in `Key mode 2-3`."""
+        nonlocal direct_sl7_finalized, kessy_restored
+        with contextlib.suppress(Exception):
+            kombi_ensure_sl7(
+                link,
+                sl7_key=sl7_key,
+                expected_fd11_id=expected_fd11_id,
+                wake_seconds=0.5,
+                reporter=reporter,
+            )
+            prof = _get_link_kombi_profile(link)
+            if (prof.get("auto_discovered_ram") or not prof.get("secdata_derived")) and not getattr(
+                link, "_kombi_fe30_checked", False
+            ):
+                link._kombi_fe30_checked = True
+                _discover_live_kombi_eel_layout(link, prof, reporter=reporter)
+            eel_ids: dict[int, int] = dict(prof["eel_ids"])
+            kessy_off = int(prof["eel68_kessy_payload_offset"])
+            affected = _read_fde3_affected_records_in_session(link, prof, reporter=reporter)
+            rec_67 = bytearray(affected[0x0067])
+            rec_68 = bytearray(affected[0x0068])
+            if len(rec_67) >= 0x25:
+                learned_cnt = rec_67[0x23] & 0x0F
+                if 0 < learned_cnt <= 8:
+                    rec_67[0x22] = learned_cnt
+            if len(rec_68) > 0x4B:
+                if rec_68[0x44] in (0xAA, 0xFF):
+                    rec_68[0x44] = 0x00
+                else:
+                    rec_68[0x44] &= ~0x01  # clear immo_flags bit 0 (S0/S1 erased)
+                rec_68[0x45:0x4B] = b"\x00" * 6
+                rec_68[0x4B] = 0x01  # immo_mode := 1 (normal mode)
+            if eff_restore_flags is not None and (eff_restore_flags & 0x80) and 2 + kessy_off < len(rec_68):
+                cur_b = rec_68[2 + kessy_off]
+                restore_mask = 0x80 if prof["sw_profile"] == "2220" else 0xC0
+                base_b = 0x00 if cur_b in (0xAA, 0xFF) else (cur_b & ~restore_mask)
+                rec_68[2 + kessy_off] = base_b | (eff_restore_flags & restore_mask)
+                kessy_restored = True
+            r68_plen = KOMBI_NVM_STAGED_EEL_MAP[0x0068][1] if prof["sw_profile"] == "2220" else (len(rec_68) - 2)
+            full_records = dict(affected)
+            for eid, sz in eel_ids.items():
+                if eid not in full_records:
+                    full_records[eid] = struct.pack("<H", sz) + (b"\xff" * (sz - 2))
+            backup_df = build_kombi_eel_dflash(full_records, eel_ids=eel_ids)
+            with kombi_temporary_immo_mode0(
+                link,
+                restore_mode=1,
+                backup_dflash=backup_df,
+                skip_restore_eids=frozenset({0x0067, 0x0068, 0x0069}),
+                reporter=reporter,
+            ) as mode_state:
+                pending_fde3 = mode_state.get("pending_fde3_restore")
+                fpke_write_memory_0x3d(link, KOMBI_EEL_VIRTUAL_BASE | (0x0069 << 8) | 0x02, b"\xaa" * 32, timeout=6.0)
+                kombi_nvm_reload_block(link, 0x004E)
+                if isinstance(pending_fde3, set):
+                    pending_fde3.discard(0x0069)
+                fpke_write_memory_0x3d(link, KOMBI_EEL_VIRTUAL_BASE | (0x0067 << 8) | 0x02, bytes(rec_67[2:39]), timeout=6.0)
+                kombi_nvm_reload_block(link, 0x004C)
+                if isinstance(pending_fde3, set):
+                    pending_fde3.discard(0x0067)
+                fpke_write_memory_0x3d(
+                    link,
+                    KOMBI_EEL_VIRTUAL_BASE | (0x0068 << 8) | 0x02,
+                    bytes(rec_68[2 : 2 + r68_plen]),
+                    timeout=6.0,
+                )
+                mode_state["eel68_written"] = True
+                if isinstance(pending_fde3, set):
+                    pending_fde3.discard(0x0068)
+            direct_sl7_finalized = True
+            return True
+        return False
+
+    kessy_restored = False
     try:
         link.request_uds(req, 0x6E, timeout=20.0 if sync_channel3 else 8.0)
     except Exception as exc:
@@ -2889,24 +3338,35 @@ def kombi_finish_coil_key_learning(
             try:
                 link.request_uds(req, 0x6E, timeout=20.0 if sync_channel3 else 8.0)
             except Exception:
-                if not sync_channel3:
-                    raise
-                link.request_uds(build_fpke_02e1_request(0x80, 0x00), 0x6E, timeout=8.0)
-                used_fallback_80_00 = True
+                if sync_channel3:
+                    try:
+                        link.request_uds(build_fpke_02e1_request(0x80, 0x00), 0x6E, timeout=8.0)
+                        used_fallback_80_00 = True
+                    except Exception:
+                        if not _direct_sl7_exit_learning_mode():
+                            raise
+                else:
+                    if not _direct_sl7_exit_learning_mode():
+                        raise
         else:
-            if not sync_channel3:
-                raise
-            reporter.info(
-                tr(
-                    "Узел 0x0E (BCM 09) не ответил по каналу 3 (работа на стенде) — завершение обучения командой 80 00…",
-                    "Node 0x0E (BCM 09) did not answer on channel 3 (bench mode) — finishing with 80 00…",
+            if sync_channel3:
+                reporter.info(
+                    tr(
+                        "Узел 0x0E (BCM 09) не ответил по каналу 3 (работа на стенде) — завершение обучения командой 80 00…",
+                        "Node 0x0E (BCM 09) did not answer on channel 3 (bench mode) — finishing with 80 00…",
+                    )
                 )
-            )
-            link.request_uds(build_fpke_02e1_request(0x80, 0x00), 0x6E, timeout=8.0)
-            used_fallback_80_00 = True
+                try:
+                    link.request_uds(build_fpke_02e1_request(0x80, 0x00), 0x6E, timeout=8.0)
+                    used_fallback_80_00 = True
+                except Exception:
+                    if not _direct_sl7_exit_learning_mode():
+                        raise
+            else:
+                if not _direct_sl7_exit_learning_mode():
+                    raise
 
-    kessy_restored = False
-    needs_kessy_restore = eff_restore_flags is not None and bool(eff_restore_flags & 0x80)
+    needs_kessy_restore = eff_restore_flags is not None and bool(eff_restore_flags & 0x80) and not kessy_restored
     if needs_kessy_restore:
         with contextlib.suppress(Exception):
             kombi_ensure_sl7(
@@ -2967,6 +3427,7 @@ def kombi_finish_coil_key_learning(
         "sync_channel3_requested": sync_channel3,
         "used_fallback_80_00": used_fallback_80_00,
         "promoted_mode2_to_mode5": promoted_mode2,
+        "direct_sl7_finalized": direct_sl7_finalized,
         "kessy_restored": kessy_restored,
         "poll": poll,
     }

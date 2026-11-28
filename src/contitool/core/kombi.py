@@ -90,14 +90,31 @@ KOMBI_RAM_ODO_METERS_ADDR = 0xFEDC8A48  # DAT_ram_fedc8a44[1], live odometer in 
 KOMBI_RAM_ODO_DPOOL_ADDR = 0xFEDC1338  # DPOOL 0x260 meters (LE32), read by 22 2203 and saved to Retention RAM on sleep
 KOMBI_RETAIN_ODO_DPOOL_ADDR = 0xFF7605DC  # Retention RAM DPOOL 0x140 meters (LE32), restored on warm reset (11 02 / 11 01)
 KOMBI_RAM_S0_ADDR = 0xFEDC83C4  # 32 B: S0 (16 B) || S1 (16 B) packed by 0x00199D90 on SW 0310
-KOMBI_RAM_SLOTS_FLAG_ADDR = 0xFEDC83FA  # 1 B: bit 0 = Slot A loaded, bit 1 = Slot B loaded (0x03 = both)
+KOMBI_RAM_SLOTS_FLAG_ADDR = 0xFEDC83F9  # 1 B: bit 0 = Slot A loaded, bit 1 = Slot B loaded (0x03 = both)
 KOMBI_RAM_RECOG_STATE_ADDR = 0xFEDC8361  # 1 B: transponder recognition state
 KOMBI_RAM_SLOT_A_ADDR = 0xFEDC82FC  # 16 B: raw decrypted Slot A plaintext (0x0019655A)
 KOMBI_RAM_SLOT_B_ADDR = 0xFEDC831C  # 16 B: raw decrypted Slot B plaintext (0x0019655A)
-KOMBI_RAM_EEL67_ADDR = 0xFEDC8007  # 37 B: RAM mirror of NVM 0x4C / EEL 0x0067 (key IDs + allowed/learned)
+KOMBI_RAM_EEL67_ADDR = 0xFEDC807A  # 37 B: RAM mirror of NVM 0x4C / EEL 0x0067 (key IDs + allowed/learned)
 KOMBI_RAM_EEL68_ADDR = 0xFEDC802C  # 76 B: RAM mirror of NVM 0x4D / EEL 0x0068 (VIN, K_c, flags, immo_mode)
 KOMBI_RAM_EEL69_ADDR = 0xFEDC7F90  # 32 B: RAM mirror of NVM 0x4E / EEL 0x0069 (S0 || S1)
 KOMBI_SECDATA_SCAN_RANGE: tuple[int, int] = (0xFEDC7E88, 0xFEDC87A0)
+
+# Verified V850E2 5F0 920 750 E (SW 0310) / 5F0 920 759 E (SW 0312) RAM addresses (from FL_5F0920759E__0312_S.frf)
+KOMBI_0312_RAM_STAGING_ADDR = 0xFEDD6138
+KOMBI_0312_RAM_SL7_KEY_ADDR = 0xFEDD6160
+KOMBI_0312_RAM_EEL_PHYS_TABLE_ADDR = 0xFEDC84AC
+KOMBI_0312_RAM_LEVEL_ADDR = 0xFEDC904F
+KOMBI_0312_RAM_IMMO_MODE_ADDR = 0xFEDC8931
+KOMBI_0312_RAM_ODO_MIRROR_ADDR = 0xFEDC88BC
+KOMBI_0312_RAM_S0_ADDR = 0xFEDC8C80
+KOMBI_0312_RAM_SLOTS_FLAG_ADDR = 0xFEDC8CB5
+KOMBI_0312_RAM_RECOG_STATE_ADDR = 0xFEDC8C1D
+KOMBI_0312_RAM_SLOT_A_ADDR = 0xFEDC8BB8
+KOMBI_0312_RAM_SLOT_B_ADDR = 0xFEDC8BD8
+KOMBI_0312_RAM_EEL67_ADDR = 0xFEDC8936
+KOMBI_0312_RAM_EEL68_ADDR = 0xFEDC88E8
+KOMBI_0312_RAM_EEL69_ADDR = 0xFEDC884C
+KOMBI_0312_SECDATA_SCAN_RANGE: tuple[int, int] = (0xFEDC8744, 0xFEDC9058)
 
 KOMBI_NVM_BLOCK_CODING = 0x001C  # EEL 0x0030 (43 B)
 KOMBI_NVM_BLOCK_ODO_REPAIR = 0x0021  # EEL 0x0035 (4 B)
@@ -243,15 +260,69 @@ KOMBI_FD11_STAGED_SUBBLOCKS: tuple[tuple[str, bytes, int, int, int], ...] = (
     ("0x006416_slot6_key", bytes.fromhex("2efd110a06"), 20, 0x0064, 0x16),
 )
 
-KOMBI_VERIFIED_SW_VERSIONS: tuple[str, ...] = ("0310", "2220")
-KOMBI_VERIFIED_PART_NUMBERS: tuple[str, ...] = ("5NA920740B", "8V0920860E")
+KOMBI_VERIFIED_SW_VERSIONS: tuple[str, ...] = ("0310", "0312", "2220")
+KOMBI_VERIFIED_PART_NUMBERS: tuple[str, ...] = ("5NA920740B", "5F0920750E", "5F0920759E", "8V0920860E")
+
+
+def kombi_derive_secdata_addresses(
+    phys_table_addr: int,
+    eel_ids: dict[int, int] | None = None,
+) -> dict[str, Any]:
+    """Derive exact V850E2 `.secdata` RAM mirror & LF coil buffer addresses from `.EEL_Data` (`phys_table_addr`, returned by `22 FE30`)."""
+    eids = eel_ids or EEL_KOMBI_0310_IDS
+    n_blocks = len(eids)
+    eel_data_sz = 0x26C if n_blocks >= 132 else 0x268
+    if int(phys_table_addr) >= 0xFEDF0000:
+        secdata_base = KOMBI_2220_SECDATA_SCAN_RANGE[0]
+    else:
+        secdata_base = (int(phys_table_addr) + eel_data_sz + 0x2C) & 0xFFFFFFFF
+    eel66_sz = int(eids.get(0x0066, 22))
+    if eel66_sz <= 17:
+        return {
+            "ram_eel_phys_table_addr": int(phys_table_addr),
+            "ram_eel69_addr": secdata_base + 0x108,
+            "ram_odo_mirror_addr": secdata_base + 0x178,
+            "ram_eel65_addr": secdata_base + 0x184,
+            "ram_eel67_addr": secdata_base + 0x1A1,
+            "ram_eel68_addr": secdata_base + 0x1C6,
+            "ram_immo_mode_addr": secdata_base + 0x20F,
+            "ram_slot_a_addr": secdata_base + 0x438,
+            "ram_slot_b_addr": secdata_base + 0x458,
+            "ram_recog_state_addr": secdata_base + 0x49C,
+            "ram_s0_addr": secdata_base + 0x4E8,
+            "ram_slots_flag_addr": secdata_base + 0x51D,
+            "ram_level_addr": secdata_base + 0x88F,
+            "ram_fd11_state_addr": secdata_base + 0x8A1,
+            "eel68_kessy_payload_offset": 0x3F,
+            "secdata_scan_range": (secdata_base, secdata_base + 0x8B8),
+            "secdata_derived": True,
+        }
+    return {
+        "ram_eel_phys_table_addr": int(phys_table_addr),
+        "ram_eel69_addr": secdata_base + 0x108,
+        "ram_odo_mirror_addr": secdata_base + 0x178,
+        "ram_eel65_addr": secdata_base + 0x184,
+        "ram_eel68_addr": secdata_base + 0x1A4,
+        "ram_immo_mode_addr": secdata_base + 0x1ED,
+        "ram_eel67_addr": secdata_base + 0x1F2,
+        "ram_slot_a_addr": secdata_base + 0x474,
+        "ram_slot_b_addr": secdata_base + 0x494,
+        "ram_recog_state_addr": secdata_base + 0x4D9,
+        "ram_s0_addr": secdata_base + 0x53C,
+        "ram_slots_flag_addr": secdata_base + 0x571,
+        "ram_fd11_state_addr": secdata_base + 0x8C5,
+        "ram_level_addr": secdata_base + 0x90B,
+        "eel68_kessy_payload_offset": 0x4B,
+        "secdata_scan_range": (secdata_base, secdata_base + 0x918),
+        "secdata_derived": True,
+    }
 
 
 def get_kombi_sw_profile(
     sw_version: str | None = None,
     part_number: str | None = None,
 ) -> dict[str, Any]:
-    """Return the verified V850E2 Kombi firmware profile (`0310` for `5NA 920 740 B` or `2220` for `8V0 920 860 E`)."""
+    """Return the verified V850E2 Kombi firmware profile (`0310` for `5NA 920 740 B`, `5F0 920 750/759 E` or `2220` for `8V0 920 860 E`)."""
     sw_norm = "".join((sw_version or "").split()).upper()
     pn_norm = "".join((part_number or "").split()).upper()
     if sw_norm.startswith("22") or pn_norm.startswith("8V0920860"):
@@ -287,6 +358,43 @@ def get_kombi_sw_profile(
             "ram_eel69_addr": KOMBI_2220_RAM_EEL69_ADDR,
             "eel68_kessy_payload_offset": 0x3F,
             "secdata_scan_range": KOMBI_2220_SECDATA_SCAN_RANGE,
+        }
+    if sw_norm == "0312" or pn_norm.startswith(("5F0920750", "5F0920759")):
+        lbl_sw = sw_norm or "0310"
+        lbl_pn = pn_norm or "5F0920750E"
+        return {
+            "sw_profile": "0310",
+            "platform": f"V850E2-KOMBI-{lbl_sw}",
+            "target_label": f"SEAT Kombi MQB V850E2 SW {lbl_sw} ({lbl_pn})",
+            "sa1_delta": KOMBI_SA1_DELTA,
+            "sa1_lockout_reset_delta": KOMBI_SA1_LOCKOUT_RESET_DELTA,
+            "ram_staging_addr": KOMBI_0312_RAM_STAGING_ADDR,
+            "ram_sl7_key_addr": KOMBI_0312_RAM_SL7_KEY_ADDR,
+            "ram_eel_phys_table_addr": KOMBI_0312_RAM_EEL_PHYS_TABLE_ADDR,
+            "ram_level_addr": KOMBI_0312_RAM_LEVEL_ADDR,
+            "ram_immo_mode_addr": KOMBI_0312_RAM_IMMO_MODE_ADDR,
+            "ram_odo_mirror_addr": KOMBI_0312_RAM_ODO_MIRROR_ADDR,
+            "ram_odo_meters_addr": KOMBI_RAM_ODO_METERS_ADDR,
+            "ram_odo_dpool_addr": KOMBI_RAM_ODO_DPOOL_ADDR,
+            "retain_odo_dpool_addr": KOMBI_RETAIN_ODO_DPOOL_ADDR,
+            "eel_ids": EEL_KOMBI_0310_IDS,
+            "eel_logical_size": KOMBI_EEL_LOGICAL_SIZE,
+            "can_switch_immo_mode0_at_sl7": True,
+            "immo_mode0_unlock_method": "direct_0x3d_ef00684b",
+            "ram_fd11_state_addr": None,
+            "wr_privileged_eel_ids": KOMBI_WR_PRIVILEGED_EEL_IDS,
+            "ram_s0_addr": KOMBI_0312_RAM_S0_ADDR,
+            "ram_slots_flag_addr": KOMBI_0312_RAM_SLOTS_FLAG_ADDR,
+            "ram_recog_state_addr": KOMBI_0312_RAM_RECOG_STATE_ADDR,
+            "ram_last_key_id_addr": None,
+            "ram_slot_a_addr": KOMBI_0312_RAM_SLOT_A_ADDR,
+            "ram_slot_b_addr": KOMBI_0312_RAM_SLOT_B_ADDR,
+            "ram_eel67_addr": KOMBI_0312_RAM_EEL67_ADDR,
+            "ram_eel68_addr": KOMBI_0312_RAM_EEL68_ADDR,
+            "ram_eel69_addr": KOMBI_0312_RAM_EEL69_ADDR,
+            "eel68_kessy_payload_offset": 0x4B,
+            "secdata_scan_range": KOMBI_0312_SECDATA_SCAN_RANGE,
+            "secdata_derived": True,
         }
     return {
         "sw_profile": "0310",
@@ -360,10 +468,11 @@ def is_kombi_ident(ident: list[dict[str, str]] | dict[str, Any] | None) -> bool:
     if "FPK" in odx or "FPK" in sys_name or "AU27" in odx:
         return False
     if pn.startswith("83A920700") or (
-        len(pn) >= 9 and pn[3:9] in ("920790", "920791", "920794", "920795", "920890", "920891")
+        len(pn) >= 9
+        and pn[3:9] in ("920320", "920790", "920791", "920794", "920795", "920890", "920891", "920894", "920895")
     ):
         return False
-    if pn in KOMBI_VERIFIED_PART_NUMBERS or pn.startswith(("5NA920740", "8V0920860", "6P0920740")):
+    if pn in KOMBI_VERIFIED_PART_NUMBERS or pn.startswith(("5NA920740", "8V0920860", "6P0920740", "5F0920750", "5F0920759")):
         return True
     if "MQBA0" in odx:
         return False

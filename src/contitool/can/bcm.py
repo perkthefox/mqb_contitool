@@ -608,7 +608,16 @@ def _enter_bcm_diagnostic_session(link: BcmCanLink, session_id: int = 0x03, *, t
                 continue
             return False
         except (TimeoutError, can.CanError, UnexpectedUdsResponse):
-            if not link.via_gateway and attempt == 0:
+            if attempt == 0:
+                if link.via_gateway:
+                    if not link._should_use_hw_uds():
+                        with contextlib.suppress(*TRANSPORT_ERRORS):
+                            link._send_frame(0x710, b"\x02\x10\x03\xaa\xaa\xaa\xaa\xaa", is_extended_id=False)
+                        with contextlib.suppress(*TRANSPORT_ERRORS):
+                            link.send_komfort_wake_burst()
+                    if not _is_in_memory_bus(link):
+                        time.sleep(0.10)
+                    continue
                 link.send_komfort_wake_burst()
                 time.sleep(0.04)
                 continue
