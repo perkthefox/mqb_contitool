@@ -512,15 +512,65 @@ def build_fd11_proof(
 # ────────────────────────────── Detection Helpers ──────────────────────────────
 
 
-FPKE_VERIFIED_SW_VERSIONS: tuple[str, ...] = ("6181", "1701", "1703", "1711")
-FPKE_VERIFIED_PART_NUMBERS: tuple[str, ...] = ("83A920700E", "5E0920790A", "5NA920790D")
+FPKE_VERIFIED_SW_VERSIONS: tuple[str, ...] = (
+    "6181",
+    "5400",
+    "4320",
+    "1711",
+    "1703",
+    "1701",
+    "1651",
+    "0640",
+    "0510",
+)
+FPKE_VERIFIED_PART_NUMBERS: tuple[str, ...] = (
+    "83A920700E",
+    "83A920700D",
+    "83A920700B",
+    "83A920800B",
+    "83A920700",
+    "5E0920790A",
+    "5F0920790A",
+    "5F0920790",
+    "17A920790A",
+    "17A920790",
+    "5NA920790D",
+)
+
+
+def fpke_is_non_continental(
+    ident: list[dict[str, str]] | dict[str, Any] | None = None,
+    *,
+    f197: str | None = None,
+    f19e: str | None = None,
+    f17c: str | None = None,
+) -> bool:
+    """Return True when UDS DIDs (`F197`, `F19E`, `F17C`) identify a non-Continental cluster (e.g. Bosch Virtual Cockpit `BVX` / `EV_DashBoardFPKAU` / `FBenRDW`)."""
+    vals: dict[str, str] = {}
+    if isinstance(ident, list):
+        vals = {str(it.get("did", "")).upper(): str(it.get("value", "")).strip() for it in ident}
+    elif isinstance(ident, dict):
+        vals = {
+            "F197": str(ident.get("system_name") or ident.get("F197") or "").strip(),
+            "F19E": str(ident.get("asam_odx") or ident.get("F19E") or "").strip(),
+            "F17C": str(ident.get("fazit") or ident.get("F17C") or "").strip(),
+        }
+    sys_name = (f197 if f197 is not None else vals.get("F197", "")).strip().upper()
+    odx = (f19e if f19e is not None else vals.get("F19E", "")).strip().upper()
+    fazit = (f17c if f17c is not None else vals.get("F17C", "")).strip().upper()
+    meta_upper = f"{sys_name} {odx} {fazit}"
+    if any(tok in meta_upper for tok in ("VISTEON", "BOSCH", "JCI", "JOHNSON", "MARELLI")):
+        return True
+    if fazit.startswith("BVX") or "EV_DASHBOARDFPKAU" in odx or sys_name.startswith("FBEN"):
+        return True
+    return False
 
 
 def is_fpke_ident(ident: list[dict[str, str]]) -> bool:
     """True when UDS identification DIDs belong to a VAG FPK_E (RH850/D1L + R-Car D1) instrument cluster."""
     from contitool.core.kombi import is_kombi_ident
 
-    if is_kombi_ident(ident):
+    if is_kombi_ident(ident) or fpke_is_non_continental(ident):
         return False
     vals = {item.get("did", ""): item.get("value", "").strip() for item in ident or []}
     odx = vals.get("F19E", "").upper()
@@ -575,8 +625,7 @@ def fpke_support_info(
 
     pn_norm = "".join(pn.split()).upper()
     sw_norm = "".join(sw.split()).upper()
-    meta_upper = f"{sys_name} {odx} {fazit}"
-    non_conti = any(tok in meta_upper for tok in ("VISTEON", "BOSCH", "JCI", "JOHNSON", "MARELLI"))
+    non_conti = fpke_is_non_continental(ident, f197=f197, f19e=f19e, f17c=f17c)
 
     if non_conti:
         verified = False
@@ -588,18 +637,28 @@ def fpke_support_info(
         verified = pn_norm in FPKE_VERIFIED_PART_NUMBERS
 
     warning: str | None = None
-    if not verified:
+    if non_conti:
+        unit_id_ru = f"{pn} (ПО {sw})" if (pn and sw) else (pn or f"ПО {sw}" or "Bosch / Visteon")
+        unit_id_en = f"{pn} (SW {sw})" if (pn and sw) else (pn or f"SW {sw}" or "Bosch / Visteon")
+        warning = tr(
+            f"Блок {unit_id_ru} официально не поддерживается (панель приборов другого производителя, например Bosch Virtual Cockpit / Visteon, "
+            "а не Continental FPK_E). Доступны только стандартные операции UDS; чтение памяти Continental RH850 Level 8 неприменимо.",
+            f"Unit {unit_id_en} is not officially supported (non-Continental instrument cluster, e.g. Bosch Virtual Cockpit / Visteon, "
+            "not Continental FPK_E). Only standard UDS operations are available; Continental RH850 Level 8 memory access is not applicable.",
+        )
+    elif not verified:
         unit_id_ru = f"{pn} (ПО {sw})" if (pn and sw) else (pn or f"ПО {sw}")
         unit_id_en = f"{pn} (SW {sw})" if (pn and sw) else (pn or f"SW {sw}")
         warning = tr(
             f"Блок {unit_id_ru} официально не поддерживается. Можно попробовать чтение по UDS и Level 8 "
-            "(проверены Continental FPK_E с ПО 6181, 1701, 1703 и 1711); перед записью в память будьте осторожны.",
+            "(проверены Continental FPK_E с ПО 0510, 0640, 1651, 1701, 1703, 1711, 4320, 5400 и 6181); перед записью в память будьте осторожны.",
             f"Unit {unit_id_en} is not officially supported. You can still try UDS and Level 8 reading "
-            "(verified Continental FPK_E SW: 6181, 1701, 1703, 1711); use caution before writing to memory.",
+            "(verified Continental FPK_E SW: 0510, 0640, 1651, 1701, 1703, 1711, 4320, 5400, 6181); use caution before writing to memory.",
         )
 
     return {
         "verified": verified,
+        "non_continental": non_conti,
         "part_number": pn,
         "sw_version": sw,
         "warning": warning,
@@ -704,7 +763,14 @@ def validate_fpke_extra_area(data: bytes) -> None:
         raise RuntimeError(f"Extra Area too short: {len(data)} bytes (expected >= 128)")
     invalid_opbt_words = {b"\x00" * 4, b"\xff" * 4, b"\x55" * 4}
     invalid_security_words = {b"\x00" * 4, b"\x55" * 4}
-    if data[:0x40] != b"\xff" * 0x40:
+    has_erased_prefix = data[:0x40] == b"\xff" * 0x40
+    has_trim_prefix = (
+        data[:4] == b"\x5a\xa5\xa5\x5a"
+        and data[0x44:0x50] == b"\xff" * 12
+        and data[0x64:0x70] == b"\xff" * 12
+        and data[0x74:0x80] == b"\xff" * 12
+    )
+    if not (has_erased_prefix or has_trim_prefix):
         raise RuntimeError("Extra Area structural check failed: reserved prefix 0x00..0x3F is not erased")
     if bytes(data[0x40:0x44]) in invalid_security_words or bytes(data[0x70:0x74]) in invalid_opbt_words:
         raise RuntimeError("Extra Area structural check failed: invalid security or OPBT0 word")

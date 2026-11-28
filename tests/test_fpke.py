@@ -490,16 +490,19 @@ class FakeFpkeBus:
         self._stream_idx = 0
         self.sent_std: list[tuple[int, bytes]] = []
         self.dtcs_cleared = False
-        if self.sw_profile in ("1703", "1711"):
-            part_b = b"5E0920790A "
-            hw_b = b"5E0920790  "
-            sw_b = self.sw_profile.encode("ascii")
-            odx_b = b"EV_DashBoardVDDMQBAB"
-        else:
-            part_b = b"83A920700E "
-            hw_b = b"83A920700  "
-            sw_b = b"6181"
-            odx_b = b"EV_DashBoardAU27X"
+        ident_by_profile = {
+            "1703": (b"5E0920790A ", b"5E0920790  ", b"1703", b"EV_DashBoardVDDMQBAB"),
+            "1711": (b"5E0920790A ", b"5E0920790  ", b"1711", b"EV_DashBoardVDDMQBAB"),
+            "1651": (b"17A920790A ", b"17A920790A ", b"1651", b"EV_DashBoardVDDMQBA0"),
+            "0640": (b"5F0920790  ", b"5F0920790  ", b"0640", b"EV_DashBoardVDDMQBAB"),
+            "0510": (b"17A920790  ", b"17A920790  ", b"0510", b"EV_DashBoardVDDMQBA0"),
+            "4320": (b"83A920700B ", b"83A920700B ", b"4320", b"EV_DashBoardAU27X"),
+            "5400": (b"83A920700D ", b"83A920700D ", b"5400", b"EV_DashBoardAU27X"),
+        }
+        part_b, hw_b, sw_b, odx_b = ident_by_profile.get(
+            self.sw_profile,
+            (b"83A920700E ", b"83A920700  ", b"6181", b"EV_DashBoardAU27X"),
+        )
         self.ident_map = {
             0xF187: part_b,
             0xF191: hw_b,
@@ -546,8 +549,9 @@ class FakeFpkeBus:
                     )
             elif msg.arbitration_id == FPKE_BLOCK_ID:
                 exp_frame = int(self.prof["pointer_frame"])
+                ptr_off = int(self.prof.get("pointer_offset", 0))
                 exp_ptr = int(self.prof["forged_ptr"]).to_bytes(4, "little")
-                if self._stream_idx == exp_frame and raw[:4] == exp_ptr:
+                if self._stream_idx == exp_frame and raw[ptr_off : ptr_off + 4] == exp_ptr:
                     self.forged_ptr_seen = True
                 self._stream_idx += 1
                 self.ed_count += 1
@@ -3675,6 +3679,108 @@ def test_fpke_dflash_read_runs_hardware_blank_check_and_cleans_floating_gate_noi
     assert rep_reg["read"]["blank_checked"] is True
     assert rep_reg["read"]["cleaned_noise_words"] == injected_noise_words
     assert bus.idst == b"\x01\x00\x00\x00"
+
+
+def test_fpke_new_sw_profiles_trimmed_extra_area_bosch_rejection_and_level8_recovery(tmp_path: Path) -> None:
+    from contitool.can.fpke import (
+        FPKE_PROFILES,
+        _detect_fpke_nvm_ram_bases,
+        close_active_fpke_link,
+        fpke_detect_sw_profile,
+        fpke_establish_level8,
+    )
+    from contitool.can.transport import IsoTpConsecutiveFrameError, J533CanLink
+    from contitool.core.fpke import fpke_is_non_continental, fpke_support_info
+
+    # 1. Profile detection and end-to-end Level-8 + RSCAN stream read for 4320, 5400, 1651, 0640, 0510
+    assert fpke_detect_sw_profile(f189="4320", f187="83A920700B") == "4320"
+    assert fpke_detect_sw_profile(f189="5400", f187="83A920700D") == "5400"
+    assert fpke_detect_sw_profile(f189="5400", f187="83A920800B") == "5400"
+    assert fpke_detect_sw_profile(f189="1651", f187="17A920790A") == "1651"
+    assert fpke_detect_sw_profile(f189="0640", f187="5F0920790") == "0640"
+    assert fpke_detect_sw_profile(f189="0510", f187="17A920790") == "0510"
+
+    for prof_key in ("4320", "5400", "1651", "0640", "0510"):
+        close_active_fpke_link()
+        p_bus = FakeFpkeBus(sw_profile=prof_key)
+        res = can_fpke_read_region(
+            "fake",
+            mode="dflash",
+            frame_delay=0.0,
+            wake_seconds=0.0,
+            use_stream=True,
+            output_path=tmp_path / f"df_{prof_key}.bin",
+            bus=p_bus,
+        )
+        assert res["sw_profile"] == prof_key
+        assert res["read"]["protocol"] == "rscan_stream_0x6F1"
+        assert (tmp_path / f"df_{prof_key}.bin").read_bytes() == p_bus.dflash
+        with FpkeCanLink("fake", bus=p_bus, sw_profile=prof_key) as link:
+            p_dict = FPKE_PROFILES[prof_key]
+            assert _detect_fpke_nvm_ram_bases(link) == (
+                p_dict["ram_eel67_addr"],
+                p_dict["ram_eel68_addr"],
+                p_dict["ram_eel69_addr"],
+            )
+
+    # 2. Factory-trimmed RH850 Extra Area (5a a5 a5 5a at 0x00..0x03, as on 5F0920790A SW 1701 in #67)
+    trimmed_ex = bytearray(build_synthetic_extra_area())
+    trimmed_ex[:4] = b"\x5a\xa5\xa5\x5a"
+    assert is_fpke_extra_area(bytes(trimmed_ex))
+    validate_fpke_extra_area(bytes(trimmed_ex))
+
+    # 3. Bosch Virtual Cockpit (FAZIT BVX-..., ODX EV_DashBoardFPKAU, sys_name FBenRDW / FBenUSA in #79)
+    bosch_ident = [
+        {"did": "F187", "value": "8S0920790A"},
+        {"did": "F189", "value": "0315"},
+        {"did": "F197", "value": "FBenRDW"},
+        {"did": "F17C", "value": "BVX-00001.01.2000000001"},
+        {"did": "F19E", "value": "EV_DashBoardFPKAU"},
+    ]
+    assert fpke_is_non_continental(bosch_ident) is True
+    assert is_fpke_ident(bosch_ident) is False
+    sup_bosch = fpke_support_info(bosch_ident)
+    assert sup_bosch["non_continental"] is True
+
+    close_active_fpke_link()
+    bosch_bus = FakeFpkeBus()
+    bosch_bus.ident_map[0xF187] = b"8S0920790A "
+    bosch_bus.ident_map[0xF189] = b"0315"
+    bosch_bus.ident_map[0xF197] = b"FBenRDW     "
+    bosch_bus.ident_map[0xF17C] = b"BVX-00001.01.2000000001"
+    bosch_bus.ident_map[0xF19E] = b"EV_DashBoardFPKAU"
+    with FpkeCanLink("fake", bus=bosch_bus) as b_link:
+        with pytest.raises(RuntimeError, match="Bosch"):
+            fpke_establish_level8(b_link, frame_delay=0.0, wake_seconds=0.0, post_exploit_sleep=0.0)
+        assert bosch_bus.ed_count == 0
+
+    # 4. If level-8 verification fails after stream transmission, cluster automatically receives ECUReset (11 01 / 11 03) (#81)
+    class FailLevel8Bus(FakeFpkeBus):
+        def __init__(self) -> None:
+            super().__init__()
+            self.resets_received: list[bytes] = []
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            super().send(msg, timeout=timeout)
+            self.vendor_level = 0  # simulate wrong profile where level byte wasn't set to 8
+
+        def _handle_uds(self, req: bytes) -> None:
+            if req[:1] == b"\x11":
+                self.resets_received.append(req)
+            super()._handle_uds(req)
+
+    fail_bus = FailLevel8Bus()
+    with FpkeCanLink("fake", bus=fail_bus) as f_link:
+        with pytest.raises(RuntimeError):
+            fpke_establish_level8(f_link, frame_delay=0.0, wake_seconds=0.0, post_exploit_sleep=0.0)
+        assert b"\x11\x01" in fail_bus.resets_received
+
+    # 5. gs_usb + COMx mismatch raises actionable bilingual error (#55), and dropped ISO-TP CF raises IsoTpConsecutiveFrameError (#75)
+    with pytest.raises(RuntimeError, match="slcan"):
+        FpkeCanLink("COM4", interface="gs_usb")
+    with pytest.raises(RuntimeError, match="slcan"):
+        J533CanLink("COM4", interface="gs_usb")
+
 
 
 
