@@ -1,5 +1,42 @@
 # Changelog / История изменений
 
+## 2.3.0-rc4 — 2026-11-28
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc4` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc4` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc4` (поверх `2.3.0-rc3`)
+- **`17 FPK_E / AID` — поддержка 5 новых прошивок `.frf` и защита сессии ([#67](https://github.com/perkthefox/mqb_contitool/issues/67), [#68](https://github.com/perkthefox/mqb_contitool/issues/68), [#74](https://github.com/perkthefox/mqb_contitool/issues/74), [#79](https://github.com/perkthefox/mqb_contitool/issues/79), [#80](https://github.com/perkthefox/mqb_contitool/issues/80), [#81](https://github.com/perkthefox/mqb_contitool/issues/81), [#85](https://github.com/perkthefox/mqb_contitool/issues/85)):**
+  - Добавлены RAM-профили, 8192-байтные шаблоны и базы `.secdata` для **`83A 920 700 B (SW 4320)`**, **`83A 920 700 D (SW 5400)`**, **`17A 920 790 (SW 0510)`**, **`17A 920 790 A (SW 1651)`** и **`5F0 920 790 (SW 0640)`**.
+  - Поддержаны дампы `Extra Area` с заводским префиксом `5A A5 A5 5A`, добавлена блокировка на панелях Bosch Virtual Cockpit (`FAZIT BVX-...`, `EV_DashBoardFPKAU`), повтор инициализации `0x1BFCA2EC` через мост `J533` и автоматический `ECUReset` при ошибке верификации `CFlash[0:16]`.
+- **`09 BCM (MPC5607B)` — исправление адресов ключей `dd_0273` / `bq_0212` / `ea_0511` и очереди `Job 3` ([#66](https://github.com/perkthefox/mqb_contitool/issues/66), [#72](https://github.com/perkthefox/mqb_contitool/issues/72), [#82](https://github.com/perkthefox/mqb_contitool/issues/82), [#83](https://github.com/perkthefox/mqb_contitool/issues/83), [#86](https://github.com/perkthefox/mqb_contitool/issues/86), [#87](https://github.com/perkthefox/mqb_contitool/issues/87)):**
+  - Исправлены адреса `gfa_working_addr`, `ika_working_addr` и `common_key_addr` для профилей `dd_0273` (`5Q0 937 084 DD / CG / 085 B`, `SW 0273`), `bq_0212` (`5Q0 937 084 BQ / BC`, `SW 0212`) и `ea_0511`.
+  - Приоритет слота `queue[0]` для `Job 3` выровнен со штатной таблицей дескрипторов (`prio = 0x00`), исправлены шаблон пустых слотов (`FFFFFF0000000000`), сброс байта блокировки `selected_queue + 1` и тайминги ISO-TP (`8 мс` CF + пауза `50 мс` перед `80 01`).
+  - Добавлено распознавание блоков Bosch BCM (`EV_BodyContrModul1UDSBosc`, `FAZIT ZSC-...`) с блокировкой XCP-операций Continental.
+- **`17 Kombi VDD (V850E2)` — обработка `NRC 0x33` после `SA1` и динамической разметки ОЗУ ([#63](https://github.com/perkthefox/mqb_contitool/issues/63), [#71](https://github.com/perkthefox/mqb_contitool/issues/71), [#73](https://github.com/perkthefox/mqb_contitool/issues/73), [#77](https://github.com/perkthefox/mqb_contitool/issues/77), [#84](https://github.com/perkthefox/mqb_contitool/issues/84)):**
+  - Корректный обход отказа `7F 23 33` при чтении ОЗУ после `SA1` и работа на прошивках со смещённой разметкой `.secdata` (`auto_discovered_ram=True`).
+- **`13 ACC MRR`, `19 J533` и транспорт `gs_usb` / `slcan` ([#55](https://github.com/perkthefox/mqb_contitool/issues/55), [#75](https://github.com/perkthefox/mqb_contitool/issues/75), [#76](https://github.com/perkthefox/mqb_contitool/issues/76)):**
+  - В релизные сборки добавлены `pyusb` и `gs_usb` с диагностикой выбора `gs_usb` vs `slcan` (`COMx`); усилен контроль последовательности CF-кадров ISO-TP (`STmin = 1 мс` на `slcan`) и повтор загрузчика `J533`; на `13 MRR` минимизировано окно перехвата `0x40000048` и отключён поток `0x6F1` на `dpdu`.
+
+### 🇬🇧 What's New in `2.3.0-rc4` (since `2.3.0-rc3`)
+- **`17 FPK_E / AID` — 5 new `.frf` firmware profiles & session recovery ([#67](https://github.com/perkthefox/mqb_contitool/issues/67), [#68](https://github.com/perkthefox/mqb_contitool/issues/68), [#74](https://github.com/perkthefox/mqb_contitool/issues/74), [#79](https://github.com/perkthefox/mqb_contitool/issues/79), [#80](https://github.com/perkthefox/mqb_contitool/issues/80), [#81](https://github.com/perkthefox/mqb_contitool/issues/81), [#85](https://github.com/perkthefox/mqb_contitool/issues/85)):**
+  - Added full RAM profiles, 8192-byte templates, and `.secdata` bases for **`83A 920 700 B (SW 4320)`**, **`83A 920 700 D (SW 5400)`**, **`17A 920 790 (SW 0510)`**, **`17A 920 790 A (SW 1651)`**, and **`5F0 920 790 (SW 0640)`**.
+  - Added support for `5A A5 A5 5A`-prefixed `Extra Area` dumps, Bosch Virtual Cockpit detection (`FAZIT BVX-...`, `EV_DashBoardFPKAU`), `0x1BFCA2EC` arming retry across the `J533` bridge, and automatic `ECUReset` recovery on failed `CFlash[0:16]` verification.
+- **`09 BCM (MPC5607B)` — fixed `dd_0273` / `bq_0212` / `ea_0511` key RAM addresses & `Job 3` scheduling ([#66](https://github.com/perkthefox/mqb_contitool/issues/66), [#72](https://github.com/perkthefox/mqb_contitool/issues/72), [#82](https://github.com/perkthefox/mqb_contitool/issues/82), [#83](https://github.com/perkthefox/mqb_contitool/issues/83), [#86](https://github.com/perkthefox/mqb_contitool/issues/86), [#87](https://github.com/perkthefox/mqb_contitool/issues/87)):**
+  - Corrected `gfa_working_addr`, `ika_working_addr`, and `common_key_addr` in `dd_0273` (`5Q0 937 084 DD / CG / 085 B`, `SW 0273`), `bq_0212` (`5Q0 937 084 BQ / BC`, `SW 0212`), and `ea_0511`.
+  - Aligned `queue[0]` `Job 3` priority with the stock descriptor table (`prio = 0x00`), fixed empty slot initialization (`FFFFFF0000000000`), cleared the `selected_queue + 1` re-entrancy byte, and tuned ISO-TP pacing (`8 ms` CF + `50 ms` gap before `80 01`).
+  - Added Bosch BCM detection (`EV_BodyContrModul1UDSBosc`, `FAZIT ZSC-...`) to block Continental XCP operations.
+- **`17 Kombi VDD (V850E2)` — `NRC 0x33` handling after `SA1` and dynamic RAM layouts ([#63](https://github.com/perkthefox/mqb_contitool/issues/63), [#71](https://github.com/perkthefox/mqb_contitool/issues/71), [#73](https://github.com/perkthefox/mqb_contitool/issues/73), [#77](https://github.com/perkthefox/mqb_contitool/issues/77), [#84](https://github.com/perkthefox/mqb_contitool/issues/84)):**
+  - Handled `7F 23 33` on memory reads after `SA1` and skipped static `.secdata` address checks when `auto_discovered_ram=True`.
+- **`13 ACC MRR`, `19 J533` & `gs_usb` / `slcan` transport ([#55](https://github.com/perkthefox/mqb_contitool/issues/55), [#75](https://github.com/perkthefox/mqb_contitool/issues/75), [#76](https://github.com/perkthefox/mqb_contitool/issues/76)):**
+  - Bundled `pyusb` and `gs_usb` in standalone builds with `gs_usb` vs `slcan` (`COMx`) validation, added ISO-TP CF sequence checking (`STmin = 1 ms` on `slcan`) with `J533` loader retry, and minimized the `13 MRR` `0x40000048` hook window while disabling `0x6F1` fast streaming on `dpdu`.
+
+---
+
 ## 2.3.0-rc3 — 2026-11-27
 
 > [!WARNING]
