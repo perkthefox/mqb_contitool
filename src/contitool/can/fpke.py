@@ -3944,7 +3944,7 @@ def fpke_coil_poll_transponder(
     st_02e0 = link.request_uds(b"\x22\x02\xe0", 0x62, timeout=2.0)[3:]
     st_02ee: bytes | None = None
     with contextlib.suppress(Exception):
-        st_02ee = link.request_uds(b"\x22\x02\xee", 0x62, timeout=1.5)[3:]
+        st_02ee = link.request_uds(b"\x22\x02\xee", 0x62, timeout=3.5)[3:]
 
     d_02ed = decode_fpke_02ed(st_02ed)
     d_02ee = decode_fpke_02ee(st_02ee) if st_02ee else None
@@ -3971,16 +3971,33 @@ def fpke_coil_poll_transponder(
             if len(rk) >= 7:
                 learned_key_ids.append(rk[3:7].hex().upper())
 
+    tp_known = bool(d_02ee.get("transponder_known")) if d_02ee else False
+    tp_locked = bool(d_02ee.get("transponder_locked")) if d_02ee else False
+    tp_var_ok = bool(d_02ee.get("transponder_var_ok")) if d_02ee else False
+    if coil_key_id and coil_key_id in learned_key_ids:
+        tp_known = True
+
     mode_txt = {
         1: tr("заводской (0)", "virgin (0)"),
         2: tr("рабочий (1–2)", "normal (1–2)"),
         3: tr("обучение ключей (3–5)", "key learning (3–5)"),
     }.get(mode_fam, tr(f"режим {mode_fam}", f"mode {mode_fam}"))
-    coil_txt = (
-        tr(f"чип в катушке: {coil_key_id}", f"chip in coil: {coil_key_id}")
-        if coil_key_id
-        else tr("чип в катушке не обнаружен", "no chip detected in coil")
-    )
+    if coil_key_id:
+        if tp_known:
+            state_tag = tr("свой обученный", "known/learned")
+        elif tp_locked:
+            state_tag = tr("ЗАЛОЧЕН под чужое авто — б/у", "LOCKED to another vehicle — used")
+        elif d_02ee is not None:
+            state_tag = tr("чистый / незалочен", "blank / unlocked")
+        else:
+            state_tag = ""
+        coil_txt = (
+            tr(f"чип в катушке: {coil_key_id} ({state_tag})", f"chip in coil: {coil_key_id} ({state_tag})")
+            if state_tag
+            else tr(f"чип в катушке: {coil_key_id}", f"chip in coil: {coil_key_id}")
+        )
+    else:
+        coil_txt = tr("чип в катушке не обнаружен", "no chip detected in coil")
     msg = tr(
         f"Катушка LF: {coil_txt} • Режим: {mode_txt} • Обучено: {learned} (осталось: {rem_keys})",
         f"LF Coil: {coil_txt} • Mode: {mode_txt} • Learned: {learned} (remaining: {rem_keys})",
@@ -4001,6 +4018,9 @@ def fpke_coil_poll_transponder(
         "lockout_minutes": lock_mins,
         "challenge_r": st_02e0.hex().upper(),
         "slaves_02ee": d_02ee,
+        "transponder_known": tp_known,
+        "transponder_locked": tp_locked,
+        "transponder_var_ok": tp_var_ok,
     }
 
 
@@ -4428,7 +4448,62 @@ def fpke_learn_next_key_on_coil(
             "Starting key learning on stock LF coil (2E 02E1 00 00 40 00) — hold key at the coil (~3–5 s)…",
         )
     )
-    link.request_uds(req, 0x6E, timeout=12.0)
+    try:
+        link.request_uds(req, 0x6E, timeout=12.0)
+    except UdsNegativeResponse as exc:
+        if exc.sid == 0x2E and exc.nrc == 0x25:
+            diag_poll: dict[str, Any] | None = None
+            with contextlib.suppress(Exception):
+                diag_poll = fpke_coil_poll_transponder(link, reporter=reporter)
+            coil_id = diag_poll.get("coil_key_id") if diag_poll else None
+            tp_locked = bool(diag_poll.get("transponder_locked")) if diag_poll else False
+            tp_known = bool(diag_poll.get("transponder_known")) if diag_poll else False
+            if coil_id and tp_locked and not tp_known:
+                raise RuntimeError(
+                    tr(
+                        f"Обучение ключа в катушке отклонено (NRC 0x25 / 7f2e25): чип в катушке ({coil_id}) "
+                        "ЗАЛОЧЕН под другой автомобиль (б/у транспондер Megamos AES). Штатная катушка не может "
+                        "перезаписать залоченный чип — приложите чистую незалоченную болванку MQB48 / Megamos AES "
+                        "(или Xhorse XT27A / XSMQB1EN).",
+                        f"Key learning in LF coil rejected (NRC 0x25 / 7f2e25): transponder {coil_id} in the coil "
+                        "is LOCKED to another vehicle (used Megamos AES chip). The stock LF coil cannot overwrite "
+                        "a locked transponder — use a blank unlocked MQB48 / Megamos AES chip (or Xhorse XT27A / XSMQB1EN).",
+                    )
+                ) from exc
+            if coil_id and tp_known:
+                raise RuntimeError(
+                    tr(
+                        f"Обучение ключа в катушке отклонено (NRC 0x25 / 7f2e25): в катушке находится уже обученный "
+                        f"ключ этого автомобиля ({coil_id}). Уберите рабочий ключ и приложите чистую болванку "
+                        "MQB48 / Megamos AES.",
+                        f"Key learning in LF coil rejected (NRC 0x25 / 7f2e25): transponder {coil_id} is already "
+                        "a learned key of this vehicle. Remove the working key and hold a blank MQB48 / Megamos AES key at the coil.",
+                    )
+                ) from exc
+            if not coil_id:
+                raise RuntimeError(
+                    tr(
+                        "Обучение ключа в катушке отклонено (NRC 0x25 / 7f2e25): штатная катушка 125 кГц не видит "
+                        "транспондер Megamos AES (MQB48). Проверьте: (1) это действительно ключ/чип MQB48 "
+                        "(Megamos AES / ID48-AES, а не MQB49/5C вроде 6F0..., обычный ID48 или пустой корпус), "
+                        "(2) ключ плотно приложен к катушке и рядом нет второго ключа.",
+                        "Key learning in LF coil rejected (NRC 0x25 / 7f2e25): the stock 125 kHz coil did not detect "
+                        "any Megamos AES (MQB48) transponder. Verify that (1) the key/chip is MQB48 (Megamos AES / ID48-AES, "
+                        "not MQB49/5C such as 6F0..., legacy ID48, or an empty shell) and (2) the key is held squarely "
+                        "against the coil with no second key nearby.",
+                    )
+                ) from exc
+            raise RuntimeError(
+                tr(
+                    f"Обучение ключа в катушке отклонено (NRC 0x25 / 7f2e25): чип {coil_id} обнаружен, "
+                    "но запись/фиксация транспондера не завершилась за таймаут. Проверьте совместимость болванки "
+                    "(MQB48 Megamos AES), положение ключа у катушки и секрет S0/S1.",
+                    f"Key learning in LF coil rejected (NRC 0x25 / 7f2e25): transponder {coil_id} was detected, "
+                    "but programming/locking did not complete in time. Check blank compatibility (MQB48 Megamos AES), "
+                    "coil alignment, and S0/S1.",
+                )
+            ) from exc
+        raise
     poll = fpke_coil_poll_transponder(link, reporter=reporter)
     learned = poll["learned_keys"]
     rem = poll["remaining_keys"]

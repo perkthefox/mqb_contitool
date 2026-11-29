@@ -3844,6 +3844,116 @@ def test_fpke_new_sw_profiles_trimmed_extra_area_bosch_rejection_and_level8_reco
     assert (tmp_path / "df_1701.bin").read_bytes() == bus_1701.dflash
 
 
+def test_fpke_02ee_transponder_status_and_nrc25_diagnostics() -> None:
+    """Verify `22 02EE` byte-0 transponder flags and actionable `7F 2E 25` diagnostics."""
+    from contitool.can.transport import UdsNegativeResponse
+    from contitool.fpke import (
+        decode_fpke_02ee,
+        fpke_coil_poll_transponder,
+        fpke_learn_next_key_on_coil,
+    )
+
+    # 1. Exact firmware bit layout of `22 02EE` byte 0 (0x80=var_ok, 0x40=known, 0x20=locked)
+    d_own = decode_fpke_02ee(bytes.fromhex("FC00C000000000000000"))
+    assert d_own["key_status_byte"] == 0xFC
+    assert d_own["transponder_var_ok"] is True
+    assert d_own["transponder_known"] is True
+    assert d_own["transponder_locked"] is True
+
+    d_used_foreign = decode_fpke_02ee(bytes.fromhex("3C00C000000000000000"))
+    assert d_used_foreign["transponder_var_ok"] is False
+    assert d_used_foreign["transponder_known"] is False
+    assert d_used_foreign["transponder_locked"] is True
+
+    d_blank = decode_fpke_02ee(bytes.fromhex("1C00C000000000000000"))
+    assert d_blank["transponder_var_ok"] is False
+    assert d_blank["transponder_known"] is False
+    assert d_blank["transponder_locked"] is False
+
+    class _StubCoilLink:
+        def __init__(
+            self,
+            *,
+            b0_02ee: int,
+            coil_02e4: bytes | None,
+            learn_nrc: int | None = 0x25,
+        ) -> None:
+            self.b0_02ee = b0_02ee
+            self.coil_02e4 = coil_02e4
+            self.learn_nrc = learn_nrc
+
+        def start_keepalive(self) -> None:
+            return
+
+        def request_uds(self, req: bytes, expected_sid: int | None = None, timeout: float = 2.0) -> bytes:
+            if req == b"\x10\x03":
+                return b"\x50\x03\x00\x32\x00\xc8"
+            if req == b"\x22\x02\xed":
+                return b"\x62\x02\xed\x03\x01\x03\x49\x02\x01\x00\x00\x00\x00"
+            if req == b"\x22\x02\xef":
+                return b"\x62\x02\xef" + b"\x00" * 6
+            if req == b"\x22\x02\xe0":
+                return b"\x62\x02\xe0\x11\x22\x33\x44"
+            if req == b"\x22\x02\xee":
+                return b"\x62\x02\xee" + bytes([self.b0_02ee]) + b"\x00\xc0" + b"\x00" * 7
+            if req == b"\x22\x02\xe4":
+                if self.coil_02e4 is None:
+                    raise UdsNegativeResponse(0x22, 0x22, b"\x7f\x22\x22")
+                return b"\x62\x02\xe4" + self.coil_02e4
+            if req == b"\x22\x02\xe5":
+                return b"\x62\x02\xe5\x0a\x04\x6b\x5f"
+            if req == b"\x22\x02\xe6":
+                return b"\x62\x02\xe6\x0a\x03\x58\xe0"
+            if req[:3] == b"\x2e\x02\xe1":
+                if self.learn_nrc is not None:
+                    raise UdsNegativeResponse(0x2E, self.learn_nrc, bytes([0x7F, 0x2E, self.learn_nrc]))
+                return b"\x6e\x02\xe1"
+            raise AssertionError(f"Unexpected UDS request: {req.hex()}")
+
+    # 2. Foreign locked used key (Megamos AES): poll reports locked flag, 7F 2E 25 explains locked used key
+    lnk_locked = _StubCoilLink(b0_02ee=0x3C, coil_02e4=bytes.fromhex("DEADBEEF"))
+    poll_locked = fpke_coil_poll_transponder(lnk_locked)  # type: ignore[arg-type]
+    assert poll_locked["coil_key_id"] == "DEADBEEF"
+    assert poll_locked["transponder_locked"] is True
+    assert poll_locked["transponder_known"] is False
+    assert "DEADBEEF" in poll_locked["summary"]
+    assert ("ЗАЛОЧЕН" in poll_locked["summary"]) or ("LOCKED" in poll_locked["summary"])
+    with pytest.raises(RuntimeError, match=r"NRC 0x25 / 7f2e25.*DEADBEEF"):
+        fpke_learn_next_key_on_coil(lnk_locked)  # type: ignore[arg-type]
+
+    # 3. Invisible / wrong-protocol key (e.g. MQB49/5C 6F0959752S on MQB48 cluster -> 02E4 returns 7F 22 22)
+    lnk_missing = _StubCoilLink(b0_02ee=0x1C, coil_02e4=None)
+    poll_missing = fpke_coil_poll_transponder(lnk_missing)  # type: ignore[arg-type]
+    assert poll_missing["coil_key_id"] is None
+    assert poll_missing["transponder_locked"] is False
+    with pytest.raises(RuntimeError, match=r"NRC 0x25 / 7f2e25.*MQB48"):
+        fpke_learn_next_key_on_coil(lnk_missing)  # type: ignore[arg-type]
+
+    # 4. Already-learned own key held during additive learning
+    lnk_own = _StubCoilLink(b0_02ee=0xFC, coil_02e4=bytes.fromhex("0A046B5F"))
+    poll_own = fpke_coil_poll_transponder(lnk_own)  # type: ignore[arg-type]
+    assert poll_own["transponder_known"] is True
+    assert poll_own["transponder_var_ok"] is True
+    with pytest.raises(RuntimeError, match=r"NRC 0x25 / 7f2e25.*0A046B5F"):
+        fpke_learn_next_key_on_coil(lnk_own)  # type: ignore[arg-type]
+
+    # 5. Blank unlocked chip detected (poll tags as blank/unlocked; 7F 2E 25 reports write timeout)
+    lnk_blank = _StubCoilLink(b0_02ee=0x1C, coil_02e4=bytes.fromhex("12345678"))
+    poll_blank = fpke_coil_poll_transponder(lnk_blank)  # type: ignore[arg-type]
+    assert poll_blank["transponder_locked"] is False
+    assert poll_blank["transponder_known"] is False
+    assert ("чистый" in poll_blank["summary"]) or ("blank" in poll_blank["summary"])
+    with pytest.raises(RuntimeError, match=r"NRC 0x25 / 7f2e25.*12345678"):
+        fpke_learn_next_key_on_coil(lnk_blank)  # type: ignore[arg-type]
+
+    # 6. Non-0x25 NRCs still propagate as UdsNegativeResponse
+    lnk_nrc22 = _StubCoilLink(b0_02ee=0x1C, coil_02e4=None, learn_nrc=0x22)
+    with pytest.raises(UdsNegativeResponse) as ei:
+        fpke_learn_next_key_on_coil(lnk_nrc22)  # type: ignore[arg-type]
+    assert ei.value.nrc == 0x22
+
+
+
 
 
 

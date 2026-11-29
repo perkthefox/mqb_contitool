@@ -1584,10 +1584,15 @@ def decode_fpke_02ee(raw: bytes) -> dict[str, Any]:
                 "response_sent": bool(val & 0x08),
             }
         )
+    b0 = raw[0] if len(raw) > 0 else 0
     return {
         "raw_hex": raw.hex().upper(),
-        "s0_s1_present": raw[0] if len(raw) > 0 else 0,
+        "s0_s1_present": b0,
         "slots_a_b_loaded": raw[1] if len(raw) > 1 else 0,
+        "key_status_byte": b0,
+        "transponder_var_ok": bool(b0 & 0x80),
+        "transponder_known": bool(b0 & 0x40),
+        "transponder_locked": bool(b0 & 0x20),
         "partners": partners,
     }
 

@@ -5772,7 +5772,12 @@ class FpkeCoilKeyLearnDialog(Dialog):
             summary = str(res.get("summary") or "")
             if ids:
                 summary += f" • ID: {ids}"
-            self._set_status(summary, "ok" if res.get("coil_key_id") else "info")
+            tone = (
+                "warn"
+                if (res.get("coil_key_id") and res.get("transponder_locked") and not res.get("transponder_known"))
+                else ("ok" if res.get("coil_key_id") else "info")
+            )
+            self._set_status(summary, tone)
 
         self.runner.run_task(
             tr("Опрос штатной катушки LF (02E4 / 02ED)", "Polling stock LF coil (02E4 / 02ED)"),
