@@ -1,5 +1,28 @@
 # Changelog / История изменений
 
+## 2.3.0-rc7 — 2026-11-29
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc7` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc7` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc7` (поверх `2.3.0-rc6`)
+- **`17 FPK_E / Kombi VDD` — диагностика состояния транспондера по `22 02EE` и понятная расшифровка `7F 2E 25` при обучении ключей на штатной катушке:**
+  - В `decode_fpke_02ee()` добавлена расшифровка битов байта 0 (`0x80` = `transponder_var_ok`, `0x40` = `transponder_known`, `0x20` = `transponder_locked`), подтверждённая по прошивкам `Kombi SW 0310 / 2220`.
+  - В `fpke_coil_poll_transponder()` увеличен таймаут чтения `22 02EE` до `3.5 с` (для активного LF-опроса транспондера), а кнопка **«Опросить катушку (02E4)»** теперь сразу показывает статус чипа: `свой обученный` / `ЗАЛОЧЕН под чужое авто — б/у` (с предупреждающей подсветкой в диалоге) / `чистый / незалочен`.
+  - В `fpke_learn_next_key_on_coil()` при получении `NRC 0x25` (`7F 2E 25`) автоматически выполняется контрольный опрос катушки (`02E4` + `02EE`), после чего вместо голого `7f2e25` выводится точная причина: залоченный б/у транспондер Megamos AES, невидимый/несовместимый ключ (например, `MQB49 / 5C` вроде `6F0...` вместо `MQB48`), уже обученный рабочий ключ в катушке или таймаут записи болванки.
+
+### 🇬🇧 What's New in `2.3.0-rc7` (since `2.3.0-rc6`)
+- **`17 FPK_E / Kombi VDD` — `22 02EE` transponder lock-bit decoding & actionable `7F 2E 25` LF coil learning diagnostics:**
+  - Extended `decode_fpke_02ee()` with byte-0 transponder status flags (`0x80` = `transponder_var_ok`, `0x40` = `transponder_known`, `0x20` = `transponder_locked`), verified against `Kombi SW 0310 / 2220` firmware.
+  - Raised `22 02EE` timeout in `fpke_coil_poll_transponder()` to `3.5 s` (covering active LF transponder polling) and surfaced transponder state (`known/learned`, `LOCKED to another vehicle — used` with warning highlight in the dialog, or `blank / unlocked`) directly in **Poll Coil (02E4)**.
+  - Caught `NRC 0x25` (`7F 2E 25`) in `fpke_learn_next_key_on_coil()` to automatically re-poll the coil (`02E4` + `02EE`) and report the exact cause instead of raw `7f2e25`: foreign locked used Megamos AES transponder, undetected/incompatible key generation (such as `MQB49 / 5C` `6F0...` on an `MQB48` cluster), already-learned own key held at the coil, or blank chip write timeout.
+
+---
+
 ## 2.3.0-rc6 — 2026-11-29
 
 > [!WARNING]
