@@ -290,19 +290,29 @@ def test_fpke_memory_pages_check_the_selected_adapter_and_the_gateway_separately
 
 # sha256 of the hardware-verified bridge applet per target channel: the burst variant must never change these
 VERIFIED_BRIDGE_APPLETS = {
-    0: "2bb48ea7960dde4fc080beac4476cbdc144049063e91143caec726a840c8cfdf",
-    1: "c4228e2fde3bb5258fa161790146f2054e6c1ea00ae0b529512ebed03ffa0b0a",
-    2: "60154c7c2ba0d9d974be16dc7bacd05cdba9f0a310e764ca7c53f71ad50c4a64",
-    4: "d568e5f438a99d24aae07e0bf51b3a352d937e4efe5270a2a285079bb8e49ef1",
-    5: "bf579a82525f6b66c694c2f421e3ec0ce6c97ab80bb97a930b4c7bbc3277903c",
+    0: "9b5104880f58ffa55d5d93f5ac5c19fe7dedd713b8f701dc7b67f8528cb8c29e",
+    1: "2a229ceb706cb1c8642766a50844777cf7d840e445ab245a54cf4528dcb659b3",
+    2: "60025a0c968faec1397dbe3c11d473f3c800f172a091dab72e98446a3b877e9a",
+    4: "3cc0e732a83f4608b7d1e802aa50a2658e2875d18382fc6b062eb4486407fb04",
+    5: "83eb52d5ace8cf764b7cf6c67d425a15f1af10f4dc4667692fa8fe6ee0daf975",
 }
 
 
 def test_the_bridge_applet_without_a_burst_stays_byte_identical() -> None:
     import hashlib
+    import struct
 
     for ch, digest in VERIFIED_BRIDGE_APPLETS.items():
-        assert hashlib.sha256(build_j533_can_bridge_applet(ch)).hexdigest() == digest
+        blob = build_j533_can_bridge_applet(ch)
+        assert len(blob) % 4 == 0
+        assert hashlib.sha256(blob).hexdigest() == digest
+        # Every channel applet must program PIS0 (0xFFC14700 = 0x5FEF), PIS1 (0xFFC14704 = 0x0AAA),
+        # and P18_3 (DIO 42: PMC18 0xFFC10448, P18 0xFFC10048 |= 0x0008, PM18 0xFFC10348 &= ~0x0008)
+        for reg_addr in (0xFFC14700, 0xFFC14704, 0xFFC10448, 0xFFC10048, 0xFFC10348):
+            assert struct.pack("<HI", 0x0626, reg_addr) in blob
+        assert struct.pack("<HH", 0x3E80, 0x5FEF) in blob  # ori 0x5FEF, r0, r7 (PIS0)
+        assert struct.pack("<HH", 0x3E80, 0x0AAA) in blob  # ori 0x0AAA, r0, r7 (PIS1)
+        assert struct.pack("<HH", 0x3E87, 0x0008) in blob  # ori 0x0008, r7, r7 (P18_3 = 1)
 
 
 def test_the_burst_table_rides_at_the_end_of_the_applet_as_tmid_plus_data() -> None:

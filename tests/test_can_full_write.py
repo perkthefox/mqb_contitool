@@ -2097,7 +2097,16 @@ def test_the_bridge_applet_sends_the_whole_level8_table_on_burst_go_then_keeps_b
     mcu = SimulatedRh850WithRscan0(synth_cflash, synth_uflash, synth_dflash, from_diag=[
         (J533_BRIDGE_BURST_ID, J533_BRIDGE_BURST_DATA), (J533_BRIDGE_STOP_ID, J533_BRIDGE_STOP_DATA),
     ])
+    # Pre-seed post-SWRESA reset state (PM18/PMC18=0xFFFF, P18=0x0000) to prove bit 3 is actively cleared/set
+    mcu.ports[0xFFC10348] = 0xFFFF
+    mcu.ports[0xFFC10448] = 0xFFFF
+    mcu.ports[0xFFC10048] = 0x0000
     _run_bridge(mcu, applet)
+    assert mcu.ports[0xFFC14700] == 0x5FEF  # PIS0 (Port 0 CAN0/1/2/4 RX Schmitt4 threshold)
+    assert mcu.ports[0xFFC14704] == 0x0AAA  # PIS1 (Port 1 CAN3/5 RX Schmitt4 threshold)
+    assert mcu.ports[0xFFC10448] == 0xFFF7  # PMC18 (bit 3 cleared -> P18_3 in GPIO mode)
+    assert mcu.ports[0xFFC10048] == 0x0008  # P18 (P18_3 = 1 HIGH transceiver power rail enable)
+    assert mcu.ports[0xFFC10348] == 0xFFF7  # PM18 (bit 3 cleared -> P18_3 output mode)
     assert mcu.tx[0] == [(can_id | 0x80000000, data) for can_id, data in frames]  # all 29-bit, in order
     # STOPBRDG is only seen in the bridge loop: the applet went back to it after answering BURST-OK
     assert mcu.tx[3] == [(J533_BRIDGE_END_ID, d) for d in (J533_BRIDGE_READY_DATA, J533_BRIDGE_BURST_OK, J533_BRIDGE_END_DATA)]

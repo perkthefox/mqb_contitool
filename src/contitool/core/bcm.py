@@ -167,11 +167,74 @@ BCM_PROFILES: dict[str, dict[str, Any]] = {
         "job3_state_addr": 0x40007EE0 + 3 * 0x11,  # 0x40007F13
         "queue_slots": 8,  # 8 * 8 = 0x40 B (0x40007E9C..0x40007EDB)
     },
+    "ac_0137": {
+        "id": "ac_0137",
+        "label": "5Q0 937 085 AC / BD / F / J / M / Q / T (SW 0137)",
+        "sw_versions": ("0137",),
+        "part_prefixes": (
+            "5Q0937085AC",
+            "5Q0937085BD",
+            "5Q0937085F",
+            "5Q0937085J",
+            "5Q0937085M",
+            "5Q0937085Q",
+        ),
+        "xcp_tx_id": BCM_XCP_TX_ID,
+        "xcp_rx_id": BCM_XCP_RX_ID,
+        "r13": 0x40008004,
+        "gfa_aes_buf": 0x40006DFE,
+        "last_round_key_addr": 0x40006F60,
+        "gfa_working_addr": 0x4000E4D8,
+        "ika_working_addr": 0x4000E4E8,
+        "common_key_addr": 0x4000E4F8,
+        "ffb_key_addr": 0x400084E8,
+        "ffb_nvm_key_addr": 0x400084E8,  # NvM 0x02: 16 B decrypted K_ffb RAM mirror
+        "ffb_serials_addr": 0x400084F8,  # NvM 0x13..0x19: 7 x 4 B Serial IDs (BE)
+        "ffb_counters_addr": 0x40008514,  # NvM 0x05..0x0B: 7 x 4 B Rolling Counters (BE)
+        "ffb_syncs_addr": 0x40008530,  # NvM 0x0C..0x12: 7 x 1 B sync status (0=OK, 2=desync)
+        "ffb_freq_addr": 0x40009D68,
+        "wfs_rx_desc": 0x4000C1B4,
+        "wfs_rx_buf": 0x400085A1,
+        "selected_queue_addr": 0x40008798,
+        "queue_base_addr": 0x4000879C,
+        "current_queue_addr": 0x400087DC,
+        "job_state_base_addr": 0x400087E0,
+        "job3_state_addr": 0x400087E0 + 3 * 0x11,  # 0x40008813
+        "queue_slots": 8,  # 8 * 8 = 0x40 B (0x4000879C..0x400087DB)
+    },
+    "s_0112": {
+        "id": "s_0112",
+        "label": "5Q0 937 084 S / N / J / E (SW 0112)",
+        "sw_versions": ("0112",),
+        "part_prefixes": ("5Q0937084S", "5Q0937084N", "5Q0937084J", "5Q0937084E"),
+        "xcp_tx_id": BCM_XCP_TX_ID,
+        "xcp_rx_id": BCM_XCP_RX_ID,
+        "r13": 0x40008004,
+        "gfa_aes_buf": 0x40006586,
+        "last_round_key_addr": 0x400066E8,
+        "gfa_working_addr": 0x4000C46C,
+        "ika_working_addr": 0x4000C47C,
+        "common_key_addr": 0x4000C48C,
+        "ffb_key_addr": 0x400078AE,
+        "ffb_nvm_key_addr": 0x400078AE,  # NvM 0x02: 16 B decrypted K_ffb RAM mirror
+        "ffb_serials_addr": 0x400078BE,  # NvM 0x13..0x19: 7 x 4 B Serial IDs (BE)
+        "ffb_counters_addr": 0x400078DA,  # NvM 0x05..0x0B: 7 x 4 B Rolling Counters (BE)
+        "ffb_syncs_addr": 0x400078F6,  # NvM 0x0C..0x12: 7 x 1 B sync status (0=OK, 2=desync)
+        "ffb_freq_addr": 0x40009018,
+        "wfs_rx_desc": 0x40007918,
+        "wfs_rx_buf": 0x40007955,
+        "selected_queue_addr": 0x40007AC0,
+        "queue_base_addr": 0x40007AC4,
+        "current_queue_addr": 0x40007B0C,
+        "job_state_base_addr": 0x40007B10,
+        "job3_state_addr": 0x40007B10 + 3 * 0x11,  # 0x40007B43
+        "queue_slots": 9,  # 9 * 8 = 0x48 B (0x40007AC4..0x40007B0B)
+    },
 }
 
 
 def bcm_get_profile(profile_id: str) -> dict[str, Any]:
-    """Return a copy of the BCM firmware profile dict (`'ea_0511'`, `'dd_0273'`, `'bq_0212'`, or `'bl_0175'`)."""
+    """Return a copy of the BCM firmware profile dict (`'ea_0511'`, `'dd_0273'`, `'bq_0212'`, `'bl_0175'`, `'ac_0137'`, or `'s_0112'`)."""
     key = (profile_id or "").strip().lower()
     if key in ("ea", "0511", "ea_0511", "5q0937084ea", "5q0937086bh", "5q0937085c"):
         return {**BCM_PROFILES["ea_0511"], "matched": True}
@@ -195,6 +258,29 @@ def bcm_get_profile(profile_id: str) -> dict[str, Any]:
         "5q0937084al",
     ):
         return {**BCM_PROFILES["bl_0175"], "matched": True}
+    if key in (
+        "ac",
+        "0137",
+        "ac_0137",
+        "5q0937085ac",
+        "5q0937085bd",
+        "5q0937085f",
+        "5q0937085j",
+        "5q0937085m",
+        "5q0937085q",
+        "5q0937085t",
+    ):
+        return {**BCM_PROFILES["ac_0137"], "matched": True}
+    if key in (
+        "s",
+        "0112",
+        "s_0112",
+        "5q0937084s",
+        "5q0937084n",
+        "5q0937084j",
+        "5q0937084e",
+    ):
+        return {**BCM_PROFILES["s_0112"], "matched": True}
     if key in BCM_PROFILES:
         return {**BCM_PROFILES[key], "matched": True}
     raise ValueError(f"Unknown BCM firmware profile: {profile_id!r}")
@@ -337,10 +423,10 @@ def bcm_support_info(
         warning = tr(
             f"Блок {unit_id_ru} официально не поддерживается. Можно попробовать чтение по UDS "
             "(паспорт, статус, слоты FFB, ошибки DTC) и запись IKA/GFA; чтение ключей из ОЗУ (XCP / Job 3) "
-            "проверено только для ПО 0173, 0175, 0212, 0273 и 0511.",
+            "проверено только для ПО 0112, 0137, 0173, 0175, 0212, 0273 и 0511.",
             f"Unit {unit_id_en} is not officially supported. You can still try UDS reads "
             "(passport, status, FFB slots, DTCs) and IKA/GFA writes; SRAM key extraction (XCP / Job 3) "
-            "is verified only for SW 0173, 0175, 0212, 0273, and 0511.",
+            "is verified only for SW 0112, 0137, 0173, 0175, 0212, 0273, and 0511.",
         )
     return {
         "verified": verified,

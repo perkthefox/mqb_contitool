@@ -125,6 +125,7 @@ FPKE_1703_SAVED_MPUA3_ADDR = 0xFEDF4710
 FPKE_1703_SAVED_RETURN = 0xFEDC3978
 FPKE_1703_CALLER_RETURN = 0x000AA714
 FPKE_1711_CALLER_RETURN = 0x000AA748
+FPKE_1691_CALLER_RETURN = 0x000AA6F8
 FPKE_1703_CALLER_R29 = 0xFEDF5AC8
 
 BFASELR_ADDR = 0xFFC59008
@@ -368,6 +369,33 @@ FPKE_4320_TEMPLATE_B85 = (
 )
 FPKE_4320_TEMPLATE = zlib.decompress(base64.b85decode("".join(FPKE_4320_TEMPLATE_B85.split())))
 
+FPKE_4193_TEMPLATE_SHA256 = "f4ab615147c89c14eb3959253cdc132b95e4c1c9dfa7c56b239a7a5411e7c4b0"
+FPKE_4193_TEMPLATE_B85 = (
+    "c-rlmQE*&S9LCSh-t2BRY3`<}2%0A7+KQ4?f}*rGMNyTK5HuQ66h%}JRI-DIKJ=keM$4Gt!9$rocreC;868t;P^^"
+    "vz58A{`r^AeyhA}3l?LE%9_ip-~FIm}iDl+7MXLG;3zjOZgoO{l>-"
+    "`*P`W@090;{O{3VqWZUq)@4<=;4U4EbpjgWg>cS2c@##gT0llt?PL8{F1Uj{fVkiU2E$bdT)Pr&=o^cYB)QkK5Ac"
+    "E=$EO{EC@U0C;hEZw@8R3ie+Iq<sWMb`}NustFMoHETULQ?N<e?8*)Zdeye_LIj~K$t-"
+    "wkZ(|z9F^6qPz?aH!VAsoeGP;Y?hMWEgxs;8PE;!eYM%|!n}H}q*pI3gU4sgBQrcFyfL+vz~x7x(MFSLw#5b>DSQ"
+    "<K=$N7R79pvs{FVW~rRTa9z6k&FfO4_QfHeZBZ;f-_vtKij~4R?Cdwkp-"
+    "i7|wtv1o`g|{j)VPJL5_P^J&B}Z>q**GY%G*}4V&yQajzLZxb3j+_HQ8yP8;MnbZYFj*=ncdwL2o8@2IzN)oe6q3"
+    "v9mz`Kx{7P5n@$%9R^G`4|F}TYS1f*)qq}4>}=346FUd=+r-"
+    "WV{V}ompuZ=U0R20$^FYTxH(3(&LShR*uON0l=yk+uL8pmb0Qya03qgNG>_X7r5xWTVFtIw&C104V9{Wmc5$NT_E"
+    "(YB}tO4{UVvV485W58Q2gEJ~ogsD^=wFB}1|9v<WS8T-"
+    "B6bDnWyG!oy@uEl&^^Si0{tqnt3kg{Y$@n{#Fl~niP$xu?R_Ro;Tk5^g#9759CRD8Ye9DtyAJeLV%LM-MQjD=0b)"
+    "0RK1A$B{PLB_Zo>N|v6VP?h}{gjh1e?4UBqqyy@gma=$*t?gWf~zR?tJlZbSbg)`H&jwaHp>of5kp+f3{Z^gm*4="
+    "zqlSME@gp7y2KuyV3uMtwH}I){g%7jmhr8dm^#5I6sJWp#KrO7yXaeedvG0I??}#twaAKc0c+bu?NuqGA4Tv{fF3"
+    "kT#LjW!gdjR82yjfBj|s`HlY6zdldbT*kkB_#2!cg`_^P#=zqkX!22GtjW`F0J&FEDtQ-B0*i-"
+    "0##GXd~BlZmXAF&?vzx^hA7X6RdbLcU|p2zh@Y!jZF*bC@?#Cp;Hh)MK6VpAERkbp<d0{w()c@J+V86(m?Dv$5&n"
+    "@pXw<Lz8)Z0r8M;?O5DpZvRxI@PZF?VtA6R5tyvPUEUSvhTPvazwgEa_1d3&$-"
+    "&GnGTG}Ju!~*=%93^bR#2!QVwFBocG#%qolH|dZIF|dFHC6?|*b1lit+r=<}YJPqbP((cm#XXR_v2@k%h6-"
+    "tsPMM7%!i|I)Khaz0sVOvd@WQuE<BzaxY3<s+_e2c?*%5&QYQf>WP0bD-"
+    ">{NKZO4AlifM?fVmE5h=%9CSgrkw@Xh=n&`9{M>%0kI^`63f;E-n{*OmI;lGFD<Jot2@YLY-dUHjU|FTkKWVM@iw"
+    "=Ed?Q*O+W91Ok2KSMhE{#9K=%e#)&=qAP}K_#+BM+d?vA;v9d(cocur5cTl4Ps0NYn&qjvRg)5`CLr%n>o!Eyb;e"
+    "GJMtUiu3&Mb{ri92*oD*EYt9MJe_Z!pTx9>5ux2)ID_1kB)7y8d%@#%8W{E}KQG4_~qdh@{gU@&<?0-"
+    "hTSLg_<V?mfWcO(;ua5Aa>CKKUA(oQ6%$3#;1-I#wnu=Ia~oS5S{)?}@yY3*R%OE~lE)IMkZ1r1SjYX"
+)
+FPKE_4193_TEMPLATE = zlib.decompress(base64.b85decode("".join(FPKE_4193_TEMPLATE_B85.split())))
+
 FPKE_5400_TEMPLATE_SHA256 = "fbcab33aeee54ffe8aeb55040766cf9d5ee4a97ff70b8108f949b56d79fadac3"
 FPKE_5400_TEMPLATE_B85 = (
     "c-"
@@ -549,6 +577,62 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
         "ram_eel68_addr": 0xFEDF2784,
         "ram_eel69_addr": 0xFEDF1ED4,
     },
+    "5320": {
+        "name": "5320",
+        "target_label": "Audi FPK_E SW 5320 (83A920700D)",
+        "block_buffer": 0xFEDE78F4,
+        "cantp_channel": 9,
+        "cantp_ptr": 0xFEDE98B4,
+        "pointer_frame": 1016,
+        "pointer_offset": 0,
+        "level_address": 0xFEDF31BB,
+        "forged_ptr": 0xFEDF31B5,
+        "template": FPKE_5400_TEMPLATE,
+        "template_sha256": FPKE_5400_TEMPLATE_SHA256,
+        "applet_entry": 0xFEDF1900,
+        "source_param": 0xFEDF1A00,
+        "result_addr": 0xFEDF1B00,
+        "marker_addr": 0xFEDF1C00,
+        "saved_mpua3_addr": 0xFEDF1C10,
+        "saved_return": 0xFEDC3B78,
+        "caller_return": 0x0009DC9E,
+        "caller_r29": 0xFEDF3270,
+        "ram_s0_addr": 0xFEDF2DEC,
+        "ram_slots_flag_addr": 0xFEDF2E21,
+        "ram_recog_state_addr": 0xFEDF2DD6,
+        "ram_last_key_id_addr": 0xFEDF2D58,
+        "ram_eel67_addr": 0xFEDF2A90,
+        "ram_eel68_addr": 0xFEDF2784,
+        "ram_eel69_addr": 0xFEDF1ED4,
+    },
+    "4193": {
+        "name": "4193",
+        "target_label": "SEAT/VW FPK_E SW 4193 (6F0920790A)",
+        "block_buffer": 0xFEDEC0A0,
+        "cantp_channel": 9,
+        "cantp_ptr": 0xFEDEE034,
+        "pointer_frame": 1010,
+        "pointer_offset": 4,
+        "level_address": 0xFEDFCBEF,
+        "forged_ptr": 0xFEDFCBE9,
+        "template": FPKE_4193_TEMPLATE,
+        "template_sha256": FPKE_4193_TEMPLATE_SHA256,
+        "applet_entry": 0xFEDFB900,
+        "source_param": 0xFEDFBA00,
+        "result_addr": 0xFEDFBB00,
+        "marker_addr": 0xFEDFBC00,
+        "saved_mpua3_addr": 0xFEDFBC10,
+        "saved_return": 0xFEDC3378,
+        "caller_return": 0x0009C970,
+        "caller_r29": 0xFEDFCC8C,
+        "ram_s0_addr": 0xFEDF6C6E,
+        "ram_slots_flag_addr": 0xFEDF6C68,
+        "ram_recog_state_addr": 0xFEDF6D1F,
+        "ram_last_key_id_addr": 0xFEDF741B,
+        "ram_eel67_addr": 0xFEDFCB04,
+        "ram_eel68_addr": 0xFEDFC7F8,
+        "ram_eel69_addr": 0xFEDFBF58,
+    },
     "4320": {
         "name": "4320",
         "target_label": "Audi FPK_E SW 4320 (83A920700B)",
@@ -661,6 +745,34 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
         "ram_eel68_addr": FPKE_1703_RAM_EEL68_ADDR,
         "ram_eel69_addr": FPKE_1703_RAM_EEL69_ADDR,
     },
+    "1691": {
+        "name": "1691",
+        "target_label": "VW/Škoda FPK_E SW 1691 (565920790A)",
+        "block_buffer": FPKE_1703_BLOCK_BUFFER,
+        "cantp_channel": 3,
+        "cantp_ptr": FPKE_1703_CANTP_PTR,
+        "pointer_frame": FPKE_1703_POINTER_FRAME,
+        "pointer_offset": 0,
+        "level_address": FPKE_1703_LEVEL_ADDRESS,
+        "forged_ptr": FPKE_1703_FORGED_PTR,
+        "template": FPKE_1703_TEMPLATE,
+        "template_sha256": FPKE_1703_TEMPLATE_SHA256,
+        "applet_entry": FPKE_1703_APPLET_ENTRY,
+        "source_param": FPKE_1703_SOURCE_PARAM,
+        "result_addr": FPKE_1703_RESULT_ADDR,
+        "marker_addr": FPKE_1703_MARKER_ADDR,
+        "saved_mpua3_addr": FPKE_1703_SAVED_MPUA3_ADDR,
+        "saved_return": FPKE_1703_SAVED_RETURN,
+        "caller_return": FPKE_1691_CALLER_RETURN,
+        "caller_r29": FPKE_1703_CALLER_R29,
+        "ram_s0_addr": FPKE_1703_RAM_S0_ADDR,
+        "ram_slots_flag_addr": FPKE_1703_RAM_SLOTS_FLAG_ADDR,
+        "ram_recog_state_addr": FPKE_1703_RAM_RECOG_STATE_ADDR,
+        "ram_last_key_id_addr": FPKE_1703_RAM_LAST_KEY_ID_ADDR,
+        "ram_eel67_addr": FPKE_1703_RAM_EEL67_ADDR,
+        "ram_eel68_addr": FPKE_1703_RAM_EEL68_ADDR,
+        "ram_eel69_addr": FPKE_1703_RAM_EEL69_ADDR,
+    },
     "1651": {
         "name": "1651",
         "target_label": "VW FPK_E SW 1651 (17A920790A)",
@@ -748,7 +860,7 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
 }
 
 def fpke_get_profile(profile: str | None = None) -> dict[str, Any]:
-    """Return the FPK_E address & applet profile dict for `'83a'`, `'5400'`, `'4320'`, `'1703'`, `'1711'`, `'1651'`, `'0640'`, or `'0510'`."""
+    """Return the FPK_E address & applet profile dict for `'83a'`, `'5400'`, `'5320'`, `'4320'`, `'4193'`, `'1703'`, `'1701'`, `'1711'`, `'1691'`, `'1651'`, `'0640'`, or `'0510'`."""
     key = (profile or "83a").strip().lower()
     if key not in FPKE_PROFILES:
         raise ValueError(f"Unsupported FPK_E firmware profile: {profile!r} (expected one of {tuple(FPKE_PROFILES)})")
@@ -761,7 +873,7 @@ def fpke_detect_sw_profile(
     f189: str | None = None,
     f187: str | None = None,
 ) -> str:
-    """Detect FPK_E software profile (`'83a'`, `'5400'`, `'4320'`, `'1703'`, `'1701'`, `'1711'`, `'1651'`, `'0640'`, `'0510'`) from UDS identification DIDs (`F189`, `F187`, `F191`)."""
+    """Detect FPK_E software profile (`'83a'`, `'5400'`, `'5320'`, `'4320'`, `'4193'`, `'1703'`, `'1701'`, `'1711'`, `'1691'`, `'1651'`, `'0640'`, `'0510'`) from UDS identification DIDs (`F189`, `F187`, `F191`)."""
     vals = {str(it.get("did", "")).upper(): str(it.get("value", "")).strip() for it in (ident or [])}
     sw = "".join((f189 if f189 is not None else vals.get("F189", "")).split()).upper()
     pn = "".join((f187 if f187 is not None else (vals.get("F187") or vals.get("F191") or "")).split()).upper()
@@ -769,19 +881,27 @@ def fpke_detect_sw_profile(
         return "1711"
     if sw.startswith("1701"):
         return "1701"
+    if sw.startswith("1691"):
+        return "1691"
     if sw.startswith("1651"):
         return "1651"
     if sw.startswith("0510") or (sw.startswith("05") and pn.startswith(("17A", "5F0", "5E0", "6V0", "2GA", "2G0"))):
         return "0510"
     if sw.startswith(("0640", "0620")) or (sw.startswith("06") and pn.startswith(("5F0", "5E0", "6V0", "17A", "2GA", "2G0"))):
         return "0640"
+    if sw.startswith("4193") or (sw.startswith("41") and pn.startswith(("6F0", "2G0"))):
+        return "4193"
     if sw.startswith(("4320", "4310")) or (sw.startswith(("41", "42", "43")) and pn.startswith("83A")):
         return "4320"
-    if sw.startswith(("5400", "5320")) or (sw.startswith(("52", "53", "54")) and pn.startswith("83A")):
+    if sw.startswith("5320"):
+        return "5320"
+    if sw.startswith("5400") or (sw.startswith(("52", "53", "54")) and pn.startswith("83A")):
         return "5400"
     if sw.startswith(("1703", "17", "16")):
         return "1703"
     if not sw:
+        if pn.startswith("6F0920790"):
+            return "4193"
         if pn.startswith("17A920790A"):
             return "1651"
         if pn.startswith("17A920790"):
@@ -2020,9 +2140,9 @@ def _managed_fpke_session(
                 str(
                     sup_pre.get("warning")
                     or tr(
-                        "Подключена приборная панель стороннего производителя (Bosch / Visteon / JCI). "
+                        "Подключена приборная панель стороннего производителя (Bosch / Magneti Marelli / Visteon / JCI). "
                         "Модуль FPK_E поддерживает только приборные панели Continental RH850.",
-                        "Connected instrument cluster is not a Continental unit (Bosch / Visteon / JCI). "
+                        "Connected instrument cluster is not a Continental unit (Bosch / Magneti Marelli / Visteon / JCI). "
                         "The FPK_E module only supports Continental RH850 instrument clusters.",
                     )
                 )
@@ -2415,9 +2535,9 @@ def fpke_establish_level8(
             str(
                 sup.get("warning")
                 or tr(
-                    "Подключена приборная панель стороннего производителя (Bosch / Visteon / JCI). "
+                    "Подключена приборная панель стороннего производителя (Bosch / Magneti Marelli / Visteon / JCI). "
                     "Модуль FPK_E поддерживает только приборные панели Continental RH850.",
-                    "Connected instrument cluster is not a Continental unit (Bosch / Visteon / JCI). "
+                    "Connected instrument cluster is not a Continental unit (Bosch / Magneti Marelli / Visteon / JCI). "
                     "The FPK_E module only supports Continental RH850 instrument clusters.",
                 )
             )
@@ -2483,11 +2603,29 @@ def fpke_establish_level8(
             if raw[:2] == b"\x14\x02":
                 armed = True
                 break
-            if raw[:2] == b"\x14\xef":
+            if raw[:2] in (b"\x14\xed", b"\x14\xee", b"\x14\xef"):
+                pn_lbl = getattr(link, "_last_ident_pn", "") or ""
+                sw_lbl = getattr(link, "_last_ident_sw", "") or ""
+                unit_lbl_ru = (
+                    f"{pn_lbl} (ПО {sw_lbl})"
+                    if (pn_lbl and sw_lbl)
+                    else (pn_lbl or (f"ПО {sw_lbl}" if sw_lbl else "17"))
+                )
+                unit_lbl_en = (
+                    f"{pn_lbl} (SW {sw_lbl})"
+                    if (pn_lbl and sw_lbl)
+                    else (pn_lbl or (f"SW {sw_lbl}" if sw_lbl else "17"))
+                )
+                code_hex = raw[:2].hex(" ").upper()
+                raw_hex = raw.hex(" ").upper()
                 raise RuntimeError(
                     tr(
-                        f"Панель приборов отклонила EC arming на 0x1BFCA2EE ({raw.hex(' ').upper()}).",
-                        f"Cluster rejected EC arming on 0x1BFCA2EE ({raw.hex(' ').upper()}).",
+                        f"Приборная панель {unit_lbl_ru} отклонила EC arming на 0x1BFCA2EE ({code_hex}: {raw_hex}). "
+                        "Это не проблема питания или шины CAN — данная платформа приборной панели (например, "
+                        "AID Gen1 12\" или аналоговая панель MQBA0) не поддерживает протокол доступа Continental FPK_E Level 8.",
+                        f"Instrument cluster {unit_lbl_en} actively rejected EC arming on 0x1BFCA2EE ({code_hex}: {raw_hex}). "
+                        "This is NOT a wiring or power fault — this cluster platform (e.g. Gen1 12\" AID or analog MQBA0) "
+                        "does not support the Continental FPK_E Level 8 access protocol.",
                     )
                 )
         if armed:
@@ -3232,6 +3370,18 @@ def can_fpke_full_read(
             if ident and getattr(link, "sw_profile", None) is None:
                 link.sw_profile = fpke_detect_sw_profile(ident)
             sup = _check_fpke_link_support(link, ident=ident, reporter=reporter)
+            if sup.get("non_continental"):
+                raise RuntimeError(
+                    str(
+                        sup.get("warning")
+                        or tr(
+                            "Подключена приборная панель стороннего производителя (Bosch / Magneti Marelli / Visteon / JCI). "
+                            "Модуль FPK_E поддерживает только приборные панели Continental RH850.",
+                            "Connected instrument cluster is not a Continental unit (Bosch / Magneti Marelli / Visteon / JCI). "
+                            "The FPK_E module only supports Continental RH850 instrument clusters.",
+                        )
+                    )
+                )
             reporter.step(
                 step_no,
                 total_steps,

@@ -184,6 +184,32 @@ class MrrCanLink(J533CanLink):
         self.last_wd_challenge = 0
         self.last_read_used_fast = False
         self._prefetched_dids: dict[int, bytes] = {}
+        self._verified_region_hashes: set[tuple[int, bytes]] = set()
+
+    def _is_dpdu_bus(self) -> bool:
+        return (
+            self.interface == "dpdu"
+            or getattr(getattr(self.bus, "__class__", None), "__name__", "") == "DPduBus"
+        )
+
+    def _is_fake_bus(self) -> bool:
+        mod = getattr(getattr(self.bus, "__class__", None), "__module__", "") or ""
+        return mod.startswith("tests") or mod.startswith("test_")
+
+    def _xcp_timeout(self, timeout: float) -> float:
+        if self._is_dpdu_bus() and not self._is_fake_bus():
+            return max(timeout, 1.5)
+        return timeout
+
+    def _drain_after_xcp_timeout(self) -> None:
+        self.drain_rx(max_frames=64, quick=True)
+        if not self._is_fake_bus():
+            is_dpdu = self._is_dpdu_bus()
+            self.drain_until_quiet(
+                self.xcp_rx_id,
+                quiet_window=0.12 if is_dpdu else 0.05,
+                max_wait=0.45 if is_dpdu else 0.25,
+            )
 
     def send_wake_pulse(self) -> None:
         """Send KL15 (`0x3C0 Klemmen_Status_01`) wakeup frames on the bridged sub-bus after J533 FBL silence."""
@@ -300,6 +326,15 @@ class MrrCanLink(J533CanLink):
                         "whereas the RAM bridge links strictly ch2. Also check +12 V power, ground, and 120 Ω termination.",
                     )
                 )
+            if self.via_gateway:
+                raise RuntimeError(
+                    tr(
+                        "Радар 13 ACC (0x757 → 0x7C1) не ответил через штатную маршрутизацию шлюза J533 ни на один DID паспорта UDS. "
+                        "Проверьте питание +12 В / зажигание (KL15), массу, подключение к Extended CAN шлюза и терминатор 120 Ом.",
+                        "13 ACC Radar (0x757 → 0x7C1) did not answer any UDS passport DID over native J533 gateway routing. "
+                        "Check +12 V power / ignition (KL15), ground, gateway Extended CAN wiring, and 120 Ω termination.",
+                    )
+                )
             raise RuntimeError(
                 tr(
                     "Радар 13 ACC (0x757 → 0x7C1) не ответил ни на один диагностический DID паспорта UDS. "
@@ -412,6 +447,7 @@ class MrrCanLink(J533CanLink):
         raw = bytes(payload)
         if len(raw) > 8:
             raise ValueError(f"XCP CTO payload cannot exceed 8 bytes, got {len(raw)}")
+        self._maybe_recycle_tx()
         self.send_frame(self.xcp_tx_id, raw, pad=0x00)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -481,22 +517,29 @@ class MrrCanLink(J533CanLink):
         )
 
     def xcp_connect_and_unlock(self, *, timeout: float = 0.6) -> bytes:
-        fake_bus = getattr(self.bus, "__class__", None).__module__.startswith("tests")
+        fake_bus = self._is_fake_bus()
+        is_dpdu = self._is_dpdu_bus()
+        eff_timeout = self._xcp_timeout(timeout)
+        disc_timeout = 0.45 if (is_dpdu and not fake_bus) else 0.15
         disconnect_timed_out = False
         try:
-            self.xcp_request(b"\xFE\x00", timeout=0.15)
+            self.xcp_request(b"\xFE\x00", timeout=disc_timeout)
         except TimeoutError:
             disconnect_timed_out = True
         except Exception:
             pass
         self.drain_rx(max_frames=64, quick=True)
         if disconnect_timed_out and not fake_bus:
-            self.drain_until_quiet(self.xcp_rx_id, quiet_window=0.05, max_wait=0.25)
+            self.drain_until_quiet(
+                self.xcp_rx_id,
+                quiet_window=0.15 if is_dpdu else 0.05,
+                max_wait=0.45 if is_dpdu else 0.25,
+            )
 
-        # Send CONNECT (0xFF 0x00) and discard any late/stale DISCONNECT ACK (`FF 00 00 00 00 00 00 00`)
-        # so subsequent GET_SEED / UNLOCK responses never desynchronize.
+        # Send CONNECT (0xFF 0x00) and discard any late/stale DISCONNECT ACK (`FF` 1-byte or `FF 00...`)
+        # so subsequent GET_SEED / UNLOCK responses never desynchronize (#140, #142).
         self.send_frame(self.xcp_tx_id, b"\xFF\x00", pad=0x00)
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + eff_timeout
         conn_resp: bytes | None = None
         while time.monotonic() < deadline:
             rem = max(0.005, deadline - time.monotonic())
@@ -510,20 +553,93 @@ class MrrCanLink(J533CanLink):
                 err_code = data[1] if len(data) > 1 else 0x00
                 raise RuntimeError(f"XCP command ff00 returned ERR 0x{err_code:02X}")
             if data[0] == 0xFF:
-                if len(data) >= 4 and all(b == 0 for b in data[1:]):
-                    continue  # stale/late DISCONNECT positive response (`FF 00 00 00 00 00 00 00`)
+                # Valid ASAM XCP CONNECT positive DTO is always 8 bytes with non-zero capability metadata.
+                if len(data) < 8 or all(b == 0 for b in data[1:]):
+                    continue  # stale/late DISCONNECT ACK (`FF` 1-byte or `FF 00 00 00 00 00 00 00`)
                 conn_resp = data
                 break
         if conn_resp is None:
             raise TimeoutError(f"Timed out waiting for XCP CONNECT DTO 0x{self.xcp_rx_id:08X}")
 
         for resource in (0x01, 0x04):
-            seed_resp = self.xcp_request(bytes([0xF8, 0x00, resource]), timeout=timeout)
+            seed_cmd = bytes([0xF8, 0x00, resource])
+            self.send_frame(self.xcp_tx_id, seed_cmd, pad=0x00)
+            seed_deadline = time.monotonic() + eff_timeout
+            seed_resp: bytes | None = None
+            last_unexpected_seed: bytes | None = None
+            while time.monotonic() < seed_deadline:
+                rem = max(0.005, seed_deadline - time.monotonic())
+                msg = self._recv_matching({self.xcp_rx_id}, rem)
+                if msg is None:
+                    continue
+                data = bytes(msg.data)
+                if not data:
+                    continue
+                if data[0] == 0xFE:
+                    err_code = data[1] if len(data) > 1 else 0x00
+                    raise RuntimeError(f"XCP command {seed_cmd.hex()} returned ERR 0x{err_code:02X}")
+                if data[0] == 0xFF:
+                    if len(data) < 2:
+                        last_unexpected_seed = data
+                        continue  # stale 1-byte DISCONNECT ACK (`FF`)
+                    if data[1] == 0 or (data[1] == 4 and len(data) >= 6):
+                        seed_resp = data
+                        break
+                    # Stale CONNECT DTO (e.g. `FF 05 01 08 00 08 01 01`) or unexpected length
+                    last_unexpected_seed = data
+                    continue
+            if seed_resp is None:
+                if last_unexpected_seed is not None:
+                    raise RuntimeError(
+                        f"Unexpected XCP GET_SEED(0x{resource:02X}) DTO: {last_unexpected_seed.hex()}"
+                    )
+                raise TimeoutError(f"Timed out waiting for XCP DTO 0x{self.xcp_rx_id:08X} on {seed_cmd.hex()}")
+
             if len(seed_resp) >= 6 and seed_resp[1] == 4:
                 seed = int.from_bytes(seed_resp[2:6], "big")
                 if seed != 0:
                     key = mrr_xcp_compute_key(seed)
-                    self.xcp_request(bytes([0xF7, 0x04]) + key.to_bytes(4, "little"), timeout=timeout)
+                    unlock_cmd = bytes([0xF7, 0x04]) + key.to_bytes(4, "little")
+                    self.send_frame(self.xcp_tx_id, unlock_cmd, pad=0x00)
+                    unlock_deadline = time.monotonic() + eff_timeout
+                    unlock_resp: bytes | None = None
+                    last_unexpected_unlock: bytes | None = None
+                    while time.monotonic() < unlock_deadline:
+                        rem = max(0.005, unlock_deadline - time.monotonic())
+                        msg = self._recv_matching({self.xcp_rx_id}, rem)
+                        if msg is None:
+                            continue
+                        data = bytes(msg.data)
+                        if not data:
+                            continue
+                        if data[0] == 0xFE:
+                            err_code = data[1] if len(data) > 1 else 0x00
+                            raise RuntimeError(f"XCP command {unlock_cmd.hex()} returned ERR 0x{err_code:02X}")
+                        if data[0] == 0xFF:
+                            if len(data) < 2:
+                                last_unexpected_unlock = data
+                                continue  # stale 1-byte DISCONNECT ACK (`FF`)
+                            is_stale_seed = data[1] == 4 and (
+                                len(data) == 6
+                                or (
+                                    len(data) == 8
+                                    and data[6:8] == b"\x00\x00"
+                                    and any(b != 0 for b in data[2:6])
+                                )
+                            )
+                            if is_stale_seed or (data[1] & resource) != 0:
+                                last_unexpected_unlock = data
+                                continue  # stale GET_SEED / CONNECT DTO or resource still locked
+                            unlock_resp = data
+                            break
+                    if unlock_resp is None:
+                        if last_unexpected_unlock is not None:
+                            raise RuntimeError(
+                                f"Unexpected XCP UNLOCK(0x{resource:02X}) DTO: {last_unexpected_unlock.hex()}"
+                            )
+                        raise TimeoutError(
+                            f"Timed out waiting for XCP DTO 0x{self.xcp_rx_id:08X} on {unlock_cmd.hex()}"
+                        )
         self.drain_rx(max_frames=32, quick=True)
         return conn_resp
 
@@ -647,15 +763,45 @@ class MrrCanLink(J533CanLink):
                 "gate_info": gate_info,
             }
 
-    def xcp_set_mta(self, address: int, *, timeout: float = 0.6) -> None:
-        self.xcp_request(bytes([0xF6, 0x00, 0x00, 0x00]) + (address & 0xFFFFFFFF).to_bytes(4, "big"), timeout=timeout)
+    def xcp_set_mta(self, address: int, *, timeout: float = 0.6, retries: int = 2) -> None:
+        eff_timeout = self._xcp_timeout(timeout)
+        cmd = bytes([0xF6, 0x00, 0x00, 0x00]) + (address & 0xFFFFFFFF).to_bytes(4, "big")
+        attempts = max(1, int(retries) + 1)
+        for attempt in range(attempts):
+            try:
+                self.xcp_request(cmd, timeout=eff_timeout)
+                return
+            except TimeoutError:
+                if attempt + 1 >= attempts:
+                    raise
+                self._drain_after_xcp_timeout()
 
-    def xcp_build_checksum(self, address: int, length: int, *, timeout: float = 1.0) -> int:
-        self.xcp_set_mta(address, timeout=timeout)
-        resp = self.xcp_request(bytes([0xF3, 0x00, 0x00, 0x00]) + (length & 0xFFFFFFFF).to_bytes(4, "big"), timeout=timeout)
-        if len(resp) < 8:
-            raise RuntimeError(f"Short XCP BUILD_CHECKSUM response at 0x{address:08X}: {resp.hex()}")
-        return int.from_bytes(resp[4:8], "big")
+    def xcp_build_checksum(
+        self,
+        address: int,
+        length: int,
+        *,
+        timeout: float = 1.0,
+        retries: int = 3,
+    ) -> int:
+        eff_timeout = self._xcp_timeout(timeout)
+        cmd = bytes([0xF3, 0x00, 0x00, 0x00]) + (length & 0xFFFFFFFF).to_bytes(4, "big")
+        attempts = max(1, int(retries) + 1)
+        for attempt in range(attempts):
+            try:
+                self.xcp_set_mta(address, timeout=eff_timeout, retries=0)
+                resp = self.xcp_request(cmd, timeout=eff_timeout)
+                if len(resp) < 8:
+                    if attempt + 1 < attempts:
+                        self._drain_after_xcp_timeout()
+                        continue
+                    raise RuntimeError(f"Short XCP BUILD_CHECKSUM response at 0x{address:08X}: {resp.hex()}")
+                return int.from_bytes(resp[4:8], "big")
+            except TimeoutError:
+                if attempt + 1 >= attempts:
+                    raise
+                self._drain_after_xcp_timeout()
+        raise RuntimeError(f"Failed XCP BUILD_CHECKSUM at 0x{address:08X}")  # pragma: no cover
 
     def verify_region_checksum(
         self,
@@ -664,6 +810,7 @@ class MrrCanLink(J533CanLink):
         *,
         block_size: int = 0x0400,
         timeout: float = 1.5,
+        retries: int = 3,
     ) -> None:
         """Verify `data` against live ECU memory via XCP `BUILD_CHECKSUM` (`0xF3`, `ADD_44`).
 
@@ -675,16 +822,32 @@ class MrrCanLink(J533CanLink):
         step = min(max(4, int(block_size) & ~3), 0x0400)
         if not data:
             return
-        self.xcp_set_mta(address, timeout=timeout)
+        eff_timeout = self._xcp_timeout(timeout)
+        attempts = max(1, int(retries) + 1)
+        self.xcp_set_mta(address, timeout=eff_timeout, retries=retries)
         for off in range(0, len(data), step):
             chunk = data[off : off + step]
             expected = mrr_sum32_be(chunk)
-            resp = self.xcp_request(
-                bytes([0xF3, 0x00, 0x00, 0x00]) + len(chunk).to_bytes(4, "big"),
-                timeout=timeout,
-            )
-            if len(resp) < 8:
-                raise RuntimeError(f"Short XCP BUILD_CHECKSUM response at 0x{address + off:08X}: {resp.hex()}")
+            cmd = bytes([0xF3, 0x00, 0x00, 0x00]) + len(chunk).to_bytes(4, "big")
+            resp: bytes | None = None
+            for attempt in range(attempts):
+                try:
+                    if attempt > 0:
+                        # BUILD_CHECKSUM post-increments MTA: always re-sync MTA before retrying.
+                        self.xcp_set_mta(address + off, timeout=eff_timeout, retries=0)
+                    cand = self.xcp_request(cmd, timeout=eff_timeout)
+                    if len(cand) < 8:
+                        if attempt + 1 < attempts:
+                            self._drain_after_xcp_timeout()
+                            continue
+                        raise RuntimeError(f"Short XCP BUILD_CHECKSUM response at 0x{address + off:08X}: {cand.hex()}")
+                    resp = cand
+                    break
+                except TimeoutError:
+                    if attempt + 1 >= attempts:
+                        raise
+                    self._drain_after_xcp_timeout()
+            assert resp is not None
             actual = int.from_bytes(resp[4:8], "big")
             if actual != expected:
                 raise RuntimeError(
@@ -697,6 +860,7 @@ class MrrCanLink(J533CanLink):
                         "Code Flash erase aborted — re-read the sector.",
                     )
                 )
+        self._verified_region_hashes.add((address, hashlib.sha256(data).digest()))
 
     def xcp_read_memory(
         self,
@@ -704,6 +868,7 @@ class MrrCanLink(J533CanLink):
         length: int,
         *,
         timeout: float = 0.6,
+        retries: int = 3,
         use_checksum_skip: bool = False,
         reporter: OperationReporter = NULL_REPORTER,
         label: str = "",
@@ -713,6 +878,8 @@ class MrrCanLink(J533CanLink):
             raise ValueError(f"Invalid XCP read range: 0x{address:08X} + 0x{length:X}")
         output = bytearray()
         started = time.monotonic()
+        eff_timeout = self._xcp_timeout(timeout)
+        attempts = max(1, int(retries) + 1)
         if use_checksum_skip:
             reporter.warning(
                 tr(
@@ -732,13 +899,20 @@ class MrrCanLink(J533CanLink):
                     # Require 4 independent 256 B ADD_44 sub-checksums (0xFFFFFFC0 each) PLUS head/mid/tail
                     # SHORT_UPLOAD probes so a single 32-bit ADD_44 collision across 1 KiB cannot skip non-0xFF bytes.
                     if (
-                        self.xcp_build_checksum(current, 1024, timeout=timeout) == 0xFFFFFF00
+                        self.xcp_build_checksum(current, 1024, timeout=eff_timeout, retries=retries) == 0xFFFFFF00
                         and all(
-                            self.xcp_build_checksum(current + q_off, 256, timeout=timeout) == 0xFFFFFFC0
+                            self.xcp_build_checksum(current + q_off, 256, timeout=eff_timeout, retries=retries)
+                            == 0xFFFFFFC0
                             for q_off in (0, 256, 512, 768)
                         )
                         and all(
-                            self.xcp_read_memory(current + p_off, 7, timeout=timeout, use_checksum_skip=False)
+                            self.xcp_read_memory(
+                                current + p_off,
+                                7,
+                                timeout=eff_timeout,
+                                retries=retries,
+                                use_checksum_skip=False,
+                            )
                             == b"\xFF" * 7
                             for p_off in (0, 512, 1017)
                         )
@@ -746,12 +920,25 @@ class MrrCanLink(J533CanLink):
                         output.extend(b"\xFF" * 1024)
                         continue
             size = min(7, rem)
-            resp = self.xcp_request(
-                bytes([0xF4, size, 0x00, 0x00]) + current.to_bytes(4, "big"),
-                timeout=timeout,
-            )
-            if len(resp) < size + 1:
-                raise RuntimeError(f"Short XCP SHORT_UPLOAD response at 0x{current:08X}: {resp.hex()}")
+            cmd = bytes([0xF4, size, 0x00, 0x00]) + current.to_bytes(4, "big")
+            resp: bytes | None = None
+            for attempt in range(attempts):
+                reporter.check_cancelled()
+                try:
+                    cand = self.xcp_request(cmd, timeout=eff_timeout)
+                except TimeoutError:
+                    if attempt + 1 >= attempts:
+                        raise
+                    self._drain_after_xcp_timeout()
+                    continue
+                if len(cand) < size + 1:
+                    if attempt + 1 >= attempts:
+                        raise RuntimeError(f"Short XCP SHORT_UPLOAD response at 0x{current:08X}: {cand.hex()}")
+                    self._drain_after_xcp_timeout()
+                    continue
+                resp = cand
+                break
+            assert resp is not None
             output.extend(resp[1:size + 1])
             if label and length >= 4096 and (len(output) % 2048 < 7 or len(output) == length):
                 dt = max(time.monotonic() - started, 1e-6)
@@ -775,10 +962,11 @@ class MrrCanLink(J533CanLink):
             raise ValueError(
                 f"RAM writes are restricted to 0x{MRR_SRAM_ADDR:08X}..0x{ram_end - 1:08X}"
             )
-        self.xcp_set_mta(address, timeout=timeout)
+        eff_timeout = self._xcp_timeout(timeout)
+        self.xcp_set_mta(address, timeout=eff_timeout)
         for offset in range(0, len(data), 6):
             chunk = data[offset:offset + 6]
-            self.xcp_request(bytes([0xF0, len(chunk)]) + chunk, timeout=timeout)
+            self.xcp_request(bytes([0xF0, len(chunk)]) + chunk, timeout=eff_timeout)
 
     def xcp_write_ram(
         self,
@@ -889,18 +1077,19 @@ class MrrCanLink(J533CanLink):
         if tlb1_entry != 0x0B:
             saved_ptr_48 = self.xcp_read_memory(0x40000048, 4)
         self.xcp_write_ram(synch_slot, mmu_wrapper.to_bytes(4, "big"), ram_end=ram_end)
-        try:
-            if saved_ptr_48 is not None:
-                self.xcp_write_ram_unchecked(
-                    0x40000048,
-                    (MRR_DRIVER_CONTROL + 0x14).to_bytes(4, "big"),
-                    ram_end=ram_end,
-                )
-            self.xcp_request(b"\xFC\x00", timeout=1.0)
-        finally:
-            if saved_ptr_48 is not None:
-                with contextlib.suppress(Exception):
-                    self.xcp_write_ram_unchecked(0x40000048, saved_ptr_48, ram_end=ram_end)
+        with self.no_link_recycle():
+            try:
+                if saved_ptr_48 is not None:
+                    self.xcp_write_ram_unchecked(
+                        0x40000048,
+                        (MRR_DRIVER_CONTROL + 0x14).to_bytes(4, "big"),
+                        ram_end=ram_end,
+                    )
+                self.xcp_request(b"\xFC\x00", timeout=self._xcp_timeout(1.0))
+            finally:
+                if saved_ptr_48 is not None:
+                    with contextlib.suppress(Exception):
+                        self.xcp_write_ram_unchecked(0x40000048, saved_ptr_48, ram_end=ram_end)
 
     def xcp_read_fast_regions(
         self,
@@ -917,15 +1106,16 @@ class MrrCanLink(J533CanLink):
         if not non_empty:
             return [(name, b"", 0, 0.0) for name, _, _ in regions]
 
-        is_dpdu = (
-            self.interface == "dpdu"
-            or getattr(getattr(self.bus, "__class__", None), "__name__", "") == "DPduBus"
-        )
+        is_dpdu = self._is_dpdu_bus()
+        # Native J533 Application-mode routing forwards UDS (0x757/0x7C1) and 29-bit XCP (0x1BFEBA00/01),
+        # but NEVER forwards 11-bit Fast CAN 0x77E from Extended CAN ch2 to Diag CAN ch3.
+        native_gateway_only = self.via_gateway and not self.via_bridge
         # Gen 2 (MPC5675K, tlb1_sram_entry != 0x0B) temporarily redirects live OS pointer 0x40000048 during
         # xcp_configure_sram_exec, which races with the 1 ms RT tick over SLCAN/D-PDU and resets the radar (#76, #105).
         # Standard XCP UPLOAD is 100% non-intrusive and fast enough for DFLASH0 (64 KiB) & CFLASH reads on Gen 2.
         can_use_fast = (
             not is_dpdu
+            and not native_gateway_only
             and int(prof.get("tlb1_sram_entry") or 0x0B) == 0x0B
             and bool(prof.get("verified", True))
             and bool(prof.get("fast_driver_supported"))
@@ -1251,10 +1441,13 @@ class MrrCanLink(J533CanLink):
         profile: dict[str, Any] | None = None,
         skip_unchanged: bool = True,
         backup_dir: Path | None = None,
+        pre_read_sectors: dict[int, bytes] | None = None,
         timeout_loops: int = MRR_FLASH_STREAM_TIMEOUT_LOOPS,
         reporter: OperationReporter = NULL_REPORTER,
     ) -> dict[str, Any]:
         """Erase and program C90FL Code Flash sectors via XCP + DB_99ERASEROUTI.bin with Bosch SBC watchdog service."""
+        if self.via_gateway and not self.via_bridge:
+            raise _err_mrr_flash_requires_fast_can()
         prof = profile or mrr_get_profile(self.sw_profile or "0192")
         if not prof.get("verified", True) or not prof.get("flash_write_supported"):
             raise RuntimeError(
@@ -1281,20 +1474,38 @@ class MrrCanLink(J533CanLink):
                     f"Invalid C90FL sector geometry (addr=0x{sector_addr:08X}, len=0x{len(sector_data):X})"
                 )
 
-        pre_specs = [(f"pre_0x{addr:06X}", addr, len(data)) for addr, data in sectors]
-        pre_reads = self.xcp_read_fast_regions(pre_specs, profile=prof, reporter=reporter)
+        use_pre_read = (
+            pre_read_sectors is not None
+            and all(
+                addr in pre_read_sectors and len(pre_read_sectors[addr]) == len(data)
+                for addr, data in sectors
+            )
+        )
+        if use_pre_read:
+            assert pre_read_sectors is not None
+            pre_pairs = [(addr, data, bytes(pre_read_sectors[addr])) for addr, data in sectors]
+        else:
+            pre_specs = [(f"pre_0x{addr:06X}", addr, len(data)) for addr, data in sectors]
+            pre_reads = self.xcp_read_fast_regions(pre_specs, profile=prof, reporter=reporter)
+            pre_pairs = [
+                (addr, data, pre_data)
+                for (addr, data), (_, pre_data, _, _) in zip(sectors, pre_reads)
+            ]
+
         to_write: list[tuple[int, bytes, dict[str, Any]]] = []
         sector_reports: list[dict[str, Any]] = []
 
-        for (addr, data), (_, pre_data, _, _) in zip(sectors, pre_reads):
-            self.verify_region_checksum(addr, pre_data)
+        for addr, data, pre_data in pre_pairs:
+            pre_digest = hashlib.sha256(pre_data).digest()
+            if not (use_pre_read and (addr, pre_digest) in self._verified_region_hashes):
+                self.verify_region_checksum(addr, pre_data)
             if backup_dir is not None:
                 bkp_dir = Path(backup_dir)
                 bkp_dir.mkdir(parents=True, exist_ok=True)
                 bkp_file = bkp_dir / f"backup_sector_0x{addr:06X}.bin"
                 if not bkp_file.exists():
                     bkp_file.write_bytes(pre_data)
-            pre_sha = hashlib.sha256(pre_data).hexdigest()
+            pre_sha = pre_digest.hex()
             target_sha = hashlib.sha256(data).hexdigest()
             unchanged = pre_data == data
             entry: dict[str, Any] = {
@@ -1321,6 +1532,7 @@ class MrrCanLink(J533CanLink):
 
         canary_before = self.xcp_read_memory(canary_addr, 8)
         if to_write:
+            self._verified_region_hashes.clear()
             reporter.check_cancelled()
             original_slot = self.xcp_read_memory(synch_slot, 4)
             if original_slot != synch_default:
@@ -1534,6 +1746,23 @@ def _require_matching_mrr_sw_profile(
 _DISCOVERED_MRR_BRIDGE_CHANNEL_BY_PORT: dict[tuple[str, str], int] = {}
 
 
+def _err_mrr_flash_requires_fast_can() -> RuntimeError:
+    return RuntimeError(
+        tr(
+            "Запись секторов Code Flash (отключение CP / активация SWaP) невозможна через штатную "
+            "маршрутизацию шлюза J533: штатная прошивка J533 не пересылает 11-битные кадры Fast CAN 0x77E "
+            "(READY-квитанции драйвера прошивки) с шины Extended CAN на диагностическую шину Diag CAN. "
+            "Необходим активный RAM-мост J533 (ch2) либо прямое подключение радара 13 ACC к шине Extended CAN "
+            "на столе (без шлюза; рекомендуется нативный CAN-адаптер CANable / SLCAN / candleLight).",
+            "Code Flash sector programming (CP disable / SWaP activation) cannot run over native J533 "
+            "gateway routing: stock J533 firmware does not forward 11-bit Fast CAN 0x77E READY frames "
+            "from Extended CAN to Diag CAN. Either an active J533 RAM bridge (ch2) or a direct bench "
+            "Extended CAN connection to the 13 ACC radar (without gateway; native CANable / SLCAN / "
+            "candleLight adapter recommended) is required.",
+        )
+    )
+
+
 def _probe_mrr_link_alive(link: MrrCanLink) -> bool:
     """Wake the bridged sub-bus (`0x3C0`) and probe `22 F1 87` on `0x757 -> 0x7C1`, caching the reply for `read_passport()`."""
     link.send_wake_pulse()
@@ -1551,6 +1780,32 @@ def _probe_mrr_link_alive(link: MrrCanLink) -> bool:
     return False
 
 
+def _wait_mrr_gateway_routing(link: MrrCanLink, *, attempts: int = 4) -> bool:
+    """After J533 bridge exit/reboot, let sub-bus routing settle and wake/probe 0x757 -> 0x7C1 before passport read (#124)."""
+    fake_bus = link._is_fake_bus()
+    if not fake_bus:
+        time.sleep(0.4)
+        link.drain_rx(max_frames=64, quick=True)
+    for attempt in range(max(1, attempts)):
+        try:
+            link.request_uds(b"\x10\x03", 0x50, timeout=0.8)
+            return True
+        except UdsNegativeResponse:
+            return True
+        except (*TRANSPORT_ERRORS, UnexpectedUdsResponse):
+            pass
+        try:
+            val = link.read_did(0xF187, timeout=0.8)
+            link._prefetched_dids[0xF187] = val
+            return True
+        except UdsNegativeResponse:
+            return True
+        except (*TRANSPORT_ERRORS, UnexpectedUdsResponse):
+            if attempt + 1 < attempts and not fake_bus:
+                time.sleep(0.5)
+    return False
+
+
 @contextlib.contextmanager
 def _managed_mrr_session(
     port: str,
@@ -1562,6 +1817,7 @@ def _managed_mrr_session(
     gateway_bridge: bool = False,
     gateway_channel: int = 2,
     needs_raw_extended_can: bool = False,
+    allow_native_gateway_fallback: bool = True,
     idle_limit: int = 40_000_000,
     sw_profile: str | None = None,
     reporter: OperationReporter = NULL_REPORTER,
@@ -1651,6 +1907,9 @@ def _managed_mrr_session(
                             )
                         )
 
+        if not allow_native_gateway_fallback:
+            raise _err_mrr_flash_requires_fast_can()
+
         reporter.warning(
             tr(
                 "Радар 13 ACC не ответил через RAM-мост J533 (ch2 / ch0 / ch1 / ch5) — "
@@ -1668,6 +1927,7 @@ def _managed_mrr_session(
             via_bridge=False,
             sw_profile=sw_profile,
         ) as link:
+            _wait_mrr_gateway_routing(link)
             yield link, False
         return
 
@@ -2610,10 +2870,13 @@ def _flash_mrr_cp_mode(
         gateway_bridge=gateway_bridge,
         gateway_channel=gateway_channel,
         needs_raw_extended_can=True,
+        allow_native_gateway_fallback=False,
         idle_limit=MRR_BRIDGE_FLASH_IDLE_LIMIT,
         sw_profile=sw_profile,
         reporter=reporter,
     ) as (link, bridged):
+        if via_gateway and not bridged:
+            raise _err_mrr_flash_requires_fast_can()
         reporter.step(1, 5, tr("Чтение паспорта и статуса 13 ACC Radar…", "Reading 13 ACC Radar passport & status…"))
         passport = link.read_passport()
         status_before = link.read_status_dids()
@@ -2639,6 +2902,7 @@ def _flash_mrr_cp_mode(
         elif isinstance(driver_image, Path):
             drv_bytes = driver_image.read_bytes()
 
+        orig_sectors: dict[int, bytes] | None = None
         if app_image is not None:
             raw_img = app_image.read_bytes() if isinstance(app_image, Path) else bytes(app_image)
             patched_img, patch_manifest = mrr_apply_cp_disable_patch(
@@ -2658,8 +2922,10 @@ def _flash_mrr_cp_mode(
             sector_specs = [(f"sec_0x{addr:06X}", addr, sz) for addr, sz in prof["cp_affected_sectors"]]
             sec_reads = link.xcp_read_fast_regions(sector_specs, profile=prof, reporter=reporter)
             sector_map: dict[int, bytearray] = {}
+            orig_sectors = {}
             for (addr, sz), (_, sec_data, _, _) in zip(prof["cp_affected_sectors"], sec_reads):
                 link.verify_region_checksum(addr, sec_data)
+                orig_sectors[addr] = bytes(sec_data)
                 sector_map[addr] = bytearray(sec_data)
                 if session_dir is not None:
                     bkp_dir = Path(session_dir)
@@ -2717,6 +2983,7 @@ def _flash_mrr_cp_mode(
             profile=prof,
             skip_unchanged=not force,
             backup_dir=Path(session_dir) if session_dir is not None else None,
+            pre_read_sectors=orig_sectors,
             reporter=reporter,
         )
 
@@ -2907,10 +3174,13 @@ def _flash_mrr_swap_mode(
         gateway_bridge=gateway_bridge,
         gateway_channel=gateway_channel,
         needs_raw_extended_can=True,
+        allow_native_gateway_fallback=False,
         idle_limit=MRR_BRIDGE_FLASH_IDLE_LIMIT,
         sw_profile=sw_profile,
         reporter=reporter,
     ) as (link, bridged):
+        if via_gateway and not bridged:
+            raise _err_mrr_flash_requires_fast_can()
         reporter.step(1, 5, tr("Чтение паспорта и статуса 13 ACC Radar…", "Reading 13 ACC Radar passport & status…"))
         passport = link.read_passport()
         status_before = link.read_status_dids()
@@ -2945,6 +3215,7 @@ def _flash_mrr_swap_mode(
         elif isinstance(driver_image, Path):
             drv_bytes = driver_image.read_bytes()
 
+        orig_sectors: dict[int, bytes] | None = None
         if app_image is not None:
             raw_img = app_image.read_bytes() if isinstance(app_image, Path) else bytes(app_image)
             patched_img, patch_manifest = mrr_apply_swap_patch(
@@ -2965,8 +3236,10 @@ def _flash_mrr_swap_mode(
             sector_specs = [(f"sec_0x{addr:06X}", addr, sz) for addr, sz in prof["swap_affected_sectors"]]
             sec_reads = link.xcp_read_fast_regions(sector_specs, profile=prof, reporter=reporter)
             sector_map: dict[int, bytearray] = {}
+            orig_sectors = {}
             for (addr, sz), (_, sec_data, _, _) in zip(prof["swap_affected_sectors"], sec_reads):
                 link.verify_region_checksum(addr, sec_data)
+                orig_sectors[addr] = bytes(sec_data)
                 sector_map[addr] = bytearray(sec_data)
                 if session_dir is not None:
                     bkp_dir = Path(session_dir)
@@ -3012,6 +3285,7 @@ def _flash_mrr_swap_mode(
             profile=prof,
             skip_unchanged=not force,
             backup_dir=Path(session_dir) if session_dir is not None else None,
+            pre_read_sectors=orig_sectors,
             reporter=reporter,
         )
 

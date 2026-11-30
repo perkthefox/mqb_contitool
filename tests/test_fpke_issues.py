@@ -1,0 +1,561 @@
+"""Regression tests for FPK_E (17) cluster profiles, classification, and EC arming rejections (#121, #130, #134, #149, #154)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import can
+import pytest
+
+from contitool.can.fpke import (
+    FPKE_1691_CALLER_RETURN,
+    FPKE_1703_BLOCK_BUFFER,
+    FPKE_1703_CANTP_PTR,
+    FPKE_1703_FORGED_PTR,
+    FPKE_1703_LEVEL_ADDRESS,
+    FPKE_1703_POINTER_FRAME,
+    FPKE_1703_SAVED_RETURN,
+    FPKE_1703_TEMPLATE_SHA256,
+    FPKE_ARM_ID,
+    FPKE_ARM_RESPONSE_ID,
+    FPKE_PROFILES,
+    FpkeCanLink,
+    _refine_link_profile_from_stack,
+    can_fpke_full_read,
+    can_fpke_write_dflash,
+    close_active_fpke_link,
+    fpke_detect_sw_profile,
+    fpke_establish_level8,
+    fpke_get_profile,
+    verify_fpke_self_tests,
+)
+from contitool.core.fpke import (
+    analyze_fpke_dflash,
+    apply_fpke_dflash_edits,
+    fpke_is_non_continental,
+    fpke_support_info,
+    is_fpke_ident,
+)
+from contitool.i18n import get_lang, set_lang
+import sys
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_fpke import FakeFpkeBus
+
+
+def _make_bus_for_custom_cluster(
+    *,
+    sw_profile: str,
+    pn: bytes,
+    sw: bytes,
+    fazit: bytes,
+    odx: bytes,
+    sys_name: bytes = b"KOMBI       ",
+) -> FakeFpkeBus:
+    """Create a FakeFpkeBus with custom UDS identification DIDs."""
+    bus = FakeFpkeBus(sw_profile=sw_profile)
+    bus.ident_map[0xF187] = pn
+    bus.ident_map[0xF191] = pn
+    bus.ident_map[0xF189] = sw
+    bus.ident_map[0xF197] = sys_name
+    bus.ident_map[0xF17C] = fazit
+    bus.ident_map[0xF19E] = odx
+    return bus
+
+
+def test_issue_130_sw5320_profile_read_write_and_stack_refinement(tmp_path: Path) -> None:
+    """#130: Audi 83A920700D SW 5320 uses dedicated profile '5320' (caller_return=0x0009DC9E) matching 5400 RAM layout."""
+    verify_fpke_self_tests()
+
+    assert "5320" in FPKE_PROFILES
+    p5320 = fpke_get_profile("5320")
+    p5400 = fpke_get_profile("5400")
+    assert p5320["caller_return"] == 0x0009DC9E
+    assert p5320["saved_return"] == 0xFEDC3B78 == p5400["saved_return"]
+    for key in (
+        "block_buffer",
+        "cantp_channel",
+        "cantp_ptr",
+        "pointer_frame",
+        "pointer_offset",
+        "level_address",
+        "forged_ptr",
+        "template_sha256",
+        "applet_entry",
+        "source_param",
+        "result_addr",
+        "marker_addr",
+        "saved_mpua3_addr",
+        "caller_r29",
+        "ram_s0_addr",
+        "ram_slots_flag_addr",
+        "ram_recog_state_addr",
+        "ram_last_key_id_addr",
+        "ram_eel67_addr",
+        "ram_eel68_addr",
+        "ram_eel69_addr",
+    ):
+        assert p5320[key] == p5400[key], f"5320 mismatch on {key}"
+
+    ident_5320 = [
+        {"did": "F187", "value": "83A920700D"},
+        {"did": "F189", "value": "5320"},
+        {"did": "F197", "value": "KOMBI"},
+        {"did": "F17C", "value": "VD1-00001.01.21********"},
+        {"did": "F19E", "value": "EV_DashBoardVDDMQBA0"},
+    ]
+    assert fpke_detect_sw_profile(ident_5320) == "5320"
+    assert fpke_detect_sw_profile(f189="5320", f187="83A920700D") == "5320"
+    assert fpke_detect_sw_profile(f189="5400", f187="83A920700D") == "5400"
+
+    sup = fpke_support_info(ident_5320)
+    assert sup["verified"] is True
+    assert sup["non_continental"] is False
+    assert sup["warning"] is None
+
+    # Full read + Extra Area + IDAUTH + DFlash write on simulated 83A920700D SW 5320
+    close_active_fpke_link()
+    bus = _make_bus_for_custom_cluster(
+        sw_profile="5320",
+        pn=b"83A920700D ",
+        sw=b"5320",
+        fazit=b"VD1-00001.01.21********",
+        odx=b"EV_DashBoardVDDMQBA0",
+    )
+    assert bus.ram[0xFEDC3B78] == bytes.fromhex("9edc0900")
+
+    read_rep = can_fpke_full_read(
+        "fake",
+        session_dir=tmp_path / "read_5320",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        use_stream=True,
+        ident=ident_5320,
+        bus=bus,
+    )
+    assert read_rep["sw_profile"] == "5320"
+    assert read_rep["officially_supported"] is True
+    assert read_rep["idauth"]["accepted"] is True
+    assert read_rep["dflash"]["blank_checked"] is True
+    assert bus.ed_count == p5320["pointer_frame"] + 1  # 1017 ED frames
+
+    edited_df = apply_fpke_dflash_edits(bus.dflash, odometer_km=53_200)
+    write_rep = can_fpke_write_dflash(
+        "fake",
+        edited_df,
+        base_dflash=bus.dflash,
+        session_dir=tmp_path / "write_5320",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        keep_open=False,
+        bus=bus,
+    )
+    assert write_rep["ok"] is True
+    assert write_rep["sw_profile"] == "5320"
+    assert analyze_fpke_dflash(bus.dflash)["metadata"]["odometer_km"] == 53_200
+
+    # Stack refinement: starting on '5400' while stack holds 9edc0900 auto-switches to '5320'
+    bus.vendor_level = 8
+    with FpkeCanLink("fake", bus=bus, sw_profile="5400") as link:
+        refined = _refine_link_profile_from_stack(link, force=True)
+        assert refined["name"] == "5320"
+        assert link.sw_profile == "5320"
+
+
+def test_issue_154_sw1691_profile_read_write_and_stack_refinement(tmp_path: Path) -> None:
+    """#154: Škoda 565920790A SW 1691 uses profile '1691' (caller_return=0x000AA6F8) matching 1703/1711 RAM layout."""
+    verify_fpke_self_tests()
+
+    assert "1691" in FPKE_PROFILES
+    p1691 = fpke_get_profile("1691")
+    p1703 = fpke_get_profile("1703")
+    assert p1691["caller_return"] == FPKE_1691_CALLER_RETURN == 0x000AA6F8
+    assert p1691["saved_return"] == FPKE_1703_SAVED_RETURN == 0xFEDC3978
+    assert p1691["block_buffer"] == FPKE_1703_BLOCK_BUFFER
+    assert p1691["cantp_ptr"] == FPKE_1703_CANTP_PTR
+    assert p1691["pointer_frame"] == FPKE_1703_POINTER_FRAME == 964
+    assert p1691["level_address"] == FPKE_1703_LEVEL_ADDRESS
+    assert p1691["forged_ptr"] == FPKE_1703_FORGED_PTR
+    assert p1691["template_sha256"] == FPKE_1703_TEMPLATE_SHA256
+    assert p1691["caller_r29"] == p1703["caller_r29"]
+
+    ident_1691 = [
+        {"did": "F187", "value": "565920790A"},
+        {"did": "F189", "value": "1691"},
+        {"did": "F197", "value": "KOMBI"},
+        {"did": "F17C", "value": "VDD-00002.01.18********"},
+        {"did": "F19E", "value": "EV_DashBoardVDDMQBA0"},
+    ]
+    assert fpke_detect_sw_profile(ident_1691) == "1691"
+    assert fpke_detect_sw_profile(f189="1691", f187="565920790A") == "1691"
+    # Remains unverified until user supplies FRF to confirm all RAM mirror addresses
+    sup = fpke_support_info(ident_1691)
+    assert sup["verified"] is False
+    assert sup["non_continental"] is False
+    assert sup["warning"] is not None
+
+    # Full read + Extra Area + IDAUTH + DFlash write on simulated 565920790A SW 1691
+    close_active_fpke_link()
+    bus = _make_bus_for_custom_cluster(
+        sw_profile="1691",
+        pn=b"565920790A ",
+        sw=b"1691",
+        fazit=b"VDD-00002.01.18********",
+        odx=b"EV_DashBoardVDDMQBA0",
+    )
+    assert bus.ram[0xFEDC3978] == bytes.fromhex("f8a60a00")
+
+    read_rep = can_fpke_full_read(
+        "fake",
+        session_dir=tmp_path / "read_1691",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        use_stream=True,
+        ident=ident_1691,
+        bus=bus,
+    )
+    assert read_rep["sw_profile"] == "1691"
+    assert read_rep["idauth"]["accepted"] is True
+    assert read_rep["dflash"]["blank_checked"] is True
+    assert bus.ed_count == FPKE_1703_POINTER_FRAME + 1  # 965 ED frames
+
+    # DFlash write succeeds cleanly (both reusing Level 8 session and establishing fresh)
+    edited_df = apply_fpke_dflash_edits(bus.dflash, odometer_km=16_910)
+    write_rep = can_fpke_write_dflash(
+        "fake",
+        edited_df,
+        base_dflash=bus.dflash,
+        session_dir=tmp_path / "write_1691",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        keep_open=False,
+        bus=bus,
+    )
+    assert write_rep["ok"] is True
+    assert write_rep["sw_profile"] == "1691"
+    assert analyze_fpke_dflash(bus.dflash)["metadata"]["odometer_km"] == 16_910
+
+    # Stack refinement: link starting on '1703' encountering f8a60a00 auto-switches to '1691'
+    bus.vendor_level = 8
+    with FpkeCanLink("fake", bus=bus, sw_profile="1703") as link:
+        refined = _refine_link_profile_from_stack(link, force=True)
+        assert refined["name"] == "1691"
+        assert link.sw_profile == "1691"
+
+
+def test_issue_121_non_continental_classification_and_blocking(tmp_path: Path) -> None:
+    """#121: Magneti Marelli (MM7/MM9/MM-/EV_DashBoardMM) and JCI/Visteon are blocked without false-matching Continental."""
+    # Non-Continental clusters that MUST be detected
+    non_conti_cases = [
+        # #121 exact cluster: 654920740A SW 3361 Magneti Marelli
+        [
+            {"did": "F187", "value": "654920740A"},
+            {"did": "F189", "value": "3361"},
+            {"did": "F197", "value": "KOMBI"},
+            {"did": "F17C", "value": "MM7-00001.01.20********"},
+            {"did": "F19E", "value": "EV_DashBoardMMMQBA0"},
+        ],
+        # MM9 / MM- FAZIT only
+        [{"did": "F17C", "value": "MM9-00001.01.21********"}],
+        [{"did": "F17C", "value": "MM-00001.01.21********"}],
+        # JCI (#131 exact cluster: 2GJ920310 SW 2212)
+        [
+            {"did": "F187", "value": "2GJ920310"},
+            {"did": "F189", "value": "2212"},
+            {"did": "F197", "value": "KOMBI"},
+            {"did": "F17C", "value": "FO3-00002.01.21********"},
+            {"did": "F19E", "value": "EV_DashBoardJCIMQBAB"},
+        ],
+        # Visteon / JCI FAZIT and ODX
+        [{"did": "F17C", "value": "WJ3-00001.01.20********"}],
+        [{"did": "F19E", "value": "EV_DashBoardVistMQBA0"}],
+        # Bosch Virtual Cockpit (#156 exact cluster: 8V0920790C SW 0109)
+        [
+            {"did": "F187", "value": "8V0920790C"},
+            {"did": "F189", "value": "0109"},
+            {"did": "F197", "value": "FBenRDW"},
+            {"did": "F17C", "value": "BVX-00003.01.19********"},
+            {"did": "F19E", "value": "EV_DashBoardFPKAU37X"},
+        ],
+    ]
+    for ident in non_conti_cases:
+        assert fpke_is_non_continental(ident) is True, f"Should be non-Continental: {ident}"
+        assert is_fpke_ident(ident) is False, f"Should not match is_fpke_ident: {ident}"
+        sup = fpke_support_info(ident)
+        assert sup["non_continental"] is True
+        assert sup["verified"] is False
+        assert sup["warning"] is not None
+
+    # Continental clusters that MUST NOT be false-matched
+    continental_cases = [
+        [
+            {"did": "F187", "value": "2G0920790A"},
+            {"did": "F189", "value": "1701"},
+            {"did": "F197", "value": "KOMBI"},
+            {"did": "F17C", "value": "VDD-00003.01.19********"},
+            {"did": "F19E", "value": "EV_DashBoardVDDMQBA0"},
+        ],
+        [
+            {"did": "F187", "value": "83A920700D"},
+            {"did": "F189", "value": "5320"},
+            {"did": "F197", "value": "KOMBI"},
+            {"did": "F17C", "value": "VD1-00004.01.21********"},
+            {"did": "F19E", "value": "EV_DashBoardVDDMQBA0"},
+        ],
+        [
+            {"did": "F187", "value": "6F0920740A"},
+            {"did": "F189", "value": "2511"},
+            {"did": "F197", "value": "KOMBI"},
+            {"did": "F17C", "value": "VO3-00005.01.19********"},
+            {"did": "F19E", "value": "EV_DashBoardVDDMQBA0"},
+        ],
+        [
+            {"did": "F187", "value": "83A920700E"},
+            {"did": "F189", "value": "6181"},
+            {"did": "F197", "value": "FPK_E"},
+            {"did": "F17C", "value": "VDD-00006.01.23********"},
+            {"did": "F19E", "value": "EV_DashBoardAU27X"},
+        ],
+    ]
+    for ident in continental_cases:
+        assert fpke_is_non_continental(ident) is False, f"False positive on Continental: {ident}"
+        assert fpke_support_info(ident)["non_continental"] is False
+
+    # Bilingual warning check for #121
+    mm_ident = non_conti_cases[0]
+    orig_lang = get_lang()
+    try:
+        set_lang("en")
+        warn_en = fpke_support_info(mm_ident)["warning"]
+        assert warn_en and "654920740A (SW 3361)" in warn_en and "Magneti Marelli" in warn_en
+        set_lang("ru")
+        warn_ru = fpke_support_info(mm_ident)["warning"]
+        assert warn_ru and "654920740A (ПО 3361)" in warn_ru and "Magneti Marelli" in warn_ru
+    finally:
+        set_lang(orig_lang)
+
+    # Live CAN abort BEFORE EC arming / flood stream on #121 Magneti Marelli
+    close_active_fpke_link()
+    mm_bus = _make_bus_for_custom_cluster(
+        sw_profile="83a",
+        pn=b"654920740A ",
+        sw=b"3361",
+        fazit=b"MM7-00001.01.20********",
+        odx=b"EV_DashBoardMMMQBA0",
+    )
+    with FpkeCanLink("fake", bus=mm_bus) as link:
+        with pytest.raises(RuntimeError, match="Magneti Marelli"):
+            fpke_establish_level8(link, frame_delay=0.0, wake_seconds=0.0, post_exploit_sleep=0.0)
+        assert mm_bus.ec_Count == 0
+        assert mm_bus.ed_count == 0
+
+    with pytest.raises(RuntimeError, match="Magneti Marelli"):
+        can_fpke_full_read(
+            "fake",
+            session_dir=tmp_path / "mm_121",
+            frame_delay=0.0,
+            wake_seconds=0.0,
+            ident=mm_ident,
+            bus=mm_bus,
+        )
+    assert mm_bus.ec_Count == 0
+    assert mm_bus.ed_count == 0
+
+
+@pytest.mark.parametrize(
+    ("pn", "sw", "fazit", "odx", "reject_hex", "reject_code"),
+    [
+        # #134: 5NA920790A SW 2170 (Gen1 12" AID) -> 14 ED
+        (b"5NA920790A ", b"2170", b"VD1-00001.01.16********", b"EV_DashBoardVDDMQBAB", "14edffffffffffff", "14 ED"),
+        # #149: 6F0920740A SW 2511 (analog MQBA0) -> 14 ED
+        (b"6F0920740A ", b"2511", b"VO3-00002.01.19********", b"EV_DashBoardVDDMQBA0", "14edffffffffffff", "14 ED"),
+        # Rejection 14 EE
+        (b"6F0920740A ", b"2511", b"VO3-00002.01.19********", b"EV_DashBoardVDDMQBA0", "14eeffffffffffff", "14 EE"),
+        # Rejection 14 EF
+        (b"5G1920895B ", b"4191", b"VD1-00003.01.19********", b"EV_DashBoardVDDMQBAB", "14efffffffffffff", "14 EF"),
+    ],
+)
+def test_issues_134_149_ec_arming_active_rejection_14ed_14ee_14ef(
+    pn: bytes,
+    sw: bytes,
+    fazit: bytes,
+    odx: bytes,
+    reject_hex: str,
+    reject_code: str,
+) -> None:
+    """#134 / #149: 0x1BFCA2EE rejection frames 14 ED / 14 EE / 14 EF abort immediately with bilingual PN (SW) diagnostic."""
+
+    class RejectArmingBus(FakeFpkeBus):
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            if msg.is_extended_id and msg.arbitration_id == FPKE_ARM_ID:
+                self.ec_Count += 1
+                if self.ec_Count % 3 == 0:
+                    self.rx.append(
+                        can.Message(
+                            arbitration_id=FPKE_ARM_RESPONSE_ID,
+                            data=bytes.fromhex(reject_hex),
+                            is_extended_id=True,
+                        )
+                    )
+                return
+            super().send(msg, timeout=timeout)
+
+    orig_lang = get_lang()
+    pn_str = pn.decode("latin1").strip()
+    sw_str = sw.decode("latin1").strip()
+    try:
+        for lang, expected_unit, expected_phrase in (
+            ("en", f"{pn_str} (SW {sw_str})", "NOT a wiring or power fault"),
+            ("ru", f"{pn_str} (ПО {sw_str})", "не проблема питания или шины CAN"),
+        ):
+            set_lang(lang)
+            close_active_fpke_link()
+            bus = RejectArmingBus(sw_profile="1703")
+            bus.ident_map[0xF187] = pn
+            bus.ident_map[0xF191] = pn
+            bus.ident_map[0xF189] = sw
+            bus.ident_map[0xF17C] = fazit
+            bus.ident_map[0xF19E] = odx
+            with FpkeCanLink("fake", bus=bus) as link:
+                with pytest.raises(RuntimeError) as exc_info:
+                    fpke_establish_level8(link, frame_delay=0.0, wake_seconds=0.0, post_exploit_sleep=0.0)
+                err = str(exc_info.value)
+                assert expected_unit in err
+                assert reject_code in err
+                assert "0x1BFCA2EE" in err
+                assert expected_phrase in err
+                # Must fail immediately on first attempt without retrying or sending flood frames
+                assert bus.ec_Count == 3
+                assert bus.ed_count == 0
+    finally:
+        set_lang(orig_lang)
+
+
+def test_ec_arming_ignores_legitimate_progress_frames_before_1402() -> None:
+    """Working FPK_E clusters sending progress frames (e.g. 14 00 / 14 01) before 14 02 must never false-abort."""
+
+    class ProgressThenReadyBus(FakeFpkeBus):
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            if msg.is_extended_id and msg.arbitration_id == FPKE_ARM_ID:
+                self.ec_Count += 1
+                if self.ec_Count % 3 == 0:
+                    self._stream_idx = 0
+                    self.forged_ptr_seen = False
+                    for payload_hex in ("1400ffffffffffff", "1401ffffffffffff", "1402ffffffffffff"):
+                        self.rx.append(
+                            can.Message(
+                                arbitration_id=FPKE_ARM_RESPONSE_ID,
+                                data=bytes.fromhex(payload_hex),
+                                is_extended_id=True,
+                            )
+                        )
+                return
+            super().send(msg, timeout=timeout)
+
+    close_active_fpke_link()
+    bus = ProgressThenReadyBus(sw_profile="1703")
+    with FpkeCanLink("fake", bus=bus) as link:
+        res = fpke_establish_level8(link, frame_delay=0.0, wake_seconds=0.0, post_exploit_sleep=0.0)
+    assert res["sw_profile"] == "1703"
+    assert res["vendor_level"] == 8
+    assert bus.vendor_level == 8
+    assert bus.ed_count == FPKE_1703_POINTER_FRAME + 1
+
+
+def test_issue_147_sw4193_profile_read_write_and_stack_refinement(tmp_path: Path) -> None:
+    """#147: SEAT 6F0920790A SW 4193 uses dedicated profile '4193' extracted from FL_6F0920790A_4193___S.frf."""
+    verify_fpke_self_tests()
+
+    assert "4193" in FPKE_PROFILES
+    p4193 = fpke_get_profile("4193")
+    assert p4193["block_buffer"] == 0xFEDEC0A0
+    assert p4193["cantp_channel"] == 9
+    assert p4193["cantp_ptr"] == 0xFEDEE034
+    assert p4193["pointer_frame"] == 1010
+    assert p4193["pointer_offset"] == 4
+    assert p4193["level_address"] == 0xFEDFCBEF
+    assert p4193["forged_ptr"] == 0xFEDFCBE9
+    assert p4193["applet_entry"] == 0xFEDFB900
+    assert p4193["saved_return"] == 0xFEDC3378
+    assert p4193["caller_return"] == 0x0009C970
+    assert p4193["caller_r29"] == 0xFEDFCC8C
+    assert p4193["ram_eel67_addr"] == 0xFEDFCB04
+    assert p4193["ram_eel68_addr"] == 0xFEDFC7F8
+    assert p4193["ram_eel69_addr"] == 0xFEDFBF58
+
+    ident_4193 = [
+        {"did": "F187", "value": "6F0920790A"},
+        {"did": "F189", "value": "4193"},
+        {"did": "F197", "value": "KOMBI"},
+        {"did": "F17C", "value": "VD1-00007.01.21********"},
+        {"did": "F19E", "value": "EV_DashBoardVDDMQBA0"},
+    ]
+    assert fpke_detect_sw_profile(ident_4193) == "4193"
+    assert fpke_detect_sw_profile(f189="4193", f187="6F0920790A") == "4193"
+    assert fpke_detect_sw_profile(f189="", f187="6F0920790A") == "4193"
+    assert fpke_detect_sw_profile(f189="", f187="6F0920790") == "4193"
+
+    sup = fpke_support_info(ident_4193)
+    assert sup["verified"] is True
+    assert sup["non_continental"] is False
+    assert sup["warning"] is None
+
+    # Unverified FPK_E warning lists 4193 in both EN and RU
+    orig_lang = get_lang()
+    try:
+        for lang in ("en", "ru"):
+            set_lang(lang)
+            unv = fpke_support_info([{"did": "F187", "value": "6F0920790Z"}, {"did": "F189", "value": "9999"}])
+            assert unv["verified"] is False
+            assert unv["warning"] and "4193" in unv["warning"]
+    finally:
+        set_lang(orig_lang)
+
+    close_active_fpke_link()
+    bus = _make_bus_for_custom_cluster(
+        sw_profile="4193",
+        pn=b"6F0920790A ",
+        sw=b"4193",
+        fazit=b"VD1-00007.01.21********",
+        odx=b"EV_DashBoardVDDMQBA0",
+    )
+    assert bus.ram[0xFEDC3378] == bytes.fromhex("70c90900")
+
+    read_rep = can_fpke_full_read(
+        "fake",
+        session_dir=tmp_path / "read_4193",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        use_stream=True,
+        ident=ident_4193,
+        bus=bus,
+    )
+    assert read_rep["sw_profile"] == "4193"
+    assert read_rep["officially_supported"] is True
+    assert read_rep["idauth"]["accepted"] is True
+    assert read_rep["dflash"]["blank_checked"] is True
+    assert bus.ed_count == p4193["pointer_frame"] + 1  # 1011 ED frames
+
+    edited_df = apply_fpke_dflash_edits(bus.dflash, odometer_km=41_930)
+    write_rep = can_fpke_write_dflash(
+        "fake",
+        edited_df,
+        base_dflash=bus.dflash,
+        session_dir=tmp_path / "write_4193",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        keep_open=False,
+        bus=bus,
+    )
+    assert write_rep["ok"] is True
+    assert write_rep["sw_profile"] == "4193"
+    assert analyze_fpke_dflash(bus.dflash)["metadata"]["odometer_km"] == 41_930
+
+    # Stack refinement: starting on '4320' while stack at 0xFEDC3378 holds 70c90900 auto-switches to '4193'
+    bus.vendor_level = 8
+    with FpkeCanLink("fake", bus=bus, sw_profile="4320") as link:
+        refined = _refine_link_profile_from_stack(link, force=True)
+        assert refined["name"] == "4193"
+        assert link.sw_profile == "4193"
+

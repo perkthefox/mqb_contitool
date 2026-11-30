@@ -3784,12 +3784,12 @@ def test_fpke_new_sw_profiles_trimmed_extra_area_bosch_rejection_and_level8_reco
     with pytest.raises(RuntimeError, match="slcan"):
         J533CanLink("COM4", interface="gs_usb")
 
-    # 6. RC4 regressions (#92, #95, #96, #97, #98, #100, #102):
-    # - 83A920800B SW 4192 / 4310 / 4320 -> '4320' (#97); 83A920700D SW 5320 -> '5400' (#98); 17A920790 SW 0620 -> '0640' (#102)
+    # 6. RC4 regressions (#92, #95, #96, #97, #98, #100, #102) + #130 dedicated 5320 profile:
+    # - 83A920800B SW 4192 / 4310 / 4320 -> '4320' (#97); 83A920700D SW 5320 -> '5320' (#130); 17A920790 SW 0620 -> '0640' (#102)
     assert fpke_detect_sw_profile(f189="4192", f187="83A920800B") == "4320"
     assert fpke_detect_sw_profile(f189="4310", f187="83A920800B") == "4320"
     assert fpke_detect_sw_profile(f189="", f187="83A920800B") == "4320"
-    assert fpke_detect_sw_profile(f189="5320", f187="83A920700D") == "5400"
+    assert fpke_detect_sw_profile(f189="5320", f187="83A920700D") == "5320"
     assert fpke_detect_sw_profile(f189="0620", f187="17A920790") == "0640"
 
     # - Extra Area with 5a a5 a5 5a + floating-gate noise in 0x04..0x3F + 0x00*16 reset vector at 0x60..0x6F (#100, 5E0920790A)

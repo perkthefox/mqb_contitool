@@ -699,6 +699,8 @@ class BcmScreen(QWidget):
                 "dd_0273": "DD / SW 0273",
                 "bq_0212": "BQ / SW 0212",
                 "bl_0175": "BL / SW 0173/0175",
+                "ac_0137": "AC / SW 0137",
+                "s_0112": "S / SW 0112",
             }.get(prof_id, prof_id)
         top_fields.append((tr("ПРОФИЛЬ ОЗУ", "RAM PROFILE"), prof_short))
         if self._status.get("rf_0a65_hex"):
@@ -850,11 +852,19 @@ class BcmScreen(QWidget):
             lbl_p.setObjectName("Hint")
             self.cmb_profile = QComboBox()
             self.cmb_profile.setMinimumWidth(220)
-            self.cmb_profile.addItem(tr("Авто (0173 / 0175 / 0212 / 0273 / 0511)", "Auto (0173 / 0175 / 0212 / 0273 / 0511)"), "")
+            self.cmb_profile.addItem(
+                tr(
+                    "Авто (0112 / 0137 / 0173 / 0175 / 0212 / 0273 / 0511)",
+                    "Auto (0112 / 0137 / 0173 / 0175 / 0212 / 0273 / 0511)",
+                ),
+                "",
+            )
             self.cmb_profile.addItem("EA / BH — SW 0511", "ea_0511")
             self.cmb_profile.addItem("DD / CG — SW 0273", "dd_0273")
             self.cmb_profile.addItem("BQ / BC — SW 0212", "bq_0212")
             self.cmb_profile.addItem("BL / CJ — SW 0173 / 0175", "bl_0175")
+            self.cmb_profile.addItem("AC / BD / F — SW 0137", "ac_0137")
+            self.cmb_profile.addItem("S / N / J / E — SW 0112", "s_0112")
             idx_p = self.cmb_profile.findData(self._profile_override)
             if idx_p >= 0:
                 self.cmb_profile.setCurrentIndex(idx_p)

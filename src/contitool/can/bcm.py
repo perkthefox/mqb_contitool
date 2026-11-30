@@ -177,16 +177,26 @@ class BcmCanLink(J533CanLink):
         self.bus.send(message, timeout=FRAME_SEND_TIMEOUT)
         self.tx_frames += 1
 
-    def send_komfort_wake_burst(self) -> None:
+    def send_komfort_wake_burst(self, *, repeat: int = 1) -> None:
         """Broadcast Komfort CAN NM (`0x17F00010`) and KL15 (`0x3C0`) frames to wake BCM on direct Komfort CAN."""
-        for arb_id, payload in BCM_KOMFORT_WAKE_FRAMES:
-            with contextlib.suppress(*TRANSPORT_ERRORS):
-                raw = bytes(payload)
-                msg = can.Message(arbitration_id=arb_id, data=raw, is_extended_id=bool(arb_id > 0x7FF))
-                self._write_trace("tx", arb_id, msg.dlc, raw)
-                self.bus.send(msg, timeout=FRAME_SEND_TIMEOUT)
-                self.tx_frames += 1
-            time.sleep(0.003)
+        if self._hw_uds:
+            return
+        in_mem = _is_in_memory_bus(self)
+        passes = max(1, int(repeat))
+        for pass_idx in range(passes):
+            for arb_id, payload in BCM_KOMFORT_WAKE_FRAMES:
+                with contextlib.suppress(*TRANSPORT_ERRORS):
+                    raw = bytes(payload)
+                    msg = can.Message(arbitration_id=arb_id, data=raw, is_extended_id=bool(arb_id > 0x7FF))
+                    self._write_trace("tx", arb_id, msg.dlc, raw)
+                    self.bus.send(msg, timeout=FRAME_SEND_TIMEOUT)
+                    self.tx_frames += 1
+                if not in_mem:
+                    time.sleep(0.003)
+            if not in_mem and pass_idx + 1 < passes:
+                time.sleep(0.02)
+        if not in_mem and passes > 1:
+            time.sleep(0.06)
 
     def send_isotp_channel(
         self,
@@ -432,17 +442,28 @@ class BcmCanLink(J533CanLink):
                 candidates.append(pair)
 
         last_exc: Exception | None = None
-        for tx_id, rx_id in candidates:
-            try:
-                self.drain_rx(quick=True)
-                resp = self.xcp_command(b"\xff\x00\x00\x00\x00\x00\x00\x00", tx_id=tx_id, rx_id=rx_id, timeout=timeout)
-                if resp and resp[0] == 0xFF:
-                    self.xcp_tx_id = tx_id
-                    self.xcp_rx_id = rx_id
-                    return resp
-                last_exc = RuntimeError(f"XCP CONNECT rejected on 0x{tx_id:08X}: {resp.hex()}")
-            except TRANSPORT_ERRORS as exc:
-                last_exc = exc
+        for round_idx in range(2):
+            if round_idx == 1:
+                if not self.via_gateway:
+                    self.send_komfort_wake_burst()
+                if not _is_in_memory_bus(self):
+                    time.sleep(0.08)
+            for tx_id, rx_id in candidates:
+                try:
+                    self.drain_rx(quick=True)
+                    resp = self.xcp_command(
+                        b"\xff\x00\x00\x00\x00\x00\x00\x00",
+                        tx_id=tx_id,
+                        rx_id=rx_id,
+                        timeout=timeout,
+                    )
+                    if resp and resp[0] == 0xFF:
+                        self.xcp_tx_id = tx_id
+                        self.xcp_rx_id = rx_id
+                        return resp
+                    last_exc = RuntimeError(f"XCP CONNECT rejected on 0x{tx_id:08X}: {resp.hex()}")
+                except TRANSPORT_ERRORS as exc:
+                    last_exc = exc
         raise RuntimeError(
             tr(
                 f"Агент XCP BCM не ответил (проверены 0x1BFC7600 и 0x1BFC6C00): {last_exc}",
@@ -591,7 +612,7 @@ def _managed_bcm_session(
             via_gateway=False,
             sw_profile=sw_profile,
         ) as br_link:
-            br_link.send_komfort_wake_burst()
+            br_link.send_komfort_wake_burst(repeat=3)
             yield br_link, True
 
 
@@ -610,16 +631,18 @@ def _enter_bcm_diagnostic_session(link: BcmCanLink, session_id: int = 0x03, *, t
         except (TimeoutError, can.CanError, UnexpectedUdsResponse):
             if attempt == 0:
                 if link.via_gateway:
-                    if not link._should_use_hw_uds():
+                    if not link._hw_uds and not link._should_use_hw_uds():
                         with contextlib.suppress(*TRANSPORT_ERRORS):
-                            link._send_frame(0x710, b"\x02\x10\x03\xaa\xaa\xaa\xaa\xaa", is_extended_id=False)
+                            link.send_frame(0x710, b"\x02\x10\x03", pad=0xAA)
                         with contextlib.suppress(*TRANSPORT_ERRORS):
                             link.send_komfort_wake_burst()
                     if not _is_in_memory_bus(link):
-                        time.sleep(0.10)
+                        time.sleep(0.20)
                     continue
-                link.send_komfort_wake_burst()
-                time.sleep(0.04)
+                if not link._hw_uds:
+                    link.send_komfort_wake_burst()
+                if not _is_in_memory_bus(link):
+                    time.sleep(0.04)
                 continue
             return False
     return False
@@ -792,11 +815,11 @@ def _require_verified_bcm_profile(
         raise RuntimeError(
             tr(
                 f"Блок 09 BCM {pn} (ПО {sw}) официально не поддерживается для чтения ключей через XCP / Job 3: "
-                "проверены только ПО 0173, 0175, 0212, 0273 и 0511. "
+                "проверены только ПО 0112, 0137, 0173, 0175, 0212, 0273 и 0511. "
                 "Чтение ключей отменено, чтобы не стереть радиоключи FFB в DFLASH. "
                 "По UDS доступны чтение статуса, ошибок DTC и запись IKA/GFA (2E 00BE / 00BD).",
                 f"Unsupported 09 BCM firmware ({pn}, SW {sw}) for XCP/Job 3 key extraction: only "
-                "SW 0173, 0175, 0212, 0273, and 0511 are officially verified. "
+                "SW 0112, 0137, 0173, 0175, 0212, 0273, and 0511 are officially verified. "
                 "Key extraction aborted to prevent erasing FFB remote keys in DFLASH. "
                 "Standard UDS status, DTCs, and IKA/GFA writes (2E 00BE / 00BD) remain available.",
             )
@@ -1713,6 +1736,70 @@ def _precheck_bcm_profile_before_bridge(
     return pre_passport
 
 
+def _verify_bcm_reachable_on_bridge(link: BcmCanLink, gateway_channel: int) -> None:
+    """Confirm 11-bit UDS reachability of `09 BCM` (`0x70E -> 0x778`) over the J533 RAM bridge before running XCP/WFS."""
+    if _enter_bcm_diagnostic_session(link, 0x03, timeout=1.5):
+        return
+    raise RuntimeError(
+        tr(
+            f"Блок 09 BCM (0x70E → 0x778) не ответил через прозрачный RAM-мост J533 на шине ch{gateway_channel} "
+            "(Komfort CAN). Проверьте подключение BCM к шине Komfort CAN шлюза (T20 Pin 5 CAN-L / Pin 15 CAN-H), "
+            "питание +12 В (KL30 + KL15) и прохождение raw CAN через адаптер (при работе через VAS 6154 / D-PDU "
+            "попробуйте нативный CAN-адаптер CANable / candleLight).",
+            f"09 BCM (0x70E → 0x778) did not answer through the J533 transparent RAM bridge on ch{gateway_channel} "
+            "(Komfort CAN). Check BCM wiring to the gateway Komfort CAN bus (T20 Pin 5 CAN-L / Pin 15 CAN-H), "
+            "+12 V power (KL30 + KL15), and raw CAN pass-through on your adapter (if using VAS 6154 / D-PDU, "
+            "try a native CAN adapter such as CANable / candleLight).",
+        )
+    )
+
+
+def _request_bcm_cp_challenge(
+    link: BcmCanLink,
+    *,
+    timeout: float = 3.0,
+    max_attempts: int = 5,
+) -> bytes:
+    """Request KS key-write challenge `22 02 F9`, safely retrying transient `NRC 0x21`/`0x22` without hard-reset."""
+    fake_bus = _is_in_memory_bus(link)
+    delay = 0.01 if fake_bus else 0.35
+    attempts = max(1, int(max_attempts))
+    last_exc: UdsNegativeResponse | None = None
+    for attempt in range(attempts):
+        try:
+            return link.request_uds(b"\x22\x02\xf9", 0x62, timeout=timeout)
+        except UdsNegativeResponse as exc:
+            if exc.nrc not in (0x21, 0x22):
+                raise
+            last_exc = exc
+            if attempt + 1 >= attempts:
+                break
+            time.sleep(delay)
+            if attempt >= 1 or exc.nrc == 0x22:
+                # Safe session toggle (10 01 -> 10 03); NEVER hard-reset here because 2E 00BE may already have written new IKA.
+                _enter_bcm_diagnostic_session(link, 0x01, timeout=1.2)
+                if not link.via_gateway and not link._hw_uds:
+                    link.send_komfort_wake_burst()
+                _enter_bcm_diagnostic_session(link, 0x03, timeout=1.2)
+            elif not link.via_gateway and not link._hw_uds:
+                link.send_komfort_wake_burst()
+    assert last_exc is not None
+    if last_exc.nrc == 0x21:
+        raise RuntimeError(
+            tr(
+                f"Блок 09 BCM отклонил запрос вызова KS (22 02 F9) с кодом 7F 22 21 (busyRepeatRequest) "
+                f"после {attempts} попыток — криптоподсистема KS/WFS занята (например, после адаптации радиоключей "
+                "FFB по WFS Ch 3 или при отсутствии зажигания KL15). Выполните сброс BCM (11 01 или переподключите "
+                "питание +12 В на 5–10 с) и повторите запись ключей.",
+                f"09 BCM rejected KS challenge request (22 02 F9) with 7F 22 21 (busyRepeatRequest) "
+                f"after {attempts} attempts — the KS/WFS crypto subsystem is busy (e.g., after WFS Ch 3 FFB remote "
+                "key adaptation or without KL15 ignition). Reset BCM (11 01 or power-cycle +12 V for 5–10 s) and "
+                "retry writing keys.",
+            )
+        ) from last_exc
+    raise last_exc
+
+
 def can_bcm_read_gfa(
     port: str,
     *,
@@ -1758,6 +1845,8 @@ def can_bcm_read_gfa(
         passport = pre_passport or _read_bcm_passport_in_session(link)
         profile = bcm_detect_profile(passport, sw_profile=sw_profile)
         _require_verified_bcm_profile(passport, profile, sw_profile=sw_profile)
+        if bridged and pre_passport:
+            _verify_bcm_reachable_on_bridge(link, gateway_channel)
         reporter.step(
             2,
             2,
@@ -1827,6 +1916,8 @@ def can_bcm_read_keys(
         passport = pre_passport or _read_bcm_passport_in_session(link)
         profile = bcm_detect_profile(passport, sw_profile=sw_profile)
         _require_verified_bcm_profile(passport, profile, sw_profile=sw_profile)
+        if bridged and pre_passport:
+            _verify_bcm_reachable_on_bridge(link, gateway_channel)
 
         reporter.step(
             2,
@@ -1931,7 +2022,7 @@ def can_bcm_write_keys(
                     "Requesting 22 02F9 challenge and writing individual key IKA (2E 00BE)",
                 ),
             )
-            ch_resp = link.request_uds(b"\x22\x02\xf9", 0x62, timeout=3.0)
+            ch_resp = _request_bcm_cp_challenge(link, timeout=3.0)
             challenge_ika_hex = ch_resp[3:].hex()
             container_ika = bcm_build_cp_key_container(active_ika, new_ika_bytes, BCM_CP_KEY_TYPE_IKA)
             resp_be = link.request_uds(b"\x2e\x00\xbe" + container_ika, 0x6E, timeout=6.0)
@@ -1957,7 +2048,7 @@ def can_bcm_write_keys(
                 ),
             )
             try:
-                ch_resp = link.request_uds(b"\x22\x02\xf9", 0x62, timeout=3.0)
+                ch_resp = _request_bcm_cp_challenge(link, timeout=3.0)
                 challenge_gfa_hex = ch_resp[3:].hex()
                 container_gfa = bcm_build_cp_key_container(active_ika, new_gfa_bytes, BCM_CP_KEY_TYPE_GFA)
                 resp_bd = link.request_uds(b"\x2e\x00\xbd" + container_gfa, 0x6E, timeout=6.0)

@@ -1229,15 +1229,19 @@ def analyze_kombi_dflash(dflash: bytes, cflash: bytes | None = None) -> dict[str
         ds_pn = _clean_ascii(records[0x46][11:22])
         if ds_pn:
             meta["dataset_pn"] = ds_pn
-    is_2220 = len(lay["ids"]) == len(EEL_KOMBI_2220_IDS) or meta.get("sw_version_eel") == "2220"
-    if 0x30 in records and len(records[0x30]) == 43:
+    is_2220 = (
+        lay["ids"].get(0x0066, 22) <= 17
+        or meta.get("sw_version_eel") == "2220"
+    )
+    if 0x30 in records and len(records[0x30]) >= 31:
         r30 = records[0x30]
         meta["coding_hex"] = r30[11:31].hex().upper()
-        crc_stored = int.from_bytes(r30[-2:], "big")
-        crc_calc = kombi_crc16_ccitt(r30[2:-2])
-        if not (is_2220 and crc_stored == 0x0000):
-            meta["coding_crc16_hex"] = f"{crc_stored:04X}"
-            meta["coding_crc16_valid"] = crc_stored == crc_calc
+        if len(r30) == 43:
+            crc_stored = int.from_bytes(r30[-2:], "big")
+            crc_calc = kombi_crc16_ccitt(r30[2:-2])
+            if not (is_2220 and crc_stored == 0x0000):
+                meta["coding_crc16_hex"] = f"{crc_stored:04X}"
+                meta["coding_crc16_valid"] = crc_stored == crc_calc
     if odo_info["odometer_km"] is not None:
         meta["odometer_km"] = odo_info["odometer_km"]
         meta["odometer_unanimous"] = odo_info["unanimous"]
@@ -1533,7 +1537,7 @@ def apply_kombi_dflash_edits(
                 )
             r68[0x40] = pc_val
         is_2220 = (
-            len(lay["ids"]) == len(EEL_KOMBI_2220_IDS)
+            lay["ids"].get(0x0066, 22) <= 17
             or (len(r68) >= 0x80 and bytes(r68[0x4D:0x80]) == b"\xff" * 51)
         )
         if partners_mask is not None:
@@ -1710,8 +1714,8 @@ def apply_kombi_dflash_edits(
         r30 = _base_record(0x30)
         new_cod_20 = _parse_exact_hex(coding_hex, 20, "Coding (0x30)", allow_empty=False)
         if bytes(r30[11:31]) != new_cod_20:
-            is_2220_pool = len(lay["ids"]) == len(EEL_KOMBI_2220_IDS)
-            has_crc16_30 = not (is_2220_pool and bytes(r30[-2:]) == b"\x00\x00")
+            is_2220_pool = lay["ids"].get(0x0066, 22) <= 17
+            has_crc16_30 = len(r30) == 43 and not (is_2220_pool and bytes(r30[-2:]) == b"\x00\x00")
             r30[11:31] = new_cod_20
             if has_crc16_30:
                 crc16 = kombi_crc16_ccitt(bytes(r30[2:-2]))

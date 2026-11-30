@@ -458,7 +458,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "sram_addr": 0x40000000,
         "sram_size": 0x00080000,
         "ram_safe_end": 0x4007E000,
-        "user_stack_canary_addr": 0x4007E000,
+        "user_stack_canary_addr": 0x4007A000,
         "stock_app_sha256": None,
         "cp_disable_app_sha256": None,
         "eraserouti_sha256": "b23b82945a5cd353e73ab2f3781ddc1a2e09deae239042e7da20ba81cc1421e9",
@@ -473,7 +473,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "sbc_last_tb_addr": 0x40016F68,
         "tlb1_sram_entry": 0x14,
         "flash_driver_addr": 0x4007C000,
-        "flash_driver_upper_phys": 0x4007A000,
+        "flash_driver_upper_phys": 0x40076000,
         "sram_ika_addr": 0x4007C308,
         "sram_ika_inv_addr": 0x4007C318,
         "sram_gfa_addr": 0x4007C2F8,
@@ -536,7 +536,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "sram_addr": 0x40000000,
         "sram_size": 0x00080000,
         "ram_safe_end": 0x4007E000,
-        "user_stack_canary_addr": 0x4007E000,
+        "user_stack_canary_addr": 0x4007A000,
         "stock_app_sha256": "b7533c6e75308bb4d08cfc8e5062ecd1835407d599b54f45c287ac4068cbe5c6",
         "cp_disable_app_sha256": "c32b084435d4c53ed7571354c6e6b5e03d5e33b496a4f6db8fe2de758e09604c",
         "eraserouti_sha256": "b23b82945a5cd353e73ab2f3781ddc1a2e09deae239042e7da20ba81cc1421e9",
@@ -551,7 +551,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "sbc_last_tb_addr": 0x40017760,
         "tlb1_sram_entry": 0x14,
         "flash_driver_addr": 0x4007C000,
-        "flash_driver_upper_phys": 0x4007A000,
+        "flash_driver_upper_phys": 0x40076000,
         "sram_ika_addr": 0x4007C38C,
         "sram_ika_inv_addr": 0x4007C39C,
         "sram_gfa_addr": 0x4007C37C,
@@ -614,7 +614,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "sram_addr": 0x40000000,
         "sram_size": 0x00080000,
         "ram_safe_end": 0x4007E000,
-        "user_stack_canary_addr": 0x4007E000,
+        "user_stack_canary_addr": 0x4007A000,
         "stock_app_sha256": "4d722821f1a524541d4b15fd2189c8c0f55f6c9c7dd913ccaf9f35b15dfe319a",
         "cp_disable_app_sha256": "c0971df75f0afb10dbb8f3bf5cc1cc8dde1a5618ce8df953024fa6de1e8eb631",
         "eraserouti_sha256": "b23b82945a5cd353e73ab2f3781ddc1a2e09deae239042e7da20ba81cc1421e9",
@@ -629,7 +629,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "sbc_last_tb_addr": 0x40017CE8,
         "tlb1_sram_entry": 0x14,
         "flash_driver_addr": 0x4007C000,
-        "flash_driver_upper_phys": 0x4007A000,
+        "flash_driver_upper_phys": 0x40076000,
         "sram_ika_addr": 0x4007C9A8,
         "sram_ika_inv_addr": 0x4007C9B8,
         "sram_gfa_addr": 0x4007C998,
@@ -692,7 +692,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "sram_addr": 0x40000000,
         "sram_size": 0x00080000,
         "ram_safe_end": 0x4007E000,
-        "user_stack_canary_addr": 0x4007E000,
+        "user_stack_canary_addr": 0x4007A000,
         "stock_app_sha256": "4692badce5528cf6346c21e1ee23416c1e61c6397c049d1c9504afccbd6385b5",
         "cp_disable_app_sha256": "a9f2e79486cdba48517aa8afc1c55337b27cb479ce699b6a46a56a38ca86d281",
         "eraserouti_sha256": "b23b82945a5cd353e73ab2f3781ddc1a2e09deae239042e7da20ba81cc1421e9",
@@ -707,7 +707,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "sbc_last_tb_addr": 0x40017D00,
         "tlb1_sram_entry": 0x14,
         "flash_driver_addr": 0x4007C000,
-        "flash_driver_upper_phys": 0x4007A000,
+        "flash_driver_upper_phys": 0x40076000,
         "sram_ika_addr": 0x4007C9A8,
         "sram_ika_inv_addr": 0x4007C9B8,
         "sram_gfa_addr": 0x4007C998,
@@ -3836,10 +3836,13 @@ def mrr_build_flash_sector_write_driver(
     b.branch("beq", "wait_entry_icinv")
     b.emit("0001")
 
-    esel_lo = "7062e012" if is_5674k else "7062e019"
-    esel_hi = "7062e013" if is_5674k else "7062e01a"
+    esel_lo = "7062e012"
+    esel_hi = "7062e013"
     lis_r5_hi = "70a8e005" if is_5674k else "70a8e007"
     lis_r6_hi = "70c8e005" if is_5674k else "70c8e007"
+    or2i_r6_hi_exec = "70d4c037" if is_5674k else "70ccc037"
+    or2i_r6_lo_rest = "70d8c007" if is_5674k else "70d8c00f"
+    or2i_r5_hi_rest = "70bcc020" if is_5674k else "70bcc030"
 
     b.emit(esel_lo)
     b.emit("7c709ba6")
@@ -3859,7 +3862,7 @@ def mrr_build_flash_sector_write_driver(
     b.emit("70bcc030")
     b.emit("7cb29ba6")
     b.emit(lis_r6_hi)
-    b.emit("70d4c037")
+    b.emit(or2i_r6_hi_exec)
     b.emit("7cd39ba6")
     b.emit("7c0007a4")
     b.li32(3, 0x10000000)
@@ -4149,13 +4152,13 @@ def mrr_build_flash_sector_write_driver(
     b.emit("70b8c030")
     b.emit("7cb29ba6")
     b.emit(lis_r6_hi)
-    b.emit("70d8c007")
+    b.emit(or2i_r6_lo_rest)
     b.emit("7cd39ba6")
     b.emit("7c0007a4")
     b.emit(esel_hi)
     b.emit("7c709ba6")
     b.emit(lis_r5_hi)
-    b.emit("70bcc020")
+    b.emit(or2i_r5_hi_rest)
     b.emit("7cb29ba6")
     b.emit(lis_r6_hi)
     b.emit("70dcc00f")

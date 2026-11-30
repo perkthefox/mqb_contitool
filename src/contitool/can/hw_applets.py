@@ -1385,7 +1385,8 @@ J533_BRIDGE_BURST_GAP_LOOPS = 2400
 # far inside the WDTA window (~0.273 s)
 J533_BRIDGE_BURST_GAP_MAX_LOOPS = 100_000
 
-# Port registers for CAN0..CAN5 TX/RX alternate functions and active-low transceiver STB pins (3Q0 907 530 Port_Config)
+# Port registers for CAN0..CAN5 TX/RX alternate functions, active-low transceiver STB pins, and P18_3 rail enable
+# (3Q0 907 530 Port_Config @ 0x0C5B4, EcuM_GoSleep @ 0x083F5A)
 _P0 = 0xFFC10000
 _PM0 = 0xFFC10300
 _PMC0 = 0xFFC10400
@@ -1393,6 +1394,7 @@ _PFC0 = 0xFFC10500
 _PFCE0 = 0xFFC10600
 _PFCAE0 = 0xFFC10A00
 _PIBC0 = 0xFFC14000
+_PIS0 = 0xFFC14700
 
 _P1 = 0xFFC10004
 _PM1 = 0xFFC10304
@@ -1400,6 +1402,7 @@ _PMC1 = 0xFFC10404
 _PFC1 = 0xFFC10504
 _PFCE1 = 0xFFC10604
 _PIBC1 = 0xFFC14004
+_PIS1 = 0xFFC14704
 
 _P8 = 0xFFC10020
 _PM8 = 0xFFC10320
@@ -1408,6 +1411,10 @@ _PMC8 = 0xFFC10420
 _P11 = 0xFFC1002C
 _PM11 = 0xFFC1032C
 _PMC11 = 0xFFC1042C
+
+_P18 = 0xFFC10048
+_PM18 = 0xFFC10348
+_PMC18 = 0xFFC10448
 
 
 def build_j533_can_bridge_applet(
@@ -1421,8 +1428,9 @@ def build_j533_can_bridge_applet(
     """Build RH850/F1L RAM-loader applet that transparently bridges Diagnosis CAN (`ch3`) <-> `target_channel`.
 
     Verified against Continental 3Q0 907 530 (`R7F7010543` / `R7F7010563`) `Uflash` + `Cflash`:
-      - Configures Port 0/1/8/11 alternate CAN pins identically to `Port_GstConfiguration` (`0x0C5B4`) and drives
-        the active-low CAN transceiver `STB` pin LOW only for `ch3` (`P8_10`) and `target_channel`
+      - Configures Port 0/1/8/11/18 alternate CAN pins, `PIS0`/`PIS1` Schmitt4 input thresholds, and `P18_3` (`DIO 42`)
+        HIGH identically to `Port_GstConfiguration` (`0x0C5B4`), and drives the active-low CAN transceiver `STB` pin
+        LOW only for `ch3` (`P8_10`) and `target_channel`
         (`ch0: P11_12`, `ch1: P11_13`, `ch2: P0_6`, `ch4: P0_8`, `ch5: P8_2`).
       - Copies FBL's live 500 kbit/s bit-timing from `C3CFG` (`0xFFD00030`) to `CtargetCFG` without touching `GCFG`.
       - Sets wildcard `GAFL` receive rules (`GAFLID=0, GAFLM=0`, matching ALL 11-bit and 29-bit frames) into
@@ -1533,8 +1541,10 @@ def build_j533_can_bridge_applet(
     b.synci()
     b.jarl("SUB_WDT")
 
-    # 1. Configure Port 0 / Port 1 CAN pins + transceiver STB GPIOs (exact 3Q0 907 530 Port_Config)
+    # 1. Configure Port 0 / Port 1 CAN pins + transceiver STB GPIOs + P18_3 transceiver supply enable
+    #    (exact 3Q0 907 530 Port_Config @ 0x0C5B4; after SWRESA into FBL, PIS0/PIS1 and P18_3 reset to 0)
     _mod_port16(b, _P0, ~0x0140 & 0xFFFF, stb_p0)
+    _wr_h(b, _PIS0, 0x5FEF)
     _wr_h(b, _PIBC0, 0x2236)
     _wr_h(b, _PFC0, 0x009F)
     _wr_h(b, _PFCE0, 0x0000)
@@ -1542,6 +1552,7 @@ def build_j533_can_bridge_applet(
     _wr_h(b, _PMC0, 0x66BF)
     _wr_h(b, _PM0, 0xA236)
 
+    _wr_h(b, _PIS1, 0x0AAA)
     _wr_h(b, _PIBC1, 0x0115)
     _wr_h(b, _PFC1, 0x0000)
     _wr_h(b, _PFCE1, 0x0000)
@@ -1555,6 +1566,11 @@ def build_j533_can_bridge_applet(
     _mod_port16(b, _PMC11, ~0x3000 & 0xFFFF, 0)
     _mod_port16(b, _P11, ~0x3000 & 0xFFFF, stb_p11)
     _mod_port16(b, _PM11, ~0x3000 & 0xFFFF, 0)
+
+    _mod_port16(b, _PMC18, ~0x0008 & 0xFFFF, 0)
+    _mod_port16(b, _P18, ~0x0008 & 0xFFFF, 0x0008)
+    _mod_port16(b, _PM18, ~0x0008 & 0xFFFF, 0)
+    b.align(4)
 
     # 2. Save live FBL 500 kbit/s bit-timing from C3CFG (0xFFD00030) before entering RSCAN0 Global Reset
     b.mov_imm(J533_RSCAN0_BASE, 14)

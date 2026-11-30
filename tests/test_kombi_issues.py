@@ -1,0 +1,1023 @@
+"""Regression tests for real-world 17 Kombi VDD (V850E2 / SL 7) GitHub issues (#120, #122, #125, #138, #150, #157)."""
+
+from __future__ import annotations
+
+import contextlib
+from pathlib import Path
+import struct
+from typing import Any
+import zlib
+
+import pytest
+
+import contitool.can.kombi as can_kombi_mod
+from contitool.can.kombi import (
+    KOMBI_KNOWN_SL7_KEY_ADDRS,
+    KOMBI_KNOWN_STAGING_ADDRS,
+    _get_link_kombi_profile,
+    _scan_ram_for_sl7_key,
+    can_kombi_write_dflash,
+    kombi_ensure_sl7,
+    kombi_extract_sl7_key,
+    kombi_nvm_reload_block,
+    kombi_read_all_eel_in_session,
+)
+from contitool.can.transport import UdsNegativeResponse
+from contitool.core.fpke import build_fd11_proof
+from contitool.core.kombi import (
+    EEL_KOMBI_0310_IDS,
+    EEL_KOMBI_2220_IDS,
+    KOMBI_2220_SA1_DELTA,
+    KOMBI_2220_WR_PRIVILEGED_EEL_IDS,
+    KOMBI_NVM_STAGED_EEL_MAP,
+    KOMBI_SA1_DELTA,
+    analyze_kombi_dflash,
+    apply_kombi_dflash_edits,
+    build_kombi_eel_dflash,
+    is_kombi_dflash,
+    kombi_crc16_ccitt,
+)
+from contitool.i18n import get_lang, set_lang
+
+
+def _pack_crc32(payload: bytes) -> bytes:
+    return payload + struct.pack("<I", zlib.crc32(payload) & 0xFFFFFFFF)
+
+
+def _build_records_for_table(
+    eel_ids: dict[int, int],
+    *,
+    vin: str,
+    part_number: str,
+    sw_version: str,
+    fd11_id: bytes,
+    sl6_key: bytes,
+    sl7_key: bytes,
+    r66_payload: bytes | None = None,
+    r68_header: bytes = b"\x05\x04\x14\x32",
+    r68_kessy_byte: int | None = None,
+    coding_crc16: bool = True,
+) -> dict[int, bytes]:
+    records: dict[int, bytes] = {}
+    for eid, sz in sorted(eel_ids.items()):
+        records[eid] = struct.pack("<H", sz) + (b"\xff" * (sz - 2))
+
+    # 0x0030: coding (+ optional CRC-16 on 43 B records)
+    sz30 = eel_ids[0x0030]
+    r30 = bytearray(struct.pack("<H", sz30) + bytes.fromhex("14102300064016054d") + (b"\x00" * (sz30 - 11)))
+    r30[11:31] = bytes.fromhex("27ad08187f80000e02886a031400000000000000")
+    if sz30 == 43 and coding_crc16:
+        struct.pack_into(">H", r30, 41, kombi_crc16_ccitt(bytes(r30[2:41])))
+    records[0x0030] = bytes(r30)
+
+    records[0x0035] = struct.pack("<HBB", 4, 0, 0)
+
+    r45 = bytearray(records[0x0045])
+    r45[2:6] = sw_version.encode("ascii")[:4].ljust(4, b" ")
+    r45[12:32] = b"EV_DashBoardVDDMQBAB"
+    r45[37:49] = part_number.encode("ascii")[:12].ljust(12, b" ")
+    r45[64:76] = part_number.encode("ascii")[:12].ljust(12, b" ")
+    records[0x0045] = bytes(r45)
+
+    r60 = bytearray(struct.pack("<H", 16) + b"\xff\xff" + (b"\x00" * 12))
+    struct.pack_into("<3I", r60, 4, 50000, 50000, 50000)
+    records[0x0060] = bytes(r60)
+
+    r63 = bytearray(struct.pack("<H", 126) + (b"\xff" * 124))
+    r63[0x02:0x16] = _pack_crc32(fd11_id.ljust(16, b"\xff"))
+    r63[0x16:0x2A] = _pack_crc32(sl6_key)
+    r63[0x2A:0x3E] = _pack_crc32(sl7_key)
+    r63[0x3E:0x52] = _pack_crc32(bytes(range(0x10, 0x20)))
+    r63[0x52:0x76] = _pack_crc32(bytes.fromhex("1122334400010203") + (b"\xff" * 24))
+    r63[0x76:0x7E] = _pack_crc32(bytes.fromhex("fc03fc03"))
+    records[0x0063] = bytes(r63)
+
+    sz64 = eel_ids[0x0064]
+    r64 = bytearray(struct.pack("<H", sz64) + (b"\xff" * (sz64 - 2)))
+    r64[0x02:0x16] = _pack_crc32(bytes(range(0x20, 0x30)))
+    r64[0x16:0x2A] = _pack_crc32(b"\xff" * 16)
+    records[0x0064] = bytes(r64)
+
+    records[0x0065] = struct.pack("<H", 14) + bytes.fromhex("03ff00020102030405060708")
+
+    sz66 = eel_ids[0x0066]
+    if r66_payload is not None:
+        assert len(r66_payload) == sz66 - 2
+        records[0x0066] = struct.pack("<H", sz66) + r66_payload
+    else:
+        r66 = bytearray(struct.pack("<H", sz66) + (b"\xff" * (sz66 - 2)))
+        r66[0x02:0x04] = bytes.fromhex("1122")
+        r66[0x04:0x06] = bytes.fromhex("3344")
+        r66[0x0C:0x0E] = bytes.fromhex("5566")
+        r66[0x0E:0x10] = bytes.fromhex("7788")
+        if sz66 >= 22:
+            r66[0x10:0x16] = bytes.fromhex("dc1122334455")
+        records[0x0066] = bytes(r66)
+
+    r67 = bytearray(struct.pack("<H", 39) + (b"\xff" * 37))
+    r67[2:6] = bytes.fromhex("10203040")
+    r67[6:10] = bytes.fromhex("50607080")
+    r67[0x22] = 2
+    r67[0x23] = 2
+    r67[0x24:0x27] = bytes([0, 0, 3])
+    records[0x0067] = bytes(r67)
+
+    r68 = bytearray(struct.pack("<H", 128) + (b"\xff" * 126))
+    r68[0x02:0x06] = r68_header
+    r68[0x06:0x16] = b"\x00" * 16
+    r68[0x16] = 0x03
+    r68[0x17:0x28] = vin.encode("ascii")
+    r68[0x28:0x38] = bytes(range(0x30, 0x40))
+    r68[0x38:0x40] = bytes(range(0x40, 0x48))
+    r68[0x40] = 0x5E
+    r68[0x41] = 0x23
+    r68[0x42] = 0x03
+    r68[0x43:0x4B] = b"\x00" * 8
+    r68[0x4B] = 0x01
+    r68[0x4C] = 0x01
+    if r68_kessy_byte is not None:
+        r68[0x4D] = r68_kessy_byte & 0xFF
+    records[0x0068] = bytes(r68)
+
+    records[0x0069] = struct.pack("<H", 34) + (b"\xff" * 32)
+    records[0x006A] = struct.pack("<H", 121) + (b"\xaa" * 119)
+    records[0x006B] = struct.pack("<H", 50) + (b"M" * 16) + bytes(range(0x50, 0x60)) + bytes(range(0x60, 0x70))
+    records[0x006C] = struct.pack("<H", 18) + bytes(range(0x70, 0x80))
+    records[0x006D] = struct.pack("<H", 18) + bytes.fromhex("00004d4d4d4d4d4d4d01000000000000")
+    records[0x006E] = struct.pack("<H", 4) + b"\x00\x00"
+    records[0x006F] = struct.pack("<H", 5) + b"\xff\x00\x00"
+    return records
+
+
+# ───────────────────────── Issues #157 (8V0920971Q SW 6423) & #125 (8V0920871F SW 4291) ─────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("pn", "sw", "staging_addr", "sl7_key_hex", "expected_crc", "hdr_hex", "sa1_delta", "hole_range"),
+    [
+        (
+            "8V0920971Q",
+            "6423",
+            0xFEDCE378,
+            "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+            0x19A0ED09,
+            "1900010000000000",
+            KOMBI_SA1_DELTA,
+            (0xFEDC8B60, 0xFEDC9860),
+        ),
+        (
+            "8V0920871F",
+            "4291",
+            0xFEDCDA98,
+            "102132435465768798a9bacbdcedfe0f",
+            0x4A3A6AC1,
+            "2b00000000000000",
+            KOMBI_2220_SA1_DELTA,
+            (0xFEDC9314, 0xFEDC9FA0),
+        ),
+    ],
+)
+def test_issues_157_125_audi_8v_fedc_ram_sl7_extraction_fast_and_full_scan(
+    monkeypatch: pytest.MonkeyPatch,
+    pn: str,
+    sw: str,
+    staging_addr: int,
+    sl7_key_hex: str,
+    expected_crc: int,
+    hdr_hex: str,
+    sa1_delta: int,
+    hole_range: tuple[int, int],
+) -> None:
+    """Issues #157 & #125: Audi 8V V850E2 staging buffers in 0xFEDCxxxx with hdr[5]==0x00 and NvM 0x18 overwrite."""
+    assert staging_addr in KOMBI_KNOWN_STAGING_ADDRS
+    sl7_addr = staging_addr + 0x28
+    sl7_key = bytes.fromhex(sl7_key_hex)
+    assert (zlib.crc32(sl7_key) & 0xFFFFFFFF) == expected_crc
+    sl7_rec = _pack_crc32(sl7_key)
+    fd11_id = bytes.fromhex("100000000000000000000000000001")
+
+    # Build exact RAM layout captured in real #157 / #125 logs:
+    # -0x30..-0x28: hdr with hdr[5] == 0x00
+    # -0x28..-0x0E: overwritten by NvM block (so fd11_id and L0..6 CRC are broken), with 01010100 @ -0x18
+    # +0x00..+0x14: valid 20B SL 7 key + CRC32
+    # +0x14..+0x20: Audi 8V trailer 2602080232280350500f0000
+    ram_bytes: dict[int, int] = {}
+
+    def _put(addr: int, data: bytes) -> None:
+        for i, b in enumerate(data):
+            ram_bytes[addr + i] = b
+
+    _put(staging_addr - 8, bytes.fromhex(hdr_hex))
+    _put(staging_addr, bytes.fromhex("01000003000000000001000000000100"))
+    _put(staging_addr + 0x10, bytes.fromhex("01010100112233445566778899aabbcc"))
+    _put(staging_addr + 0x20, bytes.fromhex("ddeeff0011223344"))
+    _put(sl7_addr, sl7_rec)
+    _put(sl7_addr + 20, bytes.fromhex("2602080232280350500f0000"))
+
+    # Add a score==1 decoy in 0xFEDDxxxx surrounded by zeroes to ensure real Audi 8V hit wins in full scan!
+    decoy_key = bytes(range(0x70, 0x80))
+    _put(0xFEDD0400, _pack_crc32(decoy_key))
+
+    class _Audi8VLink:
+        def __init__(self) -> None:
+            self.via_gateway = False
+            self.level8_active = False
+            self._last_ident_pn = pn
+            self._last_ident_sw = sw
+            self.sa_unlocked = False
+            self.reads_23 = 0
+            self.seed = 0x55F2767B
+
+        def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+            if req in (b"\x10\x60", b"\x10\x4f"):
+                self.sa_unlocked = False
+                return b"\x50" + req[1:2] + b"\x00\x32\x00\xc8"
+            if req == b"\x2e\xfd\x11\x0e":
+                return b"\x6e\xfd\x11\x00\x00\x00"
+            if req[:4] == b"\x2e\xfd\x11\x03":
+                return b"\x6e\xfd\x11" + bytes(range(8)) + fd11_id
+            if req[:4] == b"\x2e\xfd\x11\x04":
+                return b"\x6e\xfd\x11"
+            if req == b"\x2e\xfd\x11\x08\x00":
+                raise UdsNegativeResponse(0x2E, 0x33, b"\x7f\x2e\x33")
+            if req == b"\x27\x03":
+                return b"\x67\x03" + self.seed.to_bytes(4, "big")
+            if req[:2] == b"\x27\x04":
+                got = int.from_bytes(req[2:6], "big")
+                if got != ((self.seed + sa1_delta) & 0xFFFFFFFF):
+                    raise UdsNegativeResponse(0x27, 0x35, b"\x7f\x27\x35")
+                self.sa_unlocked = True
+                return b"\x67\x04"
+            if req == b"\x3e\x00":
+                return b"\x7e\x00"
+            if req[:2] == b"\x23\x44":
+                self.reads_23 += 1
+                addr, sz = struct.unpack(">II", req[2:10])
+                if not self.sa_unlocked:
+                    raise UdsNegativeResponse(0x23, 0x33, b"\x7f\x23\x33")
+                if addr < hole_range[1] and addr + sz > hole_range[0]:
+                    raise UdsNegativeResponse(0x23, 0x33, b"\x7f\x23\x33")
+                return b"\x63" + bytes(ram_bytes.get(addr + i, 0x00) for i in range(sz))
+            raise UdsNegativeResponse(req[0], 0x11, b"\x7f")
+
+    # 1) Fast path using KOMBI_KNOWN_STAGING_ADDRS
+    fast_link = _Audi8VLink()
+    k16, meta = kombi_extract_sl7_key(fast_link, s3_wait_s=0.0, ecu_reset_wait_s=0.0)  # type: ignore[arg-type]
+    assert k16 == sl7_key
+    assert meta["staging_addr"] == f"0x{sl7_addr:08X}"
+    assert meta["nvm_staging_base_addr"] == f"0x{staging_addr:08X}"
+    assert meta["crc32_le"] == f"0x{expected_crc:08X}"
+    assert fast_link.reads_23 <= len(KOMBI_KNOWN_SL7_KEY_ADDRS) + 2
+
+    # 2) Full RAM scan path with known addresses disabled (simulates an unseen Audi 8V cluster in 0xFEDCxxxx)
+    monkeypatch.setattr(can_kombi_mod, "KOMBI_KNOWN_SL7_KEY_ADDRS", ())
+    scan_link = _Audi8VLink()
+    scan_link.sa_unlocked = True
+    found = _scan_ram_for_sl7_key(
+        scan_link,  # type: ignore[arg-type]
+        fd11_id_15b=fd11_id,
+        checked_addrs={0xFEDD5530, 0xFEDD2480, 0xFEDD6160},
+    )
+    assert found is not None
+    found_key, found_crc, found_addr = found
+    assert found_addr == sl7_addr
+    assert found_key == sl7_key
+    assert found_crc == expected_crc
+
+
+def test_ram_scanner_best_fallback_includes_fedc_range() -> None:
+    """Ensure lone CRC32-valid SL 7 record in 0xFEDCxxxx without header/trailer is still accepted via best_fallback."""
+    sl7_key = bytes.fromhex("0123456789abcdef1032547698badcfe")
+    sl7_addr = 0xFEDCA120
+    sl7_rec = _pack_crc32(sl7_key)
+
+    class _FallbackLink:
+        def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+            if req == b"\x3e\x00":
+                return b"\x7e\x00"
+            if req[:2] == b"\x23\x44":
+                addr, sz = struct.unpack(">II", req[2:10])
+                out = bytearray(sz)
+                for i in range(sz):
+                    cur = addr + i
+                    if sl7_addr <= cur < sl7_addr + 20:
+                        out[i] = sl7_rec[cur - sl7_addr]
+                return b"\x63" + bytes(out)
+            raise UdsNegativeResponse(req[0], 0x11, b"\x7f")
+
+    found = _scan_ram_for_sl7_key(_FallbackLink())  # type: ignore[arg-type]
+    assert found is not None
+    assert found[0] == sl7_key
+    assert found[2] == sl7_addr
+
+
+# ───────────────────────── Issue #120 (5G1920658 SW 4270) ─────────────────────────
+
+
+def test_issue_120_sw4270_130_blocks_22b_eel66_and_fde3_immo_writes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #120: 5G1920658 SW 4270 falls into 0310 profile, protects 0x0065..0x006F for both 0x23 and 0x3D,
+    and has a 22-byte EEL 0x0066 (20-byte payload) that must NOT be truncated to 15/17 bytes."""
+    eel_ids_4270 = {k: v for k, v in EEL_KOMBI_0310_IDS.items() if k <= 130}
+    eel_ids_4270[0x0066] = 22  # 20-byte payload (vs 17 B / 15 B payload on SW 2220)
+    eel_ids_4270[0x0064] = 146
+    eel_ids_4270[0x0068] = 128
+
+    r66_full_payload = bytes.fromhex("11223344ffffffffffff55667788dc1122334455")  # 20 bytes!
+    assert len(r66_full_payload) == 20
+    sl6_key = bytes.fromhex("112233445566778899aabbccddeeff10")
+    sl7_key = bytes.fromhex("2132435465768798a9bacbdcedfe0f10")
+    fd11_id = bytes.fromhex("100000000000000000000000000002")
+    recs_4270 = _build_records_for_table(
+        eel_ids_4270,
+        vin="WVWZZZAUZ00000001",
+        part_number="5G1920658   ",
+        sw_version="4270",
+        fd11_id=fd11_id,
+        sl6_key=sl6_key,
+        sl7_key=sl7_key,
+        r66_payload=r66_full_payload,
+        r68_kessy_byte=0x80,  # KESSY key_over_can bit 7 at rec[0x4D] (76th payload byte!)
+        coding_crc16=True,
+    )
+    staging_4270 = 0xFEDD46A8
+    phys_tbl_4270 = 0xFEDC962C
+    desc_tbl_addr = 0x00015320
+
+    class _Fake4270Link:
+        def __init__(self) -> None:
+            self.records = {k: bytes(v) for k, v in recs_4270.items()}
+            self.via_gateway = False
+            self.level8_active = False
+            self.session = 0x01
+            self.sa_level = 0
+            self.sl_level = 0
+            self.ram_staging = bytearray(256)
+            self.ram_immo_mode = 0x01
+            self.last_seed = 0x7186143C
+            self.last_t16 = b"\x00" * 16
+            self.last_t8 = b"\x00" * 8
+            self.last_req_level = 7
+            self.last_challenge = b""
+            self.fde3_calls = 0
+            self.writes_3d: list[tuple[int, int]] = []
+            # NvM sizes on SW 4270: 0x0066 = 20 B, 0x0068 = 76 B, others = eel_size - 2
+            self.nvm_map: dict[int, tuple[int, int]] = {
+                0x004A: (0x0065, 12),
+                0x004B: (0x0066, 20),
+                0x004C: (0x0067, 37),
+                0x004D: (0x0068, 76),
+                0x004E: (0x0069, 32),
+                0x004F: (0x006A, 119),
+                0x0050: (0x006B, 48),
+                0x0051: (0x006C, 16),
+                0x0052: (0x006D, 16),
+                0x0053: (0x006E, 2),
+                0x0054: (0x006F, 3),
+            }
+
+        def start_keepalive(self, _s: float = 0.0) -> None:
+            return None
+
+        def save_can_log(self, _p: Path) -> None:
+            return None
+
+        def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+            if req == b"\x10\x60":
+                self.session = 0x60
+                self.sa_level = 0
+                return b"\x50\x60\x00\x32\x00\xc8"
+            if req == b"\x10\x4f":
+                self.session = 0x4F
+                self.sa_level = 0
+                return b"\x50\x4f\x00\x32\x00\xc8"
+            if req == b"\x22\xf1\x87":
+                return b"\x62\xf1\x875G1920658   "
+            if req == b"\x22\xf1\x89":
+                return b"\x62\xf1\x894270"
+            if req == b"\x22\xf1\x90":
+                return b"\x62\xf1\x90WVWZZZAUZ00000001"
+            if req == b"\x22\xfe\x30":
+                return (
+                    b"\x62\xfe\x30"
+                    + desc_tbl_addr.to_bytes(4, "big")
+                    + len(eel_ids_4270).to_bytes(2, "big")
+                    + (0x02000000).to_bytes(4, "big")
+                    + b"\x00\x03"
+                    + phys_tbl_4270.to_bytes(4, "big")
+                    + b"\x00\x0a"
+                )
+            if req == b"\x3e\x00":
+                return b"\x7e\x00"
+            if req == b"\x11\x02":
+                self.sl_level = 0
+                return b"\x51\x02"
+            if req == b"\x2e\xfd\x11\x01":
+                return bytes([0x6E, 0xFD, 0x11, self.sl_level])
+            if req == b"\x2e\xfd\x11\x0e":
+                return b"\x6e\xfd\x11\x00\x00\x00"
+            if req == b"\x2e\xfd\x11\x08\x00":
+                raise UdsNegativeResponse(0x2E, 0x33, b"\x7f\x2e\x33")
+            if req[:4] == b"\x2e\xfd\x11\x03":
+                self.last_t16 = req[4:20]
+                self.last_t8 = req[20:28]
+                self.last_req_level = req[28]
+                self.last_challenge = b"\x6e\xfd\x11" + bytes(range(1, 9)) + self.records[0x0063][0x02:0x11]
+                return self.last_challenge
+            if req[:4] == b"\x2e\xfd\x11\x04":
+                r63 = self.records[0x0063]
+                self.ram_staging[0:60] = r63[0x02:0x3E]
+                key = r63[0x2A:0x3A] if self.last_req_level == 7 else r63[0x16:0x26]
+                exp = build_fd11_proof(self.last_challenge, key, t16=self.last_t16, t8=self.last_t8)
+                if req[4:36] == exp:
+                    self.sl_level = self.last_req_level
+                return b"\x6e\xfd\x11"
+            if req[:4] == b"\x2e\xfd\x11\x0a":
+                idx = req[4]
+                r63, r64 = self.records[0x0063], self.records[0x0064]
+                sub = {1: r63[0x16:0x2A], 2: r63[0x2A:0x3E], 3: r63[0x3E:0x52], 4: r63[0x76:0x7E], 5: r64[0x02:0x16], 6: r64[0x16:0x2A]}[idx]
+                self.ram_staging[: len(sub)] = sub
+                return b"\x6e\xfd\x11"
+            if req == b"\x2e\xfd\x11\x06":
+                sub = self.records[0x0063][0x52:0x76]
+                self.ram_staging[: len(sub)] = sub
+                return b"\x6e\xfd\x11"
+            if req == b"\x27\x03":
+                return b"\x67\x03" + self.last_seed.to_bytes(4, "big")
+            if req[:2] == b"\x27\x04":
+                got = int.from_bytes(req[2:6], "big")
+                if got != ((self.last_seed + KOMBI_2220_SA1_DELTA) & 0xFFFFFFFF):
+                    raise UdsNegativeResponse(0x27, 0x35, b"\x7f\x27\x35")
+                self.sa_level = 1
+                self.ram_staging[0:20] = b"\x00" * 20
+                return b"\x67\x04"
+            if req == b"\x2e\xfd\xe3":
+                if self.sl_level < 7:
+                    raise UdsNegativeResponse(0x2E, 0x33, b"\x7f\x2e\x33")
+                self.fde3_calls += 1
+                r63 = bytearray(self.records[0x0063])
+                r63[0x02:0x3E] = b"\xff" * 60
+                r63[0x76:0x7E] = b"\xff" * 8
+                self.records[0x0063] = bytes(r63)
+                for eid, nlen in ((0x0065, 12), (0x0066, 20), (0x0067, 37), (0x0068, 76), (0x0069, 32), (0x006A, 119)):
+                    rm = bytearray(self.records[eid])
+                    rm[2 : 2 + nlen] = b"\x00" * nlen
+                    self.records[eid] = bytes(rm)
+                r6b = bytearray(self.records[0x006B])
+                r6b[0x12:0x32] = b"\x00" * 32
+                self.records[0x006B] = bytes(r6b)
+                self.ram_immo_mode = 0x00
+                return b"\x6e\xfd\xe3"
+            if req[:3] == b"\x2e\xfd\x3a" and len(req) == 5:
+                blk = int.from_bytes(req[3:5], "big")
+                if blk in self.nvm_map:
+                    eid, nlen = self.nvm_map[blk]
+                    self.ram_staging[:nlen] = self.records[eid][2 : 2 + nlen]
+                    if eid == 0x0068:
+                        self.ram_immo_mode = self.records[0x0068][0x4B]
+                return b"\x6e\xfd\x3a\x01"
+            if req[:2] == b"\x23\x44":
+                addr, sz = struct.unpack(">II", req[2:10])
+                if desc_tbl_addr <= addr and addr + sz <= desc_tbl_addr + len(eel_ids_4270) * 4:
+                    tbl = b"".join(struct.pack("<HH", eid, esz) for eid, esz in sorted(eel_ids_4270.items()))
+                    off = addr - desc_tbl_addr
+                    return b"\x63" + tbl[off : off + sz]
+                if staging_4270 <= addr < staging_4270 + len(self.ram_staging):
+                    off = addr - staging_4270
+                    return b"\x63" + bytes(self.ram_staging[off : off + sz])
+                if addr == phys_tbl_4270:
+                    return b"\x63" + (b"\x20\x00" * (sz // 2))
+                if addr == 0x02000000:
+                    if self.ram_immo_mode != 0:
+                        raise UdsNegativeResponse(0x23, 0x33, b"\x7f\x23\x33")
+                    return b"\x63" + (b"\x00" * sz)
+                if 0xFEDC0000 <= addr < 0xFEE00000:
+                    # Derived ram_immo_mode_addr for phys_tbl=0xFEDC962C, n_blocks=130, eel66=22:
+                    # secdata_base = 0xFEDC962C + 0x268 + 0x2C = 0xFEDC98C0, ram_immo = +0x1ED = 0xFEDC9AAD
+                    if addr == 0xFEDC9AAD and sz == 1:
+                        if self.ram_immo_mode != 0:
+                            raise UdsNegativeResponse(0x23, 0x33, b"\x7f\x23\x33")
+                        return bytes([0x63, self.ram_immo_mode])
+                    return b"\x63" + (b"\x00" * sz)
+                if (addr >> 16) == 0xEF00:
+                    if 0xEF006300 <= addr <= 0xEF007001 and self.ram_immo_mode != 0:
+                        raise UdsNegativeResponse(0x23, 0x33, b"\x7f\x23\x33")
+                    blk = (addr >> 8) & 0xFF
+                    off = addr & 0xFF
+                    return b"\x63" + self.records[blk][off : off + sz]
+            if req[:2] == b"\x3d\x44":
+                addr, sz = struct.unpack(">II", req[2:10])
+                payload = req[10 : 10 + sz]
+                self.writes_3d.append((addr, sz))
+                if (addr >> 16) == 0xEF00:
+                    if 0xEF006000 <= addr <= 0xEF0070FF and self.ram_immo_mode != 0:
+                        raise UdsNegativeResponse(0x3D, 0x33, b"\x7f\x3d\x33")
+                    blk = (addr >> 8) & 0xFF
+                    off = addr & 0xFF
+                    rm = bytearray(self.records[blk])
+                    rm[off : off + sz] = payload
+                    self.records[blk] = bytes(rm)
+                    return b"\x7d" + req[1:10]
+                return b"\x7d" + req[1:10]
+            raise UdsNegativeResponse(req[0], 0x11, b"\x7f")
+
+    link = _Fake4270Link()
+    ens = kombi_ensure_sl7(link, wake_seconds=0.0)  # type: ignore[arg-type]
+    assert ens["supplier_level"] == 7
+    assert ens["staging_addr"] == f"0x{staging_4270 + 0x28:08X}"
+
+    df_read, logical_read, meta_read = kombi_read_all_eel_in_session(link)  # type: ignore[arg-type]
+    assert meta_read["eel_blocks_read"] == 130
+    assert len(logical_read) == sum(eel_ids_4270.values())
+    # Must auto-promote wr_privileged_eel_ids because 0x0065..0x006F required 2E FD 3A!
+    prof = _get_link_kombi_profile(link)  # type: ignore[arg-type]
+    assert prof["wr_privileged_eel_ids"] == KOMBI_2220_WR_PRIVILEGED_EEL_IDS
+    # EEL 0x0066 must preserve ALL 20 payload bytes (no 15-byte truncation!)
+    from contitool.core.kombi import eel_read_record_any, kombi_eel_layout
+
+    lay_read = kombi_eel_layout(df_read)
+    r66_got, _ = eel_read_record_any(lay_read, df_read, 0x0066)
+    assert len(r66_got) == 22
+    assert r66_got[2:] == r66_full_payload
+    # EEL 0x0068 must preserve the 76th payload byte (KESSY bit 7 @ rec[0x4D] == 0x80)
+    r68_got, _ = eel_read_record_any(lay_read, df_read, 0x0068)
+    assert r68_got[0x4D] == 0x80
+    an_read = analyze_kombi_dflash(df_read)
+    assert an_read["platform"] == "V850E2-KOMBI-0310"
+    assert an_read["metadata"]["coding_crc16_valid"] is True
+    assert an_read["immo_config"]["key_over_can"] is True
+
+    # Now edit VIN (0x68), PowerClass (0x68), MAC (0x66), Keys (0x67), and IKA (0x6B) and write via can_kombi_write_dflash!
+    new_vin = "WVWZZZAUZ00000002"
+    new_ika = "11223344556677889900aabbccddeeff"
+    edited_df = apply_kombi_dflash_edits(
+        df_read,
+        vin=new_vin,
+        power_class=0x49,
+        mac_dash_hex="ABCD",
+        key_display_ids=["40302010", "11223344"],
+        ika_key_hex=new_ika,
+    )
+
+    @contextlib.contextmanager
+    def _fake_session(*_a: Any, **_kw: Any) -> Any:
+        yield link
+
+    monkeypatch.setattr(can_kombi_mod, "_managed_kombi_session", _fake_session)
+    rep = can_kombi_write_dflash(
+        "MOCK",
+        edited_df,
+        base_dflash=df_read,
+        session_dir=tmp_path / "sw4270_write",
+        wake_seconds=0.0,
+        reset_after=False,
+    )
+    assert rep["ok"] is True
+    assert rep["mode"] == "uds_0x3d_eel_sl7_mode0_unlock"
+    assert link.fde3_calls == 1
+    assert link.ram_immo_mode == 0x01
+    # Verify ALL 20 payload bytes of EEL 0x0066 were written intact (including untouched tail dc1122334455)
+    assert link.records[0x0066][2:4] == bytes.fromhex("abcd")
+    assert link.records[0x0066][0x10:0x16] == bytes.fromhex("dc1122334455")
+    assert rep["secrets"]["metadata"]["vin"] == new_vin
+    assert rep["secrets"]["metadata"]["power_class_int"] == 0x49
+    assert rep["secrets"]["immo_config"]["key_over_can"] is True
+
+    # Also test belt-and-suspenders 0x3D NRC 0x33 escalation when needs_mode0 was initially False!
+    # Reset prof back to a minimal wr_privileged_eel_ids that excludes 0x006B and reset unlock method
+    link2 = _Fake4270Link()
+    link2.sl_level = 7
+    link2.session = 0x60
+    # Suppose direct 0x23 works on 0x006B (so staged read didn't trigger), yet 0x3D on 0x006B still rejects with 7F 3D 33!
+    orig_req = link2.request_uds
+
+    def _direct23_only_6b(req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:
+        if req[:2] == b"\x23\x44":
+            addr, sz = struct.unpack(">II", req[2:10])
+            if 0xEF006500 <= addr <= 0xEF006FFF:
+                blk = (addr >> 8) & 0xFF
+                off = addr & 0xFF
+                return b"\x63" + link2.records[blk][off : off + sz]
+        return orig_req(req, expected_first_byte, timeout=timeout)
+
+    link2.request_uds = _direct23_only_6b  # type: ignore[method-assign]
+    p2 = _get_link_kombi_profile(link2)  # type: ignore[arg-type]
+    p2["ram_staging_addr"] = staging_4270
+    p2["ram_sl7_key_addr"] = staging_4270 + 0x28
+
+    @contextlib.contextmanager
+    def _fake_session2(*_a: Any, **_kw: Any) -> Any:
+        yield link2
+
+    monkeypatch.setattr(can_kombi_mod, "_managed_kombi_session", _fake_session2)
+    df2_before, _, _ = kombi_read_all_eel_in_session(link2)  # type: ignore[arg-type]
+    assert 0x006B not in _get_link_kombi_profile(link2)["wr_privileged_eel_ids"]  # type: ignore[arg-type]
+    df2_edited = apply_kombi_dflash_edits(df2_before, ika_key_hex="fedcba98765432100123456789abcdef")
+    rep2 = can_kombi_write_dflash(
+        "MOCK",
+        df2_edited,
+        base_dflash=df2_before,
+        session_dir=tmp_path / "sw4270_escalate_write",
+        wake_seconds=0.0,
+        reset_after=False,
+    )
+    assert rep2["ok"] is True
+    assert rep2["mode"] == "uds_0x3d_eel_sl7_mode0_unlock"
+    assert link2.fde3_calls == 1
+    assert link2.ram_immo_mode == 0x01
+
+
+# ───────────────────────── Issue #122 (8V0920860 SW 0570, 112 EEL blocks, delta = -2) ─────────────────────────
+
+
+def test_issue_122_sw0570_112_blocks_nvm_block_delta_autodiscovery_and_oob_guard(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #122: 8V0920860 SW 0570 has 112 EEL blocks and NvM block shift delta=-2 (0x0068 -> 0x004B).
+    Sending 2E FD 3A >= 0x0053 goes out of bounds (6E 00 00 01) and crashes/resets the cluster!"""
+    eel_ids_0570 = {k: v for k, v in EEL_KOMBI_2220_IDS.items() if k <= 112}
+    eel_ids_0570[0x0030] = 41  # 41 B on SW 0570 (no CRC-16)
+    sl6_key = bytes.fromhex("31425364758697a8b9cadbecfd0e1f20")
+    sl7_key = bytes.fromhex("415263748596a7b8c9daebfc0d1e2f30")
+    fd11_id = bytes.fromhex("100000000000000000000000000003")
+    vin_0570 = "WAUZZZ8V100000001"
+    recs_0570 = _build_records_for_table(
+        eel_ids_0570,
+        vin=vin_0570,
+        part_number="8V0920860   ",
+        sw_version="0570",
+        fd11_id=fd11_id,
+        sl6_key=sl6_key,
+        sl7_key=sl7_key,
+        coding_crc16=False,
+    )
+    staging_0570 = 0xFEDD0E94
+    phys_tbl_0570 = 0xFEDC7884
+    desc_tbl_addr = 0x00015320
+    nvm_delta = -2
+
+    class _Fake0570Link:
+        def __init__(self, *, expose_f190: bool = True) -> None:
+            self.records = {k: bytes(v) for k, v in recs_0570.items()}
+            self.via_gateway = False
+            self.level8_active = True
+            self.sl_level = 7
+            self.session = 0x60
+            self.expose_f190 = expose_f190
+            self.ram_staging = bytearray(256)
+            self.ram_immo_mode = 0x01
+            self.crashed = False
+            self.reloaded_blocks: list[int] = []
+            self.fde3_calls = 0
+            # Shifted NvM map: 0x0065..0x006F -> 0x0048..0x0052 (delta = -2)
+            self.nvm_map = {
+                base_blk + nvm_delta: (eid, plen) for eid, (base_blk, plen) in KOMBI_NVM_STAGED_EEL_MAP.items()
+            }
+
+        def start_keepalive(self, _s: float = 0.0) -> None:
+            return None
+
+        def save_can_log(self, _p: Path) -> None:
+            return None
+
+        def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+            if self.crashed:
+                raise TimeoutError("No CAN frame from 0x77E within 2.0s (cluster crashed after OOB 2E FD 3A)")
+            if req == b"\x10\x60":
+                return b"\x50\x60\x00\x32\x00\xc8"
+            if req == b"\x22\xf1\x87":
+                return b"\x62\xf1\x878V0920860   "
+            if req == b"\x22\xf1\x89":
+                return b"\x62\xf1\x890570"
+            if req == b"\x22\xf1\x90":
+                if not self.expose_f190:
+                    raise UdsNegativeResponse(0x22, 0x31, b"\x7f\x22\x31")
+                return b"\x62\xf1\x90" + vin_0570.encode("ascii")
+            if req == b"\x22\xfe\x30":
+                return (
+                    b"\x62\xfe\x30"
+                    + desc_tbl_addr.to_bytes(4, "big")
+                    + len(eel_ids_0570).to_bytes(2, "big")
+                    + (0x02000000).to_bytes(4, "big")
+                    + b"\x00\x03"
+                    + phys_tbl_0570.to_bytes(4, "big")
+                    + b"\x00\x0a"
+                )
+            if req == b"\x3e\x00":
+                return b"\x7e\x00"
+            if req == b"\x2e\xfd\x11\x01":
+                return bytes([0x6E, 0xFD, 0x11, self.sl_level])
+            if req == b"\x2e\xfd\x11\x0e":
+                return b"\x6e\xfd\x11\x00\x00\x00"
+            if req == b"\x2e\xfd\x11\x08\x00":
+                raise UdsNegativeResponse(0x2E, 0x33, b"\x7f\x2e\x33")
+            if req[:4] == b"\x2e\xfd\x11\x03":
+                self._t16, self._t8, self._lvl = req[4:20], req[20:28], req[28]
+                self._ch = b"\x6e\xfd\x11" + bytes(range(8)) + self.records[0x0063][0x02:0x11]
+                return self._ch
+            if req[:4] == b"\x2e\xfd\x11\x04":
+                self.sl_level = 7
+                return b"\x6e\xfd\x11"
+            if req[:4] == b"\x2e\xfd\x11\x0a":
+                idx = req[4]
+                r63, r64 = self.records[0x0063], self.records[0x0064]
+                sub = {1: r63[0x16:0x2A], 2: r63[0x2A:0x3E], 3: r63[0x3E:0x52], 4: r63[0x76:0x7E], 5: r64[0x02:0x16], 6: r64[0x16:0x2A]}[idx]
+                self.ram_staging[: len(sub)] = sub
+                return b"\x6e\xfd\x11"
+            if req == b"\x2e\xfd\x11\x06":
+                sub = self.records[0x0063][0x52:0x76]
+                self.ram_staging[: len(sub)] = sub
+                return b"\x6e\xfd\x11"
+            if req == b"\x2e\xfd\xe3":
+                self.fde3_calls += 1
+                r63 = bytearray(self.records[0x0063])
+                r63[0x02:0x3E] = b"\xff" * 60
+                r63[0x76:0x7E] = b"\xff" * 8
+                self.records[0x0063] = bytes(r63)
+                for eid in (0x0065, 0x0066, 0x0067, 0x0068, 0x0069, 0x006A):
+                    nlen = KOMBI_NVM_STAGED_EEL_MAP[eid][1]
+                    rm = bytearray(self.records[eid])
+                    rm[2 : 2 + nlen] = b"\x00" * nlen
+                    self.records[eid] = bytes(rm)
+                r6b = bytearray(self.records[0x006B])
+                r6b[0x12:0x32] = b"\x00" * 32
+                self.records[0x006B] = bytes(r6b)
+                self.ram_immo_mode = 0x00
+                return b"\x6e\xfd\xe3"
+            if req[:3] == b"\x2e\xfd\x3a" and len(req) == 5:
+                blk = int.from_bytes(req[3:5], "big")
+                self.reloaded_blocks.append(blk)
+                if blk >= 0x0053:
+                    # Exact real hardware failure on SW 0570: corrupted `6E 00 00 01` followed by cluster reset!
+                    self.crashed = True
+                    return b"\x6e\x00\x00\x01"
+                if blk in self.nvm_map:
+                    eid, nlen = self.nvm_map[blk]
+                    # Faithful non-wiping staging buffer (leaves tail bytes from previous reloads intact!)
+                    self.ram_staging[:nlen] = self.records[eid][2 : 2 + nlen]
+                    if eid == 0x0068:
+                        self.ram_immo_mode = self.records[0x0068][0x4B]
+                return b"\x6e\xfd\x3a\x01"
+            if req[:2] == b"\x23\x44":
+                addr, sz = struct.unpack(">II", req[2:10])
+                if desc_tbl_addr <= addr and addr + sz <= desc_tbl_addr + len(eel_ids_0570) * 4:
+                    tbl = b"".join(struct.pack("<HH", eid, esz) for eid, esz in sorted(eel_ids_0570.items()))
+                    off = addr - desc_tbl_addr
+                    return b"\x63" + tbl[off : off + sz]
+                if staging_0570 <= addr < staging_0570 + len(self.ram_staging):
+                    off = addr - staging_0570
+                    return b"\x63" + bytes(self.ram_staging[off : off + sz])
+                if addr == phys_tbl_0570:
+                    return b"\x63" + (b"\x20\x00" * (sz // 2))
+                if addr == 0x02000000:
+                    if self.ram_immo_mode != 0:
+                        raise UdsNegativeResponse(0x23, 0x33, b"\x7f\x23\x33")
+                    return b"\x63" + (b"\x00" * sz)
+                if 0xFEDC0000 <= addr < 0xFEE00000:
+                    # Derived ram_immo_mode_addr for phys_tbl=0xFEDC7884, eel66=17:
+                    # secdata_base = 0xFEDC7884 + 0x268 + 0x2C = 0xFEDC7B18, ram_immo = +0x20F = 0xFEDC7D27
+                    if addr == 0xFEDC7D27 and sz == 1:
+                        return bytes([0x63, self.ram_immo_mode])
+                    return b"\x63" + (b"\x00" * sz)
+                if (addr >> 16) == 0xEF00:
+                    if 0xEF006300 <= addr <= 0xEF007001 and self.ram_immo_mode != 0:
+                        raise UdsNegativeResponse(0x23, 0x33, b"\x7f\x23\x33")
+                    blk = (addr >> 8) & 0xFF
+                    off = addr & 0xFF
+                    return b"\x63" + self.records[blk][off : off + sz]
+            if req[:2] == b"\x3d\x44":
+                addr, sz = struct.unpack(">II", req[2:10])
+                payload = req[10 : 10 + sz]
+                if (addr >> 16) == 0xEF00:
+                    if 0xEF006000 <= addr <= 0xEF0070FF and self.ram_immo_mode != 0:
+                        raise UdsNegativeResponse(0x3D, 0x33, b"\x7f\x3d\x33")
+                    blk = (addr >> 8) & 0xFF
+                    off = addr & 0xFF
+                    rm = bytearray(self.records[blk])
+                    rm[off : off + sz] = payload
+                    self.records[blk] = bytes(rm)
+                    return b"\x7d" + req[1:10]
+                return b"\x7d" + req[1:10]
+            raise UdsNegativeResponse(req[0], 0x11, b"\x7f")
+
+    # 1) Full read with F190 VIN available
+    link = _Fake0570Link(expose_f190=True)
+    prof = _get_link_kombi_profile(link)  # type: ignore[arg-type]
+    prof["ram_staging_addr"] = staging_0570
+    prof["ram_sl7_key_addr"] = staging_0570 + 0x28
+    prof["auto_discovered_ram"] = True
+    link._kombi_fd11_id_15b = fd11_id
+    link._kombi_sl7_key = sl7_key
+
+    df_0570, logical_0570, meta_0570 = kombi_read_all_eel_in_session(link)  # type: ignore[arg-type]
+    assert link.crashed is False
+    assert all(blk <= 0x0052 for blk in link.reloaded_blocks)
+    assert meta_0570["eel_blocks_read"] == 112
+    assert meta_0570["nvm_block_delta"] == -2
+    assert prof["nvm_block_delta"] == -2
+    assert prof["nvm_block_immo"] == 0x004B
+    assert is_kombi_dflash(df_0570) is True
+    assert is_kombi_dflash(logical_0570) is True
+    an_0570 = analyze_kombi_dflash(df_0570)
+    assert an_0570["metadata"]["vin"] == vin_0570
+    assert an_0570["metadata"]["part_number"] == "8V0920860"
+    assert an_0570["metadata"]["sw_version_eel"] == "0570"
+
+    # 2) Full read WITHOUT F190 VIN (must still discover delta=-2 via structural signature 05041432 + plausible VIN)
+    link_novin = _Fake0570Link(expose_f190=False)
+    p_nv = _get_link_kombi_profile(link_novin)  # type: ignore[arg-type]
+    p_nv["ram_staging_addr"] = staging_0570
+    p_nv["ram_sl7_key_addr"] = staging_0570 + 0x28
+    p_nv["auto_discovered_ram"] = True
+    link_novin._kombi_fd11_id_15b = fd11_id
+    link_novin._kombi_sl7_key = sl7_key
+    df_nv, _, meta_nv = kombi_read_all_eel_in_session(link_novin)  # type: ignore[arg-type]
+    assert link_novin.crashed is False
+    assert meta_nv["nvm_block_delta"] == -2
+    assert analyze_kombi_dflash(df_nv)["metadata"]["vin"] == vin_0570
+
+    # 3) Write on SW 0570 must apply nvm_block_delta=-2 consistently to all 2E FD 3A reloads and NEVER hit >= 0x0053!
+    edited_0570 = apply_kombi_dflash_edits(df_0570, vin="WAUZZZ8V100000002")
+
+    @contextlib.contextmanager
+    def _fake_session(*_a: Any, **_kw: Any) -> Any:
+        yield link
+
+    monkeypatch.setattr(can_kombi_mod, "_managed_kombi_session", _fake_session)
+    w_rep = can_kombi_write_dflash(
+        "MOCK",
+        edited_0570,
+        base_dflash=df_0570,
+        session_dir=tmp_path / "sw0570_write",
+        wake_seconds=0.0,
+        reset_after=False,
+    )
+    assert w_rep["ok"] is True
+    assert link.crashed is False
+    assert all(blk <= 0x0052 for blk in link.reloaded_blocks)
+    assert 0x004B in link.reloaded_blocks
+    assert w_rep["secrets"]["metadata"]["vin"] == "WAUZZZ8V100000002"
+
+    # 4) Regression: editing coding on a 41-byte SW 0570 EEL 0x0030 record with non-zero trailing bytes [39:41]
+    #    must preserve those trailing data bytes (must NOT overwrite them with CRC-16!).
+    from contitool.core.kombi import eel_read_record_any, kombi_eel_layout
+
+    recs_0570_tail = {k: bytes(v) for k, v in recs_0570.items()}
+    r30_tail = bytearray(recs_0570_tail[0x0030])
+    assert len(r30_tail) == 41
+    r30_tail[39:41] = bytes.fromhex("a55a")
+    recs_0570_tail[0x0030] = bytes(r30_tail)
+    df_0570_tail = build_kombi_eel_dflash(recs_0570_tail)
+    new_coding_hex = "11223344556677889900aabbccddeeff00112233"
+    df_0570_coded = apply_kombi_dflash_edits(df_0570_tail, coding_hex=new_coding_hex)
+    r30_after, _ = eel_read_record_any(kombi_eel_layout(df_0570_coded), df_0570_coded, 0x0030)
+    assert len(r30_after) == 41
+    assert r30_after[11:31] == bytes.fromhex(new_coding_hex)
+    assert r30_after[39:41] == bytes.fromhex("a55a")
+
+
+def test_kombi_nvm_reload_block_aborts_without_retry_on_corrupted_6e_reply() -> None:
+    """Guard against corrupted out-of-bounds `6E != 6E FD 3A` (e.g. `6E 00 00 01`): must NEVER retry."""
+
+    class _Corrupt6ELink:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+            self.calls += 1
+            return b"\x6e\x00\x00\x01"
+
+    lnk1 = _Corrupt6ELink()
+    assert kombi_nvm_reload_block(lnk1, 0x0053, retries=5, strict=False) is False  # type: ignore[arg-type]
+    assert lnk1.calls == 1
+
+    lnk2 = _Corrupt6ELink()
+    with pytest.raises(RuntimeError, match="6E000001"):
+        kombi_nvm_reload_block(lnk2, 0x0053, retries=5, strict=True)  # type: ignore[arg-type]
+    assert lnk2.calls == 1
+
+
+# ───────────────────────── Issues #150 (3V0920711C SW 2501) & #138 (565920740B SW 2501) ─────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("pn", "sw", "lang", "expected_unit_sub", "expected_hint_sub"),
+    [
+        ("3V0920711C", "2501", "en", "3V0920711C (SW 2501)", "FRF"),
+        ("565920740B", "2501", "ru", "565920740B (ПО 2501)", "FRF"),
+    ],
+)
+def test_issues_150_138_sw2501_fail_fast_and_accurate_unit_label(
+    pn: str,
+    sw: str,
+    lang: str,
+    expected_unit_sub: str,
+    expected_hint_sub: str,
+) -> None:
+    """Issues #150 & #138: SW 2501 rejects all UDS 0x23 RAM reads after SA1 with 7F 23 33.
+    Scanner must fail fast (not ~1,300..3,000 requests) and report the ACTUAL connected cluster, not 5NA920740B."""
+    prev_lang = get_lang()
+    set_lang(lang)
+    try:
+
+        class _Sw2501Locked23Link:
+            def __init__(self) -> None:
+                self.via_gateway = False
+                self.level8_active = False
+                self.reads_23 = 0
+                self.seed = 0xF9F9CF0F
+
+            def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+                if req == b"\x22\xf1\x87":
+                    return b"\x62\xf1\x87" + pn.encode("ascii").ljust(12, b" ")
+                if req == b"\x22\xf1\x89":
+                    return b"\x62\xf1\x89" + sw.encode("ascii")
+                if req in (b"\x10\x60", b"\x10\x4f"):
+                    return b"\x50" + req[1:2] + b"\x00\x32\x00\xc8"
+                if req == b"\x2e\xfd\x11\x0e":
+                    return b"\x6e\xfd\x11\x00\x00\x00"
+                if req[:4] == b"\x2e\xfd\x11\x03":
+                    return b"\x6e\xfd\x11" + bytes(range(8)) + bytes.fromhex("100000000000000000000000000004")
+                if req[:4] == b"\x2e\xfd\x11\x04":
+                    return b"\x6e\xfd\x11"
+                if req == b"\x2e\xfd\x11\x08\x00":
+                    raise UdsNegativeResponse(0x2E, 0x33, b"\x7f\x2e\x33")
+                if req == b"\x27\x03":
+                    return b"\x67\x03" + self.seed.to_bytes(4, "big")
+                if req[:2] == b"\x27\x04":
+                    got = int.from_bytes(req[2:6], "big")
+                    if got != ((self.seed + KOMBI_SA1_DELTA) & 0xFFFFFFFF):
+                        raise UdsNegativeResponse(0x27, 0x35, b"\x7f\x27\x35")
+                    return b"\x67\x04"
+                if req[:1] == b"\x23":
+                    self.reads_23 += 1
+                    raise UdsNegativeResponse(0x23, 0x33, b"\x7f\x23\x33")
+                raise UdsNegativeResponse(req[0], 0x11, b"\x7f")
+
+        link = _Sw2501Locked23Link()
+        with pytest.raises(RuntimeError) as exc_info:
+            kombi_extract_sl7_key(link, s3_wait_s=0.0, ecu_reset_wait_s=0.0)  # type: ignore[arg-type]
+
+        msg = str(exc_info.value)
+        assert "NRC 0x33" in msg
+        assert expected_unit_sub in msg
+        assert "5NA920740B" not in msg
+        assert "SW 0310" not in msg
+        assert expected_hint_sub in msg
+        assert "manually" not in msg.lower()
+        assert "вручную" not in msg.lower()
+        # Fail-fast: 1 initial + remaining known staging addrs + 8 sequential + 2 sanity = ~18 reads (far below 1300+)
+        assert link.reads_23 <= len(KOMBI_KNOWN_SL7_KEY_ADDRS) + 12
+    finally:
+        set_lang(prev_lang)
+
+
+def test_kombi_ensure_sl7_reused_session_checks_sl7_record_bool_not_tuple_truthiness() -> None:
+    """Regression: `_is_valid_kombi_sl7_record` returns a 4-tuple, so callers must check `[0]`,
+    otherwise an invalid staging address (e.g. 0xFEDD5508 holding zeros) stops probing KOMBI_KNOWN_STAGING_ADDRS."""
+    real_stg = 0xFEDD46A8
+    sl7_key = bytes.fromhex("2132435465768798a9bacbdcedfe0f10")
+    fd11_id = bytes.fromhex("100000000000000000000000000002")
+    sl7_rec = _pack_crc32(sl7_key)
+    id_rec = _pack_crc32(fd11_id + b"\xff")
+
+    class _ReusedSl7Link:
+        def __init__(self) -> None:
+            self.via_gateway = False
+            self.level8_active = True
+            self.staged = b"\x00" * 20
+
+        def start_keepalive(self, _s: float = 0.0) -> None:
+            return None
+
+        def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+            if req == b"\x10\x60":
+                return b"\x50\x60\x00\x32\x00\xc8"
+            if req == b"\x2e\xfd\x11\x01":
+                return b"\x6e\xfd\x11\x07"
+            if req == b"\x22\xf1\x87":
+                return b"\x62\xf1\x875G1920658   "
+            if req == b"\x22\xf1\x89":
+                return b"\x62\xf1\x894270"
+            if req == b"\x2e\xfd\x11\x0a\x02":
+                self.staged = sl7_rec
+                return b"\x6e\xfd\x11"
+            if req == b"\x2e\xfd\x11\x08\x00":
+                self.staged = id_rec
+                return b"\x6e\xfd\x11"
+            if req[:2] == b"\x23\x44":
+                addr, sz = struct.unpack(">II", req[2:10])
+                if addr == real_stg:
+                    return b"\x63" + self.staged[:sz]
+                return b"\x63" + (b"\x00" * sz)
+            raise UdsNegativeResponse(req[0], 0x11, b"\x7f")
+
+    link = _ReusedSl7Link()
+    res = kombi_ensure_sl7(link, wake_seconds=0.0)  # type: ignore[arg-type]
+    assert res["reused_session"] is True
+    assert res["sl7_key_hex"] == sl7_key.hex()
+    assert res["fd11_identifier"] == fd11_id.hex()
+    assert _get_link_kombi_profile(link)["ram_staging_addr"] == real_stg  # type: ignore[arg-type]

@@ -518,6 +518,7 @@ FPKE_VERIFIED_SW_VERSIONS: tuple[str, ...] = (
     "5320",
     "4320",
     "4310",
+    "4193",
     "1711",
     "1703",
     "1701",
@@ -531,6 +532,8 @@ FPKE_VERIFIED_PART_NUMBERS: tuple[str, ...] = (
     "83A920700B",
     "83A920800B",
     "83A920700",
+    "6F0920790A",
+    "6F0920790",
     "5E0920790A",
     "5F0920790A",
     "5F0920790",
@@ -549,7 +552,7 @@ def fpke_is_non_continental(
     f19e: str | None = None,
     f17c: str | None = None,
 ) -> bool:
-    """Return True when UDS DIDs (`F197`, `F19E`, `F17C`) identify a non-Continental cluster (e.g. Bosch Virtual Cockpit `BVX` / `EV_DashBoardFPKAU` / `FBenRDW`)."""
+    """Return True when UDS DIDs (`F197`, `F19E`, `F17C`) identify a non-Continental cluster (Bosch Virtual Cockpit, Magneti Marelli, JCI / Visteon)."""
     vals: dict[str, str] = {}
     if isinstance(ident, list):
         vals = {str(it.get("did", "")).upper(): str(it.get("value", "")).strip() for it in ident}
@@ -566,6 +569,10 @@ def fpke_is_non_continental(
     if any(tok in meta_upper for tok in ("VISTEON", "BOSCH", "JCI", "JOHNSON", "MARELLI")):
         return True
     if fazit.startswith("BVX") or "EV_DASHBOARDFPKAU" in odx or sys_name.startswith("FBEN"):
+        return True
+    if fazit.startswith(("MM7", "MM9", "MM-")) or "EV_DASHBOARDMM" in odx:
+        return True
+    if fazit.startswith(("WJ3", "JCI")) or "EV_DASHBOARDJC" in odx or "EV_DASHBOARDVIST" in odx:
         return True
     return False
 
@@ -618,9 +625,12 @@ def fpke_support_info(
     odx = (f19e if f19e is not None else vals.get("F19E", "")).strip().upper()
     fazit = (f17c if f17c is not None else vals.get("F17C", "")).strip().upper()
 
-    if not pn and not sw:
+    non_conti = fpke_is_non_continental(ident, f197=f197, f19e=f19e, f17c=f17c)
+
+    if not pn and not sw and not non_conti:
         return {
             "verified": True,
+            "non_continental": False,
             "part_number": "",
             "sw_version": "",
             "warning": None,
@@ -629,7 +639,6 @@ def fpke_support_info(
 
     pn_norm = "".join(pn.split()).upper()
     sw_norm = "".join(sw.split()).upper()
-    non_conti = fpke_is_non_continental(ident, f197=f197, f19e=f19e, f17c=f17c)
 
     if non_conti:
         verified = False
@@ -642,12 +651,12 @@ def fpke_support_info(
 
     warning: str | None = None
     if non_conti:
-        unit_id_ru = f"{pn} (ПО {sw})" if (pn and sw) else (pn or f"ПО {sw}" or "Bosch / Visteon")
-        unit_id_en = f"{pn} (SW {sw})" if (pn and sw) else (pn or f"SW {sw}" or "Bosch / Visteon")
+        unit_id_ru = f"{pn} (ПО {sw})" if (pn and sw) else (pn or (f"ПО {sw}" if sw else "Bosch / Magneti Marelli / Visteon / JCI"))
+        unit_id_en = f"{pn} (SW {sw})" if (pn and sw) else (pn or (f"SW {sw}" if sw else "Bosch / Magneti Marelli / Visteon / JCI"))
         warning = tr(
-            f"Блок {unit_id_ru} официально не поддерживается (панель приборов другого производителя, например Bosch Virtual Cockpit / Visteon, "
+            f"Блок {unit_id_ru} официально не поддерживается (панель приборов другого производителя, например Bosch Virtual Cockpit / Magneti Marelli / Visteon / JCI, "
             "а не Continental FPK_E). Доступны только стандартные операции UDS; чтение памяти Continental RH850 Level 8 неприменимо.",
-            f"Unit {unit_id_en} is not officially supported (non-Continental instrument cluster, e.g. Bosch Virtual Cockpit / Visteon, "
+            f"Unit {unit_id_en} is not officially supported (non-Continental instrument cluster, e.g. Bosch Virtual Cockpit / Magneti Marelli / Visteon / JCI, "
             "not Continental FPK_E). Only standard UDS operations are available; Continental RH850 Level 8 memory access is not applicable.",
         )
     elif not verified:
@@ -655,9 +664,9 @@ def fpke_support_info(
         unit_id_en = f"{pn} (SW {sw})" if (pn and sw) else (pn or f"SW {sw}")
         warning = tr(
             f"Блок {unit_id_ru} официально не поддерживается. Можно попробовать чтение по UDS и Level 8 "
-            "(проверены Continental FPK_E с ПО 0510, 0640, 1651, 1701, 1703, 1711, 4310, 4320, 5400 и 6181); перед записью в память будьте осторожны.",
+            "(проверены Continental FPK_E с ПО 0510, 0640, 1651, 1701, 1703, 1711, 4193, 4310, 4320, 5320, 5400 и 6181); перед записью в память будьте осторожны.",
             f"Unit {unit_id_en} is not officially supported. You can still try UDS and Level 8 reading "
-            "(verified Continental FPK_E SW: 0510, 0640, 1651, 1701, 1703, 1711, 4310, 4320, 5400, 6181); use caution before writing to memory.",
+            "(verified Continental FPK_E SW: 0510, 0640, 1651, 1701, 1703, 1711, 4193, 4310, 4320, 5320, 5400, 6181); use caution before writing to memory.",
         )
 
     return {
@@ -814,7 +823,7 @@ def analyze_fpke_extra_area(data: bytes) -> dict[str, Any]:
 def fpke_eel_layout(cflash: bytes | None = None, dflash: bytes | None = None) -> dict[str, Any]:
     """Return EEL pool geometry & ID-L map, parsed from `cflash` or auto-detected from `dflash` (83A vs 1703)."""
     if cflash is not None and len(cflash) >= FPKE_CFLASH_SIZE:
-        for known_off in (0x19F150, 0x1B87C0):
+        for known_off in (0x19F150, 0x1B87C0, 0x1EAB60):
             if known_off + 0x18 <= len(cflash) and cflash[known_off + 0x10 : known_off + 0x18] in (
                 FDL_POOL_MAGIC_120MHZ,
                 FDL_POOL_MAGIC,

@@ -297,6 +297,7 @@ class ElvCanLink(J533CanLink):
             try:
                 if attempt > 0:
                     self.drain_rx(quick=True)
+                self._maybe_recycle_tx()
                 self.send_raw_frame(ELV_DEV_MEM_TX_ID, req)
                 msg = self.receive_frame(ELV_DEV_MEM_RX_ID, timeout=timeout)
                 data = bytes(msg.data)
@@ -324,13 +325,64 @@ class ElvCanLink(J533CanLink):
         *,
         reporter: OperationReporter = NULL_REPORTER,
         timeout: float = 0.4,
+        passport: dict[str, Any] | None = None,
     ) -> bytes:
         """Read the full 32 KiB Data Flash (`0xFCFF8000..0xFCFFFFFF`) in 4096 x 8-byte frames."""
         out = bytearray(ELV_DFLASH_COMPACT_SIZE)
         total_chunks = ELV_DFLASH_COMPACT_SIZE // 8
         self.drain_rx(quick=True)
         in_mem = _is_in_memory_bus(self)
-        for idx in range(total_chunks):
+
+        # Fast-fail probe (#127, #129): check Pool 0 header (0xFCFF8000, 32 B) and, if all 0x00,
+        # Pool 1 header (0xFCFFC000, 32 B). In Renesas EEELib Data Flash (3Q0 905 861 SW 0032),
+        # an active pool starts with non-zero directory entries and an erased pool is 0xFF — never
+        # all 0x00 across both pools. Aborting here avoids wasting ~2 minutes reading 4096 zero frames.
+        reporter.check_cancelled()
+        pool0_hdr = bytearray()
+        for idx in range(4):
+            off = idx * 8
+            chunk = self.dev_read_memory(ELV_DFLASH_BASE_ADDR + off, 8, timeout=timeout)
+            out[off : off + 8] = chunk
+            pool0_hdr.extend(chunk)
+        if not any(pool0_hdr):
+            pool1_base_off = ELV_DFLASH_COMPACT_SIZE // 2  # 0x4000
+            pool1_hdr = bytearray()
+            for idx in range(4):
+                off = pool1_base_off + idx * 8
+                chunk = self.dev_read_memory(ELV_DFLASH_BASE_ADDR + off, 8, timeout=timeout)
+                pool1_hdr.extend(chunk)
+            if not any(pool1_hdr):
+                pn = str((passport or {}).get("part_number") or "").strip()
+                sw = str((passport or {}).get("sw_version") or "").strip()
+                if pn and sw:
+                    unit_ru = f" {pn} (ПО {sw})"
+                    unit_en = f" {pn} (SW {sw})"
+                elif pn:
+                    unit_ru = f" {pn}"
+                    unit_en = f" {pn}"
+                elif sw:
+                    unit_ru = f" (ПО {sw})"
+                    unit_en = f" (SW {sw})"
+                else:
+                    unit_ru = ""
+                    unit_en = ""
+                raise RuntimeError(
+                    tr(
+                        f"Блок 2B ELV{unit_ru} вернул одни нули (0x00) на чтение памяти 0x1BFD8A0B → 0x1BFD8A0A "
+                        f"(магия «42B», адреса Pool 0 0x{ELV_DFLASH_BASE_ADDR:08X} и Pool 1 "
+                        f"0x{ELV_DFLASH_BASE_ADDR + pool1_base_off:08X}) — чтение прервано досрочно. "
+                        "Прошивка этого блока либо блокирует чтение памяти по CAN, либо использует другую "
+                        "магию/адрес чтения, либо построена на другом MCU, отличном от проверенного "
+                        "Marquardt 3Q0 905 861 (ПО 0032).",
+                        f"2B ELV unit{unit_en} returned all zeros (0x00) on memory read 0x1BFD8A0B → 0x1BFD8A0A "
+                        f"(magic “42B”, Pool 0 0x{ELV_DFLASH_BASE_ADDR:08X} and Pool 1 "
+                        f"0x{ELV_DFLASH_BASE_ADDR + pool1_base_off:08X}) — read aborted early. "
+                        "This unit's firmware either blocks memory readout over CAN, uses a different dev-read "
+                        "magic/address, or uses a different MCU than the verified Marquardt 3Q0 905 861 (SW 0032).",
+                    )
+                )
+
+        for idx in range(4, total_chunks):
             if idx % 32 == 0:
                 reporter.check_cancelled()
             if not in_mem and idx > 0 and (idx % 512) == 0:
@@ -760,7 +812,7 @@ def can_elv_read_dflash(
             reporter.warning(prof["warning"])
 
         reporter.step(2, 3, tr("Чтение Data Flash ELV (32 КБ по CAN)", "Reading ELV Data Flash (32 KB over CAN)"))
-        dflash_bytes = link.read_dflash_32k(reporter=reporter)
+        dflash_bytes = link.read_dflash_32k(reporter=reporter, passport=passport)
         parsed = elv_parse_dflash(dflash_bytes)
 
         reporter.step(3, 3, tr("Проверка CRC-32 (47/47) и криптоподписи 02F9", "Verifying CRC-32 (47/47) and live 02F9 MAC"))
@@ -861,7 +913,7 @@ def _backup_and_resolve_current_k5(
     need_dflash = current_k5 is None or (backup_dir is not None and not link.via_gateway and not link._hw_uds)
     if need_dflash:
         try:
-            dflash_bytes = link.read_dflash_32k(reporter=reporter)
+            dflash_bytes = link.read_dflash_32k(reporter=reporter, passport=passport)
         except TRANSPORT_ERRORS:
             if current_k5 is None:
                 raise
