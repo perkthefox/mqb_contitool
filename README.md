@@ -10,7 +10,7 @@
 
 [![English](https://img.shields.io/badge/English-README-2563EB?style=for-the-badge)](README.en.md)
 [![Stable v2.2.1a](https://img.shields.io/badge/Stable-v2.2.1a-16A34A?style=for-the-badge)](https://github.com/perkthefox/mqb_contitool/releases/latest)
-[![Next v2.3.0-rc7](https://img.shields.io/badge/Next%20RC-v2.3.0--rc7-D97706?style=for-the-badge)](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc7)
+[![Next v2.3.0-rc8](https://img.shields.io/badge/Next%20RC-v2.3.0--rc8-D97706?style=for-the-badge)](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc8)
 [![Platforms](https://img.shields.io/badge/GUI%20%2B%20CLI-Windows%20%7C%20macOS%20%7C%20Linux-0F172A?style=for-the-badge)](#быстрый-запуск)
 [![License](https://img.shields.io/badge/License-PolyForm%20NC-0284C7?style=for-the-badge)](#лицензия)
 
@@ -25,11 +25,11 @@
 
 <br>
 
-| Стабильный релиз · **`v2.2.1a`** *(основной)* | Релиз-кандидат · **`v2.3.0-rc7`** *(ветка 2.3)* |
+| Стабильный релиз · **`v2.2.1a`** *(основной)* | Релиз-кандидат · **`v2.3.0-rc8`** *(ветка 2.3)* |
 | :--- | :--- |
 | Основная рабочая версия для шлюзов **`19 J533`** (`3Q0 907 530`). Проверена на реальных блоках и адаптерах. | Крупное обновление на **все шесть ЭБУ MQB**: приборки `17 FPK_E` и `17 Kombi VDD`, `09 BCM`, `13 ACC MRR`, `2B ELV`, сканер шины и прозрачный RAM-мост `J533`. |
 | **Выбирайте её**, если нужна спокойная ежедневная работа со шлюзами J533. В «Настройках» можно в любой момент переключиться на канал `candidate`. | **Нестабильный канал:** часть функций может не работать, вести себя криво или быть сломана. Работайте только на столе с полным бэкапом и присылайте баги в [Issues](https://github.com/perkthefox/mqb_contitool/issues). |
-| 👉 **[Скачать стабильный v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest)** | 👉 **[Попробовать v2.3.0-rc7](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc7)** |
+| 👉 **[Скачать стабильный v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest)** | 👉 **[Попробовать v2.3.0-rc8](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc8)** |
 
 <p align="center">
   <img src="assets/screenshots/ru_features.png" alt="ContiTool: открытый блок, активация функций SWaP с ответом самого шлюза" width="100%">
@@ -63,9 +63,9 @@
 | Адрес | Блок | Платформа / MCU | Подтверждённые ПО | Адаптеры | Версия |
 | :---: | :--- | :--- | :--- | :--- | :---: |
 | **`19`** | **J533 Gateway**<br>`3Q0 907 530`, `8S0 907 468` | Renesas `RH850/F1L` | Все Continental `3Q0`/`8S0` (`HW 517–527+`) | `CANable` / `SLCAN` / `candleLight`<br>`VAS 6154 / VNCI` · `J2534` | **`2.2.x` + `2.3`** |
-| **`17`** | **FPK_E / AID**<br>`83A`, `5E0`, `5NA`, `3G0` | Renesas `RH850/D1M2A` | `SW 83A (6181)`, `1701`, `1703`, `1711` | **Напрямую (`T18`):** `CANable` / `SLCAN` / `candleLight`¹<br>**Через мост `J533`:** также `VAS 6154 / VNCI` | **`2.3 RC`** |
+| **`17`** | **FPK_E / AID**<br>`83A`, `6F0`, `5E0`, `5NA`, `3G0` | Renesas `RH850/D1M2A` | `SW 83A (6181)`, `0510`, `0640`, `1651`, `1701`, `1703`, `1711`, `4193`, `4320`, `5320`, `5400` | **Напрямую (`T18`):** `CANable` / `SLCAN` / `candleLight`¹<br>**Через мост `J533`:** также `VAS 6154 / VNCI` | **`2.3 RC`** |
 | **`17`** | **Kombi VDD**<br>`EV_DashBoardVDDMQBAB` | Renesas `V850E2/Dx4` | `5NA 920 740 B (0310)`<br>`8V0 920 860 E (2220)` | `CANable` / `SLCAN` / `candleLight`<br>`VAS 6154 / VNCI` · `J2534` *(прямо и через шлюз)* | **`2.3 RC`** |
-| **`09`** | **BCM MQBAB**<br>Continental `5Q0 937 084 ...` | Renesas `RH850` | `SW 0173`, `0175`, `0212`, `0253` (`BL`/`BQ`/`CJ`/`CG` и др.) | `CANable` / `SLCAN` / `candleLight`<br>`VAS 6154 / VNCI` *(полный RawMode, прямо и через мост)*² | **`2.3 RC`** |
+| **`09`** | **BCM MQBAB**<br>Continental `5Q0 937 084 / 085 ...` | Renesas `RH850` / `MPC5607B` | `SW 0112`, `0137`, `0173`, `0175`, `0212`, `0273`, `0511` (`S`/`AC`/`BL`/`BQ`/`DD`/`EA` и др.) | `CANable` / `SLCAN` / `candleLight`<br>`VAS 6154 / VNCI` *(полный RawMode, прямо и через мост)*² | **`2.3 RC`** |
 | **`13`** | **ACC Radar MRRevo14F**<br>`3QF` / `5Q0` | NXP `MPC5674K` / `MPC5675K` | Gen1 / Gen2 (`0130`, `0192`, `0196`, `0272`, `0780` и др.) | `CANable` / `SLCAN` / `candleLight`<br>`VAS 6154 / VNCI` *(полный RawMode, прямо и через мост)*² | **`2.3 RC`** |
 | **`2B`** | **ELV / J764**<br>`5Q0` / `3Q0` | Renesas `RH850/F1L` | Стенд: UDS + `32 КБ DataFlash` (`0x1BFD8A0B/0A`) | UDS: любой; `32 КБ DataFlash`: `CANable` / `SLCAN` / `candleLight` или `VAS 6154 / VNCI` *(RawMode)*² | **`2.3 RC`** |
 
@@ -118,11 +118,11 @@
 
 Все архивы лежат в **[GitHub Releases](https://github.com/perkthefox/mqb_contitool/releases)**. В Windows-сборку уже вложен проверенный драйвер D-PDU `27.2` (`dpdu/VW_PDUAPI_27.2`).
 
-| ОС | Стабильный **`v2.2.1a`** *(основной)* | Релиз-кандидат **`v2.3.0-rc7`** *(нестабильный)* |
+| ОС | Стабильный **`v2.2.1a`** *(основной)* | Релиз-кандидат **`v2.3.0-rc8`** *(нестабильный)* |
 | :--- | :--- | :--- |
-| **Windows x64** | `ContiTool-v2.2.1a-windows-amd64.zip` → `ContiTool.exe` | `ContiTool-v2.3.0-rc7-windows-amd64.zip` → `ContiTool.exe` |
-| **macOS Apple Silicon** | `ContiTool-v2.2.1a-macos-arm64.dmg` → `ContiTool.app` | `ContiTool-v2.3.0-rc7-macos-arm64.dmg` → `ContiTool.app` |
-| **Linux x86_64** | `ContiTool-v2.2.1a-linux-x86_64.tar.gz` → `ContiTool/ContiTool` | `ContiTool-v2.3.0-rc7-linux-x86_64.tar.gz` → `ContiTool/ContiTool` |
+| **Windows x64** | `ContiTool-v2.2.1a-windows-amd64.zip` → `ContiTool.exe` | `ContiTool-v2.3.0-rc8-windows-amd64.zip` → `ContiTool.exe` |
+| **macOS Apple Silicon** | `ContiTool-v2.2.1a-macos-arm64.dmg` → `ContiTool.app` | `ContiTool-v2.3.0-rc8-macos-arm64.dmg` → `ContiTool.app` |
+| **Linux x86_64** | `ContiTool-v2.2.1a-linux-x86_64.tar.gz` → `ContiTool/ContiTool` | `ContiTool-v2.3.0-rc8-linux-x86_64.tar.gz` → `ContiTool/ContiTool` |
 
 ### Запуск из исходного кода (`Python 3.12+`)
 
@@ -238,8 +238,8 @@ python3 conti_cp_tool.py elv status --port /dev/ttyACM0
 
 ## Частые вопросы (FAQ)
 
-**Какую версию ставить: `v2.2.1a` или `v2.3.0-rc7`?**
-Для спокойной работы со шлюзами **`19 J533`** — стабильный **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)** (в окне **«Настройки»** можно выбрать канал автообновлений `stable` или `candidate`). Если нужны приборки `FPK_E` / `Kombi VDD`, `BCM`, `MRR`, `ELV` или RAM-мост `J533` — пробуйте релиз-кандидат **[`v2.3.0-rc7`](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc7)**, но помните, что это тестовая сборка и бэкапы обязательны.
+**Какую версию ставить: `v2.2.1a` или `v2.3.0-rc8`?**
+Для спокойной работы со шлюзами **`19 J533`** — стабильный **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)** (в окне **«Настройки»** можно выбрать канал автообновлений `stable` или `candidate`). Если нужны приборки `FPK_E` / `Kombi VDD`, `BCM`, `MRR`, `ELV` или RAM-мост `J533` — пробуйте релиз-кандидат **[`v2.3.0-rc8`](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc8)**, но помните, что это тестовая сборка и бэкапы обязательны.
 
 **Можно ли залить `Dflash.bin` от `FPK_E / AID`, считанный ContiTool, внешним программатором (VVDI / Multiprog / UPA)?**
 Да, начиная с `2.3.0-rc1`. При чтении `FPK_E` ContiTool прогоняет аппаратный RV40F FACI Blank-Check (`0x71`) по всем 64 КБ и очищает пустые ячейки в честный `0xFF` (`fpke_report.json` → `dflash.blank_checked: true`). Если на неподтверждённом ПО Blank-Check был пропущен (`blank_checked: false`), программа прямо предупредит — такой сырой дамп программатором лить нельзя (обратно через ContiTool по CAN всё равно безопасно).
@@ -279,7 +279,7 @@ ODIS не нужен — проверенный драйвер D-PDU `27.2` ле
 │   │   ├── cli/                  # Терминальные таблицы, прогресс-бар и команды CLI
 │   │   └── gui/                  # Интерфейс Qt 6 / PySide6, сканер шины и CAN-терминал
 │   └── openpdu/                  # Экспериментальный кроссплатформенный TCP-клиент VAS 6154 (без драйвера D-PDU)
-└── tests/                        # 640+ автотестов алгоритмов, протоколов, эмуляторов и GUI (pytest)
+└── tests/                        # 700+ автотестов алгоритмов, протоколов, эмуляторов и GUI (pytest)
 ```
 
 ---
