@@ -1,4 +1,4 @@
-"""Regression tests for real-world 17 Kombi VDD (V850E2 / SL 7) GitHub issues (#120, #122, #125, #138, #150, #157)."""
+"""Regression tests for real-world 17 Kombi VDD (V850E2 / SL 7) GitHub issues (#120, #122, #125, #138, #150, #157, #192)."""
 
 from __future__ import annotations
 
@@ -14,9 +14,13 @@ import contitool.can.kombi as can_kombi_mod
 from contitool.can.kombi import (
     KOMBI_KNOWN_SL7_KEY_ADDRS,
     KOMBI_KNOWN_STAGING_ADDRS,
+    _authenticate_fd11_from_saved_sessions,
     _get_link_kombi_profile,
+    _is_locked_fd11_challenge,
     _scan_ram_for_sl7_key,
+    _wait_fd11_timer_ready,
     can_kombi_write_dflash,
+    kombi_authenticate_fd11,
     kombi_ensure_sl7,
     kombi_extract_sl7_key,
     kombi_nvm_reload_block,
@@ -34,6 +38,7 @@ from contitool.core.kombi import (
     analyze_kombi_dflash,
     apply_kombi_dflash_edits,
     build_kombi_eel_dflash,
+    get_kombi_sw_profile,
     is_kombi_dflash,
     kombi_crc16_ccitt,
 )
@@ -1021,3 +1026,416 @@ def test_kombi_ensure_sl7_reused_session_checks_sl7_record_bool_not_tuple_truthi
     assert res["sl7_key_hex"] == sl7_key.hex()
     assert res["fd11_identifier"] == fd11_id.hex()
     assert _get_link_kombi_profile(link)["ram_staging_addr"] == real_stg  # type: ignore[arg-type]
+
+
+# ───────────────────────── Issue #192 (5E0920951 SW 4270 / FD11 timer) ─────────────────────────
+
+
+def test_issue_192_5e0920951_sw4270_default_sa1_delta_single_staging_and_stepped_fd11_timer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #192: 5E0920951 SW 4270 uses SA1 +0x4E87, NvM staging @ 0xFEDD46A8, default level 0x02,
+    and stepped FD11 timer (10 s after 1 failed 04 -> 60 s after 2 failed 04, returning 6E FD 11 FF*23 while locked).
+    Using +0x4E87 by default for SW 4270/4291 avoids the initial 7F 27 35 + S3 timeout and double staging."""
+    assert get_kombi_sw_profile("4270")["sa1_delta"] == KOMBI_2220_SA1_DELTA
+    assert get_kombi_sw_profile("4291")["sa1_delta"] == KOMBI_2220_SA1_DELTA
+    assert get_kombi_sw_profile("0310")["sa1_delta"] == KOMBI_SA1_DELTA
+    assert get_kombi_sw_profile("9999")["sa1_delta"] == KOMBI_SA1_DELTA
+
+    monkeypatch.setattr(can_kombi_mod, "_sleep_cancelable", lambda _s, reporter=None: None)
+
+    staging_addr = 0xFEDD46A8
+    sl7_addr = staging_addr + 0x28
+    fd11_id = bytes.fromhex("100e100606003f0000000000000192")
+    sl6_key = bytes.fromhex("123456789abcdef0123456789abcdef0")
+    sl7_key = bytes.fromhex("a2b3c4d5e6f708192a3b4c5d6e7f8091")
+    staged_blob = _pack_crc32(fd11_id + b"\xff") + _pack_crc32(sl6_key) + _pack_crc32(sl7_key)
+
+    class _Sw4270Issue192Link:
+        def __init__(self) -> None:
+            self.via_gateway = False
+            self.level8_active = False
+            self.sl_level = 2  # Default unauthenticated level observed in Issue #192 (6E FD 11 02)
+            self.sa1_locked_timer = True  # Initial 7F 27 37 cleared directly via 27 04 000062EF
+            self.sa1_unlocked = False
+            self.seed = 0x5B2E66F5
+            self.fd11_ticks = 0
+            self.failed_fd11_04_count = 0
+            self.sa1_wrong_key_attempts = 0
+            self.locked_placeholder_challenges = 0
+            self.last_ch = b""
+            self.last_t16 = b""
+            self.last_t8 = b""
+            self.last_level = 7
+            self.staged = False
+
+        def start_keepalive(self, _s: float = 0.0) -> None:
+            return None
+
+        def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+            if req == b"\x22\xf1\x87":
+                return b"\x62\xf1\x875E0920951   "
+            if req == b"\x22\xf1\x89":
+                return b"\x62\xf1\x894270"
+            if req in (b"\x10\x60", b"\x10\x4f", b"\x10\x03"):
+                self.sa1_unlocked = False
+                return bytes([0x50, req[1], 0x00, 0x32, 0x00, 0xC8])
+            if req == b"\x3e\x00":
+                return b"\x7e\x00"
+            if req == b"\x2e\xfd\x11\x01":
+                return bytes([0x6E, 0xFD, 0x11, self.sl_level])
+            if req == b"\x2e\xfd\x11\x0e":
+                if self.fd11_ticks > 0:
+                    cur = self.fd11_ticks
+                    self.fd11_ticks = max(0, self.fd11_ticks - 250)
+                    return b"\x6e\xfd\x11\x01" + cur.to_bytes(2, "big")
+                return b"\x6e\xfd\x11\x00\x00\x00"
+            if req[:4] == b"\x2e\xfd\x11\x03" and len(req) == 29:
+                if self.fd11_ticks > 0:
+                    self.locked_placeholder_challenges += 1
+                    return b"\x6e\xfd\x11" + (b"\xff" * 23)
+                self.last_t16 = req[4:20]
+                self.last_t8 = req[20:28]
+                self.last_level = req[28]
+                self.last_ch = b"\x6e\xfd\x11" + bytes(range(1, 9)) + fd11_id
+                return self.last_ch
+            if req[:4] == b"\x2e\xfd\x11\x04" and len(req) == 36:
+                self.staged = True
+                exp = (
+                    build_fd11_proof(self.last_ch, sl7_key, t16=self.last_t16, t8=self.last_t8)
+                    if len(self.last_ch) == 26
+                    else b""
+                )
+                if req[4:36] == exp and self.fd11_ticks == 0:
+                    self.sl_level = self.last_level
+                else:
+                    self.failed_fd11_04_count += 1
+                    self.fd11_ticks = 1000 if self.failed_fd11_04_count == 1 else 6000
+                return b"\x6e\xfd\x11"
+            if req == b"\x2e\xfd\x11\x08\x00":
+                return b"\x6e\xfd\x11"
+            if req == b"\x27\x03":
+                if self.sa1_locked_timer:
+                    raise UdsNegativeResponse(0x27, 0x37, b"\x7f\x27\x37")
+                return b"\x67\x03" + self.seed.to_bytes(4, "big")
+            if req[:2] == b"\x27\x04" and len(req) == 6:
+                got = int.from_bytes(req[2:6], "big")
+                if self.sa1_locked_timer:
+                    if got == 0x000062EF:
+                        self.sa1_locked_timer = False
+                        return b"\x67\x04"
+                    raise UdsNegativeResponse(0x27, 0x24, b"\x7f\x27\x24")
+                if got == ((self.seed + KOMBI_2220_SA1_DELTA) & 0xFFFFFFFF):
+                    self.sa1_unlocked = True
+                    return b"\x67\x04"
+                self.sa1_wrong_key_attempts += 1
+                self.sa1_locked_timer = True
+                raise UdsNegativeResponse(0x27, 0x35, b"\x7f\x27\x35")
+            if req[:2] == b"\x23\x44":
+                addr, sz = struct.unpack(">II", req[2:10])
+                if not self.sa1_unlocked:
+                    raise UdsNegativeResponse(0x23, 0x33, b"\x7f\x23\x33")
+                out = bytearray(sz)
+                if self.staged:
+                    for i in range(sz):
+                        cur = addr + i
+                        if staging_addr <= cur < staging_addr + len(staged_blob):
+                            out[i] = staged_blob[cur - staging_addr]
+                return b"\x63" + bytes(out)
+            raise UdsNegativeResponse(req[0], 0x11, b"\x7f")
+
+    link = _Sw4270Issue192Link()
+    res = kombi_ensure_sl7(link, wake_seconds=0.0)  # type: ignore[arg-type]
+    assert res["supplier_level"] == 7
+    assert res["fd11_identifier"] == fd11_id.hex()
+    assert res["key_hex"] == sl7_key.hex()
+    assert res["staging_addr"] == f"0x{sl7_addr:08X}"
+    assert link.sl_level == 7
+    assert link.sa1_wrong_key_attempts == 0
+    assert link.failed_fd11_04_count == 1
+    assert link.locked_placeholder_challenges == 0
+
+
+@pytest.mark.parametrize("wipe_ram_on_s3", [False, True])
+def test_issue_192_s3_timeout_defers_restage_and_falls_back_if_ram_cleared(
+    wipe_ram_on_s3: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When SA1 fallback triggers an S3 timeout (not 11 02 reset), check RAM before running a 2nd staging
+    so we do not escalate the FD11 penalty timer from 10 s to 60 s; still restage once if RAM was cleared."""
+    monkeypatch.setattr(can_kombi_mod, "_sleep_cancelable", lambda _s, reporter=None: None)
+
+    staging_addr = 0xFEDD46A8
+    sl7_addr = staging_addr + 0x28
+    fd11_id = bytes.fromhex("100e100606003f0000000000000193")
+    sl7_key = bytes.fromhex("112233445566778899aabbccddeeff22")
+    sl7_rec = _pack_crc32(sl7_key)
+
+    class _UnknownSwS3Link:
+        def __init__(self) -> None:
+            self.stage_04_count = 0
+            self.staged = False
+            self.sa1_unlocked = False
+            self.sa1_locked_timer = False
+            self.lockout_seed = 0
+            self.seed = 0x12345678
+
+        def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+            if req == b"\x22\xf1\x87":
+                return b"\x62\xf1\x875E0920999   "
+            if req == b"\x22\xf1\x89":
+                return b"\x62\xf1\x894299"  # Unlisted SW -> defaults to +0xB80B, actual cluster wants +0x4E87
+            if req in (b"\x10\x60", b"\x10\x4f"):
+                self.sa1_unlocked = False
+                return bytes([0x50, req[1], 0x00, 0x32, 0x00, 0xC8])
+            if req == b"\x3e\x00":
+                return b"\x7e\x00"
+            if req == b"\x2e\xfd\x11\x0e":
+                return b"\x6e\xfd\x11\x00\x00\x00"
+            if req[:4] == b"\x2e\xfd\x11\x03":
+                return b"\x6e\xfd\x11" + bytes(range(8)) + fd11_id
+            if req[:4] == b"\x2e\xfd\x11\x04":
+                self.stage_04_count += 1
+                self.staged = True
+                return b"\x6e\xfd\x11"
+            if req == b"\x2e\xfd\x11\x08\x00":
+                return b"\x6e\xfd\x11"
+            if req == b"\x27\x03":
+                if self.sa1_locked_timer:
+                    raise UdsNegativeResponse(0x27, 0x37, b"\x7f\x27\x37")
+                return b"\x67\x03" + self.seed.to_bytes(4, "big")
+            if req[:2] == b"\x27\x04" and len(req) == 6:
+                got = int.from_bytes(req[2:6], "big")
+                if self.sa1_locked_timer:
+                    if got == ((self.lockout_seed + 0x62EF) & 0xFFFFFFFF):
+                        self.sa1_locked_timer = False
+                        return b"\x67\x04"
+                    # First reset attempt fails with 7F 27 24; S3 timeout zeroes lockout_seed (and optionally wipes RAM)
+                    self.lockout_seed = 0
+                    if wipe_ram_on_s3:
+                        self.staged = False
+                    raise UdsNegativeResponse(0x27, 0x24, b"\x7f\x27\x24")
+                if got == ((self.seed + KOMBI_2220_SA1_DELTA) & 0xFFFFFFFF):
+                    self.sa1_unlocked = True
+                    return b"\x67\x04"
+                self.sa1_locked_timer = True
+                self.lockout_seed = self.seed
+                raise UdsNegativeResponse(0x27, 0x35, b"\x7f\x27\x35")
+            if req[:2] == b"\x23\x44":
+                addr, sz = struct.unpack(">II", req[2:10])
+                if not self.sa1_unlocked:
+                    raise UdsNegativeResponse(0x23, 0x33, b"\x7f\x23\x33")
+                out = bytearray(sz)
+                if self.staged:
+                    for i in range(sz):
+                        cur = addr + i
+                        if sl7_addr <= cur < sl7_addr + len(sl7_rec):
+                            out[i] = sl7_rec[cur - sl7_addr]
+                return b"\x63" + bytes(out)
+            raise UdsNegativeResponse(req[0], 0x11, b"\x7f")
+
+    link = _UnknownSwS3Link()
+    k16, meta = kombi_extract_sl7_key(link, s3_wait_s=0.0, ecu_reset_wait_s=0.0)  # type: ignore[arg-type]
+    assert k16 == sl7_key
+    assert meta["sa1_delay_timer_reset"]["stage"] == "s3_timeout"
+    assert meta["sa1_delay_timer_reset"]["needs_restage"] is True
+    assert link.stage_04_count == (2 if wipe_ram_on_s3 else 1)
+
+
+def test_issue_192_preexisting_active_fd11_timer_reuses_staged_ram_without_duplicate_staging() -> None:
+    """When `2E FD 11 0E` already reports an active FD11 timer (`st[3] != 0x00`), check RAM first so we
+    reuse the already-staged SL 7 key without issuing another failed `2E FD 11 03/04` cycle."""
+    sl7_addr = 0xFEDD46D0
+    sl7_key = bytes.fromhex("33445566778899aabbccddeeff001122")
+    sl7_rec = _pack_crc32(sl7_key)
+
+    class _ActiveTimerLink:
+        def __init__(self) -> None:
+            self.fd11_03_count = 0
+            self.fd11_04_count = 0
+            self.sa1_unlocked = False
+            self.seed = 0x22334455
+
+        def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+            if req == b"\x22\xf1\x87":
+                return b"\x62\xf1\x875E0920951   "
+            if req == b"\x22\xf1\x89":
+                return b"\x62\xf1\x894270"
+            if req in (b"\x10\x60", b"\x10\x4f"):
+                self.sa1_unlocked = False
+                return bytes([0x50, req[1], 0x00, 0x32, 0x00, 0xC8])
+            if req == b"\x2e\xfd\x11\x0e":
+                return b"\x6e\xfd\x11\x01\x17\x38"  # Active 59.44 s FD11 timer
+            if req[:4] == b"\x2e\xfd\x11\x03":
+                self.fd11_03_count += 1
+                return b"\x6e\xfd\x11" + (b"\xff" * 23)
+            if req[:4] == b"\x2e\xfd\x11\x04":
+                self.fd11_04_count += 1
+                return b"\x6e\xfd\x11"
+            if req == b"\x27\x03":
+                return b"\x67\x03" + self.seed.to_bytes(4, "big")
+            if req[:2] == b"\x27\x04" and len(req) == 6:
+                got = int.from_bytes(req[2:6], "big")
+                if got == ((self.seed + KOMBI_2220_SA1_DELTA) & 0xFFFFFFFF):
+                    self.sa1_unlocked = True
+                    return b"\x67\x04"
+                raise UdsNegativeResponse(0x27, 0x35, b"\x7f\x27\x35")
+            if req[:2] == b"\x23\x44":
+                addr, sz = struct.unpack(">II", req[2:10])
+                if not self.sa1_unlocked:
+                    raise UdsNegativeResponse(0x23, 0x33, b"\x7f\x23\x33")
+                if addr == sl7_addr and sz == 20:
+                    return b"\x63" + sl7_rec
+                return b"\x63" + (b"\x00" * sz)
+            raise UdsNegativeResponse(req[0], 0x11, b"\x7f")
+
+    link = _ActiveTimerLink()
+    k16, meta = kombi_extract_sl7_key(link, s3_wait_s=0.0, ecu_reset_wait_s=0.0)  # type: ignore[arg-type]
+    assert k16 == sl7_key
+    assert meta["staging_addr"] == f"0x{sl7_addr:08X}"
+    assert link.fd11_03_count == 0
+    assert link.fd11_04_count == 0
+
+
+def test_issue_192_wait_fd11_timer_waits_past_35s_and_raises_on_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`_wait_fd11_timer_ready` must wait through a full 60 s stepped timer (past the old 35 s cap)
+    and must raise a bilingual RuntimeError (never silently return) if `st[3] != 0x00` persists."""
+    clock = {"t": 100.0}
+
+    def _fake_sleep(seconds: float, reporter: Any = None) -> None:  # noqa: ARG001
+        clock["t"] += float(seconds)
+
+    monkeypatch.setattr(can_kombi_mod.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(can_kombi_mod, "_sleep_cancelable", _fake_sleep)
+
+    # Part A: 60 s stepped timer (6000 ticks @ 100 ticks/s) expires at t=60 s -> succeeds under default 180 s timeout
+    class _SixtySecTimerLink:
+        def __init__(self) -> None:
+            self.start = clock["t"]
+            self.polls = 0
+
+        def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+            assert req == b"\x2e\xfd\x11\x0e"
+            self.polls += 1
+            rem_s = max(0.0, 60.0 - (clock["t"] - self.start))
+            ticks = int(round(rem_s * 100.0))
+            if ticks <= 0:
+                return b"\x6e\xfd\x11\x00\x00\x00"
+            return b"\x6e\xfd\x11\x01" + ticks.to_bytes(2, "big")
+
+    timer_link = _SixtySecTimerLink()
+    _wait_fd11_timer_ready(timer_link, poll_interval_s=5.0)  # type: ignore[arg-type]
+    assert clock["t"] - timer_link.start >= 60.0
+    assert timer_link.polls >= 13
+
+    # Part B: timer still active at deadline -> raises clear bilingual error (never falls through silently)
+    class _StuckTimerLink:
+        def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+            assert req == b"\x2e\xfd\x11\x0e"
+            return b"\x6e\xfd\x11\x01\x09\x9f"
+
+    prev_lang = get_lang()
+    try:
+        for lang, expected_sub in (("ru", "Таймер блокировки FD11"), ("en", "FD11 delay timer")):
+            set_lang(lang)
+            with pytest.raises(RuntimeError) as exc_info:
+                _wait_fd11_timer_ready(_StuckTimerLink(), max_wait_s=2.0, poll_interval_s=1.0)  # type: ignore[arg-type]
+            msg = str(exc_info.value)
+            assert expected_sub in msg
+            assert "6EFD1101099F" in msg
+    finally:
+        set_lang(prev_lang)
+
+
+def test_issue_192_authenticate_fd11_rejects_locked_ff23_placeholder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`kombi_authenticate_fd11` and `_authenticate_fd11_from_saved_sessions` must detect `6E FD 11 FF*23` / `00*23`
+    locked placeholders, retry after waiting for the FD11 timer, and never send `2E FD 11 04` over `FF*23`."""
+    assert _is_locked_fd11_challenge(b"\x6e\xfd\x11" + b"\xff" * 23) is True
+    assert _is_locked_fd11_challenge(b"\x6e\xfd\x11" + b"\x00" * 23) is True
+    assert _is_locked_fd11_challenge(b"\x6e\xfd\x11" + bytes(range(23))) is False
+
+    monkeypatch.setattr(can_kombi_mod, "_sleep_cancelable", lambda _s, reporter=None: None)
+    sl7_key = bytes.fromhex("5566778899aabbccddeeff0011223344")
+    fd11_id = bytes.fromhex("100e100606003f0000000000000194")
+
+    # Part A: 1st 2E FD 11 03 returns locked FF*23 placeholder, 2nd returns real challenge -> succeeds cleanly
+    class _TransientLockedChallengeLink:
+        def __init__(self) -> None:
+            self.level8_active = False
+            self.calls_03 = 0
+            self.calls_04 = 0
+            self.last_ch = b""
+            self.last_t16 = b""
+            self.last_t8 = b""
+            self.sl_level = 2
+
+        def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+            if req == b"\x10\x60":
+                return b"\x50\x60\x00\x32\x00\xc8"
+            if req == b"\x2e\xfd\x11\x0e":
+                return b"\x6e\xfd\x11\x00\x00\x00"
+            if req[:4] == b"\x2e\xfd\x11\x03" and len(req) == 29:
+                self.calls_03 += 1
+                if self.calls_03 == 1:
+                    return b"\x6e\xfd\x11" + (b"\xff" * 23)
+                self.last_t16 = req[4:20]
+                self.last_t8 = req[20:28]
+                self.last_ch = b"\x6e\xfd\x11" + bytes(range(1, 9)) + fd11_id
+                return self.last_ch
+            if req[:4] == b"\x2e\xfd\x11\x04" and len(req) == 36:
+                self.calls_04 += 1
+                exp = build_fd11_proof(self.last_ch, sl7_key, t16=self.last_t16, t8=self.last_t8)
+                if req[4:36] == exp:
+                    self.sl_level = 7
+                return b"\x6e\xfd\x11"
+            if req == b"\x2e\xfd\x11\x01":
+                return bytes([0x6E, 0xFD, 0x11, self.sl_level])
+            if req == b"\x22\xf1\x87":
+                return b"\x62\xf1\x875E0920951   "
+            if req == b"\x22\xf1\x89":
+                return b"\x62\xf1\x894270"
+            raise UdsNegativeResponse(req[0], 0x11, b"\x7f")
+
+    transient_link = _TransientLockedChallengeLink()
+    ident = kombi_authenticate_fd11(transient_link, sl7_key, level=7)  # type: ignore[arg-type]
+    assert ident == fd11_id.hex()
+    assert transient_link.calls_03 == 2
+    assert transient_link.calls_04 == 1
+
+    # Part B: persistent FF*23 locked challenge -> raises clear error & NEVER sends 2E FD 11 04
+    class _AlwaysLockedChallengeLink:
+        def __init__(self) -> None:
+            self.calls_04 = 0
+
+        def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+            if req == b"\x10\x60":
+                return b"\x50\x60\x00\x32\x00\xc8"
+            if req == b"\x2e\xfd\x11\x0e":
+                return b"\x6e\xfd\x11\x00\x00\x00"
+            if req[:4] == b"\x2e\xfd\x11\x03":
+                return b"\x6e\xfd\x11" + (b"\xff" * 23)
+            if req[:4] == b"\x2e\xfd\x11\x04":
+                self.calls_04 += 1
+                return b"\x6e\xfd\x11"
+            raise UdsNegativeResponse(req[0], 0x11, b"\x7f")
+
+    prev_lang = get_lang()
+    try:
+        for lang, expected_sub in (("ru", "Таймер блокировки FD11"), ("en", "FD11 delay timer")):
+            set_lang(lang)
+            locked_link = _AlwaysLockedChallengeLink()
+            with pytest.raises(RuntimeError) as exc_info:
+                kombi_authenticate_fd11(locked_link, sl7_key, level=7)  # type: ignore[arg-type]
+            assert expected_sub in str(exc_info.value)
+            assert "6EFD11" + ("FF" * 23) in str(exc_info.value)
+            assert locked_link.calls_04 == 0
+    finally:
+        set_lang(prev_lang)
+
+    saved_link = _AlwaysLockedChallengeLink()
+    assert _authenticate_fd11_from_saved_sessions(saved_link) is None  # type: ignore[arg-type]
+    assert saved_link.calls_04 == 0

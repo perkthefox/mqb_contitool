@@ -396,11 +396,14 @@ def get_kombi_sw_profile(
             "secdata_scan_range": KOMBI_0312_SECDATA_SCAN_RANGE,
             "secdata_derived": True,
         }
+    # Verified V850E2 SW 4270 (5G1920658, 5E0920951) and SW 4291 (8V0920871F) use SA1 delta +0x4E87
+    # (same as SW 2220); automatic +0x4E87 <-> +0xB80B fallback in kombi_extract_sl7_key still covers any exception.
+    default_sa1_delta = KOMBI_2220_SA1_DELTA if sw_norm in ("4270", "4291") else KOMBI_SA1_DELTA
     return {
         "sw_profile": "0310",
         "platform": "V850E2-KOMBI-0310",
         "target_label": "VW Kombi MQB V850E2 SW 0310 (5NA920740B)",
-        "sa1_delta": KOMBI_SA1_DELTA,
+        "sa1_delta": default_sa1_delta,
         "sa1_lockout_reset_delta": KOMBI_SA1_LOCKOUT_RESET_DELTA,
         "ram_staging_addr": KOMBI_RAM_STAGING_ADDR,
         "ram_sl7_key_addr": KOMBI_RAM_SL7_KEY_ADDR,

@@ -192,7 +192,7 @@ KOMBI_KNOWN_STAGING_ADDRS: tuple[int, ...] = (
     KOMBI_RAM_STAGING_ADDR,       # 0xFEDD5508 (5NA920740B SW 0310)
     KOMBI_0312_RAM_STAGING_ADDR,  # 0xFEDD6138 (5F0920750E SW 0310 / 5F0920759E SW 0312)
     0xFEDD5708,                   # 0xFEDD5708 (3V0920711 SW 6421 / 5F0920863 SW 6420 / 5G1920958A SW 4090)
-    0xFEDD46A8,                   # 0xFEDD46A8 (5G1920658 SW 4270)
+    0xFEDD46A8,                   # 0xFEDD46A8 (5G1920658 / 5E0920951 SW 4270)
     0xFEDD2458,                   # 0xFEDD2458 (8V0920860E SW 2220)
     0xFEDD0E94,                   # 0xFEDD0E94 (8V0920860 SW 0570)
     0xFEDCE378,                   # 0xFEDCE378 (8V0920971Q SW 6423)
@@ -368,6 +368,26 @@ def kombi_check_sl7(link: FpkeCanLink, *, timeout: float = 1.0) -> bool:
     return False
 
 
+def _sleep_cancelable(seconds: float, reporter: OperationReporter = NULL_REPORTER) -> None:
+    end = time.monotonic() + max(0.0, float(seconds))
+    while time.monotonic() < end:
+        reporter.check_cancelled()
+        time.sleep(min(0.1, max(0.01, end - time.monotonic())))
+
+
+def _is_locked_fd11_challenge(challenge: bytes | bytearray | memoryview) -> bool:
+    """Return True when `2E FD 11 03` returns a locked/blank placeholder (`6E FD 11 FF*23` or `00*23`).
+
+    While the FD11 penalty timer (`2E FD 11 0E -> 6E FD 11 01 <ticks_be>`) is still active on V850E2 Kombi VDD,
+    `2E FD 11 03` responds positively with `6E FD 11` followed by 23 bytes of `0xFF` instead of a real challenge.
+    """
+    return (
+        len(challenge) == 26
+        and bytes(challenge[:3]) == b"\x6e\xfd\x11"
+        and bytes(challenge[3:]) in (b"\xff" * 23, b"\x00" * 23)
+    )
+
+
 def _clear_unclosed_fd11_challenge(link: FpkeCanLink) -> None:
     """Send a dummy `2E FD 11 04` proof to clear any unclosed `2E FD 11 03` challenge (`WAITING_FOR_04_PROOF`)."""
     with contextlib.suppress(Exception):
@@ -379,14 +399,27 @@ def _clear_unclosed_fd11_challenge(link: FpkeCanLink) -> None:
 def _wait_fd11_timer_ready(
     link: FpkeCanLink,
     *,
-    max_wait_s: float = 35.0,
+    max_wait_s: float = 180.0,
+    poll_interval_s: float = 0.5,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> None:
-    """Poll `2E FD 11 0E` in session `10 60` until the timer reports `6E FD 11 00 00 00`."""
-    deadline = time.monotonic() + max_wait_s
+    """Poll `2E FD 11 0E` in session `10 60` until the timer reports `6E FD 11 00 00 00`.
+
+    On V850E2 Kombi VDD, failed `2E FD 11 04` proofs trigger a stepped penalty timer (`~10 s` after 1 failure,
+    `~60 s` after 2 failures, counted in 10 ms ticks in bytes `[4:6]` big-endian). Never silently fall through
+    while `st[3] != 0x00`: sending `2E FD 11 03` while locked returns `6E FD 11 FF*23` and causes `2E FD 11 04`
+    to fail and escalate the penalty timer further.
+    """
+    start_t = time.monotonic()
+    deadline = start_t + max(0.0, float(max_wait_s))
     logged = False
+    last_log_t = start_t
     cleared_once = False
-    while time.monotonic() < deadline:
+    first_sample: tuple[float, int] | None = None
+    last_active_st: bytes | None = None
+    tick_rate = 100.0  # Verified on V850E2 Kombi VDD: 1 tick = 10 ms (100 ticks/s)
+
+    while True:
         reporter.check_cancelled()
         try:
             st = link.request_uds(b"\x2e\xfd\x11\x0e", 0x6E, timeout=2.0)
@@ -394,29 +427,72 @@ def _wait_fd11_timer_ready(
             if not cleared_once and exc.sid == 0x2E and exc.nrc in (0x22, 0x24, 0x33):
                 cleared_once = True
                 _clear_unclosed_fd11_challenge(link)
-                time.sleep(0.1)
+                _sleep_cancelable(0.1, reporter=reporter)
                 continue
-            break
-        except Exception:
-            break
-        if len(st) >= 6 and st[3] == 0x00:
             return
+        except OperationCancelledError:
+            raise
+        except Exception:
+            return
+
+        if len(st) < 6 or st[3] == 0x00:
+            return
+
+        now = time.monotonic()
+        last_active_st = bytes(st)
+        cur_ticks = int.from_bytes(st[4:6], "big")
+        if first_sample is None:
+            first_sample = (now, cur_ticks)
+        elif now - first_sample[0] >= 1.0 and first_sample[1] > cur_ticks:
+            tick_rate = max(1.0, (first_sample[1] - cur_ticks) / (now - first_sample[0]))
+        est_rem_s = max(1, int(round(cur_ticks / tick_rate))) if cur_ticks > 0 else 0
+
         if not logged:
             logged = True
+            last_log_t = now
+            if est_rem_s > 0:
+                reporter.can_log(
+                    tr(
+                        f"Ожидание готовности таймера FD11 (~{est_rem_s} с, 2E FD11 0E → 00 00 00)…",
+                        f"Waiting for FD11 timer readiness (~{est_rem_s} s, 2E FD11 0E → 00 00 00)…",
+                    )
+                )
+            else:
+                reporter.can_log(
+                    tr(
+                        "Ожидание готовности таймера FD11 (2E FD11 0E → 00 00 00)…",
+                        "Waiting for FD11 timer readiness (2E FD11 0E → 00 00 00)…",
+                    )
+                )
+        elif now - last_log_t >= 10.0 and est_rem_s > 0:
+            last_log_t = now
             reporter.can_log(
                 tr(
-                    "Ожидание готовности таймера FD11 (2E FD11 0E → 00 00 00)…",
-                    "Waiting for FD11 timer readiness (2E FD11 0E → 00 00 00)…",
+                    f"Таймер FD11: осталось ~{est_rem_s} с ({last_active_st.hex().upper()})…",
+                    f"FD11 timer: ~{est_rem_s} s remaining ({last_active_st.hex().upper()})…",
                 )
             )
-        time.sleep(0.5)
 
+        if now >= deadline:
+            break
+        if poll_interval_s > 0:
+            _sleep_cancelable(min(poll_interval_s, max(0.01, deadline - now)), reporter=reporter)
 
-def _sleep_cancelable(seconds: float, reporter: OperationReporter = NULL_REPORTER) -> None:
-    end = time.monotonic() + max(0.0, float(seconds))
-    while time.monotonic() < end:
-        reporter.check_cancelled()
-        time.sleep(min(0.1, max(0.01, end - time.monotonic())))
+    if last_active_st is not None:
+        rem_ticks = int.from_bytes(last_active_st[4:6], "big")
+        rem_s = max(1, int(round(rem_ticks / tick_rate))) if rem_ticks > 0 else 0
+        rem_ru = f", осталось ~{rem_s} с" if rem_s > 0 else ""
+        rem_en = f", ~{rem_s} s remaining" if rem_s > 0 else ""
+        raise RuntimeError(
+            tr(
+                f"Таймер блокировки FD11 не истёк за {int(round(max_wait_s))} с "
+                f"(2E FD11 0E: {last_active_st.hex().upper()}{rem_ru}). "
+                "Дождитесь окончания таймера при включённом зажигании (KL15) и повторите попытку.",
+                f"FD11 delay timer did not expire within {int(round(max_wait_s))} s "
+                f"(2E FD11 0E: {last_active_st.hex().upper()}{rem_en}). "
+                "Wait for the timer to expire with ignition (KL15) ON and retry.",
+            )
+        )
 
 
 def kombi_clear_sa1_delay_timer(
@@ -722,7 +798,7 @@ def kombi_extract_sl7_key(
     sl7_key_addr = int(prof["ram_sl7_key_addr"])
     timer_reset_info: dict[str, Any] | None = None
 
-    def _stage_eel63() -> None:
+    def _stage_eel63(*, already_ready: bool = False) -> None:
         t16 = bytes(range(16))
         t8 = bytes(range(0x10, 0x18))
         reporter.can_log(
@@ -731,8 +807,9 @@ def kombi_extract_sl7_key(
                 f"Staging EEL 0x0063 into 0x{staging_addr:08X} buffer (10 60 → 2E FD11 03/04)…",
             )
         )
-        link.request_uds(b"\x10\x60", 0x50, timeout=2.0)
-        _wait_fd11_timer_ready(link, reporter=reporter)
+        if not already_ready:
+            link.request_uds(b"\x10\x60", 0x50, timeout=2.0)
+            _wait_fd11_timer_ready(link, reporter=reporter)
         req03 = b"\x2e\xfd\x11\x03" + t16 + t8 + bytes([KOMBI_REQUIRED_SL])
         ch = b""
         try:
@@ -745,6 +822,19 @@ def kombi_extract_sl7_key(
                     ch = link.request_uds(req03, 0x6E, timeout=2.5)
         except Exception:
             pass
+        if _is_locked_fd11_challenge(ch):
+            _sleep_cancelable(0.5, reporter=reporter)
+            _wait_fd11_timer_ready(link, reporter=reporter)
+            with contextlib.suppress(UdsNegativeResponse, Exception):
+                ch = link.request_uds(req03, 0x6E, timeout=2.5)
+        if _is_locked_fd11_challenge(ch):
+            reporter.can_log(
+                tr(
+                    f"Пропуск 2E FD11 04 при подгрузке: блок вернул заглушку таймера ({ch.hex().upper()}).",
+                    f"Skipping 2E FD11 04 during staging: cluster returned timer placeholder ({ch.hex().upper()}).",
+                )
+            )
+            return
         if len(ch) == 26 and ch[:3] == b"\x6e\xfd\x11":
             link._kombi_fd11_id_15b = bytes(ch[11:26])
         with contextlib.suppress(UdsNegativeResponse, Exception):
@@ -809,6 +899,7 @@ def kombi_extract_sl7_key(
         return needs_restage
 
     sa1_0x23_denied = False
+    deferred_restage = False
 
     def _unlock_sa1_and_read_20(
         *,
@@ -816,14 +907,18 @@ def kombi_extract_sl7_key(
         restage_on_reset: bool = False,
         clear_delay_timer: bool = True,
     ) -> tuple[bytes, int, int]:
-        nonlocal sa1_0x23_denied
+        nonlocal sa1_0x23_denied, deferred_restage
         needs_restage = _unlock_sa1(
             allow_session_reset=allow_session_reset,
             clear_delay_timer=clear_delay_timer,
         )
         if needs_restage and restage_on_reset:
-            _stage_eel63()
-            _unlock_sa1(allow_session_reset=False, clear_delay_timer=False)
+            reset_stage = str((timer_reset_info or {}).get("stage") or "")
+            if reset_stage == "s3_timeout":
+                deferred_restage = True
+            else:
+                _stage_eel63()
+                _unlock_sa1(allow_session_reset=False, clear_delay_timer=False)
         try:
             staged_20 = fpke_read_memory_0x23(link, sl7_key_addr, 20, timeout=2.0)
         except UdsNegativeResponse as exc:
@@ -837,7 +932,64 @@ def kombi_extract_sl7_key(
         c_calc = zlib.crc32(k16) & 0xFFFFFFFF
         return k16, c_stored, c_calc
 
+    def _probe_existing_staged_ram() -> tuple[bytes, dict[str, Any]] | None:
+        nonlocal sl7_key_addr, staging_addr
+        try:
+            _unlock_sa1(allow_session_reset=False, clear_delay_timer=True)
+        except OperationCancelledError:
+            raise
+        except Exception:
+            return None
+        seen_addrs: set[int] = set()
+        for cand_addr in (
+            sl7_key_addr,
+            KOMBI_RAM_SL7_KEY_ADDR,
+            KOMBI_2220_RAM_SL7_KEY_ADDR,
+            KOMBI_0312_RAM_SL7_KEY_ADDR,
+            *KOMBI_KNOWN_SL7_KEY_ADDRS,
+        ):
+            if cand_addr in seen_addrs:
+                continue
+            seen_addrs.add(cand_addr)
+            try:
+                raw_20 = fpke_read_memory_0x23(link, cand_addr, 20, timeout=1.5)
+            except OperationCancelledError:
+                raise
+            except UdsNegativeResponse:
+                continue
+            except Exception:
+                continue
+            ok, k16_pre, c_st_pre, _ = _is_valid_kombi_sl7_record(raw_20)
+            if ok:
+                orig_sl7_addr = sl7_key_addr
+                found_staging_addr = cand_addr - 0x28
+                sl7_key_addr = cand_addr
+                staging_addr = found_staging_addr
+                prof["ram_sl7_key_addr"] = cand_addr
+                prof["ram_staging_addr"] = found_staging_addr
+                if cand_addr != orig_sl7_addr:
+                    prof["auto_discovered_ram"] = True
+                _save_discovered_kombi_layout(link, prof)
+                reporter.can_log(
+                    tr(
+                        f"Таймер FD11 уже активен — найдена ранее подгруженная запись SL 7 @ 0x{cand_addr:08X} (CRC32=0x{c_st_pre:08X}), повторная подгрузка не требуется.",
+                        f"FD11 timer already active — reused staged SL 7 record @ 0x{cand_addr:08X} (CRC32=0x{c_st_pre:08X}), skipping duplicate staging.",
+                    )
+                )
+                meta_pre: dict[str, Any] = {
+                    "staging_addr": f"0x{cand_addr:08X}",
+                    "nvm_staging_base_addr": f"0x{found_staging_addr:08X}",
+                    "key_hex": k16_pre.hex(),
+                    "crc32_le": f"0x{c_st_pre:08X}",
+                    "crc32_valid": True,
+                }
+                if timer_reset_info is not None:
+                    meta_pre["sa1_delay_timer_reset"] = timer_reset_info
+                return k16_pre, meta_pre
+        return None
+
     # On SW 2220 (8V0 920 860 E), check 0xFEDD2480 in 10 4F + SA1 first in case EEL 0x0063 is already staged in RAM
+    timer_already_ready = False
     if prof["sw_profile"] == "2220":
         try:
             k16_pre, c_st_pre, c_ca_pre = _unlock_sa1_and_read_20(
@@ -859,29 +1011,49 @@ def kombi_extract_sl7_key(
             raise
         except Exception:
             pass
+    else:
+        try:
+            link.request_uds(b"\x10\x60", 0x50, timeout=2.0)
+            st_pre = link.request_uds(b"\x2e\xfd\x11\x0e", 0x6E, timeout=2.0)
+            if len(st_pre) >= 6:
+                if st_pre[3] == 0x00:
+                    timer_already_ready = True
+                else:
+                    reused = _probe_existing_staged_ram()
+                    if reused is not None:
+                        return reused
+        except OperationCancelledError:
+            raise
+        except Exception:
+            pass
 
-    _stage_eel63()
+    _stage_eel63(already_ready=timer_already_ready)
 
-    reporter.can_log(
-        tr(
-            f"Переход в 10 4F + SA1 (27 03/04, +0x{sa1_delta:04X}) и чтение записи SL 7 из 0x{sl7_key_addr:08X}…",
-            f"Entering 10 4F + SA1 (27 03/04, +0x{sa1_delta:04X}) and reading SL 7 record from 0x{sl7_key_addr:08X}…",
+    def _extract_after_sa1(
+        *,
+        allow_session_reset: bool,
+        restage_on_reset: bool,
+        clear_delay_timer: bool,
+    ) -> tuple[bool, bytes, int, int, dict[str, int]]:
+        nonlocal sl7_key_addr, staging_addr
+        k16, c_st, c_ca = _unlock_sa1_and_read_20(
+            allow_session_reset=allow_session_reset,
+            restage_on_reset=restage_on_reset,
+            clear_delay_timer=clear_delay_timer,
         )
-    )
-    key_16b, crc_stored, crc_calc = _unlock_sa1_and_read_20(allow_session_reset=True, restage_on_reset=True)
-    if crc_stored != crc_calc or key_16b in (b"\xff" * 16, b"\x00" * 16):
-        scan_stats: dict[str, int] = {}
+        stats: dict[str, int] = {}
+        if c_st == c_ca and k16 not in (b"\xff" * 16, b"\x00" * 16):
+            return True, k16, c_st, c_ca, stats
         scanned = _scan_ram_for_sl7_key(
             link,
             fd11_id_15b=getattr(link, "_kombi_fd11_id_15b", None),
             checked_addrs={sl7_key_addr},
-            scan_stats=scan_stats,
+            scan_stats=stats,
             reporter=reporter,
         )
         if scanned is not None:
             orig_sl7_addr = sl7_key_addr
-            key_16b, crc_stored, found_sl7_addr = scanned
-            crc_calc = crc_stored
+            k16, c_st, found_sl7_addr = scanned
             found_staging_addr = found_sl7_addr - 0x28
             sl7_key_addr = found_sl7_addr
             staging_addr = found_staging_addr
@@ -892,38 +1064,69 @@ def kombi_extract_sl7_key(
             _save_discovered_kombi_layout(link, prof)
             reporter.can_log(
                 tr(
-                    f"Найден буфер NvM staging 0x{found_staging_addr:08X} и запись FD11 SL 7 @ 0x{found_sl7_addr:08X} (CRC32=0x{crc_stored:08X}).",
-                    f"Discovered NvM staging buffer 0x{found_staging_addr:08X} and FD11 SL 7 record @ 0x{found_sl7_addr:08X} (CRC32=0x{crc_stored:08X}).",
+                    f"Найден буфер NvM staging 0x{found_staging_addr:08X} и запись FD11 SL 7 @ 0x{found_sl7_addr:08X} (CRC32=0x{c_st:08X}).",
+                    f"Discovered NvM staging buffer 0x{found_staging_addr:08X} and FD11 SL 7 record @ 0x{found_sl7_addr:08X} (CRC32=0x{c_st:08X}).",
                 )
             )
-        else:
-            all_0x23_denied = scan_stats.get("ok_reads", 0) == 0 and (
-                sa1_0x23_denied or scan_stats.get("nrc33_count", 0) > 0
-            )
-            if all_0x23_denied:
-                unit_ru, unit_en = _kombi_unit_label(link, prof)
-                raise RuntimeError(
-                    tr(
-                        f"Прошивка панели {unit_ru} отклоняет чтение ОЗУ UDS 0x23 после SA1 (10 4F + 27 03/04 → NRC 0x33 SecurityAccessDenied). "
-                        "На новых ревизиях ПО Kombi VDD (2018+, например SW 2501) чтение буфера NvM staging через SA1 заблокировано прошивкой, "
-                        "поэтому автоматическое бесключевое извлечение ключа FD11 SL 7 по CAN для этой версии ПО пока не поддерживается. "
-                        "Если у вас есть ранее считанный дамп этой панели (или дамп программатора), откройте его для использования сохранённого ключа FD11 SL 7; "
-                        "для добавления поддержки данной прошивки пришлите FRF-файл или дамп CodeFlash.",
-                        f"Cluster firmware {unit_en} rejects UDS 0x23 RAM reads after SA1 (10 4F + 27 03/04 → NRC 0x33 SecurityAccessDenied). "
-                        "On newer Kombi VDD firmware revisions (2018+, e.g. SW 2501), reading the NvM staging buffer via SA1 is locked by firmware, "
-                        "so automatic keyless FD11 SL 7 key extraction over CAN is not yet supported for this SW revision. "
-                        "If you already have a dump of this cluster (e.g. from a programmer or prior backup), open it to reuse its FD11 SL 7 key; "
-                        "to help add support for this firmware, please provide its FRF file or CodeFlash dump.",
-                    )
+            return True, k16, c_st, c_st, stats
+        return False, k16, c_st, c_ca, stats
+
+    reporter.can_log(
+        tr(
+            f"Переход в 10 4F + SA1 (27 03/04, +0x{sa1_delta:04X}) и чтение записи SL 7 из 0x{sl7_key_addr:08X}…",
+            f"Entering 10 4F + SA1 (27 03/04, +0x{sa1_delta:04X}) and reading SL 7 record from 0x{sl7_key_addr:08X}…",
+        )
+    )
+    found_ok, key_16b, crc_stored, crc_calc, scan_stats = _extract_after_sa1(
+        allow_session_reset=True,
+        restage_on_reset=True,
+        clear_delay_timer=True,
+    )
+    if not found_ok and deferred_restage:
+        all_0x23_denied_first = scan_stats.get("ok_reads", 0) == 0 and (
+            sa1_0x23_denied or scan_stats.get("nrc33_count", 0) > 0
+        )
+        if not all_0x23_denied_first:
+            reporter.can_log(
+                tr(
+                    "После S3-таймаута запись SL 7 в RAM не найдена — выполняется повторная подгрузка EEL 0x0063…",
+                    "SL 7 record not found in RAM after S3 timeout — re-staging EEL 0x0063…",
                 )
+            )
+            _stage_eel63()
+            found_ok, key_16b, crc_stored, crc_calc, scan_stats = _extract_after_sa1(
+                allow_session_reset=False,
+                restage_on_reset=False,
+                clear_delay_timer=False,
+            )
+    if not found_ok:
+        all_0x23_denied = scan_stats.get("ok_reads", 0) == 0 and (
+            sa1_0x23_denied or scan_stats.get("nrc33_count", 0) > 0
+        )
+        if all_0x23_denied:
+            unit_ru, unit_en = _kombi_unit_label(link, prof)
             raise RuntimeError(
                 tr(
-                    f"Не удалось извлечь валидный ключ FD11 Level 7 из 0x{sl7_key_addr:08X}: "
-                    f"CRC32=0x{crc_stored:08X} (ожидался 0x{crc_calc:08X}).",
-                    f"Failed to extract a valid FD11 Level 7 key from 0x{sl7_key_addr:08X}: "
-                    f"CRC32=0x{crc_stored:08X} (expected 0x{crc_calc:08X}).",
+                    f"Прошивка панели {unit_ru} отклоняет чтение ОЗУ UDS 0x23 после SA1 (10 4F + 27 03/04 → NRC 0x33 SecurityAccessDenied). "
+                    "На новых ревизиях ПО Kombi VDD (2018+, например SW 2501) чтение буфера NvM staging через SA1 заблокировано прошивкой, "
+                    "поэтому автоматическое бесключевое извлечение ключа FD11 SL 7 по CAN для этой версии ПО пока не поддерживается. "
+                    "Если у вас есть ранее считанный дамп этой панели (или дамп программатора), откройте его для использования сохранённого ключа FD11 SL 7; "
+                    "для добавления поддержки данной прошивки пришлите FRF-файл или дамп CodeFlash.",
+                    f"Cluster firmware {unit_en} rejects UDS 0x23 RAM reads after SA1 (10 4F + 27 03/04 → NRC 0x33 SecurityAccessDenied). "
+                    "On newer Kombi VDD firmware revisions (2018+, e.g. SW 2501), reading the NvM staging buffer via SA1 is locked by firmware, "
+                    "so automatic keyless FD11 SL 7 key extraction over CAN is not yet supported for this SW revision. "
+                    "If you already have a dump of this cluster (e.g. from a programmer or prior backup), open it to reuse its FD11 SL 7 key; "
+                    "to help add support for this firmware, please provide its FRF file or CodeFlash dump.",
                 )
             )
+        raise RuntimeError(
+            tr(
+                f"Не удалось извлечь валидный ключ FD11 Level 7 из 0x{sl7_key_addr:08X}: "
+                f"CRC32=0x{crc_stored:08X} (ожидался 0x{crc_calc:08X}).",
+                f"Failed to extract a valid FD11 Level 7 key from 0x{sl7_key_addr:08X}: "
+                f"CRC32=0x{crc_stored:08X} (expected 0x{crc_calc:08X}).",
+            )
+        )
     meta: dict[str, Any] = {
         "staging_addr": f"0x{sl7_key_addr:08X}",
         "nvm_staging_base_addr": f"0x{staging_addr:08X}",
@@ -964,6 +1167,27 @@ def kombi_authenticate_fd11(
         challenge = link.request_uds(req03, 0x6E, timeout=3.0)
     if len(challenge) != 26 or challenge[:3] != b"\x6e\xfd\x11":
         raise RuntimeError(f"Unexpected FD11 challenge response: {challenge.hex()}")
+    if _is_locked_fd11_challenge(challenge):
+        reporter.can_log(
+            tr(
+                f"Блок вернул заглушку таймера FD11 ({challenge.hex().upper()}) — ожидание готовности и повтор 2E FD11 03…",
+                f"Cluster returned FD11 timer placeholder ({challenge.hex().upper()}) — waiting for readiness and retrying 2E FD11 03…",
+            )
+        )
+        _sleep_cancelable(0.5, reporter=reporter)
+        _wait_fd11_timer_ready(link, reporter=reporter)
+        challenge = link.request_uds(req03, 0x6E, timeout=3.0)
+        if len(challenge) != 26 or challenge[:3] != b"\x6e\xfd\x11":
+            raise RuntimeError(f"Unexpected FD11 challenge response: {challenge.hex()}")
+    if _is_locked_fd11_challenge(challenge):
+        raise RuntimeError(
+            tr(
+                f"Таймер блокировки FD11 всё ещё активен: 2E FD11 03 вернул заглушку {challenge.hex().upper()}. "
+                "Дождитесь окончания таймера при включённом зажигании (KL15) и повторите попытку.",
+                f"FD11 delay timer is still active: 2E FD11 03 returned placeholder {challenge.hex().upper()}. "
+                "Wait for the timer to expire with ignition (KL15) ON and retry.",
+            )
+        )
     id_15b = bytes(challenge[11:26])
     identifier = id_15b.hex()
     proof = build_fd11_proof(challenge, key_16b, t16=t16, t8=t8)
@@ -1089,9 +1313,22 @@ def _authenticate_fd11_from_saved_sessions(
     t16 = bytes(range(16))
     t8 = bytes(range(0x10, 0x18))
     link.request_uds(b"\x10\x60", 0x50, timeout=3.0)
-    _clear_unclosed_fd11_challenge(link)
     _wait_fd11_timer_ready(link, reporter=reporter)
-    challenge = link.request_uds(b"\x2e\xfd\x11\x03" + t16 + t8 + bytes([KOMBI_REQUIRED_SL]), 0x6E, timeout=3.0)
+    req03 = b"\x2e\xfd\x11\x03" + t16 + t8 + bytes([KOMBI_REQUIRED_SL])
+    try:
+        challenge = link.request_uds(req03, 0x6E, timeout=3.0)
+    except UdsNegativeResponse as exc:
+        if exc.sid != 0x2E or exc.nrc not in (0x22, 0x24, 0x33):
+            raise
+        _clear_unclosed_fd11_challenge(link)
+        _wait_fd11_timer_ready(link, reporter=reporter)
+        challenge = link.request_uds(req03, 0x6E, timeout=3.0)
+    if _is_locked_fd11_challenge(challenge):
+        _sleep_cancelable(0.5, reporter=reporter)
+        _wait_fd11_timer_ready(link, reporter=reporter)
+        challenge = link.request_uds(req03, 0x6E, timeout=3.0)
+    if _is_locked_fd11_challenge(challenge):
+        return None
     if len(challenge) != 26 or challenge[:3] != b"\x6e\xfd\x11":
         _clear_unclosed_fd11_challenge(link)
         return None
