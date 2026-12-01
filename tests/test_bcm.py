@@ -266,12 +266,16 @@ class FakeBcmBus:
                 "dd_0273": b"5Q0937084DD ",
                 "bq_0212": b"5Q0937084BQ ",
                 "bl_0175": b"5Q0937084BL ",
+                "ac_0137": b"5Q0937085AC ",
+                "s_0112": b"5Q0937084S ",
             }
             sw_map = {
                 "ea_0511": b"0511",
                 "dd_0273": b"0273",
                 "bq_0212": b"0212",
                 "bl_0175": b"0175",
+                "ac_0137": b"0137",
+                "s_0112": b"0112",
             }
             pn = pn_map.get(self.profile["id"], b"5Q0937084EA ")
             sw = sw_map.get(self.profile["id"], b"0511")
@@ -1925,7 +1929,233 @@ def test_bcm_dd_0273_and_bq_0212_verified_ram_addresses_and_job3_priority() -> N
     assert stage2[q0_off : q0_off + 8] == b"\x03\x01\x00\x0a" + (0x40000297).to_bytes(4, "big")
 
 
+def test_issue_169_stage2_verification_retries_when_first_write_misses_queue0() -> None:
+    """#169: verify queue[0] + job3_state after Stage 2 via XCP and retry Stage 2 once if verification fails."""
+    from contitool.can.bcm import _read_bcm_job3_target_in_session
+
+    prof = BCM_PROFILES["s_0112"]
+    expected_stage2_len = (int(prof["queue_base_addr"]) - int(prof["wfs_rx_buf"])) + 8
+    init_ika = bytes.fromhex("1234567890abcdef0123456789abcdef")
+    init_gfa = bytes.fromhex("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf")
+
+    class FlakyStage2Bus(FakeBcmBus):
+        def __init__(self, *, fail_attempts: int = 1) -> None:
+            super().__init__(profile_id="s_0112", ika=init_ika, gfa=init_gfa, freq_code=0x03)
+            self.fail_attempts = fail_attempts
+            self.stage2_count = 0
+            self.wfs_80_01_count = 0
+            self.xcp_read_addrs: list[tuple[int, int]] = []
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            arb = msg.arbitration_id
+            raw = bytes(msg.data)
+            if arb == int(self.profile["xcp_tx_id"]) and raw[0] == 0xF4:
+                self.xcp_read_addrs.append((int.from_bytes(raw[4:8], "big"), min(7, raw[1])))
+            if arb == BCM_WFS_TX_ID and (raw[0] >> 4) == 2 and self._wfs_mf_expected == expected_stage2_len:
+                take = min(7, self._wfs_mf_expected - len(self._wfs_mf_buf))
+                if len(self._wfs_mf_buf) + take >= self._wfs_mf_expected:
+                    self.stage2_count += 1
+                    if self.stage2_count <= self.fail_attempts:
+                        # Consume final CF without writing queue[0], leaving Stage 1 empty slot in RAM
+                        self._wfs_mf_expected = 0
+                        self._wfs_mf_buf.clear()
+                        return
+            super().send(msg, timeout=timeout)
+
+        def _handle_wfs(self, pdu: bytes) -> None:
+            if len(pdu) >= 2 and pdu[:2] == b"\x80\x01":
+                self.wfs_80_01_count += 1
+            super()._handle_wfs(pdu)
+
+    # 1. First Stage 2 fails to populate queue[0]; retry succeeds and recovers exact IKA + GFA
+    bus_retry = FlakyStage2Bus(fail_attempts=1)
+    with BcmCanLink("fake", interface="slcan", bus=bus_retry) as link:
+        res = _read_bcm_job3_target_in_session(
+            link,
+            prof,
+            target_addr=int(prof["ika_working_addr"]),
+        )
+    assert bus_retry.stage2_count == 2
+    assert bus_retry.wfs_80_01_count == 1
+    assert any(addr == int(prof["queue_base_addr"]) for addr, _ in bus_retry.xcp_read_addrs)
+    assert res["plaintext_bytes"] == init_ika
+    assert res["gfa_working"] == init_gfa
+
+    # 2. If BOTH Stage 2 attempts fail to populate queue[0], abort before sending destructive WFS 80 01
+    for lang, expected_phrase in (("ru", "Стадия 2"), ("en", "Stage 2")):
+        set_lang(lang)
+        bus_fail = FlakyStage2Bus(fail_attempts=2)
+        with BcmCanLink("fake", interface="slcan", bus=bus_fail) as link:
+            with pytest.raises(RuntimeError) as exc_info:
+                _read_bcm_job3_target_in_session(
+                    link,
+                    prof,
+                    target_addr=int(prof["ika_working_addr"]),
+                )
+        msg = str(exc_info.value)
+        assert expected_phrase in msg
+        assert f"0x{int(prof['queue_base_addr']):08X}" in msg
+        assert "ffffff0000000000" in msg
+        assert bus_fail.stage2_count == 2
+        assert bus_fail.wfs_80_01_count == 0
 
 
+def test_issue_169_wfs_trigger_retry_on_timeout_and_stall_diagnostics(monkeypatch) -> None:
+    """#169: retry WFS 80 01 once on transport timeout and include queue0/cur/sel/wfs_resp/wfs_err when Job 3 stalls."""
+    from contitool.can.bcm import _read_bcm_job3_target_in_session
 
+    prof = BCM_PROFILES["s_0112"]
+    init_ika = bytes.fromhex("2233445566778899aabbccddeeff0011")
+    init_gfa = bytes.fromhex("b0b1b2b3b4b5b6b7b8b9babbbcbdbebf")
+    expected_q0_hex = (b"\x03\x01\x00\x0a" + int(prof["ika_working_addr"]).to_bytes(4, "big")).hex()
+
+    # 1. Transient TimeoutError on first request_wfs() retries once and succeeds
+    bus_ok = FakeBcmBus(profile_id="s_0112", ika=init_ika, gfa=init_gfa, freq_code=0x03)
+    wfs_calls = {"n": 0}
+    orig_request_wfs = BcmCanLink.request_wfs
+
+    def _transient_timeout_wfs(self: BcmCanLink, payload: bytes, **kw: Any) -> bytes:
+        wfs_calls["n"] += 1
+        if wfs_calls["n"] == 1:
+            raise TimeoutError("transient WFS Ch 3 timeout")
+        return orig_request_wfs(self, payload, **kw)
+
+    monkeypatch.setattr(BcmCanLink, "request_wfs", _transient_timeout_wfs)
+    with BcmCanLink("fake", interface="slcan", bus=bus_ok) as link:
+        res = _read_bcm_job3_target_in_session(
+            link,
+            prof,
+            target_addr=int(prof["ika_working_addr"]),
+        )
+    assert wfs_calls["n"] == 2
+    assert res["plaintext_bytes"] == init_ika
+    assert res["gfa_working"] == init_gfa
+    assert res["wfs_trigger_response"] == "c001"
+    monkeypatch.undo()
+
+    # 2. Persistent request_wfs timeout -> Job 3 stalls -> RU & EN errors include queue0, cur, sel, and wfs_err
+    for lang in ("ru", "en"):
+        set_lang(lang)
+        bus_stall = FakeBcmBus(profile_id="s_0112", ika=init_ika, gfa=init_gfa, freq_code=0x03)
+        stall_wfs_calls = {"n": 0}
+
+        def _always_timeout_wfs(self: BcmCanLink, payload: bytes, **kw: Any) -> bytes:
+            stall_wfs_calls["n"] += 1
+            raise TimeoutError("WFS 80 01 no reply")
+
+        monkeypatch.setattr(BcmCanLink, "request_wfs", _always_timeout_wfs)
+        with BcmCanLink("fake", interface="slcan", bus=bus_stall) as link:
+            with pytest.raises(RuntimeError) as exc_info:
+                _read_bcm_job3_target_in_session(
+                    link,
+                    prof,
+                    target_addr=int(prof["ika_working_addr"]),
+                )
+        monkeypatch.undo()
+
+        err = str(exc_info.value)
+        assert stall_wfs_calls["n"] == 2
+        assert f"0x{int(prof['job3_state_addr']):08X}" in err
+        assert f"queue0={expected_q0_hex}" in err
+        assert "cur=0001" in err
+        assert "sel=00" in err
+        assert "wfs_err=TimeoutError: WFS 80 01 no reply" in err
+
+    # 3. Stall when WFS replies C0 01 but Job 3 does not complete
+    set_lang("en")
+
+    class SilentJob3StallBus(FakeBcmBus):
+        def __init__(self, *, fail_diag_xcp: bool = False) -> None:
+            super().__init__(profile_id="s_0112", ika=init_ika, gfa=init_gfa, freq_code=0x03)
+            self.fail_diag_xcp = fail_diag_xcp
+            self.saw_wfs_80_01 = False
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            if (
+                self.fail_diag_xcp
+                and self.saw_wfs_80_01
+                and msg.arbitration_id == int(self.profile["xcp_tx_id"])
+                and bytes(msg.data)[0] == 0xF4
+            ):
+                addr = int.from_bytes(bytes(msg.data)[4:8], "big")
+                if addr in (
+                    int(self.profile["queue_base_addr"]),
+                    int(self.profile["current_queue_addr"]),
+                    int(self.profile["selected_queue_addr"]),
+                ):
+                    self._enqueue_frame(int(self.profile["xcp_rx_id"]), b"\xfe\x25\x00\x00\x00\x00\x00\x00")
+                    return
+            super().send(msg, timeout=timeout)
+
+        def _handle_wfs(self, pdu: bytes) -> None:
+            if len(pdu) == 18 and pdu[:2] == b"\x80\x01":
+                self.saw_wfs_80_01 = True
+                # Acknowledge WFS 80 01 without executing Job 3
+                self._enqueue_isotp(BCM_WFS_RX_ID, b"\xc0\x01")
+                return
+            super()._handle_wfs(pdu)
+
+    bus_c001_stall = SilentJob3StallBus()
+    with BcmCanLink("fake", interface="slcan", bus=bus_c001_stall) as link:
+        with pytest.raises(RuntimeError) as exc_info:
+            _read_bcm_job3_target_in_session(
+                link,
+                prof,
+                target_addr=int(prof["ika_working_addr"]),
+            )
+    err_c001 = str(exc_info.value)
+    assert f"queue0={expected_q0_hex}" in err_c001
+    assert "cur=0001" in err_c001
+    assert "sel=00" in err_c001
+    assert "wfs_resp=c001" in err_c001
+
+    # 4. Stall diagnostic XCP failures are suppressed safely and still report Job 3 state + wfs_resp
+    bus_xcp_err_stall = SilentJob3StallBus(fail_diag_xcp=True)
+    with BcmCanLink("fake", interface="slcan", bus=bus_xcp_err_stall) as link:
+        with pytest.raises(RuntimeError) as exc_info:
+            _read_bcm_job3_target_in_session(
+                link,
+                prof,
+                target_addr=int(prof["ika_working_addr"]),
+            )
+    err_xcp = str(exc_info.value)
+    assert f"0x{int(prof['job3_state_addr']):08X}" in err_xcp
+    assert "queue0=—" in err_xcp
+    assert "cur=—" in err_xcp
+    assert "sel=—" in err_xcp
+    assert "wfs_resp=c001" in err_xcp
+
+
+def test_issue_169_end_to_end_s_0112_job3_key_read(tmp_path: Path) -> None:
+    """#169: end-to-end 09 BCM 5Q0937084S SW 0112 (`s_0112`) Job 3 IKA + GFA + K_ffb extraction with FFB preservation."""
+    set_lang("ru")
+    init_ika = bytes.fromhex("00112233445566778899aabbccddeeff")
+    init_gfa = bytes.fromhex("ffeeddccbbaa99887766554433221100")
+    orig_k_ffb = bytes.fromhex("cafebabefeedface0123456789abcdef")
+
+    bus = FakeBcmBus(profile_id="s_0112", ika=init_ika, gfa=init_gfa, freq_code=0x03)
+    bus.k_ffb = orig_k_ffb
+    bus.ffb_serials[1] = bytes.fromhex("532B3512")
+    bus.ffb_counters[1] = (2048).to_bytes(4, "big")
+    bus.ffb_learned_mask = 1 << 1
+    bus.ffb_synced_mask = 1 << 1
+    bus._sync_ffb_ram_mirror()
+
+    res = can_bcm_read_keys(
+        "fake",
+        interface="slcan",
+        output_dir=tmp_path / "bcm_s_0112",
+        bus=bus,
+    )
+    assert res["profile"]["id"] == "s_0112"
+    assert res["profile"]["matched"] is True
+    assert res["passport"]["part_number"] == "5Q0937084S"
+    assert res["passport"]["sw_version"] == "0112"
+    assert res["ika_hex"] == init_ika.hex()
+    assert res["gfa_working_hex"] == init_gfa.hex()
+    assert res["k_ffb_hex"] == orig_k_ffb.hex()
+    assert bus.k_ffb == orig_k_ffb
+    assert bus.ffb_serials[1] == bytes.fromhex("532B3512")
+    assert bus.ffb_counters[1] == (2048).to_bytes(4, "big")
+    assert (tmp_path / "bcm_s_0112" / "bcm_keys.json").is_file()
 

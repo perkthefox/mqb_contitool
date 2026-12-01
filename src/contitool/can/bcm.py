@@ -1147,25 +1147,97 @@ def _read_bcm_job3_target_in_session(
             )
         )
 
-    if not link.via_gateway:
-        link.send_komfort_wake_burst()
-    link.drain_rx(quick=True)
-    link.send_isotp_channel(
-        BCM_WFS_TX_ID,
-        BCM_WFS_RX_ID,
-        stage2,
-        wait_desc_addr=desc_addr,
-        expected_desc_val=buf_addr,
-        st_min_floor=0.008,
-        timeout=2.5,
-    )
-    if not _is_in_memory_bus(link):
-        time.sleep(0.05)
+    queue_base_addr = int(profile["queue_base_addr"])
+    q0_off = queue_base_addr - buf_addr
+    expected_q0 = stage2[q0_off : q0_off + 8]
+    q0_actual = b""
+    st2_actual = b""
+    stage2_verified = False
+    for attempt in range(2):
+        try:
+            if not link.via_gateway:
+                link.send_komfort_wake_burst()
+            link.drain_rx(quick=True)
+            link.send_isotp_channel(
+                BCM_WFS_TX_ID,
+                BCM_WFS_RX_ID,
+                stage2,
+                wait_desc_addr=desc_addr,
+                expected_desc_val=buf_addr,
+                st_min_floor=0.008,
+                timeout=2.5,
+            )
+        except TimeoutError:
+            if attempt == 0:
+                if not link.via_gateway:
+                    link.send_komfort_wake_burst()
+                if not _is_in_memory_bus(link):
+                    time.sleep(0.25)
+                link.drain_rx(quick=True)
+                continue
+            raise
+
+        if not _is_in_memory_bus(link):
+            time.sleep(0.15)
+        if not link.via_gateway:
+            link.send_komfort_wake_burst()
+        try:
+            q0_actual = link.xcp_read_memory(queue_base_addr, 8, timeout=1.2)
+            st2_actual = link.xcp_read_memory(job3_state_addr, 1, timeout=1.2)
+        except (*TRANSPORT_ERRORS, RuntimeError):
+            q0_actual = b""
+            st2_actual = b""
+            if not link.via_gateway:
+                link.send_komfort_wake_burst()
+            with contextlib.suppress(Exception):
+                link.xcp_connect(profile=profile, timeout=1.2)
+                q0_actual = link.xcp_read_memory(queue_base_addr, 8, timeout=1.2)
+                st2_actual = link.xcp_read_memory(job3_state_addr, 1, timeout=1.2)
+
+        if q0_actual == expected_q0 and len(st2_actual) >= 1 and st2_actual[0] == 3:
+            stage2_verified = True
+            break
+        if attempt == 0:
+            if not link.via_gateway:
+                link.send_komfort_wake_burst()
+            if not _is_in_memory_bus(link):
+                time.sleep(0.25)
+            link.drain_rx(quick=True)
+
+    if not stage2_verified:
+        raise RuntimeError(
+            tr(
+                f"Стадия 2 не записала дескриптор Crypto Job 3 в queue0 @ 0x{queue_base_addr:08X} "
+                f"(получено: {q0_actual.hex() or '—'}, ожидалось: {expected_q0.hex()}, "
+                f"состояние @ 0x{job3_state_addr:08X}: {st2_actual.hex() or '—'})",
+                f"Stage 2 did not load Crypto Job 3 descriptor into queue0 @ 0x{queue_base_addr:08X} "
+                f"(got: {q0_actual.hex() or '—'}, expected: {expected_q0.hex()}, "
+                f"state @ 0x{job3_state_addr:08X}: {st2_actual.hex() or '—'})",
+            )
+        )
+
     pdu_trigger = trigger_80_01_pdu if trigger_80_01_pdu is not None else (b"\x80\x01" + bytes(16))
     wfs_resp_hex = ""
-    with contextlib.suppress(Exception):
-        wfs_resp = link.request_wfs(pdu_trigger, expected_first_byte=0xC0, timeout=3.5)
-        wfs_resp_hex = wfs_resp.hex()
+    wfs_err = ""
+    for wfs_attempt in range(2):
+        try:
+            wfs_resp = link.request_wfs(pdu_trigger, expected_first_byte=0xC0, timeout=3.5)
+            wfs_resp_hex = wfs_resp.hex()
+            wfs_err = ""
+            break
+        except TRANSPORT_ERRORS as exc:
+            wfs_err = f"{type(exc).__name__}: {exc}"
+            if wfs_attempt == 0:
+                if not link.via_gateway:
+                    link.send_komfort_wake_burst()
+                if not _is_in_memory_bus(link):
+                    time.sleep(0.15)
+                link.drain_rx(quick=True)
+                continue
+            break
+        except Exception as exc:
+            wfs_err = f"{type(exc).__name__}: {exc}"
+            break
     if not link.via_gateway:
         link.send_komfort_wake_burst()
 
@@ -1194,10 +1266,26 @@ def _read_bcm_job3_target_in_session(
         or final_state[1:17] == bytes(16)
         or (armed_state[1:17] != bytes(16) and final_state[1:17] == armed_state[1:17])
     ):
+        diag_q0 = ""
+        diag_cur = ""
+        diag_sel = ""
+        with contextlib.suppress(Exception):
+            diag_q0 = link.xcp_read_memory(queue_base_addr, 8, timeout=0.8).hex()
+            diag_cur = link.xcp_read_memory(int(profile["current_queue_addr"]), 2, timeout=0.8).hex()
+            diag_sel = link.xcp_read_memory(int(profile["selected_queue_addr"]), 1, timeout=0.8).hex()
+        diag_parts = [
+            f"queue0={diag_q0 or '—'}",
+            f"cur={diag_cur or '—'}",
+            f"sel={diag_sel or '—'}",
+            f"wfs_resp={wfs_resp_hex or '—'}",
+        ]
+        if wfs_err:
+            diag_parts.append(f"wfs_err={wfs_err}")
+        diag_summary = ", ".join(diag_parts)
         raise RuntimeError(
             tr(
-                f"Планировщик Crypto Job 3 не завершился (состояние @ 0x{job3_state_addr:08X}: {final_state.hex()})",
-                f"Crypto Job 3 scheduler did not complete (state @ 0x{job3_state_addr:08X}: {final_state.hex()})",
+                f"Планировщик Crypto Job 3 не завершился (состояние @ 0x{job3_state_addr:08X}: {final_state.hex()}; {diag_summary})",
+                f"Crypto Job 3 scheduler did not complete (state @ 0x{job3_state_addr:08X}: {final_state.hex()}; {diag_summary})",
             )
         )
 

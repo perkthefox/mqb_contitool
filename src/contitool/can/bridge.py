@@ -244,11 +244,16 @@ class J533CanBridge:
             if data == J533_BRIDGE_BURST_OK:
                 return
             if data == J533_BRIDGE_BURST_FAIL:
+                bus_lbl = bridge_bus_label(self.target_channel)
                 raise RuntimeError(tr(
-                    f"Шлюз J533 не смог отправить поток в {bridge_bus_label(self.target_channel)}: кадр не получил "
-                    f"подтверждения (ACK), остаток потока отброшен. Проверьте питание блока и провода шины.",
-                    f"The J533 gateway could not send the stream on {bridge_bus_label(self.target_channel)}: a frame "
-                    f"got no ACK and the rest was dropped. Check the ECU power and the bus wiring.",
+                    f"Шлюз J533 не смог отправить поток в {bus_lbl}: кадр не получил "
+                    f"подтверждения (ACK), остаток потока отброшен. Проверьте питание блока, "
+                    f"провода шины и убедитесь, что целевой блок подключён именно к подшине "
+                    f"шлюза {bus_lbl}, а не напрямую на шину Diag CAN (ch3) вместе со шлюзом.",
+                    f"The J533 gateway could not send the stream on {bus_lbl}: a frame "
+                    f"got no ACK and the rest was dropped. Check the ECU power and bus wiring, "
+                    f"and verify that the target ECU is connected specifically to the gateway's "
+                    f"{bus_lbl} sub-bus rather than directly onto Diag CAN (ch3) alongside the gateway.",
                 ))
         raise TimeoutError(tr(
             f"Шлюз J533 не подтвердил отправку потока (ожидался 0x{J533_BRIDGE_END_ID:03X} BURST-OK).",

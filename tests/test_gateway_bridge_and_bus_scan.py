@@ -1411,4 +1411,40 @@ def test_direct_dpdu_rawmode_allowed_for_kombi_bcm_mrr_elv_and_blocked_for_fpke(
     assert MrrScreen._xcp_available(m_j2534) is False  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize(
+    "lang,target_ch,expected_tokens",
+    [
+        ("ru", 0, ("ch0", "Komfort CAN", "подшине", "Diag CAN (ch3)")),
+        ("en", 0, ("ch0", "Komfort CAN", "sub-bus", "Diag CAN (ch3)")),
+        ("ru", 2, ("ch2", "Extended CAN", "подшине", "Diag CAN (ch3)")),
+        ("en", 2, ("ch2", "Extended CAN", "sub-bus", "Diag CAN (ch3)")),
+    ],
+)
+def test_issue_172_fire_burst_na_error_mentions_sub_bus_vs_diag_can(
+    monkeypatch,
+    lang: str,
+    target_ch: int,
+    expected_tokens: tuple[str, ...],
+) -> None:
+    """#172: BURST-NA error advises verifying wiring to the gateway target sub-bus rather than Diag CAN (ch3)."""
+    from contitool.can import workflows
+    from contitool.can.bridge import bridge_bus_label
 
+    set_lang(lang)
+    monkeypatch.setattr(workflows, "enter_ram_loader", lambda link, **kw: {"loader_ready": True})
+    frames = [(0x1BFCA2ED, bytes(range(8))), (0x17FA0E14, bytes(8))]
+    fake = FakeMultiEcuBus()
+    fake.burst_reply = J533_BRIDGE_BURST_FAIL
+    with j533_can_bridge(
+        "fake",
+        interface="slcan",
+        target_channel=target_ch,
+        bus=fake,
+        burst_frames=frames,
+    ) as bridge:
+        with pytest.raises(RuntimeError) as exc_info:
+            bridge.fire_burst(frames)
+    msg = str(exc_info.value)
+    assert bridge_bus_label(target_ch) in msg
+    for token in expected_tokens:
+        assert token in msg

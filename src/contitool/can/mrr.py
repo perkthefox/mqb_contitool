@@ -49,6 +49,7 @@ from contitool.core.mrr import (
     MRR_FLASH_STREAM_BATCH_BYTES,
     MRR_FLASH_STREAM_TIMEOUT_LOOPS,
     MRR_GEN1_SWAP_PACKAGES,
+    MRR_GEN2_MMU_R31_BASE,
     MRR_LOGIN_XCP_GATE,
     MRR_SRAM_ADDR,
     MRR_SWAP_RSA_KEY_DID,
@@ -1051,7 +1052,7 @@ class MrrCanLink(J533CanLink):
         *,
         profile: dict[str, Any] | None = None,
     ) -> None:
-        """Return-safe TLB1[0x0B / 0x14] SX configuration via MMU_DISPATCH_WRAPPER -> MMU_LOAD_SINGLE_ENTRY."""
+        """Return-safe TLB1[0x0B / 0x15] SX configuration via MMU_DISPATCH_WRAPPER -> MMU_LOAD_SINGLE_ENTRY."""
         prof = profile or mrr_get_profile(self.sw_profile or "0192")
         r3_arg_state = int(prof["xcp_r3_arg_state"])
         synch_slot = int(prof["xcp_synch_slot"])
@@ -1060,36 +1061,53 @@ class MrrCanLink(J533CanLink):
         ram_end = int(prof["ram_safe_end"])
         tlb1_entry = int(prof.get("tlb1_sram_entry") or 0x0B)
         mmu_mode = str(prof.get("mmu_dispatch_mode") or "direct")
+        ctrl_addr = int(prof.get("driver_control_addr") or MRR_DRIVER_CONTROL)
 
-        arg_state = (0).to_bytes(4, "big") + (MRR_DRIVER_CONTROL + 8).to_bytes(4, "big")
+        arg_state = (0).to_bytes(4, "big") + (ctrl_addr + 8).to_bytes(4, "big")
         self.xcp_write_ram(r3_arg_state, arg_state, ram_end=ram_end)
         self.xcp_write_ram(
-            MRR_DRIVER_CONTROL + 8,
+            ctrl_addr + 8,
             mrr_build_tlb1_0b_descriptor(
                 executable,
                 mmu_load_single_entry=mmu_entry,
                 tlb1_entry=tlb1_entry,
                 mmu_dispatch_mode=mmu_mode,
+                driver_control_addr=ctrl_addr,
             ),
             ram_end=ram_end,
         )
-        saved_ptr_48: bytes | None = None
+        ptr_addr: int | None = None
+        saved_ptr: bytes | None = None
+        sentinel_addr: int | None = None
+        saved_sentinel: bytes | None = None
         if tlb1_entry != 0x0B:
-            saved_ptr_48 = self.xcp_read_memory(0x40000048, 4)
+            ptr_addr = MRR_GEN2_MMU_R31_BASE + 0x48
+            sentinel_addr = (ctrl_addr + 8 + ((MRR_GEN2_MMU_R31_BASE * 20) & 0xFFFFFFFF)) & 0xFFFFFFFF
+            saved_ptr = self.xcp_read_memory(ptr_addr, 4)
+            saved_sentinel = self.xcp_read_memory(sentinel_addr, 4)
         self.xcp_write_ram(synch_slot, mmu_wrapper.to_bytes(4, "big"), ram_end=ram_end)
         with self.no_link_recycle():
             try:
-                if saved_ptr_48 is not None:
+                if sentinel_addr is not None:
                     self.xcp_write_ram_unchecked(
-                        0x40000048,
-                        (MRR_DRIVER_CONTROL + 0x14).to_bytes(4, "big"),
+                        sentinel_addr,
+                        b"\xFF\x00\x00\x00",
+                        ram_end=ram_end,
+                    )
+                if ptr_addr is not None:
+                    self.xcp_write_ram_unchecked(
+                        ptr_addr,
+                        (ctrl_addr + 0x14).to_bytes(4, "big"),
                         ram_end=ram_end,
                     )
                 self.xcp_request(b"\xFC\x00", timeout=self._xcp_timeout(1.0))
             finally:
-                if saved_ptr_48 is not None:
+                if ptr_addr is not None and saved_ptr is not None:
                     with contextlib.suppress(Exception):
-                        self.xcp_write_ram_unchecked(0x40000048, saved_ptr_48, ram_end=ram_end)
+                        self.xcp_write_ram_unchecked(ptr_addr, saved_ptr, ram_end=ram_end)
+                if sentinel_addr is not None and saved_sentinel is not None:
+                    with contextlib.suppress(Exception):
+                        self.xcp_write_ram_unchecked(sentinel_addr, saved_sentinel, ram_end=ram_end)
 
     def xcp_read_fast_regions(
         self,
@@ -1110,9 +1128,8 @@ class MrrCanLink(J533CanLink):
         # Native J533 Application-mode routing forwards UDS (0x757/0x7C1) and 29-bit XCP (0x1BFEBA00/01),
         # but NEVER forwards 11-bit Fast CAN 0x77E from Extended CAN ch2 to Diag CAN ch3.
         native_gateway_only = self.via_gateway and not self.via_bridge
-        # Gen 2 (MPC5675K, tlb1_sram_entry != 0x0B) temporarily redirects live OS pointer 0x40000048 during
-        # xcp_configure_sram_exec, which races with the 1 ms RT tick over SLCAN/D-PDU and resets the radar (#76, #105).
-        # Standard XCP UPLOAD is 100% non-intrusive and fast enough for DFLASH0 (64 KiB) & CFLASH reads on Gen 2.
+        # Gen 2 (MPC5675K, tlb1_sram_entry != 0x0B) uses standard non-intrusive XCP SHORT_UPLOAD for reads
+        # without invoking the TLB1 MMU dispatch hook during read-only DFLASH0 / CFLASH dumps (#76, #105).
         can_use_fast = (
             not is_dpdu
             and not native_gateway_only
@@ -1151,16 +1168,21 @@ class MrrCanLink(J533CanLink):
                 results.append((name, data, (reg_len + 6) // 7, elapsed))
             return results
 
+        ctrl_addr = int(prof.get("driver_control_addr") or MRR_DRIVER_CONTROL)
+        drv_addr = int(prof.get("driver_address") or MRR_DRIVER_ADDRESS)
         dto_buf = int(prof.get("xcp_dto_buffer") or 0x4003A26C)
-        driver_code = mrr_build_fast_read_ram_driver(dto_buffer_addr=dto_buf)
+        driver_code = mrr_build_fast_read_ram_driver(
+            dto_buffer_addr=dto_buf,
+            driver_control_addr=ctrl_addr,
+        )
         ctrl_save_size = 0x70 if int(prof.get("tlb1_sram_entry") or 0x0B) != 0x0B else 0x3C
         original_arg_state = self.xcp_read_memory(r3_arg_state, 8)
-        original_control = self.xcp_read_memory(MRR_DRIVER_CONTROL, ctrl_save_size)
-        original_payload = self.xcp_read_memory(MRR_DRIVER_ADDRESS, len(driver_code))
+        original_control = self.xcp_read_memory(ctrl_addr, ctrl_save_size)
+        original_payload = self.xcp_read_memory(drv_addr, len(driver_code))
         self.last_read_used_fast = True
         try:
             self.xcp_configure_sram_exec(True, profile=prof)
-            self.xcp_write_ram(MRR_DRIVER_ADDRESS, driver_code, ram_end=ram_end)
+            self.xcp_write_ram(drv_addr, driver_code, ram_end=ram_end)
             first_addr, first_len = non_empty[0][1], non_empty[0][2]
             initial_frames = min(64, (first_len + 7) // 8)
             initial_ctrl = mrr_build_fast_read_control_block(
@@ -1168,8 +1190,8 @@ class MrrCanLink(J533CanLink):
                 initial_frames * 8,
                 timeout_loops=timeout_loops,
             )
-            self.xcp_write_ram(MRR_DRIVER_CONTROL, initial_ctrl, ram_end=ram_end)
-            self.xcp_write_ram(synch_slot, MRR_DRIVER_ADDRESS.to_bytes(4, "big"), ram_end=ram_end)
+            self.xcp_write_ram(ctrl_addr, initial_ctrl, ram_end=ram_end)
+            self.xcp_write_ram(synch_slot, drv_addr.to_bytes(4, "big"), ram_end=ram_end)
             self.drain_rx(max_frames=64, quick=True)
             state = {
                 "expected_addr": first_addr,
@@ -1197,13 +1219,13 @@ class MrrCanLink(J533CanLink):
                                     self.drain_rx(max_frames=128, quick=True)
                                 if chunk_try == 0 and n_frames == state["last_frames"]:
                                     self.xcp_write_ram_unchecked(
-                                        MRR_DRIVER_CONTROL,
+                                        ctrl_addr,
                                         chunk_addr.to_bytes(4, "big"),
                                         ram_end=ram_end,
                                     )
                                 else:
                                     self.xcp_write_ram_unchecked(
-                                        MRR_DRIVER_CONTROL,
+                                        ctrl_addr,
                                         chunk_addr.to_bytes(4, "big") + n_frames.to_bytes(4, "big"),
                                         ram_end=ram_end,
                                     )
@@ -1254,8 +1276,8 @@ class MrrCanLink(J533CanLink):
                 ("disable_sram_exec", lambda: self.xcp_configure_sram_exec(False, profile=prof)),
                 ("restore_synch_post", lambda: self.xcp_write_ram(synch_slot, original_slot, ram_end=ram_end)),
                 ("restore_arg_state", lambda: self.xcp_write_ram(r3_arg_state, original_arg_state, ram_end=ram_end)),
-                ("restore_ctrl", lambda: self.xcp_write_ram(MRR_DRIVER_CONTROL, original_control, ram_end=ram_end)),
-                ("restore_payload", lambda: self.xcp_write_ram(MRR_DRIVER_ADDRESS, original_payload, ram_end=ram_end)),
+                ("restore_ctrl", lambda: self.xcp_write_ram(ctrl_addr, original_control, ram_end=ram_end)),
+                ("restore_payload", lambda: self.xcp_write_ram(drv_addr, original_payload, ram_end=ram_end)),
             ):
                 try:
                     fn()
@@ -1372,11 +1394,17 @@ class MrrCanLink(J533CanLink):
         ram_end = int(profile["ram_safe_end"])
         sbc_tb = int(profile.get("sbc_last_tb_addr") or 0x40025E28)
         dto_buf = int(profile.get("xcp_dto_buffer") or 0x4003A26C)
-        fast_wr_drv = mrr_build_fast_write_ram_driver(sbc_last_tb_addr=sbc_tb, dto_buffer_addr=dto_buf)
-        self.xcp_write_ram(MRR_DRIVER_ADDRESS, fast_wr_drv, ram_end=ram_end)
-        self.xcp_write_ram(synch_slot, MRR_DRIVER_ADDRESS.to_bytes(4, "big"), ram_end=ram_end)
-        self.xcp_write_ram(MRR_DRIVER_CONTROL + 0x0C, timeout_loops.to_bytes(4, "big"), ram_end=ram_end)
-        self.xcp_write_ram(MRR_DRIVER_CONTROL + 0x60, b"\x00" * 8, ram_end=ram_end)
+        ctrl_addr = int(profile.get("driver_control_addr") or MRR_DRIVER_CONTROL)
+        drv_addr = int(profile.get("driver_address") or MRR_DRIVER_ADDRESS)
+        fast_wr_drv = mrr_build_fast_write_ram_driver(
+            sbc_last_tb_addr=sbc_tb,
+            dto_buffer_addr=dto_buf,
+            driver_control_addr=ctrl_addr,
+        )
+        self.xcp_write_ram(drv_addr, fast_wr_drv, ram_end=ram_end)
+        self.xcp_write_ram(synch_slot, drv_addr.to_bytes(4, "big"), ram_end=ram_end)
+        self.xcp_write_ram(ctrl_addr + 0x0C, timeout_loops.to_bytes(4, "big"), ram_end=ram_end)
+        self.xcp_write_ram(ctrl_addr + 0x60, b"\x00" * 8, ram_end=ram_end)
         results: list[tuple[str, int, float]] = []
 
         for name, address, data in regions:
@@ -1394,14 +1422,14 @@ class MrrCanLink(J533CanLink):
                     n_frames = chunk_bytes // 8
                     if chunk_offset == 0:
                         self.xcp_write_ram_unchecked(
-                            MRR_DRIVER_CONTROL,
+                            ctrl_addr,
                             (address + chunk_offset).to_bytes(4, "big") + n_frames.to_bytes(4, "big"),
                             ram_end=ram_end,
                         )
                         last_n_frames = n_frames
                     elif n_frames != last_n_frames:
                         self.xcp_write_ram_unchecked(
-                            MRR_DRIVER_CONTROL + 4,
+                            ctrl_addr + 4,
                             n_frames.to_bytes(4, "big"),
                             ram_end=ram_end,
                         )
@@ -1428,7 +1456,7 @@ class MrrCanLink(J533CanLink):
                 stream_sec += time.monotonic() - t0
             results.append((name, batches, stream_sec))
 
-        wd_words = self.xcp_read_memory(MRR_DRIVER_CONTROL + 0x60, 8)
+        wd_words = self.xcp_read_memory(ctrl_addr + 0x60, 8)
         self.last_wd_kick_count = int.from_bytes(wd_words[0:4], "big")
         self.last_wd_challenge = int.from_bytes(wd_words[4:8], "big")
         return results
@@ -1529,6 +1557,9 @@ class MrrCanLink(J533CanLink):
         dto_buf = int(prof.get("xcp_dto_buffer") or 0x4003A26C)
         flash_drv_low_addr = int(prof.get("flash_driver_addr") or MRR_FLASH_DRIVER_ADDRESS)
         flash_drv_high_addr = int(prof.get("flash_driver_upper_phys") or MRR_FLASH_DRIVER_UPPER_PHYS)
+        ctrl_addr = int(prof.get("driver_control_addr") or MRR_DRIVER_CONTROL)
+        drv_addr = int(prof.get("driver_address") or MRR_DRIVER_ADDRESS)
+        sector_drv_addr = int(prof.get("flash_sector_driver_addr") or MRR_FLASH_SECTOR_DRIVER_ADDR)
 
         canary_before = self.xcp_read_memory(canary_addr, 8)
         if to_write:
@@ -1539,15 +1570,20 @@ class MrrCanLink(J533CanLink):
                 raise RuntimeError(f"Unexpected XCP SYNCH handler: {original_slot.hex()}")
             ctrl_save_size = max(MRR_DRIVER_CONTROL_SAVE_SIZE, 0x70)
             original_arg_state = self.xcp_read_memory(r3_arg_state, 8)
-            original_control = self.xcp_read_memory(MRR_DRIVER_CONTROL, ctrl_save_size)
-            sector_drv_addr = MRR_FLASH_SECTOR_DRIVER_ADDR
+            original_control = self.xcp_read_memory(ctrl_addr, ctrl_save_size)
             sector_drv_code = mrr_build_flash_sector_write_driver(
                 mcu=prof["mcu"],
                 sbc_last_tb_addr=sbc_tb,
                 dto_buffer_addr=dto_buf,
+                driver_control_addr=ctrl_addr,
+                sector_driver_addr=sector_drv_addr,
             )
             padded_sector_drv = sector_drv_code + b"\x00" * ((-len(sector_drv_code)) % 8)
-            fast_wr_drv = mrr_build_fast_write_ram_driver(sbc_last_tb_addr=sbc_tb, dto_buffer_addr=dto_buf)
+            fast_wr_drv = mrr_build_fast_write_ram_driver(
+                sbc_last_tb_addr=sbc_tb,
+                dto_buffer_addr=dto_buf,
+                driver_control_addr=ctrl_addr,
+            )
             # Save all SRAM areas that will be overwritten (critical on MPC5675K where 0x4007C000 overlaps live KS/IKA/GFA/NvM SRAM!)
             saved_flash_ram = self.xcp_read_fast_regions(
                 [
@@ -1563,7 +1599,7 @@ class MrrCanLink(J533CanLink):
             orig_drv_high = saved_flash_ram[1][1]
             orig_sector_drv = saved_flash_ram[2][1]
             orig_stage = saved_flash_ram[3][1]
-            original_payload = self.xcp_read_memory(MRR_DRIVER_ADDRESS, len(fast_wr_drv))
+            original_payload = self.xcp_read_memory(drv_addr, len(fast_wr_drv))
             reporter.check_cancelled()
             sram_written = False
             with reporter.uninterruptible():
@@ -1600,8 +1636,8 @@ class MrrCanLink(J533CanLink):
                             + (0).to_bytes(4, "big")
                             + timeout_loops.to_bytes(4, "big")
                         )
-                        self.xcp_write_ram(MRR_DRIVER_CONTROL + 0x28, ctrl_params, ram_end=ram_end)
-                        self.xcp_write_ram(MRR_DRIVER_CONTROL + 0x60, b"\x00" * 8, ram_end=ram_end)
+                        self.xcp_write_ram(ctrl_addr + 0x28, ctrl_params, ram_end=ram_end)
+                        self.xcp_write_ram(ctrl_addr + 0x60, b"\x00" * 8, ram_end=ram_end)
                         with self.suspend_rx_trace():
                             dto, batches, stream_sec = self._stream_on_ready(
                                 data,
@@ -1612,8 +1648,8 @@ class MrrCanLink(J533CanLink):
                                 label=f"flash_0x{addr:06X}",
                                 reporter=reporter,
                             )
-                        status_words = self.xcp_read_memory(MRR_DRIVER_CONTROL + 0x30, 8)
-                        wd_words = self.xcp_read_memory(MRR_DRIVER_CONTROL + 0x60, 8)
+                        status_words = self.xcp_read_memory(ctrl_addr + 0x30, 8)
+                        wd_words = self.xcp_read_memory(ctrl_addr + 0x60, 8)
                         drv_status = int.from_bytes(status_words[0:4], "big")
                         drv_detail = int.from_bytes(status_words[4:8], "big")
                         wd_kicks = int.from_bytes(wd_words[0:4], "big")
@@ -1660,8 +1696,8 @@ class MrrCanLink(J533CanLink):
                             ("disable_sram_exec", lambda: self.xcp_configure_sram_exec(False, profile=prof)),
                             ("restore_synch_post", lambda: self.xcp_write_ram(synch_slot, original_slot, ram_end=ram_end)),
                             ("restore_arg_state", lambda: self.xcp_write_ram(r3_arg_state, original_arg_state, ram_end=ram_end)),
-                            ("restore_ctrl", lambda: self.xcp_write_ram(MRR_DRIVER_CONTROL, original_control, ram_end=ram_end)),
-                            ("restore_payload", lambda: self.xcp_write_ram(MRR_DRIVER_ADDRESS, original_payload, ram_end=ram_end)),
+                            ("restore_ctrl", lambda: self.xcp_write_ram(ctrl_addr, original_control, ram_end=ram_end)),
+                            ("restore_payload", lambda: self.xcp_write_ram(drv_addr, original_payload, ram_end=ram_end)),
                         ]
                     )
                     for step_name, fn in cleanup_steps:
@@ -1710,6 +1746,32 @@ def _warn_dpdu_29bit_mrr(reporter: OperationReporter) -> None:
             "оборудовании; рекомендуется нативный CAN-адаптер (CANable / gs_usb / PCAN / SocketCAN).",
             "29-bit D-PDU RawMode for 13 ACC Radar XCP (0x1BFEBA00/01) is unverified on hardware; "
             "a native CAN adapter (CANable / gs_usb / PCAN / SocketCAN) is recommended.",
+        )
+    )
+
+
+def _require_bosch_mrr_platform(passport: dict[str, Any], sup: dict[str, Any]) -> None:
+    """Refuse Bosch MRR XCP / Login 24085 / Flash workflows on non-Bosch radar platforms (e.g. 2Q0 / Continental, #180/#183)."""
+    if not passport or sup.get("bosch_family", True):
+        return
+    pn = str(passport.get("part_number") or sup.get("part_number") or passport.get("hw_part_number") or "").strip()
+    sw = str(passport.get("sw_version") or sup.get("sw_version") or "").strip()
+    sys_name = str(passport.get("system_name") or "").strip()
+    asam = str(passport.get("asam_odx") or "").strip()
+    unit_ru = f"{pn} (ПО {sw})" if (pn and sw) else (pn or (f"ПО {sw}" if sw else "13 ACC"))
+    unit_en = f"{pn} (SW {sw})" if (pn and sw) else (pn or (f"SW {sw}" if sw else "13 ACC"))
+    meta_parts = [x for x in (sys_name, asam) if x]
+    meta_str = f" [{', '.join(meta_parts)}]" if meta_parts else ""
+    raise RuntimeError(
+        tr(
+            f"Радар 13 ACC {unit_ru}{meta_str} относится к неподдерживаемой платформе (не Bosch MRR1Plus / MRRevo14F). "
+            "XCP (0x1BFEBA00), активация XcpGate (Login 24085), чтение памяти и патчи CP/SWaP Bosch MRR "
+            "применимы только к радарам Bosch MRR1Plus (3Q0) и MRRevo14F (5Q0 / 3QF) на MPC5674K / MPC5675K. "
+            "Для этого блока доступно только чтение паспорта, статуса и DTC по UDS.",
+            f"13 ACC Radar {unit_en}{meta_str} belongs to an unsupported radar platform (not Bosch MRR1Plus / MRRevo14F). "
+            "Bosch MRR XCP (0x1BFEBA00), XcpGate activation (Login 24085), memory reads, and CP/SWaP patching "
+            "apply only to Bosch MRR1Plus (3Q0) and MRRevo14F (5Q0 / 3QF) on MPC5674K / MPC5675K. "
+            "Only UDS passport, status, and DTC reading is available for this unit.",
         )
     )
 
@@ -1806,6 +1868,67 @@ def _wait_mrr_gateway_routing(link: MrrCanLink, *, attempts: int = 4) -> bool:
     return False
 
 
+def _precheck_mrr_platform_before_bridge(
+    port: str,
+    *,
+    interface: str = "slcan",
+    log_path: Path | None = None,
+    sw_profile: str | None = None,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> None:
+    """Fast UDS passport probe over standard J533 routing before entering the 4-channel RAM-bridge scan (#180, #183)."""
+    del reporter
+    passport: dict[str, Any] = {}
+    precheck_dids: tuple[tuple[str, int], ...] = (
+        ("part_number", 0xF187),
+        ("sw_version", 0xF189),
+        ("hw_part_number", 0xF191),
+        ("system_name", 0xF197),
+        ("asam_odx", 0xF19E),
+    )
+    opened_real_non_dpdu = False
+
+    def _probe(link: MrrCanLink) -> None:
+        replied = False
+        for idx, (field_name, did) in enumerate(precheck_dids):
+            try:
+                val = link.read_did(did, timeout=0.6 if idx == 0 else 0.5)
+                replied = True
+                passport[field_name] = _clean_ascii(val)
+            except UdsNegativeResponse:
+                replied = True
+            except (*TRANSPORT_ERRORS, UnexpectedUdsResponse):
+                if not replied and idx == 0:
+                    continue
+                if not replied and idx >= 1:
+                    break
+
+    try:
+        with MrrCanLink(
+            port,
+            interface=interface,
+            log_path=log_path,
+            via_gateway=True,
+            via_bridge=False,
+            sw_profile=sw_profile,
+        ) as link:
+            opened_real_non_dpdu = (not link._is_fake_bus()) and (interface != "dpdu")
+            if link._should_use_hw_uds():
+                with link.uds_session():
+                    _probe(link)
+            else:
+                _probe(link)
+    except Exception:  # noqa: BLE001
+        return
+
+    if passport:
+        sup = mrr_support_info(passport, sw_version=sw_profile or "")
+        _require_bosch_mrr_platform(passport, sup)
+
+    if opened_real_non_dpdu:
+        time.sleep(0.15)
+
+
 @contextlib.contextmanager
 def _managed_mrr_session(
     port: str,
@@ -1858,6 +1981,14 @@ def _managed_mrr_session(
                 ) as link:
                     yield link, True
             return
+
+        _precheck_mrr_platform_before_bridge(
+            port,
+            interface=interface,
+            log_path=log_path,
+            sw_profile=sw_profile,
+            reporter=reporter,
+        )
 
         from contitool.can.bridge import bridge_bus_label
 
@@ -2180,11 +2311,12 @@ def can_mrr_read_keys(
     ) as (link, bridged):
         reporter.step(1, 3, tr("Чтение паспорта и статуса 13 ACC Radar…", "Reading 13 ACC Radar passport & status…"))
         passport = link.read_passport()
-        status = link.read_status_dids()
         prof = mrr_detect_profile(passport, sw_version=sw_profile or "")
         sup = mrr_support_info(passport, sw_version=sw_profile or "")
+        _require_bosch_mrr_platform(passport, sup)
         if sup["warning"]:
             reporter.warning(sup["warning"])
+        status = link.read_status_dids()
 
         reporter.step(2, 3, tr("Подключение и разблокировка XCP (0x1BFEBA00)…", "Connecting and unlocking XCP (0x1BFEBA00)…"))
         xcp_info = link.ensure_xcp_enabled(reporter=reporter)
@@ -2442,6 +2574,8 @@ def can_mrr_write_keys(
         if current_ika is not None:
             active_ika = _norm_key_16b(current_ika, "current_ika")
         else:
+            sup = mrr_support_info(passport, sw_version=sw_profile or "")
+            _require_bosch_mrr_platform(passport, sup)
             reporter.info(
                 tr(
                     "Текущий IKA не указан — автоматическое чтение текущего IKA по XCP…",
@@ -2606,6 +2740,8 @@ def can_mrr_reset_cp_counter(
         reporter=reporter,
     ) as (link, bridged):
         passport = link.read_passport()
+        sup = mrr_support_info(passport, sw_version=sw_profile or "")
+        _require_bosch_mrr_platform(passport, sup)
         status_before = link.read_status_dids()
         _require_matching_mrr_sw_profile(passport, sw_profile, force=force)
         prof = mrr_detect_profile(passport, sw_version=sw_profile or "")
@@ -2716,6 +2852,7 @@ def can_mrr_read_memory(
         passport = link.read_passport()
         prof = mrr_detect_profile(passport, sw_version=sw_profile or "")
         sup = mrr_support_info(passport, sw_version=sw_profile or "")
+        _require_bosch_mrr_platform(passport, sup)
         if sup["warning"]:
             reporter.warning(sup["warning"])
         link.ensure_xcp_enabled(reporter=reporter)
@@ -2879,6 +3016,8 @@ def _flash_mrr_cp_mode(
             raise _err_mrr_flash_requires_fast_can()
         reporter.step(1, 5, tr("Чтение паспорта и статуса 13 ACC Radar…", "Reading 13 ACC Radar passport & status…"))
         passport = link.read_passport()
+        sup = mrr_support_info(passport, sw_version=sw_profile or "")
+        _require_bosch_mrr_platform(passport, sup)
         status_before = link.read_status_dids()
         _require_matching_mrr_sw_profile(passport, sw_profile, force=force)
         prof = mrr_detect_profile(passport, sw_version=sw_profile or "")
@@ -3183,6 +3322,8 @@ def _flash_mrr_swap_mode(
             raise _err_mrr_flash_requires_fast_can()
         reporter.step(1, 5, tr("Чтение паспорта и статуса 13 ACC Radar…", "Reading 13 ACC Radar passport & status…"))
         passport = link.read_passport()
+        sup = mrr_support_info(passport, sw_version=sw_profile or "")
+        _require_bosch_mrr_platform(passport, sup)
         status_before = link.read_status_dids()
         _require_matching_mrr_sw_profile(passport, sw_profile, force=force)
         prof = mrr_detect_profile(passport, sw_version=sw_profile or "")

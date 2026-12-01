@@ -1,4 +1,4 @@
-"""Regression tests for 13 ACC Radar (MRR) issues #116, #124, #140, #141, #142, #143, #144, #145."""
+"""Regression tests for 13 ACC Radar (MRR) issues #116, #124, #140, #141, #142, #143, #144, #145, #174, #178, #180, #183."""
 
 from __future__ import annotations
 
@@ -14,13 +14,25 @@ from contitool.can.mrr import (
     can_mrr_activate_swap,
     can_mrr_deactivate_cp,
     can_mrr_read_keys,
+    can_mrr_read_memory,
     can_mrr_restore_cp_stock,
     can_mrr_restore_swap_stock,
+    can_mrr_status,
+    can_mrr_swap_status,
 )
 from contitool.core.mrr import (
+    MRR_GEN2_DRIVER_ADDRESS,
+    MRR_GEN2_DRIVER_CONTROL,
+    MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
+    MRR_GEN2_MMU_R31_BASE,
     MRR_PROFILES,
+    MRR_UDS_RX_ID,
     MRR_XCP_RX_ID,
+    _VleBuilder,
+    mrr_build_fast_read_ram_driver,
+    mrr_build_fast_write_ram_driver,
     mrr_build_flash_sector_write_driver,
+    mrr_build_tlb1_0b_descriptor,
     mrr_get_profile,
     mrr_xcp_compute_key,
 )
@@ -518,8 +530,10 @@ def test_mrr_xcp_request_recycles_dpdu_tx_and_holds_during_sram_exec() -> None:
 
         def maybe_recycle_tx(self) -> None:
             self.recycle_checks += 1
+            ptr = bytes(self.sram.get(0x40000748 + i, 0) for i in range(4))
+            sent = bytes(self.sram.get(0x4005FC08 + i, 0) for i in range(4))
             ptr48 = bytes(self.sram.get(0x40000048 + i, 0) for i in range(4))
-            if ptr48 != b"\x00\x00\x00\x00":
+            if ptr != b"\x00\x00\x00\x00" or sent != b"\x00\x00\x00\x00" or ptr48 != b"\x00\x00\x00\x00":
                 self.recycle_during_ptr48 = True
 
     bus = RecycleTrackingMrrBus()
@@ -582,4 +596,267 @@ def test_mrr_issue_116_gen2_0780_user_stack_layout_and_tlb1_flash_driver(tmp_pat
     assert bus.user_stack_writes == []
     assert res["flash_result"]["user_stack_canary_before"] == "5a5aa5a5a5a55a5a"
     assert res["flash_result"]["user_stack_canary_after"] == "5a5aa5a5a5a55a5a"
+
+
+# ── Issues #174 (SW 0780) & #178 (SW 0682): MPC5675K Gen 2 SRAM & TLB1[0x15] layout ──
+@pytest.mark.parametrize("sw", ["0682", "0780"])
+def test_mrr_issues_174_178_gen2_tlb1_15_sram_layout_and_safe_r31_hook(tmp_path: Path, sw: str) -> None:
+    """#174/#178: MPC5675K Gen 2 uses TLB1[0x15] (0x40040000, 128 KiB, tsz=0x07), free SRAM 0x40057000/57100/5A800,
+    and r31_base=0x40000700 (ptr=0x40000748, sentinel=0x4005FC08) leaving 0x40000048 and 0x40038000..0x40039FFF untouched."""
+    # 1. All 4 MPC5675K profiles must use TLB1[0x15] and Gen 2 free-SRAM addresses
+    for g2_sw in ("0682", "X720", "0771", "0780"):
+        p = mrr_get_profile(g2_sw)
+        assert p["tlb1_sram_entry"] == 0x15
+        assert p["driver_control_addr"] == MRR_GEN2_DRIVER_CONTROL == 0x40057000
+        assert p["driver_address"] == MRR_GEN2_DRIVER_ADDRESS == 0x40057100
+        assert p["flash_sector_driver_addr"] == MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR == 0x4005A800
+
+    # Verify sentinel address math: (0x40057000 + 8 + ((0x40000700 * 20) & 0xFFFFFFFF)) & 0xFFFFFFFF == 0x4005FC08
+    expected_ptr_addr = MRR_GEN2_MMU_R31_BASE + 0x48
+    expected_sentinel_addr = (
+        MRR_GEN2_DRIVER_CONTROL + 8 + ((MRR_GEN2_MMU_R31_BASE * 20) & 0xFFFFFFFF)
+    ) & 0xFFFFFFFF
+    assert expected_ptr_addr == 0x40000748
+    assert expected_sentinel_addr == 0x4005FC08
+
+    # 2. Verify Gen 2 TLB1[0x15] descriptor layout (exec and non-exec, plus custom r31_base)
+    prof = mrr_get_profile(sw)
+    desc_exec = mrr_build_tlb1_0b_descriptor(
+        True,
+        mmu_load_single_entry=int(prof["mmu_load_single_entry"]),
+        tlb1_entry=0x15,
+        driver_control_addr=MRR_GEN2_DRIVER_CONTROL,
+    )
+    assert len(desc_exec) == 0x68
+    assert desc_exec[0x00:0x04] == b"\xff\x00\x00\x00"
+    assert int.from_bytes(desc_exec[0x04:0x08], "big") == MRR_GEN2_MMU_R31_BASE == 0x40000700
+    assert desc_exec[0x0C:0x10] == bytes([0x02, 0x15, 0x00, 0x07])  # tsz == 0x07 (128 KiB), NOT 0x06
+    assert int.from_bytes(desc_exec[0x14:0x18], "big") == 0x00000037
+    assert int.from_bytes(desc_exec[0x18:0x1C], "big") == 0x40040000  # EPN
+    assert int.from_bytes(desc_exec[0x1C:0x20], "big") == 0x40040000  # RPN
+    assert int.from_bytes(desc_exec[0x64:0x68], "big") == int(prof["mmu_load_single_entry"])
+
+    desc_noexec = mrr_build_tlb1_0b_descriptor(
+        False,
+        mmu_load_single_entry=int(prof["mmu_load_single_entry"]),
+        tlb1_entry=0x15,
+        driver_control_addr=MRR_GEN2_DRIVER_CONTROL,
+        r31_base=0x40000800,
+    )
+    assert int.from_bytes(desc_noexec[0x04:0x08], "big") == 0x40000800
+    assert int.from_bytes(desc_noexec[0x14:0x18], "big") == 0x00000007
+
+    # Non-0x15 Gen 2 entry still uses 0x40020000 with tsz == 0x07
+    desc_14 = mrr_build_tlb1_0b_descriptor(True, tlb1_entry=0x14)
+    assert desc_14[0x0C:0x10] == bytes([0x02, 0x14, 0x00, 0x07])
+    assert int.from_bytes(desc_14[0x18:0x1C], "big") == 0x40020000
+
+    # 3. Verify Gen 2 parameterized drivers embed 0x40057000 / 0x40057060 / 0x4005A804 (never 0x40039800 / 0x40038804)
+    fr_g2 = mrr_build_fast_read_ram_driver(
+        dto_buffer_addr=int(prof["xcp_dto_buffer"]),
+        driver_control_addr=MRR_GEN2_DRIVER_CONTROL,
+    )
+    fw_g2 = mrr_build_fast_write_ram_driver(
+        sbc_last_tb_addr=int(prof["sbc_last_tb_addr"]),
+        dto_buffer_addr=int(prof["xcp_dto_buffer"]),
+        driver_control_addr=MRR_GEN2_DRIVER_CONTROL,
+    )
+    fs_g2 = mrr_build_flash_sector_write_driver(
+        mcu=prof["mcu"],
+        sbc_last_tb_addr=int(prof["sbc_last_tb_addr"]),
+        dto_buffer_addr=int(prof["xcp_dto_buffer"]),
+        driver_control_addr=MRR_GEN2_DRIVER_CONTROL,
+        sector_driver_addr=MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
+    )
+    b_wd = _VleBuilder()
+    b_wd.li32(3, MRR_GEN2_DRIVER_CONTROL + 0x60)
+    wd_ctrl_seq = b_wd.finish()
+    b_cb = _VleBuilder()
+    b_cb.li32(24, MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR + 4)
+    wd_cb_seq = b_cb.finish()
+    for drv in (fr_g2, fw_g2, fs_g2):
+        assert bytes.fromhex("73e8e0051fff7000") in drv
+        assert bytes.fromhex("73e8e0041fff9800") not in drv
+    assert fw_g2.count(wd_ctrl_seq) == 2
+    assert fs_g2.count(wd_ctrl_seq) == 2
+    assert wd_cb_seq in fs_g2
+
+    # 4. Live CP flash on Gen 2 with guarded bus verifying forbidden areas are never written and hook words are restored
+    orig_canary_48 = bytes.fromhex("a1b2c3d4")
+    orig_ptr_748 = bytes.fromhex("11223344")
+    orig_sentinel_fc08 = bytes.fromhex("55667788")
+    orig_os_38000 = bytes.fromhex("cafebabedeadbeef")
+    orig_os_39800 = bytes.fromhex("feedface12345678")
+
+    class GuardedGen2Bus(FakeMrrBus):
+        def __init__(self) -> None:
+            self.forbidden_writes: list[tuple[int, int]] = []
+            self.mmu_dispatch_snapshots: list[tuple[bytes, bytes, bytes]] = []
+            super().__init__(sw_profile=sw, xcp_gate_open=True)
+            self._write_mem(0x40000048, orig_canary_48)
+            self._write_mem(0x40038000, orig_os_38000)
+            self._write_mem(0x40039800, orig_os_39800)
+            self._write_mem(0x40000748, orig_ptr_748)
+            self._write_mem(0x4005FC08, orig_sentinel_fc08)
+            self.forbidden_writes.clear()
+
+        def _write_mem(self, address: int, data: bytes) -> None:
+            end = address + len(data)
+            # System stack canary window 0x40000000..0x40000664 (incl. 0x40000048) and live OS SRAM 0x40038000..0x40039FFF
+            if max(address, 0x40000000) < min(end, 0x40000664):
+                self.forbidden_writes.append((address, len(data)))
+            if max(address, 0x40038000) < min(end, 0x4003A000):
+                self.forbidden_writes.append((address, len(data)))
+            super()._write_mem(address, data)
+
+        def _emulate_synch_dispatch(self) -> None:
+            synch_slot = int(self.profile.get("xcp_synch_slot") or 0)
+            target_fn = int.from_bytes(self._read_mem(synch_slot, 4), "big") if synch_slot else 0
+            if target_fn == int(self.profile["mmu_dispatch_wrapper"]):
+                self.mmu_dispatch_snapshots.append(
+                    (
+                        self._read_mem(0x40000748, 4),
+                        self._read_mem(0x4005FC08, 4),
+                        self._read_mem(MRR_GEN2_DRIVER_CONTROL + 8, 0x68),
+                    )
+                )
+            super()._emulate_synch_dispatch()
+
+    bus = GuardedGen2Bus()
+    res = can_mrr_deactivate_cp("fake", bus=bus, session_dir=tmp_path / f"cp_{sw}")
+    assert res["cp_patch_state"] == "cp_disabled"
+    assert bus.forbidden_writes == []
+    assert bus._read_mem(0x40000048, 4) == orig_canary_48
+    assert bus._read_mem(0x40038000, 8) == orig_os_38000
+    assert bus._read_mem(0x40039800, 8) == orig_os_39800
+    # Hook locations MUST have been actively written during both MMU enable & disable dispatches, then restored!
+    assert len(bus.mmu_dispatch_snapshots) == 2
+    for ptr_snap, sent_snap, desc_snap in bus.mmu_dispatch_snapshots:
+        assert int.from_bytes(ptr_snap, "big") == MRR_GEN2_DRIVER_CONTROL + 0x14 == 0x40057014
+        assert sent_snap == b"\xff\x00\x00\x00"
+        assert desc_snap[0x0C:0x10] == bytes([0x02, 0x15, 0x00, 0x07])
+        assert int.from_bytes(desc_snap[0x18:0x1C], "big") == 0x40040000
+    assert bus._read_mem(0x40000748, 4) == orig_ptr_748
+    assert bus._read_mem(0x4005FC08, 4) == orig_sentinel_fc08
+
+    # Gen 2 fast-read remains disabled on xcp_read_fast_regions
+    with MrrCanLink("fake", interface="slcan", bus=bus, sw_profile=sw) as link:
+        link.xcp_connect_and_unlock()
+        regs = link.xcp_read_fast_regions([("dflash0", 0x00800000, 32)], profile=prof)
+        assert len(regs[0][1]) == 32
+        assert link.last_read_used_fast is False
+
+
+# ── Issues #180 (2Q0907572M) & #183 (2Q0907572AC): Non-Bosch radar platform gate ──
+@pytest.mark.parametrize(
+    ("pn_bytes", "sw_bytes", "sys_bytes", "odx_bytes"),
+    [
+        (b"2Q0907572M ", b"0372", b"ACC BOSCH MQB", b"EV_ACCBOSCHVW376"),
+        (b"2Q0907572AC", b"0396", b"ACC CONTI    ", b"EV_ACCMRRCONTIVW376"),
+    ],
+)
+def test_mrr_issues_180_183_non_bosch_2q0_radar_blocked_cleanly_without_login_24085(
+    monkeypatch,
+    pn_bytes: bytes,
+    sw_bytes: bytes,
+    sys_bytes: bytes,
+    odx_bytes: bytes,
+) -> None:
+    """#180/#183: 2Q0 radars fail cleanly with bilingual error on XCP/flash ops without trying Login 24085 or bridge scan,
+    while UDS-only status and SWaP status reads continue to work."""
+    pn_str = pn_bytes.decode("ascii").strip()
+
+    class NonBosch2Q0Bus(FakeMrrBus):
+        def __init__(self) -> None:
+            super().__init__(sw_profile="0780", xcp_gate_open=False)
+            self.uds_sids_seen: list[bytes] = []
+            self.xcp_frames_seen: list[bytes] = []
+
+        def _handle_uds(self, pdu: bytes) -> None:
+            self.uds_sids_seen.append(bytes(pdu))
+            if pdu[:3] == b"\x22\xf1\x87":
+                self._enqueue_isotp(MRR_UDS_RX_ID, b"\x62\xf1\x87" + pn_bytes)
+                return
+            if pdu[:3] == b"\x22\xf1\x89":
+                self._enqueue_isotp(MRR_UDS_RX_ID, b"\x62\xf1\x89" + sw_bytes)
+                return
+            if pdu[:3] == b"\x22\xf1\x91":
+                self._enqueue_isotp(MRR_UDS_RX_ID, b"\x62\xf1\x91" + pn_bytes)
+                return
+            if pdu[:3] == b"\x22\xf1\x97":
+                self._enqueue_isotp(MRR_UDS_RX_ID, b"\x62\xf1\x97" + sys_bytes)
+                return
+            if pdu[:3] == b"\x22\xf1\x9e":
+                self._enqueue_isotp(MRR_UDS_RX_ID, b"\x62\xf1\x9e" + odx_bytes)
+                return
+            if pdu[:2] in (b"\x27\x03", b"\x27\x04"):
+                self._enqueue_isotp(MRR_UDS_RX_ID, b"\x7f\x27\x35")
+                return
+            super()._handle_uds(pdu)
+
+        def _on_xcp_frame(self, data: bytes) -> None:
+            self.xcp_frames_seen.append(bytes(data))
+            super()._on_xcp_frame(data)
+
+    # 1. Direct CAN: all XCP/flash workflows fail cleanly in RU and EN without sending 27 03/04 (Login 24085) or XCP
+    for lang, expected_tok in (("ru", "неподдерживаемой платформе"), ("en", "unsupported radar platform")):
+        set_lang(lang)
+        for fn, extra_kw in (
+            (can_mrr_read_keys, {}),
+            (can_mrr_read_keys, {"sw_profile": "0780"}),  # even with manual override!
+            (can_mrr_read_memory, {"region": "dflash"}),
+            (can_mrr_deactivate_cp, {}),
+            (can_mrr_restore_cp_stock, {}),
+            (can_mrr_activate_swap, {}),
+            (can_mrr_restore_swap_stock, {}),
+        ):
+            bus = NonBosch2Q0Bus()
+            with pytest.raises(RuntimeError, match=f"{pn_str}.*{expected_tok}"):
+                fn("fake", bus=bus, **extra_kw)
+            assert not any(p[:2] in (b"\x27\x03", b"\x27\x04") for p in bus.uds_sids_seen)
+            assert not any(p[:3] == b"\x2e\x09\x02" for p in bus.uds_sids_seen)
+            assert bus.xcp_frames_seen == []
+
+    # 2. Gateway pre-check: aborts BEFORE j533_can_bridge is ever opened (0 bridge channel scans, 0 Login 24085)
+    set_lang("en")
+    gw_bus = NonBosch2Q0Bus()
+    bridge_called: list[int] = []
+    orig_link_init = MrrCanLink.__init__
+
+    def _inject_2q0_native(self: MrrCanLink, port: str, **kw: Any) -> None:
+        if kw.get("via_gateway") and not kw.get("via_bridge") and kw.get("bus") is None:
+            kw["bus"] = gw_bus
+        orig_link_init(self, port, **kw)
+
+    def _forbid_bridge(port: str, **kw: Any) -> Any:
+        bridge_called.append(int(kw.get("target_channel", -1)))
+        raise AssertionError("j533_can_bridge must NOT be opened for a non-Bosch 2Q0 radar!")
+
+    monkeypatch.setattr(mrr_can_mod, "j533_can_bridge", _forbid_bridge)
+    monkeypatch.setattr(MrrCanLink, "__init__", _inject_2q0_native)
+    with pytest.raises(RuntimeError, match=f"{pn_str}.*unsupported radar platform"):
+        can_mrr_read_keys(
+            "test-port-2q0",
+            interface="slcan",
+            via_gateway=True,
+            gateway_bridge=True,
+            gateway_channel=2,
+            bus=None,
+        )
+    assert bridge_called == []
+    assert not any(p[:2] in (b"\x27\x03", b"\x27\x04") for p in gw_bus.uds_sids_seen)
+    assert gw_bus.xcp_frames_seen == []
+    monkeypatch.undo()
+
+    # 3. UDS-only status & SWaP status remain allowed (never blocked!)
+    uds_bus = NonBosch2Q0Bus()
+    st = can_mrr_status("fake", bus=uds_bus)
+    assert st["passport"]["part_number"] == pn_str
+    assert st["officially_supported"] is False
+    assert st["support_warning_tone"] == "warn"
+
+    sw_st = can_mrr_swap_status("fake", bus=uds_bus)
+    assert sw_st["passport"]["part_number"] == pn_str
+    assert "swap_uds" in sw_st
+
 

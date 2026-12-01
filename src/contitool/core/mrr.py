@@ -90,6 +90,12 @@ MRR_FLASH_DRIVER_SIZE = 0x4000
 MRR_FLASH_SECTOR_DRIVER_ADDR = 0x40038800
 MRR_FLASH_STAGE_BUFFER = 0x40058000
 
+# Gen 2 (MPC5675K) free-SRAM workspace inside TLB1[0x15] (0x40040000..0x4005FFFF)
+MRR_GEN2_DRIVER_CONTROL = 0x40057000
+MRR_GEN2_DRIVER_ADDRESS = 0x40057100
+MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR = 0x4005A800
+MRR_GEN2_MMU_R31_BASE = 0x40000700
+
 C90FL_SECTORS_5674K: tuple[tuple[int, int], ...] = (
     (0x00000000, 0x00004000),
     (0x00004000, 0x00004000),
@@ -471,7 +477,10 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "mmu_dispatch_wrapper": 0x00099652,
         "mmu_load_single_entry": 0x00057BD8,
         "sbc_last_tb_addr": 0x40016F68,
-        "tlb1_sram_entry": 0x14,
+        "tlb1_sram_entry": 0x15,
+        "driver_control_addr": MRR_GEN2_DRIVER_CONTROL,
+        "driver_address": MRR_GEN2_DRIVER_ADDRESS,
+        "flash_sector_driver_addr": MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
         "flash_driver_addr": 0x4007C000,
         "flash_driver_upper_phys": 0x40076000,
         "sram_ika_addr": 0x4007C308,
@@ -549,7 +558,10 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "mmu_dispatch_wrapper": 0x0009AE16,
         "mmu_load_single_entry": 0x00058744,
         "sbc_last_tb_addr": 0x40017760,
-        "tlb1_sram_entry": 0x14,
+        "tlb1_sram_entry": 0x15,
+        "driver_control_addr": MRR_GEN2_DRIVER_CONTROL,
+        "driver_address": MRR_GEN2_DRIVER_ADDRESS,
+        "flash_sector_driver_addr": MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
         "flash_driver_addr": 0x4007C000,
         "flash_driver_upper_phys": 0x40076000,
         "sram_ika_addr": 0x4007C38C,
@@ -627,7 +639,10 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "mmu_dispatch_wrapper": 0x0009C922,
         "mmu_load_single_entry": 0x000599DC,
         "sbc_last_tb_addr": 0x40017CE8,
-        "tlb1_sram_entry": 0x14,
+        "tlb1_sram_entry": 0x15,
+        "driver_control_addr": MRR_GEN2_DRIVER_CONTROL,
+        "driver_address": MRR_GEN2_DRIVER_ADDRESS,
+        "flash_sector_driver_addr": MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
         "flash_driver_addr": 0x4007C000,
         "flash_driver_upper_phys": 0x40076000,
         "sram_ika_addr": 0x4007C9A8,
@@ -705,7 +720,10 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "mmu_dispatch_wrapper": 0x0009CB46,
         "mmu_load_single_entry": 0x00059B3C,
         "sbc_last_tb_addr": 0x40017D00,
-        "tlb1_sram_entry": 0x14,
+        "tlb1_sram_entry": 0x15,
+        "driver_control_addr": MRR_GEN2_DRIVER_CONTROL,
+        "driver_address": MRR_GEN2_DRIVER_ADDRESS,
+        "flash_sector_driver_addr": MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
         "flash_driver_addr": 0x4007C000,
         "flash_driver_upper_phys": 0x40076000,
         "sram_ika_addr": 0x4007C9A8,
@@ -1104,7 +1122,16 @@ def mrr_support_info(
         or str(p.get("part_number") or p.get("F187") or p.get("hw_part_number") or p.get("F191") or "")
     ).strip()
     sw = (sw_version or str(p.get("sw_version") or p.get("F189") or "")).strip()
-    if not pn and not sw:
+    pn_norm = "".join(pn.split()).upper()
+    sys_name = str(p.get("system_name") or p.get("F197") or "").upper()
+    asam = str(p.get("asam_odx") or p.get("F19E") or "").upper()
+    alien_platform = (
+        pn_norm.startswith(("2Q0", "5WA", "7N0"))
+        or "CONTI" in sys_name
+        or "ARS" in sys_name
+        or (bool(asam) and not asam.startswith(("EV_ACCBOSCHVW48", "EV_ACCBOSCHVW416", "EV_ACCBOSCHVW372")))
+    )
+    if not pn and not sw and not alien_platform:
         return {
             "verified": True,
             "bosch_family": True,
@@ -1115,7 +1142,7 @@ def mrr_support_info(
         }
 
     prof = mrr_detect_profile(p, sw_version=sw, part_number=pn)
-    verified = bool(prof.get("verified", False))
+    verified = bool(prof.get("verified", False)) and not alien_platform
     if verified:
         return {
             "verified": True,
@@ -1126,15 +1153,6 @@ def mrr_support_info(
             "tone": "ok",
         }
 
-    pn_norm = "".join(pn.split()).upper()
-    sys_name = str(p.get("system_name") or p.get("F197") or "").upper()
-    asam = str(p.get("asam_odx") or p.get("F19E") or "").upper()
-    alien_platform = (
-        pn_norm.startswith(("2Q0", "5WA", "7N0"))
-        or "CONTI" in sys_name
-        or "ARS" in sys_name
-        or (bool(asam) and not asam.startswith(("EV_ACCBOSCHVW48", "EV_ACCBOSCHVW416", "EV_ACCBOSCHVW372")))
-    )
     bosch_family = (not alien_platform) and (
         pn_norm.startswith(
             ("3Q0907572", "3QF907572", "3QF907561", "5QF907572", "5QF907561", "5Q0907572", "5Q0907561", "561907567")
@@ -1143,8 +1161,10 @@ def mrr_support_info(
         or asam.startswith(("EV_ACCBOSCHVW48", "EV_ACCBOSCHVW416", "EV_ACCBOSCHVW372"))
     )
 
-    unit_id_ru = f"{pn} (ПО {sw})" if (pn and sw) else (pn or f"ПО {sw}")
-    unit_id_en = f"{pn} (SW {sw})" if (pn and sw) else (pn or f"SW {sw}")
+    disp_sw = str(p.get("sw_version") or p.get("F189") or sw).strip() if alien_platform else sw
+    unit_fallback = asam or sys_name or "13 ACC"
+    unit_id_ru = f"{pn} (ПО {disp_sw})" if (pn and disp_sw) else (pn or (f"ПО {disp_sw}" if disp_sw else unit_fallback))
+    unit_id_en = f"{pn} (SW {disp_sw})" if (pn and disp_sw) else (pn or (f"SW {disp_sw}" if disp_sw else unit_fallback))
     if bosch_family:
         warning = tr(
             f"Блок {unit_id_ru} официально не поддерживается для патчей CP/SWaP. "
@@ -3127,7 +3147,11 @@ def _e_addi8(rd: int, ra: int, imm8: int) -> int:
     return 0x18008000 | (rd << 21) | (ra << 16) | (imm8 & 0xFF)
 
 
-def _emit_sbc_wd_helpers(b: _VleBuilder, sbc_last_tb_addr: int = 0x40025E28) -> None:
+def _emit_sbc_wd_helpers(
+    b: _VleBuilder,
+    sbc_last_tb_addr: int = 0x40025E28,
+    driver_control_addr: int = MRR_DRIVER_CONTROL,
+) -> None:
     sbc_kick_period_ticks = 0x0017597E
     sbc_exit_safe_ticks = 0x0015EF3C
     dspi2_base = 0xFFF98000
@@ -3249,7 +3273,7 @@ def _emit_sbc_wd_helpers(b: _VleBuilder, sbc_last_tb_addr: int = 0x40025E28) -> 
     b.stw(4, 3, 0x00)
     b.stw(5, 3, 0x04)
 
-    b.li32(3, MRR_DRIVER_CONTROL + 0x60)
+    b.li32(3, driver_control_addr + 0x60)
     b.lwz(4, 3, 0x00)
     b.emit("2004")
     b.stw(4, 3, 0x00)
@@ -3319,7 +3343,7 @@ def _emit_sbc_wd_helpers(b: _VleBuilder, sbc_last_tb_addr: int = 0x40025E28) -> 
     b.emit("0004")
 
     b.label("sbc_wd_exit_wait")
-    b.li32(3, MRR_DRIVER_CONTROL + 0x60)
+    b.li32(3, driver_control_addr + 0x60)
     b.lwz(4, 3, 0x00)
     b.emit("2a04")
     b.branch("beq", "sbc_exit_done")
@@ -3343,8 +3367,19 @@ def _emit_sbc_wd_helpers(b: _VleBuilder, sbc_last_tb_addr: int = 0x40025E28) -> 
     b.emit("0004")
 
 
-def _emit_dto_return_epilogue(b: _VleBuilder, dto_buffer_addr: int = 0x4003A26C) -> None:
-    dto_off = dto_buffer_addr - MRR_DRIVER_CONTROL
+def _emit_load_r31_addr(b: _VleBuilder, addr: int) -> None:
+    """Load a 32-bit address into r31 via e_lis + e_add16i (exact 8 B, preserving Gen 1 byte parity)."""
+    addr &= 0xFFFFFFFF
+    b.lis(31, ((addr + 0x8000) >> 16) & 0xFFFF)
+    b.word(0x1FFF0000 | (addr & 0xFFFF))
+
+
+def _emit_dto_return_epilogue(
+    b: _VleBuilder,
+    dto_buffer_addr: int = 0x4003A26C,
+    driver_control_addr: int = MRR_DRIVER_CONTROL,
+) -> None:
+    dto_off = dto_buffer_addr - driver_control_addr
     if 0 <= dto_off <= 0x7FE0:
         b.emit("70800200")
         b.word((0x5C << 24) | (4 << 21) | (31 << 16) | (dto_off & 0xFFFF))
@@ -3363,6 +3398,7 @@ def _emit_dto_return_epilogue(b: _VleBuilder, dto_buffer_addr: int = 0x4003A26C)
 def mrr_build_fast_read_ram_driver(
     *,
     dto_buffer_addr: int = 0x4003A26C,
+    driver_control_addr: int = MRR_DRIVER_CONTROL,
 ) -> bytes:
     """Build return-safe PowerPC VLE CAN burst reader (0x77E, 64 frames / call)."""
     b = _VleBuilder()
@@ -3370,8 +3406,7 @@ def mrr_build_fast_read_ram_driver(
     b.emit("0080")
     b.emit("1b010910")
     b.emit("dd01")
-    b.emit("73e8e004")
-    b.emit("1fff9800")
+    _emit_load_r31_addr(b, driver_control_addr)
     b.emit("c06f")
     b.emit("c17f")
     b.emit("017d")
@@ -3442,7 +3477,7 @@ def mrr_build_fast_read_ram_driver(
 
     b.label("return")
     b.lwz(3, 31, 0x14)
-    _emit_dto_return_epilogue(b, dto_buffer_addr)
+    _emit_dto_return_epilogue(b, dto_buffer_addr, driver_control_addr=driver_control_addr)
     b.emit("cd01")
     b.emit("1b010810")
     b.emit("0090")
@@ -3484,26 +3519,28 @@ def mrr_build_tlb1_0b_descriptor(
     *,
     tlb1_entry: int = 0x0B,
     mmu_dispatch_mode: str = "direct",
+    driver_control_addr: int = MRR_DRIVER_CONTROL,
+    r31_base: int | None = None,
 ) -> bytes:
-    """Build MMU TLB1 descriptor block at 0x40039808 for Gen 1 (TLB1[0x0B]) or Gen 2 (TLB1[0x14])."""
+    """Build MMU TLB1 descriptor block at driver_control_addr + 8 for Gen 1 (TLB1[0x0B]) or Gen 2 (TLB1[0x15])."""
     perms = 0x00000037 if executable else 0x00000007
     if tlb1_entry == 0x0B and mmu_dispatch_mode == "indirect_r29":
         # SW 0130 wrapper (0x0010DE7C): r7=*(r3+0), r31=*(r7+0), r29=*(r31+0x10)=MAS2.EPN, CTR=*(r29+0x14)
         blob = bytearray(0x34)
-        blob[0x00:0x04] = (MRR_DRIVER_CONTROL + 0x0C).to_bytes(4, "big")
-        blob[0x04:0x08] = (MRR_DRIVER_CONTROL + 0x18).to_bytes(4, "big")
+        blob[0x00:0x04] = (driver_control_addr + 0x0C).to_bytes(4, "big")
+        blob[0x04:0x08] = (driver_control_addr + 0x18).to_bytes(4, "big")
         blob[0x08:0x0C] = (0).to_bytes(4, "big")
         blob[0x0C:0x10] = mmu_load_single_entry.to_bytes(4, "big")
         blob[0x10:0x14] = bytes([0x01, 0x0B, 0x00, 0x07])
         blob[0x14:0x18] = bytes([0x30, 0x00, 0x00, 0x00])
         blob[0x18:0x1C] = perms.to_bytes(4, "big")
         blob[0x1C:0x20] = (0x40020000).to_bytes(4, "big")
-        blob[0x20:0x24] = MRR_DRIVER_CONTROL.to_bytes(4, "big")
+        blob[0x20:0x24] = driver_control_addr.to_bytes(4, "big")
         return bytes(blob)
     if tlb1_entry == 0x0B:
         blob = bytearray(0x34)
-        blob[0x00:0x04] = (MRR_DRIVER_CONTROL + 0x0C).to_bytes(4, "big")
-        blob[0x08:0x0C] = (MRR_DRIVER_CONTROL + 0x14).to_bytes(4, "big")
+        blob[0x00:0x04] = (driver_control_addr + 0x0C).to_bytes(4, "big")
+        blob[0x08:0x0C] = (driver_control_addr + 0x14).to_bytes(4, "big")
         blob[0x0C:0x10] = bytes([0x01, 0x0B, 0x00, 0x07])
         blob[0x10:0x14] = bytes([0x30, 0x00, 0x00, 0x00])
         blob[0x14:0x18] = perms.to_bytes(4, "big")
@@ -3511,14 +3548,16 @@ def mrr_build_tlb1_0b_descriptor(
         blob[0x1C:0x20] = (0x40020000).to_bytes(4, "big")
         blob[0x30:0x34] = mmu_load_single_entry.to_bytes(4, "big")
         return bytes(blob)
+    sram_page = 0x40040000 if (tlb1_entry & 0xFF) == 0x15 else 0x40020000
+    eff_r31_base = MRR_GEN2_MMU_R31_BASE if r31_base is None else r31_base
     blob = bytearray(0x68)
     blob[0x00:0x04] = b"\xFF\x00\x00\x00"
-    blob[0x04:0x08] = (0x40000000).to_bytes(4, "big")
-    blob[0x0C:0x10] = bytes([0x01, tlb1_entry & 0xFF, 0x00, 0x06])
+    blob[0x04:0x08] = (eff_r31_base & 0xFFFFFFFF).to_bytes(4, "big")
+    blob[0x0C:0x10] = bytes([0x02, tlb1_entry & 0xFF, 0x00, 0x07])
     blob[0x10:0x14] = bytes([0x30, 0x00, 0x00, 0x00])
     blob[0x14:0x18] = perms.to_bytes(4, "big")
-    blob[0x18:0x1C] = (0x40020000).to_bytes(4, "big")
-    blob[0x1C:0x20] = (0x40020000).to_bytes(4, "big")
+    blob[0x18:0x1C] = sram_page.to_bytes(4, "big")
+    blob[0x1C:0x20] = sram_page.to_bytes(4, "big")
     blob[0x64:0x68] = mmu_load_single_entry.to_bytes(4, "big")
     return bytes(blob)
 
@@ -3527,6 +3566,7 @@ def mrr_build_fast_write_ram_driver(
     *,
     sbc_last_tb_addr: int = 0x40025E28,
     dto_buffer_addr: int = 0x4003A26C,
+    driver_control_addr: int = MRR_DRIVER_CONTROL,
 ) -> bytes:
     """Build return-safe VLE driver that streams 8-frame (64 B) batches into SRAM."""
     b = _VleBuilder()
@@ -3535,8 +3575,7 @@ def mrr_build_fast_write_ram_driver(
     b.emit("1b010910")
     b.emit("dd01")
     b.emit("7c000146")
-    b.emit("73e8e004")
-    b.emit("1fff9800")
+    _emit_load_r31_addr(b, driver_control_addr)
     b.lwz(6, 31, 0x00)
     b.lwz(7, 31, 0x04)
     b.emit("2a07")
@@ -3708,13 +3747,17 @@ def mrr_build_fast_write_ram_driver(
     b.label("return")
     b.emit("7c008146")
     b.lwz(3, 31, 0x08)
-    _emit_dto_return_epilogue(b, dto_buffer_addr)
+    _emit_dto_return_epilogue(b, dto_buffer_addr, driver_control_addr=driver_control_addr)
     b.emit("cd01")
     b.emit("1b010810")
     b.emit("0090")
     b.emit("18218030")
     b.emit("0004")
-    _emit_sbc_wd_helpers(b, sbc_last_tb_addr=sbc_last_tb_addr)
+    _emit_sbc_wd_helpers(
+        b,
+        sbc_last_tb_addr=sbc_last_tb_addr,
+        driver_control_addr=driver_control_addr,
+    )
     return b.finish()
 
 
@@ -3723,6 +3766,8 @@ def mrr_build_flash_sector_write_driver(
     mcu: str = "MPC5674K",
     sbc_last_tb_addr: int = 0x40025E28,
     dto_buffer_addr: int = 0x4003A26C,
+    driver_control_addr: int = MRR_DRIVER_CONTROL,
+    sector_driver_addr: int = MRR_FLASH_SECTOR_DRIVER_ADDR,
 ) -> bytes:
     """Build return-safe VLE driver that erases and streams a C90FL Code Flash sector."""
     is_5674k = mcu == "MPC5674K"
@@ -3748,11 +3793,15 @@ def mrr_build_flash_sector_write_driver(
         ssd_blank_check = 0x4007F38C
         ssd_flash_program = 0x4007D734
         ssd_program_verify = 0x4007CA94
-    flash_sector_wd_callback = MRR_FLASH_SECTOR_DRIVER_ADDR + 4
+    flash_sector_wd_callback = sector_driver_addr + 4
 
     b = _VleBuilder()
     b.ebranch("b", "main_entry")
-    _emit_sbc_wd_helpers(b, sbc_last_tb_addr=sbc_last_tb_addr)
+    _emit_sbc_wd_helpers(
+        b,
+        sbc_last_tb_addr=sbc_last_tb_addr,
+        driver_control_addr=driver_control_addr,
+    )
 
     b.label("main_entry")
     b.emit("182106b0")
@@ -3761,8 +3810,7 @@ def mrr_build_flash_sector_write_driver(
     b.emit("54010054")
     b.emit("7c000146")
 
-    b.emit("73e8e004")
-    b.emit("1fff9800")
+    _emit_load_r31_addr(b, driver_control_addr)
     b.li32(30, 0xFFFC0000)
 
     b.lwz(3, 30, 0x28)
@@ -4210,7 +4258,7 @@ def mrr_build_flash_sector_write_driver(
     b.emit("7c008146")
 
     b.emit("01c3")
-    _emit_dto_return_epilogue(b, dto_buffer_addr)
+    _emit_dto_return_epilogue(b, dto_buffer_addr, driver_control_addr=driver_control_addr)
     b.emit("50010054")
     b.emit("1b010828")
     b.emit("0090")

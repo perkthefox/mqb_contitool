@@ -128,6 +128,10 @@ FPKE_1711_CALLER_RETURN = 0x000AA748
 FPKE_1691_CALLER_RETURN = 0x000AA6F8
 FPKE_1703_CALLER_R29 = 0xFEDF5AC8
 
+FPKE_STACK_SCAN_START = 0xFEDC2000
+FPKE_STACK_SCAN_END = 0xFEDCD000
+FPKE_STACK_SCAN_CHUNK = 0x100
+
 BFASELR_ADDR = 0xFFC59008
 IDAUTH_ADDR = 0xFFA08000
 IDST_ADDR = 0xFFA08010
@@ -622,7 +626,7 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
         "result_addr": 0xFEDFBB00,
         "marker_addr": 0xFEDFBC00,
         "saved_mpua3_addr": 0xFEDFBC10,
-        "saved_return": 0xFEDC3378,
+        "saved_return": 0xFEDC90A4,
         "caller_return": 0x0009C970,
         "caller_r29": 0xFEDFCC8C,
         "ram_s0_addr": 0xFEDF6C6E,
@@ -1303,7 +1307,9 @@ class FpkeCanLink:
         self.interface = interface
         self.via_gateway = bool(via_gateway)
         self.ecu_kind = str(ecu_kind or "fpke")
-        self.sw_profile: str | None = sw_profile.strip().lower() if sw_profile else None
+        self._sw_profile: str | None = None
+        self._resolved_saved_return: tuple[str, int] | None = None
+        self.sw_profile = sw_profile.strip().lower() if sw_profile else None
         self._explicit_sw_profile: str | None = self.sw_profile
         self._stack_profile_verified: bool = False
         self.is_closed = False
@@ -1377,6 +1383,17 @@ class FpkeCanLink:
             self.close()
             raise
 
+    @property
+    def sw_profile(self) -> str | None:
+        return self._sw_profile
+
+    @sw_profile.setter
+    def sw_profile(self, value: str | None) -> None:
+        norm = value.strip().lower() if isinstance(value, str) and value.strip() else None
+        if self._sw_profile != norm:
+            self._resolved_saved_return = None
+        self._sw_profile = norm
+
     def attach_log(self, log_path: Path | None) -> None:
         with self._log_lock:
             if self._log_file is not None:
@@ -1391,6 +1408,7 @@ class FpkeCanLink:
         self.is_closed = True
         self.level8_active = False
         self._stack_profile_verified = False
+        self._resolved_saved_return = None
         self._saved_coil_key_flags = None
         self.stop_drive_simulation()
         self.stop_keepalive()
@@ -2298,7 +2316,11 @@ def fpke_idauth(link: FpkeCanLink, idcode_16b: bytes) -> bytes:
 
 def _resolve_link_profile(link: FpkeCanLink) -> dict[str, Any]:
     """Return the active `FPKE_PROFILES` entry for `link` (defaulting to `'83a'`)."""
-    return fpke_get_profile(getattr(link, "sw_profile", None) or "83a")
+    prof = fpke_get_profile(getattr(link, "sw_profile", None) or "83a")
+    resolved = getattr(link, "_resolved_saved_return", None)
+    if resolved is not None and resolved[0] == prof["name"]:
+        return {**prof, "saved_return": int(resolved[1])}
+    return prof
 
 
 def _probe_link_sw_profile(link: FpkeCanLink, *, force: bool = False) -> str:
@@ -2314,6 +2336,7 @@ def _probe_link_sw_profile(link: FpkeCanLink, *, force: bool = False) -> str:
     if detected:
         if detected != cur:
             link._stack_profile_verified = False
+            link._resolved_saved_return = None
         link.sw_profile = detected
         return detected
     if cur in FPKE_PROFILES:
@@ -2374,11 +2397,37 @@ def _check_fpke_link_support(
     return sup
 
 
+def _scan_live_saved_return(link: FpkeCanLink, prof: dict[str, Any]) -> int | None:
+    """Scan the live stack window for a unique 4-byte-aligned `caller_return` word."""
+    exp = int(prof["caller_return"]).to_bytes(4, "little")
+    matches: list[int] = []
+    for base in range(FPKE_STACK_SCAN_START, FPKE_STACK_SCAN_END, FPKE_STACK_SCAN_CHUNK):
+        chunk_len = min(FPKE_STACK_SCAN_CHUNK, FPKE_STACK_SCAN_END - base)
+        chunk = b""
+        with contextlib.suppress(Exception):
+            chunk = fpke_read_memory_0x23(link, base, chunk_len, timeout=1.0)
+        for off in range(0, len(chunk) - 3, 4):
+            if chunk[off : off + 4] == exp:
+                matches.append(base + off)
+    if len(matches) != 1:
+        return None
+    hit = matches[0]
+    confirm = b""
+    with contextlib.suppress(Exception):
+        confirm = fpke_read_memory_0x23(link, hit, 4, timeout=1.0)
+    if confirm != exp:
+        return None
+    link._resolved_saved_return = (str(prof["name"]), hit)
+    return hit
+
+
 def _refine_link_profile_from_stack(link: FpkeCanLink, *, force: bool = False) -> dict[str, Any]:
     """Refine `link.sw_profile` (`'83a'`, `'5400'`, `'4320'`, `'1703'`, `'1711'`, `'1651'`, `'0640'`, `'0510'`) from the live `0x23`/`0x3D` stack return word."""
     cur = getattr(link, "sw_profile", None)
     if not force and getattr(link, "_stack_profile_verified", False) and cur in FPKE_PROFILES:
         return _resolve_link_profile(link)
+    if force:
+        link._resolved_saved_return = None
     by_saved_ret: dict[int, list[tuple[str, bytes]]] = {}
     for p_name, p_dict in FPKE_PROFILES.items():
         s_addr = int(p_dict["saved_return"])
@@ -2398,8 +2447,12 @@ def _refine_link_profile_from_stack(link: FpkeCanLink, *, force: bool = False) -
             matching = [p_name for p_name, c_bytes in by_saved_ret[s_addr] if ret_word == c_bytes]
             if matching:
                 link.sw_profile = str(cur) if cur in matching else matching[0]
+                link._resolved_saved_return = None
                 link._stack_profile_verified = True
                 return _resolve_link_profile(link)
+    if _scan_live_saved_return(link, _resolve_link_profile(link)) is not None:
+        link._stack_profile_verified = True
+        return _resolve_link_profile(link)
     return _resolve_link_profile(link)
 
 
@@ -2772,6 +2825,10 @@ def _applet_ram_guard(
                 prof = _resolve_link_profile(link)
                 exp_caller_ret = int(prof["caller_return"]).to_bytes(4, "little")
                 break
+    if saved_return != exp_caller_ret and _scan_live_saved_return(link, prof) is not None:
+        prof = _resolve_link_profile(link)
+        saved_ret_addr = int(prof["saved_return"])
+        saved_return = exp_caller_ret
     if saved_return != exp_caller_ret:
         raise RuntimeError(
             f"Unexpected saved return at 0x{saved_ret_addr:08X}: {saved_return.hex()} "
@@ -5143,6 +5200,10 @@ def fpke_trigger_swresa_reset(
     saved_ret_addr = int(prof["saved_return"])
     exp_caller_ret = int(prof["caller_return"]).to_bytes(4, "little")
     cur_saved_ret = fpke_read_memory_0x23(link, saved_ret_addr, 4)
+    if cur_saved_ret != exp_caller_ret and _scan_live_saved_return(link, prof) is not None:
+        prof = _resolve_link_profile(link)
+        saved_ret_addr = int(prof["saved_return"])
+        cur_saved_ret = exp_caller_ret
     if cur_saved_ret != exp_caller_ret:
         raise RuntimeError(
             f"Unexpected saved return at 0x{saved_ret_addr:08X} before SWRESA reset: "
@@ -5161,6 +5222,7 @@ def fpke_trigger_swresa_reset(
         link.receive_uds(timeout=0.25)
     link.level8_active = False
     link._stack_profile_verified = False
+    link._resolved_saved_return = None
 
     if wake_seconds > 0:
         time.sleep(min(1.5, max(0.05, wake_seconds * 0.35)))

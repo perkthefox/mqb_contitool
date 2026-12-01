@@ -20,7 +20,10 @@ from contitool.can.fpke import (
     FPKE_ARM_RESPONSE_ID,
     FPKE_PROFILES,
     FpkeCanLink,
+    _applet_ram_guard,
     _refine_link_profile_from_stack,
+    _resolve_link_profile,
+    _scan_live_saved_return,
     can_fpke_full_read,
     can_fpke_write_dflash,
     close_active_fpke_link,
@@ -477,7 +480,7 @@ def test_issue_147_sw4193_profile_read_write_and_stack_refinement(tmp_path: Path
     assert p4193["level_address"] == 0xFEDFCBEF
     assert p4193["forged_ptr"] == 0xFEDFCBE9
     assert p4193["applet_entry"] == 0xFEDFB900
-    assert p4193["saved_return"] == 0xFEDC3378
+    assert p4193["saved_return"] == 0xFEDC90A4
     assert p4193["caller_return"] == 0x0009C970
     assert p4193["caller_r29"] == 0xFEDFCC8C
     assert p4193["ram_eel67_addr"] == 0xFEDFCB04
@@ -520,7 +523,7 @@ def test_issue_147_sw4193_profile_read_write_and_stack_refinement(tmp_path: Path
         fazit=b"VD1-00007.01.21********",
         odx=b"EV_DashBoardVDDMQBA0",
     )
-    assert bus.ram[0xFEDC3378] == bytes.fromhex("70c90900")
+    assert bus.ram[0xFEDC90A4] == bytes.fromhex("70c90900")
 
     read_rep = can_fpke_full_read(
         "fake",
@@ -552,10 +555,96 @@ def test_issue_147_sw4193_profile_read_write_and_stack_refinement(tmp_path: Path
     assert write_rep["sw_profile"] == "4193"
     assert analyze_fpke_dflash(bus.dflash)["metadata"]["odometer_km"] == 41_930
 
-    # Stack refinement: starting on '4320' while stack at 0xFEDC3378 holds 70c90900 auto-switches to '4193'
+    # Stack refinement: starting on '4320' while stack at 0xFEDC90A4 holds 70c90900 auto-switches to '4193'
     bus.vendor_level = 8
     with FpkeCanLink("fake", bus=bus, sw_profile="4320") as link:
         refined = _refine_link_profile_from_stack(link, force=True)
         assert refined["name"] == "4193"
         assert link.sw_profile == "4193"
+
+
+def test_issue_176_sw4193_saved_return_and_live_stack_scan(tmp_path: Path) -> None:
+    """#176: SW 4193 uses saved_return=0xFEDC90A4 and shifted live stack frames are resolved via scan."""
+
+    class ScanStackBus(FakeFpkeBus):
+        def _read_region_slice(self, addr: int, size: int) -> bytes:
+            if addr in self.ram:
+                return super()._read_region_slice(addr, size)
+            if 0xFEDC2000 <= addr < 0xFEDCD000:
+                buf = bytearray(b"\x55" * size)
+                for k, val in self.ram.items():
+                    if addr <= k < addr + size:
+                        end = min(len(val), addr + size - k)
+                        buf[k - addr : k - addr + end] = val[:end]
+                return bytes(buf)
+            return super()._read_region_slice(addr, size)
+
+    # (a) SW 4193 saved_return is 0xFEDC90A4 and reads cleanly when 0xFEDC3378 holds 0x55555555
+    p4193 = fpke_get_profile("4193")
+    assert p4193["saved_return"] == 0xFEDC90A4
+    ident_4193 = [
+        {"did": "F187", "value": "6F0920790A"},
+        {"did": "F189", "value": "4193"},
+        {"did": "F197", "value": "KOMBI"},
+        {"did": "F17C", "value": "VD1-00007.01.21********"},
+        {"did": "F19E", "value": "EV_DashBoardVDDMQBA0"},
+    ]
+    close_active_fpke_link()
+    bus_4193 = ScanStackBus(sw_profile="4193")
+    bus_4193.ident_map[0xF187] = b"6F0920790A "
+    bus_4193.ident_map[0xF191] = b"6F0920790A "
+    bus_4193.ident_map[0xF189] = b"4193"
+    bus_4193.ident_map[0xF197] = b"KOMBI       "
+    bus_4193.ident_map[0xF17C] = b"VD1-00007.01.21********"
+    bus_4193.ident_map[0xF19E] = b"EV_DashBoardVDDMQBA0"
+    bus_4193.ram[0xFEDC3378] = b"\x55\x55\x55\x55"
+    bus_4193.ram[0xFEDC90A4] = bytes.fromhex("70c90900")
+    read_rep = can_fpke_full_read(
+        "fake",
+        session_dir=tmp_path / "read_176",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        use_stream=True,
+        ident=ident_4193,
+        bus=bus_4193,
+    )
+    assert read_rep["sw_profile"] == "4193"
+
+    # (b) Shifted unique caller_return inside 0xFEDC2000..0xFEDCD000 is found and _applet_ram_guard succeeds
+    p83a = fpke_get_profile("83a")
+    caller_le = int(p83a["caller_return"]).to_bytes(4, "little")
+    shifted_addr = 0xFEDC8820
+    bus_shifted = ScanStackBus(sw_profile="83a")
+    bus_shifted.vendor_level = 8
+    bus_shifted.ram[int(p83a["saved_return"])] = b"\x55\x55\x55\x55"
+    bus_shifted.ram[shifted_addr] = caller_le
+    with FpkeCanLink("fake", bus=bus_shifted, sw_profile="83a") as link:
+        found = _scan_live_saved_return(link, p83a)
+        assert found == shifted_addr
+        assert _resolve_link_profile(link)["saved_return"] == shifted_addr
+
+        link._resolved_saved_return = None
+        with _applet_ram_guard(link, b"\x00" * 16) as state:
+            assert _resolve_link_profile(link)["saved_return"] == shifted_addr
+            assert "payload" in state
+        assert state["ram_restored"] is True
+
+    # (c) Missing or duplicated caller_return in the scan window raises RuntimeError
+    bus_missing = ScanStackBus(sw_profile="83a")
+    bus_missing.vendor_level = 8
+    bus_missing.ram[int(p83a["saved_return"])] = b"\x55\x55\x55\x55"
+    with FpkeCanLink("fake", bus=bus_missing, sw_profile="83a") as link:
+        with pytest.raises(RuntimeError, match="Unexpected saved return"):
+            with _applet_ram_guard(link, b"\x00" * 16):
+                pass
+
+    bus_dup = ScanStackBus(sw_profile="83a")
+    bus_dup.vendor_level = 8
+    bus_dup.ram[int(p83a["saved_return"])] = b"\x55\x55\x55\x55"
+    bus_dup.ram[0xFEDC8820] = caller_le
+    bus_dup.ram[0xFEDC9420] = caller_le
+    with FpkeCanLink("fake", bus=bus_dup, sw_profile="83a") as link:
+        with pytest.raises(RuntimeError, match="Unexpected saved return"):
+            with _applet_ram_guard(link, b"\x00" * 16):
+                pass
 
