@@ -319,7 +319,7 @@ class ElvCanLink(J533CanLink):
             self._sending_engine_stopped = False
 
     def send_engine_stopped_burst(self, count: int = 4) -> None:
-        """Send `0x3DC Gateway_71` (`01 00 00 00 00 00`) engine-stopped frames required before `2E 02E2`."""
+        """Send `0x3DC Gateway_71` (`01 00 00 00 00 00 00 00`) engine-stopped frames required before `2E 02E2`."""
         total = max(1, count)
         in_mem = _is_in_memory_bus(self)
         for idx in range(total):
@@ -327,7 +327,13 @@ class ElvCanLink(J533CanLink):
             if not in_mem and idx + 1 < total:
                 time.sleep(0.025)
 
-    @contextlib.contextmanager
+        def send_02e2_preconditions(self, count: int = 4) -> None:
+        """Interleave `0x3C0` (`KL_S=0, KL_15=0`, rolling BZ) and 8-byte `0x3DC` immediately before `2E 02E2`."""
+        for bz in range(max(1, count)):
+            self.send_kl_status(bz & 0x0F, kl_s=False, kl_15=False)
+            self._send_engine_stopped_once()
+
+@contextlib.contextmanager
     def keep_engine_stopped_alive(
         self,
         *,
@@ -1196,7 +1202,7 @@ def can_elv_adapt(
 
         reporter.step(2, 4, tr("Отправка условия ДВС заглушен (0x3DC Gateway_71)", "Sending engine-stopped precondition (0x3DC Gateway_71)"))
         if not link.via_gateway:
-            link.send_engine_stopped_burst()
+            link.send_02e2_preconditions()
 
         reporter.step(3, 4, tr("Запись адаптации WFS5 (UDS 2E 02E2, 52 Б)", "Writing WFS5 adaptation (UDS 2E 02E2, 52 B)"))
         payload_52 = elv_build_02e2_adapt_payload(
@@ -1373,7 +1379,7 @@ def can_elv_virginize(
 
         reporter.step(2, 4, tr("Отправка условия ДВС заглушен (0x3DC Gateway_71)", "Sending engine-stopped precondition (0x3DC Gateway_71)"))
         if not link.via_gateway:
-            link.send_engine_stopped_burst()
+            link.send_02e2_preconditions()
 
         reporter.step(3, 4, tr("Сброс ELV в Virgin Mode 1 (UDS 2E 02E2)", "Resetting ELV to Virgin Mode 1 (UDS 2E 02E2)"))
         payload_52 = elv_build_02e2_virgin_payload(cur_k5, virgin_k5=vk5)
@@ -1498,6 +1504,7 @@ def can_elv_reset_idac(
 _ELV_PRECONDITION_LABELS: dict[int, tuple[str, str]] = {
     0x01: ("двигатель запущен (RPM > 0)", "engine running (RPM > 0)"),
     0x02: ("нет авторизации WFS5 / KL15 (0x3C0 + 0x01A/0x01B)", "WFS5 / KL15 authorization not active (0x3C0 + 0x01A/0x01B)"),
+    0x03: ("обороты первичного вала КП не равны 0", "transmission input speed not zero"),
     0x05: ("автомобиль движется (скорость > 0)", "vehicle moving (speed > 0)"),
     0x81: ("активна 10-минутная блокировка загрузчика (0xA7)", "10-minute bootloader security lockout active (0xA7)"),
 }
