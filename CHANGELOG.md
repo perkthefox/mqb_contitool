@@ -1,5 +1,50 @@
 # Changelog / История изменений
 
+## 2.3.0-rc9 — 2026-12-01
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc9` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc9` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc9` (поверх `2.3.0-rc8`)
+- **`17 Kombi VDD (V850E2)` — таймер блокировки `FD11` (`60 с+`), ответ `6E FD 11 FF*23` и дельта `SA1` для `SW 4270 / 4291` ([#192](https://github.com/perkthefox/mqb_contitool/issues/192)):**
+  - Для подтверждённых панелей `SW 4270` и `SW 4291` по умолчанию используется дельта `SA1 = +0x4E87` (с автоматическим откатом `+0x4E87 ↔ +0xB80B`).
+  - После таймаута `S3` и при активном таймере `2E FD 11 0E` сначала проверяется уже загруженный ключ `EEL 0x0063` в ОЗУ без повторного вызова `_stage_eel63()`, что исключает эскалацию блокировки `10 с → 60 с`.
+  - Таймаут ожидания `_wait_fd11_timer_ready()` увеличен с `35 с` до `180 с` (с поддержкой отмены, выводом остатка времени и явной ошибкой при неснятом таймере).
+  - Добавлено распознавание заблокированных ответов вызова `FD11` (`6E FD 11 FF*23` / `00*23`) с повторным ожиданием таймера вместо отправки ошибочного `2E FD 11 04`, убраны лишние холостые сбросы `2E FD 11 04` при повторной авторизации.
+- **`17 FPK_E / AID` — исправление `saved_return` для `SW 4193` (`6F0 920 790 A`) и безопасный поиск в стеке ([#176](https://github.com/perkthefox/mqb_contitool/issues/176)):**
+  - В профиле `4193` исправлен адрес возврата в стеке с `0xFEDC3378` (стек `Task 1`) на точный адрес `0xFEDC90A4` (стек UDS-задачи `Task 2`: `0xFEDC812C..0xFEDC912C` минус глубина фреймов `0x88`).
+  - Добавлен безопасный fallback-поиск `_scan_live_saved_return()` по окну стека RH850 (`0xFEDC2000..0xFEDCD000`) с подтверждением уникального совпадения повторным чтением `0x23`.
+- **`13 ACC Radar (MRR)` — исправление записи `Code Flash` на `Gen 2 MPC5675K` (`0682` / `0780`) и гейт для радаров `2Q0` ([#174](https://github.com/perkthefox/mqb_contitool/issues/174), [#178](https://github.com/perkthefox/mqb_contitool/issues/178), [#180](https://github.com/perkthefox/mqb_contitool/issues/180), [#183](https://github.com/perkthefox/mqb_contitool/issues/183)):**
+  - В дескрипторе `TLB1` для `Gen 2` исправлен размер страницы `tsz = 0x06` (`64 КиБ`) → `0x07` (`128 КиБ`), а все профили `MPC5675K` (`0682`, `X720`, `0771`, `0780`) переведены на `TLB1[0x15]` (`0x40040000..0x4005FFFF`).
+  - Буферы и драйверы `Gen 2` перенесены из занятой области `0x40038000..0x40039FFF` в свободную область `0x40057000..0x4005FFFF` (`0x40057000` / `0x40057100` / `0x4005A800`), а опорный указатель перенесён с `0x40000048` (внутри 5%-канарейки системного стека `0x40000000..0x40000664`) на `0x40000748` с маркером `0x4005FC08`. Драйверы `Gen 1` (`MPC5674K`) сохранены без изменений.
+  - Для не-Bosch радаров (`2Q0` / Continental) добавлена быстрая предварительная проверка паспорта UDS до 4-канального перебора моста `J533` и немедленная остановка XCP/прошивки без попыток `Login 24085` (чтение UDS-статуса при этом остаётся доступным).
+- **`09 BCM` (`SW 0112`) и `19 J533 RAM-мост` — верификация `Stage 2` / `WFS 80 01` и подсказка по проводке `BURST-NA` ([#169](https://github.com/perkthefox/mqb_contitool/issues/169), [#172](https://github.com/perkthefox/mqb_contitool/issues/172)):**
+  - В чтении `Job 3` для `09 BCM` добавлены повторная отправка и XCP-проверка записи `queue[0]` и `job3_state` после `Stage 2` с паузой `0.15 с`, повтор `request_wfs` при транспортных сбоях и подробный вывод `queue0`/`cur`/`sel`/`wfs_resp`/`wfs_err` при остановке планировщика.
+  - В ошибку `BURST-NA` моста `J533` добавлена подсказка проверить подключение блока именно к целевой подшине шлюза (например, `Komfort CAN ch0`), а не напрямую на `Diag CAN (ch3)`.
+
+### 🇬🇧 What's New in `2.3.0-rc9` (since `2.3.0-rc8`)
+- **`17 Kombi VDD (V850E2)` — stepped `FD11` lockout timer (`60 s+`), locked `6E FD 11 FF*23` challenge & `SW 4270 / 4291` `SA1` delta ([#192](https://github.com/perkthefox/mqb_contitool/issues/192)):**
+  - Defaulted verified `SW 4270` and `SW 4291` clusters to `SA1 delta = +0x4E87` (with automatic `+0x4E87 ↔ +0xB80B` fallback).
+  - Deferred `EEL 0x0063` re-staging after `S3` timeouts and reused already-staged RAM when `2E FD 11 0E` reports an active timer, avoiding redundant staging that escalated the lockout timer from `10 s` to `60 s`.
+  - Extended `_wait_fd11_timer_ready()` timeout from `35 s` to `180 s` with cancelable polling, remaining-time logging, and an explicit bilingual error instead of silent fallthrough.
+  - Detected locked `FD11` placeholder challenges (`6E FD 11 FF*23` / `00*23`) and waited for timer clearance instead of sending an invalid `2E FD 11 04`, and removed unconditional dummy `04` clears on saved-session authentication.
+- **`17 FPK_E / AID` — `SW 4193` (`6F0 920 790 A`) `saved_return` fix & live stack-window fallback ([#176](https://github.com/perkthefox/mqb_contitool/issues/176)):**
+  - Fixed profile `4193` `saved_return` from `0xFEDC3378` (`Task 1` stack) to `0xFEDC90A4` (`Task 2` UDS stack `0xFEDC812C..0xFEDC912C` minus `0x88` call-frame depth).
+  - Added bounded `_scan_live_saved_return()` across the RH850 task stack window (`0xFEDC2000..0xFEDCD000`), requiring a single unique 4-byte-aligned match confirmed by a second `0x23` read.
+- **`13 ACC Radar (MRR)` — Gen 2 `MPC5675K` (`0682` / `0780`) `TLB1`/SRAM layout fix & `2Q0` non-Bosch gate ([#174](https://github.com/perkthefox/mqb_contitool/issues/174), [#178](https://github.com/perkthefox/mqb_contitool/issues/178), [#180](https://github.com/perkthefox/mqb_contitool/issues/180), [#183](https://github.com/perkthefox/mqb_contitool/issues/183)):**
+  - Fixed Gen 2 `TLB1` descriptor page size from `tsz = 0x06` (`64 KiB`) to `0x07` (`128 KiB`) and switched all `MPC5675K` profiles (`0682`, `X720`, `0771`, `0780`) to `TLB1[0x15]` (`0x40040000..0x4005FFFF`).
+  - Moved Gen 2 scratch buffers and drivers out of live application RAM (`0x40038000..0x40039FFF`) into free SRAM `0x40057000..0x4005FFFF` (`0x40057000` / `0x40057100` / `0x4005A800`), and moved the `TLB1` pointer slot from `0x40000048` (inside the periodic `0x40000000..0x40000664` 5% system-stack canary) to `0x40000748` with sentinel `0x4005FC08`. Gen 1 (`MPC5674K`) driver binaries remain byte-for-byte identical.
+  - Added a fast UDS passport pre-check prior to the 4-channel `J533` bridge scan and blocked XCP/flashing immediately on non-Bosch (`2Q0` / Continental) radars without attempting `Login 24085` (while keeping UDS status reads available).
+- **`09 BCM` (`SW 0112`) & `19 J533 RAM-Bridge` — `Stage 2` / `WFS 80 01` verification & `BURST-NA` wiring hint ([#169](https://github.com/perkthefox/mqb_contitool/issues/169), [#172](https://github.com/perkthefox/mqb_contitool/issues/172)):**
+  - Added `Stage 2` retry + XCP verification of `queue[0]` and `job3_state` with a `0.15 s` settle pause, transport retry on `request_wfs`, and `queue0`/`cur`/`sel`/`wfs_resp`/`wfs_err` diagnostics when Job 3 stalls.
+  - Clarified the `J533` bridge `BURST-NA` error to check that the target ECU is connected to the gateway's target sub-bus (e.g. `Komfort CAN ch0`) rather than directly to `Diag CAN (ch3)`.
+
+---
+
 ## 2.3.0-rc8 — 2026-11-30
 
 > [!WARNING]
