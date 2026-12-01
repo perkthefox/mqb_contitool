@@ -279,7 +279,7 @@ Byte-accurate `J533` specifications live in **[`docs/`](docs/README.md)**:
 │   │   ├── cli/                  # Terminal tables, progress bar & CLI subcommands
 │   │   └── gui/                  # PySide6 / Qt 6 Desktop GUI, Bus Scanner & CAN Terminal
 │   └── openpdu/                  # Experimental portable VAS 6154 TCP client (no vendor D-PDU driver)
-└── tests/                        # 725+ unit, protocol, emulator & headless GUI tests (pytest)
+└── tests/                        # 740+ unit, protocol, emulator & headless GUI tests (pytest)
 ```
 
 ---

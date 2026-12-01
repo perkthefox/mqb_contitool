@@ -10,6 +10,11 @@
 > For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
 
 ### 🇷🇺 Что нового в `2.3.0-rc10` (поверх `2.3.0-rc9`)
+- **Адаптер `CAN Hacker 3.x` (`canhacker.ru`) со встроенным терминатором `120 Ом` ([PR #104](https://github.com/perkthefox/mqb_contitool/pull/104)):**
+  - Добавлен нативный транспорт `CanHackerBus` (`python-can` `BusABC`, бинарный протокол `CarBUS Analyzer` по `pyserial`, 11/29-битные кадры, пакетная отправка `send_batch`, ресинхронизация потока и персистентные настройки канала/терминатора в `contitool_runs/canhacker.json`).
+  - Подключён во все нативные и мостовые списки интерфейсов (`J533`, `FPK_E`, `Kombi VDD`, `BCM`, `MRR`, `ELV`, `J533 RAM-мост`).
+  - Автоопределение по имени (`CAN Hacker` / `CarBUS`); для безымянных `STM32 VCP (0483:5740)` в списке адаптеров предлагаются оба протокола (`SLCAN` и `CAN Hacker`), не ломая существующие `STM32 CANable`.
+  - В CLI добавлены `contitool canhacker info --port COMx` и `contitool canhacker terminator --port COMx --on|--off [-c N]`; в GUI-окне подключения добавлен переключатель встроенного терминатора `120 Ом` (с возможностью работы и при выключенном встроенном терминаторе в авто или с внешним резистором).
 - **`2B ELV / J764` (`3Q0 905 861` SW `0032`) — поддержание `0x3DC Gateway_71` во время `UDS 2E 02E2` на `VAS 6154 / D-PDU` ([#194](https://github.com/perkthefox/mqb_contitool/issues/194)):**
   - Прошивка `3Q0 905 861` SW `0032` проверяет актуальность кадра `0x3DC Gateway_71` с жёстким таймаутом `75 мс` (`15 × 5 мс`). На адаптерах `VAS 6154 / D-PDU RawMode` многокадровая передача `2E 02E2` (`FF + FC + 7 CF`) может занимать ~`100 мс`, из-за чего таймаут `0x3DC` истекал до сборки запроса (`NRC 0x22 conditionsNotCorrect`).
   - Добавлено однопоточное обновление `0x3DC Gateway_71` прямо во время передачи `2E 02E2` (сразу после получения `FlowControl` и каждые `≥25 мс` между `ConsecutiveFrame`) в `can_elv_virginize()` и `can_elv_adapt()`.
@@ -20,6 +25,11 @@
 - **`13 ACC Radar (MRR)` `SW 0771` ([#193](https://github.com/perkthefox/mqb_contitool/issues/193)):** подтверждено закрытие исправлением `Gen 2 MPC5675K` `TLB1[0x15]` / SRAM из `v2.3.0-rc9`.
 
 ### 🇬🇧 What's New in `2.3.0-rc10` (since `2.3.0-rc9`)
+- **`CAN Hacker 3.x` (`canhacker.ru`) adapter support with built-in `120 Ω` terminator ([PR #104](https://github.com/perkthefox/mqb_contitool/pull/104)):**
+  - Added native `CanHackerBus` (`python-can` `BusABC`) implementing the binary `CarBUS Analyzer` protocol over `pyserial` (11/29-bit frames, `send_batch`, stream resynchronization, and persisted channel/terminator settings in `contitool_runs/canhacker.json`).
+  - Wired into all native and gateway-bridge interface lists (`J533`, `FPK_E`, `Kombi VDD`, `BCM`, `MRR`, `ELV`, `J533` RAM bridge).
+  - Auto-detects named `CAN Hacker` / `CarBUS` ports and offers both `SLCAN` and `CAN Hacker` for generic `STM32 VCP (0483:5740)` ports so existing `STM32 CANable` setups remain unaffected.
+  - Added `contitool canhacker info --port COMx` and `contitool canhacker terminator --port COMx --on|--off [-c N]` CLI commands, plus a built-in `120 Ω` terminator toggle in the GUI connection dialog (supporting both ON on bench and OFF in-vehicle / with external termination).
 - **`2B ELV / J764` (`3Q0 905 861` SW `0032`) — `0x3DC Gateway_71` refresh during `UDS 2E 02E2` on `VAS 6154 / D-PDU` ([#194](https://github.com/perkthefox/mqb_contitool/issues/194)):**
   - `3Q0 905 861` SW `0032` enforces a strict `75 ms` (`15 × 5 ms`) timeout on `0x3DC Gateway_71` when processing `2E 02E2`. Over `VAS 6154 / D-PDU RawMode`, the 8-frame ISO-TP transfer (`FF + FC + 7 CF`) can take ~`100 ms`, causing `0x3DC` to expire mid-transfer (`NRC 0x22 conditionsNotCorrect`).
   - Added single-threaded `0x3DC Gateway_71` interleaving inside `ElvCanLink` during `can_elv_virginize()` and `can_elv_adapt()` (immediately after ISO-TP `FlowControl` and every `≥25 ms` between `ConsecutiveFrame`s).
