@@ -56,9 +56,11 @@ from contitool.core.elv import (
     elv_build_3c0_frame,
     elv_build_dev_mem_read_frame,
     elv_build_wfs5_01b_response,
+    elv_crc32,
     elv_decode_status_dids,
     elv_detect_profile,
     elv_extract_cluster_material,
+    elv_mode_label,
     elv_parse_dflash,
     elv_verify_02f9,
     elv_verify_wfs5_01a_reply,
@@ -102,6 +104,9 @@ ELV_STATUS_DIDS: tuple[int, ...] = (
     0x2C8B,  # Lock cycle counter (2 B)
     0x1109,  # Bolt unlock/lock travel times in 5 ms ticks (4 B)
 )
+
+# EEH triple-copy RAM scratch buffers for Block 34 (WFS5 / K_5, 56 B = 0x38 each) on SW 0032
+ELV_RAM_BLOCK34_ADDRS: tuple[int, ...] = (0xFFFFD4D5, 0xFFFFD53D, 0xFFFFD5A5)
 
 
 def _clean_ascii(raw: bytes) -> str:
@@ -319,13 +324,30 @@ class ElvCanLink(J533CanLink):
             self._sending_engine_stopped = False
 
     def send_engine_stopped_burst(self, count: int = 4) -> None:
-        """Send `0x3DC Gateway_71` (`01 00 00 00 00 00`) engine-stopped frames required before `2E 02E2`."""
+        """Send `0x3DC Gateway_71` (`01 00 00 00 00 00 00 00`) engine-stopped frames required before `2E 02E2`."""
         total = max(1, count)
         in_mem = _is_in_memory_bus(self)
         for idx in range(total):
             self._send_engine_stopped_once()
             if not in_mem and idx + 1 < total:
                 time.sleep(0.025)
+
+    def send_02e2_preconditions(self, count: int = 4, *, min_spacing: float = 0.020) -> None:
+        """Interleave `0x3C0` (`KL_S=0, KL_15=0`, rolling BZ) and 8-byte `0x3DC` immediately before `2E 02E2`.
+
+        Maintains `min_spacing` between pairs on fast adapters (so ELV's 5 ms CAN tick observes rolling BZ)
+        without adding trailing wait after the final pair or extra delay on slow D-PDU adapters.
+        """
+        total = max(1, count)
+        in_mem = _is_in_memory_bus(self)
+        for idx in range(total):
+            t0 = time.monotonic()
+            self.send_kl_status(idx & 0x0F, kl_s=False, kl_15=False)
+            self._send_engine_stopped_once()
+            if not in_mem and idx + 1 < total and min_spacing > 0.0:
+                rem = min_spacing - (time.monotonic() - t0)
+                if rem > 0.0:
+                    time.sleep(rem)
 
     @contextlib.contextmanager
     def keep_engine_stopped_alive(
@@ -809,6 +831,85 @@ def _verify_live_02f9(
     return check
 
 
+def _try_recover_block34_from_ram(
+    link: ElvCanLink,
+    passport: dict[str, Any],
+    raw_dids: dict[int, bytes],
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Passively read SW 0032 EEH Block 34 RAM scratch copies and cross-verify `K_5` via `22 02F9`."""
+    if (
+        str(passport.get("sw_version") or "").strip() != "0032"
+        or bool(passport.get("in_bootloader"))
+        or bool(getattr(link, "_hw_uds", False))
+        or bool(getattr(link.bus, "uds_only", False))
+    ):
+        return None
+
+    for buf_idx, base_addr in enumerate(ELV_RAM_BLOCK34_ADDRS):
+        raw_buf = bytearray()
+        read_failed = False
+        for off in range(0, 56, 8):
+            try:
+                chunk = link.dev_read_memory(base_addr + off, 8, timeout=0.25, retries=2)
+            except (*TRANSPORT_ERRORS, ValueError):
+                # Bail out immediately if the very first RAM read fails (e.g., sim only maps DFLASH)
+                if buf_idx == 0 and off == 0:
+                    return None
+                read_failed = True
+                break
+            raw_buf.extend(chunk)
+        if read_failed or len(raw_buf) != 56:
+            continue
+
+        buf = bytes(raw_buf)
+        flags = buf[48]
+        if (flags & 0x0B) != 0x0B:
+            continue
+        if struct.unpack_from(">I", buf, 49)[0] != elv_crc32(buf[:48] + bytes([flags])):
+            continue
+
+        k5 = buf[17:33]
+        pc = buf[33]
+        cfg = buf[34]
+        brand = buf[35]
+        mode = buf[36]
+        vin = _clean_ascii(buf[0:17])
+
+        chk = _verify_live_02f9(link, k5, passport, raw_dids)
+        if chk.get("verified") is True and chk.get("match") is True:
+            rec_info = {
+                "source": "ram_eeh_scratch",
+                "addr_hex": f"0x{base_addr:08X}",
+                "vin": vin,
+                "slot_a_hex": k5.hex().upper(),
+                "power_class": pc,
+                "power_class_hex": f"0x{pc:02X}",
+                "config": cfg,
+                "config_hex": f"0x{cfg:02X}",
+                "brand": brand,
+                "brand_hex": f"0x{brand:02X}",
+                "mode": mode,
+                "k5_verified_02f9": True,
+            }
+            return rec_info, chk
+    return None
+
+
+def _dflash_integrity_error(parsed: dict[str, Any], *, action_ru: str, action_en: str) -> RuntimeError:
+    """Build a fail-closed DFLASH CRC error with a bilingual `seed10` hint if encrypted blocks failed."""
+    msg = tr(
+        f"Ошибка целостности считанного Data Flash ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRC) — {action_ru}",
+        f"DFLASH integrity check failed ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRCs) — {action_en}",
+    )
+    if not parsed.get("encrypted_crc_ok", True):
+        sep = "" if msg.endswith(".") else "."
+        msg += tr(
+            f"{sep} AES-блоки не расшифрованы из-за нестандартного seed10 — укажите известный ключ K_5 из приборной панели (или --current-k5).",
+            f"{sep} AES-encrypted blocks could not be decrypted due to a custom seed10 — supply the known cluster K_5 (or --current-k5).",
+        )
+    return RuntimeError(msg)
+
+
 # ────────────────────────────── Public High-Level Workflows ──────────────────────────────
 
 
@@ -931,24 +1032,89 @@ def can_elv_read_dflash(
         reporter.step(2, 3, tr("Чтение Data Flash ELV (32 КБ по CAN)", "Reading ELV Data Flash (32 KB over CAN)"))
         dflash_bytes = link.read_dflash_32k(reporter=reporter, passport=passport)
         parsed = elv_parse_dflash(dflash_bytes)
+        if parsed.get("seed10_detected"):
+            seed10_hex = str(parsed.get("seed10_hex") or "")
+            reporter.info(
+                tr(
+                    f"Автоматически определён нестандартный seed10 ({seed10_hex}) — расшифровка и CRC проверены ({parsed['crc_valid_count']}/{parsed['crc_total_count']})",
+                    f"Non-default uniform seed10 ({seed10_hex}) auto-detected and verified ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRCs)",
+                )
+            )
 
         reporter.step(3, 3, tr("Проверка CRC-32 (47/47) и криптоподписи 02F9", "Verifying CRC-32 (47/47) and live 02F9 MAC"))
         check_02f9: dict[str, Any] = {"verified": False, "match": False}
-        slot_a_hex = parsed["block34"]["slot_a_hex"]
-        if verify_02f9 and len(slot_a_hex) == 32:
-            check_02f9 = _verify_live_02f9(link, bytes.fromhex(slot_a_hex), passport, raw_dids)
-            if check_02f9.get("match"):
-                reporter.info(
-                    tr(
-                        f"Криптоподпись 22 02F9 подтверждена ({check_02f9['actual_mac_hex']}) — ключ Slot A / K_5 верен",
-                        f"Live 22 02F9 MAC verified ({check_02f9['actual_mac_hex']}) — Slot A / K_5 key confirmed",
+        b34 = parsed["block34"]
+        slot_a_hex = str(b34.get("slot_a_hex") or "")
+        b34_ok = bool(b34.get("crc_ok", len(slot_a_hex) == 32))
+        if b34_ok:
+            if verify_02f9 and len(slot_a_hex) == 32:
+                check_02f9 = _verify_live_02f9(link, bytes.fromhex(slot_a_hex), passport, raw_dids)
+                if check_02f9.get("match"):
+                    reporter.info(
+                        tr(
+                            f"Криптоподпись 22 02F9 подтверждена ({check_02f9['actual_mac_hex']}) — ключ Slot A / K_5 верен",
+                            f"Live 22 02F9 MAC verified ({check_02f9['actual_mac_hex']}) — Slot A / K_5 key confirmed",
+                        )
                     )
+                elif check_02f9.get("verified"):
+                    reporter.warning(
+                        tr(
+                            f"Несовпадение 22 02F9 MAC: ожидалось {check_02f9['expected_mac_hex']}, получено {check_02f9['actual_mac_hex']}",
+                            f"22 02F9 MAC mismatch: expected {check_02f9['expected_mac_hex']}, got {check_02f9['actual_mac_hex']}",
+                        )
+                    )
+        else:
+            recovered = _try_recover_block34_from_ram(link, passport, raw_dids) if verify_02f9 else None
+            if recovered is not None:
+                ram_rec, chk = recovered
+                parsed["ram_recovery"] = ram_rec
+                b34.update(
+                    {
+                        "slot_a_hex": ram_rec["slot_a_hex"],
+                        "config": ram_rec["config"],
+                        "config_hex": ram_rec["config_hex"],
+                        "power_class": ram_rec["power_class"],
+                        "power_class_hex": ram_rec["power_class_hex"],
+                        "brand": ram_rec["brand"],
+                        "brand_hex": ram_rec["brand_hex"],
+                        "mode": ram_rec["mode"],
+                        "mode_hex": f"0x{ram_rec['mode']:02X}",
+                        "mode_label": elv_mode_label(ram_rec["mode"]),
+                        "vin": ram_rec["vin"],
+                        "ram_recovered": True,
+                        "crc_ok": False,
+                    }
                 )
-            elif check_02f9.get("verified"):
+                check_02f9 = dict(chk)
+                check_02f9["ram_recovered"] = True
                 reporter.warning(
                     tr(
-                        f"Несовпадение 22 02F9 MAC: ожидалось {check_02f9['expected_mac_hex']}, получено {check_02f9['actual_mac_hex']}",
-                        f"22 02F9 MAC mismatch: expected {check_02f9['expected_mac_hex']}, got {check_02f9['actual_mac_hex']}",
+                        f"Зашифрованные блоки Data Flash не прошли CRC-32 ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRC) "
+                        "из-за нестандартного ключа seed10 в PFLASH.",
+                        f"Encrypted Data Flash blocks failed CRC-32 ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRCs) "
+                        "due to a custom PFLASH seed10 key.",
+                    )
+                )
+                reporter.info(
+                    tr(
+                        f"Ключ K_5 (Block 34) восстановлен из рабочего буфера EEH в RAM ({ram_rec['addr_hex']}) "
+                        f"и подтверждён криптоподписью 22 02F9 ({check_02f9['actual_mac_hex']}).",
+                        f"K_5 (Block 34) recovered from live EEH RAM buffer ({ram_rec['addr_hex']}) "
+                        f"and confirmed via 22 02F9 MAC ({check_02f9['actual_mac_hex']}).",
+                    )
+                )
+            else:
+                check_02f9 = {"verified": False, "match": False, "skipped_reason": "block34_crc_failed"}
+                reporter.warning(
+                    tr(
+                        f"Чтение 32 КБ Data Flash выполнено ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRC): "
+                        "незашифрованные блоки целостны, но AES-блоки (2, 4, 5, 34) не расшифрованы — в PFLASH "
+                        "0x0003FC00..0x0003FFFF этого ELV используется нестандартный неоднородный seed10 "
+                        "(ключи K_5, IDp, IDac и счётчики блока 2 скрыты, проверка 22 02F9 пропущена).",
+                        f"32 KB Data Flash read succeeded ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRCs): "
+                        "unencrypted blocks are valid, while AES-encrypted blocks (2, 4, 5, 34) could not be decrypted "
+                        "because PFLASH 0x0003FC00..0x0003FFFF on this ELV uses a custom non-uniform seed10 "
+                        "(K_5, IDp, IDac, and Block 2 counters are withheld and 22 02F9 verification was skipped).",
                     )
                 )
 
@@ -961,7 +1127,7 @@ def can_elv_read_dflash(
         bin_path.write_bytes(dflash_bytes)
         saved_files["dflash"] = str(bin_path)
 
-        rep_obj = {
+        rep_obj: dict[str, Any] = {
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "elapsed_sec": elapsed,
             "via_gateway": via_gateway,
@@ -980,6 +1146,11 @@ def can_elv_read_dflash(
             "crc_total_count": parsed["crc_total_count"],
             "all_crc_ok": parsed["all_crc_ok"],
             "triple_copy_ok": parsed["triple_copy_ok"],
+            "seed10_hex": parsed.get("seed10_hex"),
+            "seed10_detected": bool(parsed.get("seed10_detected", False)),
+            "encrypted_crc_valid_count": parsed.get("encrypted_crc_valid_count"),
+            "encrypted_crc_total_count": parsed.get("encrypted_crc_total_count"),
+            "encrypted_crc_ok": parsed.get("encrypted_crc_ok"),
             "identity": parsed["identity"],
             "block34": parsed["block34"],
             "block04": parsed["block04"],
@@ -989,6 +1160,8 @@ def can_elv_read_dflash(
             "verify_02f9": check_02f9,
             "dtcs": dtcs if dtcs is not None else [],
         }
+        if parsed.get("ram_recovery"):
+            rep_obj["ram_recovery"] = parsed["ram_recovery"]
         rep_path = target_dir / "elv_report.json"
         rep_path.write_text(json.dumps(rep_obj, indent=2, ensure_ascii=False), encoding="utf-8")
         saved_files["report"] = str(rep_path)
@@ -1045,11 +1218,10 @@ def _backup_and_resolve_current_k5(
         if dflash_bytes is not None:
             parsed = elv_parse_dflash(dflash_bytes)
             if not parsed["all_crc_ok"]:
-                raise RuntimeError(
-                    tr(
-                        f"Ошибка целостности считанного Data Flash ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRC) — запись отменена",
-                        f"DFLASH integrity check failed ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRCs) — write aborted",
-                    )
+                raise _dflash_integrity_error(
+                    parsed,
+                    action_ru="запись отменена",
+                    action_en="write aborted",
                 )
 
     if dflash_bytes is not None and parsed is not None and backup_dir is not None:
@@ -1196,7 +1368,7 @@ def can_elv_adapt(
 
         reporter.step(2, 4, tr("Отправка условия ДВС заглушен (0x3DC Gateway_71)", "Sending engine-stopped precondition (0x3DC Gateway_71)"))
         if not link.via_gateway:
-            link.send_engine_stopped_burst()
+            link.send_02e2_preconditions()
 
         reporter.step(3, 4, tr("Запись адаптации WFS5 (UDS 2E 02E2, 52 Б)", "Writing WFS5 adaptation (UDS 2E 02E2, 52 B)"))
         payload_52 = elv_build_02e2_adapt_payload(
@@ -1373,7 +1545,7 @@ def can_elv_virginize(
 
         reporter.step(2, 4, tr("Отправка условия ДВС заглушен (0x3DC Gateway_71)", "Sending engine-stopped precondition (0x3DC Gateway_71)"))
         if not link.via_gateway:
-            link.send_engine_stopped_burst()
+            link.send_02e2_preconditions()
 
         reporter.step(3, 4, tr("Сброс ELV в Virgin Mode 1 (UDS 2E 02E2)", "Resetting ELV to Virgin Mode 1 (UDS 2E 02E2)"))
         payload_52 = elv_build_02e2_virgin_payload(cur_k5, virgin_k5=vk5)
@@ -1498,6 +1670,7 @@ def can_elv_reset_idac(
 _ELV_PRECONDITION_LABELS: dict[int, tuple[str, str]] = {
     0x01: ("двигатель запущен (RPM > 0)", "engine running (RPM > 0)"),
     0x02: ("нет авторизации WFS5 / KL15 (0x3C0 + 0x01A/0x01B)", "WFS5 / KL15 authorization not active (0x3C0 + 0x01A/0x01B)"),
+    0x03: ("обороты первичного вала КП не равны 0", "transmission input speed not zero"),
     0x05: ("автомобиль движется (скорость > 0)", "vehicle moving (speed > 0)"),
     0x81: ("активна 10-минутная блокировка загрузчика (0xA7)", "10-minute bootloader security lockout active (0xA7)"),
 }
@@ -1827,13 +2000,10 @@ def can_elv_check_bootloader(
             dflash_bytes = link.read_dflash_32k(reporter=reporter)
             parsed = elv_parse_dflash(dflash_bytes)
             if not parsed["all_crc_ok"]:
-                raise RuntimeError(
-                    tr(
-                        f"Ошибка целостности считанного Data Flash ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRC) — "
-                        "авторизация WFS5 отменена.",
-                        f"DFLASH integrity check failed ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRCs) — "
-                        "WFS5 authorization aborted.",
-                    )
+                raise _dflash_integrity_error(
+                    parsed,
+                    action_ru="авторизация WFS5 отменена.",
+                    action_en="WFS5 authorization aborted.",
                 )
             pre_idac_state = parsed["block04"]["idac_state"]
             slot_a_hex = parsed["block34"]["slot_a_hex"]
