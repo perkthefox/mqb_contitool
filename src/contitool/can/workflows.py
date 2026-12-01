@@ -65,8 +65,12 @@ from contitool.can.transport import (
 )
 from contitool.core.bcm import bcm_support_info
 from contitool.core.elv import (
+    ELV_KN_STATUS_ID,
+    ELV_NM_OWN_ID,
     ELV_NM_WAKE_ID,
     ELV_NM_WAKE_PAYLOAD,
+    ELV_UDS_EXT_RX_ID,
+    ELV_UDS_EXT_TX_ID,
     ELV_UDS_RX_ID,
     ELV_UDS_TX_ID,
     elv_detect_profile,
@@ -1311,10 +1315,19 @@ def _probe_mrr_uds_once(link: J533CanLink, *, timeout: float) -> tuple[bool, boo
         return False, False
 
 
-def _probe_elv_uds_once(link: J533CanLink, *, timeout: float) -> tuple[bool, bool]:
-    """Single UDS probe on `2B` ELV (`0x731 -> 0x79B`), tolerating bootloader / NRC `0x22` via `10 01`."""
-    link.UDS_TX_ID = ELV_UDS_TX_ID
-    link.UDS_RX_ID = ELV_UDS_RX_ID
+_ELV_LIVE_WAKE_IDS = (ELV_NM_OWN_ID, ELV_KN_STATUS_ID, 0x0656)
+
+
+def _probe_elv_uds_once(
+    link: J533CanLink,
+    *,
+    timeout: float,
+    tx_id: int = ELV_UDS_TX_ID,
+    rx_id: int = ELV_UDS_RX_ID,
+) -> tuple[bool, bool]:
+    """Single UDS probe on `2B` ELV (`0x731 -> 0x79B` or 29-bit `0x17FC0231 -> 0x17FE0231`), tolerating bootloader / NRC `0x22` via `10 01`."""
+    link.UDS_TX_ID = tx_id
+    link.UDS_RX_ID = rx_id
     link.UDS_FC_PAD = 0x55
     try:
         link.request_uds(b"\x10\x03", 0x50, timeout=timeout)
@@ -1329,24 +1342,81 @@ def _probe_elv_uds_once(link: J533CanLink, *, timeout: float) -> tuple[bool, boo
         return False, False
 
 
-def _send_elv_nm_wake(link: J533CanLink) -> None:
-    """Send Komfort CAN OSEK-NM wakeup (`0x1B000010`) to wake a sleeping Marquardt ELV on direct native CAN."""
+def _send_elv_nm_wake(
+    link: J533CanLink,
+    *,
+    max_wait: float = 0.26,
+    settle: float = 0.03,
+) -> bool:
+    """Send Komfort CAN OSEK-NM wakeup (`0x1B000010`) and wait for live ELV frames (`0x1B000031` / `0x17F00031` / `0x0656`)."""
     import can
 
-    for _ in range(3):
+    tx_interval = 0.04
+    poll_slice = 0.015
+    start = time.monotonic()
+    deadline = start + max(0.0, max_wait)
+    next_tx = start
+    sent = 0
+    send_timeout = min(0.2, max(0.05, max_wait)) if max_wait > 0 else 0.2
+
+    def _tx_once() -> None:
+        nonlocal sent
         with contextlib.suppress(*LINK_ERRORS):
             link.bus.send(
                 can.Message(arbitration_id=ELV_NM_WAKE_ID, data=ELV_NM_WAKE_PAYLOAD, is_extended_id=True),
-                timeout=0.2,
+                timeout=send_timeout,
             )
-        time.sleep(0.015)
+        sent += 1
+
+    while True:
+        if getattr(link.bus, "spent", False):
+            return False
+        now = time.monotonic()
+        if now >= next_tx:
+            _tx_once()
+            now = time.monotonic()
+            next_tx = now + tx_interval
+        remaining = deadline - now
+        if remaining <= 0:
+            break
+        wait = min(poll_slice, remaining, max(0.001, next_tx - now))
+        before_recv = time.monotonic()
+        try:
+            msg = link.bus.recv(timeout=wait)
+        except LINK_ERRORS:
+            msg = None
+        after_recv = time.monotonic()
+        if msg is not None:
+            if msg.arbitration_id in _ELV_LIVE_WAKE_IDS:
+                if settle > 0:
+                    time.sleep(settle)
+                return True
+            continue
+        if after_recv - before_recv < 0.001:
+            sleep_for = min(wait, max(0.0, deadline - after_recv))
+            if sleep_for > 0:
+                time.sleep(sleep_for)
+
+    while sent < 3 and not getattr(link.bus, "spent", False):
+        _tx_once()
+    return False
 
 
 def _can_send_direct_wake(link: J533CanLink, interface: str, *, bus: Any | None) -> bool:
     """True when direct bench wake/keepalive raw CAN frames can be sent on this live adapter."""
     if bus is not None:
         return False
-    return interface in FPKE_NATIVE_INTERFACES or interface == "j2534" or bridge_bus_ok(interface, link.bus)
+    if interface in FPKE_NATIVE_INTERFACES or interface == "j2534" or bridge_bus_ok(interface, link.bus):
+        return True
+    if interface == "dpdu":
+        raw_bus = link.bus
+        return (
+            bool(getattr(raw_bus, "h_tx", 0))
+            and not getattr(raw_bus, "spent", False)
+            and not getattr(raw_bus, "nonraw", None)
+            and not getattr(raw_bus, "uds_only", False)
+        )
+    return False
 
 
 def _probe_elv_uds_with_wake(
@@ -1356,18 +1426,56 @@ def _probe_elv_uds_with_wake(
     interface: str,
     reporter: OperationReporter,
 ) -> tuple[bool, bool]:
-    """Probe `2B` ELV (`0x731 -> 0x79B`), sending OSEK-NM wakeup on direct raw CAN if needed."""
+    """Probe `2B` ELV (`0x731 -> 0x79B`, falling back to 29-bit `0x17FC0231 -> 0x17FE0231`), sending OSEK-NM wakeup on direct raw CAN if needed."""
     ok, fbl = _probe_elv_uds_once(link, timeout=0.35 if bus is not None else 0.7)
-    if ok or not _can_send_direct_wake(link, interface, bus=bus):
+    if ok:
         return ok, fbl
-    reporter.can_log(
-        tr(
-            "ELV (2B) не ответил сразу — отправка NM пробуждения 0x1B000010 и повторный опрос…",
-            "ELV (2B) did not reply immediately — sending 0x1B000010 NM wake and retrying…",
+
+    can_ext = not getattr(link.bus, "uds_only", False) and not getattr(link.bus, "nonraw", None)
+    if _can_send_direct_wake(link, interface, bus=bus):
+        reporter.can_log(
+            tr(
+                "ELV (2B) не ответил сразу — отправка NM пробуждения 0x1B000010 и повторный опрос…",
+                "ELV (2B) did not reply immediately — sending 0x1B000010 NM wake and retrying…",
+            )
         )
-    )
-    _send_elv_nm_wake(link)
-    return _probe_elv_uds_once(link, timeout=0.8)
+        _send_elv_nm_wake(link)
+        with contextlib.suppress(*LINK_ERRORS):
+            link.drain_rx(quick=True)
+        ok, fbl = _probe_elv_uds_once(link, timeout=0.8)
+        if ok:
+            return ok, fbl
+        if can_ext:
+            reporter.can_log(
+                tr(
+                    "ELV (2B) не ответил на 11-бит 0x731 — попытка 29-битного UDS 0x17FC0231 → 0x17FE0231…",
+                    "ELV (2B) did not reply on 11-bit 0x731 — trying 29-bit UDS 0x17FC0231 → 0x17FE0231…",
+                )
+            )
+            ok, fbl = _probe_elv_uds_once(
+                link,
+                timeout=0.7,
+                tx_id=ELV_UDS_EXT_TX_ID,
+                rx_id=ELV_UDS_EXT_RX_ID,
+            )
+            if ok:
+                return ok, fbl
+            link.UDS_TX_ID = ELV_UDS_TX_ID
+            link.UDS_RX_ID = ELV_UDS_RX_ID
+        return False, False
+
+    if can_ext:
+        ok, fbl = _probe_elv_uds_once(
+            link,
+            timeout=0.25 if bus is not None else 0.7,
+            tx_id=ELV_UDS_EXT_TX_ID,
+            rx_id=ELV_UDS_EXT_RX_ID,
+        )
+        if ok:
+            return ok, fbl
+        link.UDS_TX_ID = ELV_UDS_TX_ID
+        link.UDS_RX_ID = ELV_UDS_RX_ID
+    return False, False
 
 
 def _probe_bcm_uds_once(link: J533CanLink, *, timeout: float) -> tuple[bool, bool]:
@@ -1642,12 +1750,25 @@ def can_identify(
                                     if _can_send_direct_wake(link, interface, bus=bus):
                                         _send_bcm_nm_wake(link)
                                         _send_elv_nm_wake(link)
+                                        with contextlib.suppress(*LINK_ERRORS):
+                                            link.drain_rx(quick=True)
                                     ok_bcm, fbl_bcm = _probe_bcm_uds_once(link, timeout=0.2 if bus is not None else 0.45)
                                     if ok_bcm:
                                         probed_bcm = True
                                         in_fbl = fbl_bcm
                                     else:
                                         ok_elv, fbl_elv = _probe_elv_uds_once(link, timeout=0.2 if bus is not None else 0.45)
+                                        if (
+                                            not ok_elv
+                                            and not getattr(link.bus, "uds_only", False)
+                                            and not getattr(link.bus, "nonraw", None)
+                                        ):
+                                            ok_elv, fbl_elv = _probe_elv_uds_once(
+                                                link,
+                                                timeout=0.2 if bus is not None else 0.45,
+                                                tx_id=ELV_UDS_EXT_TX_ID,
+                                                rx_id=ELV_UDS_EXT_RX_ID,
+                                            )
                                         if ok_elv:
                                             probed_elv = True
                                             in_fbl = fbl_elv
@@ -1738,10 +1859,12 @@ def can_identify(
                 reporter.warning(sup["warning"])
             skip_gateway_checks = True
         elif probed_elv or is_elv_ident(result["ident"]):
+            elv_tx = link.UDS_TX_ID if probed_elv else ELV_UDS_TX_ID
+            elv_rx = link.UDS_RX_ID if probed_elv else ELV_UDS_RX_ID
             result["ecu_kind"] = "elv"
             result["diag_addr"] = "2B"
-            result["uds_tx_id"] = f"0x{ELV_UDS_TX_ID:03X}"
-            result["uds_rx_id"] = f"0x{ELV_UDS_RX_ID:03X}"
+            result["uds_tx_id"] = f"0x{elv_tx:03X}"
+            result["uds_rx_id"] = f"0x{elv_rx:03X}"
             if not direct_raw_ok:
                 result["capabilities"] = ["uds", "dtc", "terminal"]
                 result["memory_unavailable_reason"] = tr(

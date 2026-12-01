@@ -1,4 +1,4 @@
-"""Regression tests for 09 BCM (#112, #118, #123, #126, #131, #152, #70) and 2B ELV (#127, #129) GitHub issues."""
+"""Regression tests for 09 BCM (#112, #118, #123, #126, #131, #152, #70) and 2B ELV (#127, #129, #195) GitHub issues."""
 
 from __future__ import annotations
 
@@ -639,4 +639,315 @@ def test_issues_126_and_131_end_to_end_key_extraction_and_ffb_preservation(
     assert bus.k_ffb == orig_k_ffb
     assert bus.ffb_serials[1] == bytes.fromhex("532B3512")
     assert bus.ffb_counters[1] == (1428).to_bytes(4, "big")
+
+
+# ────────────────────────────── #195: Bench ELV NM Wake, D-PDU RawMode Gating & 29-Bit Fallback ──────────────────────────────
+
+
+def test_issue_195_can_send_direct_wake_allows_unproven_dpdu_rawmode() -> None:
+    """#195: `_can_send_direct_wake` must allow raw wake frames on unproven D-PDU RawMode (`h_tx != 0`),
+    while rejecting `uds_only`, `nonraw`, `spent`, closed `h_tx`, and injected test buses."""
+    from types import SimpleNamespace
+
+    from contitool.can.workflows import _can_send_direct_wake
+
+    def _link_with(**attrs: Any) -> Any:
+        return SimpleNamespace(bus=SimpleNamespace(**attrs))
+
+    unproven_raw = _link_with(
+        h_tx=0x20010142,
+        _raw_prime_unproven=True,
+        every_id_raw=False,
+        spent=False,
+        nonraw=None,
+        uds_only=False,
+    )
+    assert _can_send_direct_wake(unproven_raw, "dpdu", bus=None) is True
+
+    empty_nonraw_dict = _link_with(
+        h_tx=0x20010142,
+        _raw_prime_unproven=True,
+        every_id_raw=False,
+        spent=False,
+        nonraw={},
+        uds_only=False,
+    )
+    assert _can_send_direct_wake(empty_nonraw_dict, "dpdu", bus=None) is True
+
+    assert _can_send_direct_wake(unproven_raw, "dpdu", bus=unproven_raw.bus) is False
+    assert (
+        _can_send_direct_wake(
+            _link_with(h_tx=0x20010142, every_id_raw=False, spent=False, nonraw=None, uds_only=True),
+            "dpdu",
+            bus=None,
+        )
+        is False
+    )
+    assert (
+        _can_send_direct_wake(
+            _link_with(h_tx=0x20010142, every_id_raw=False, spent=False, nonraw={0x710: 1}, uds_only=False),
+            "dpdu",
+            bus=None,
+        )
+        is False
+    )
+    assert (
+        _can_send_direct_wake(
+            _link_with(h_tx=0x20010142, every_id_raw=False, spent=True, nonraw=None, uds_only=False),
+            "dpdu",
+            bus=None,
+        )
+        is False
+    )
+    assert (
+        _can_send_direct_wake(
+            _link_with(h_tx=0, every_id_raw=False, spent=False, nonraw=None, uds_only=False),
+            "dpdu",
+            bus=None,
+        )
+        is False
+    )
+
+
+def test_issue_195_elv_nm_wake_waits_for_live_nm_frame_and_probes_successfully(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#195: `_send_elv_nm_wake` waits for live `0x1B000031` NM_ELV (~85 ms) + settle instead of returning at 45 ms,
+    enabling `_probe_elv_uds_with_wake` to succeed on `0x731 -> 0x79B` over unproven D-PDU RawMode."""
+    from contitool.can import transport, workflows
+    from contitool.can.transport import J533CanLink
+    from contitool.core.elv import ELV_NM_OWN_ID, ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD, ELV_UDS_RX_ID, ELV_UDS_TX_ID
+    from contitool.progress import OperationReporter
+
+    clock = [100.0]
+
+    def _fake_monotonic() -> float:
+        return clock[0]
+
+    def _fake_sleep(secs: float) -> None:
+        clock[0] += max(0.0, float(secs))
+
+    monkeypatch.setattr(workflows.time, "monotonic", _fake_monotonic)
+    monkeypatch.setattr(workflows.time, "sleep", _fake_sleep)
+    monkeypatch.setattr(transport.time, "monotonic", _fake_monotonic)
+    monkeypatch.setattr(transport.time, "sleep", _fake_sleep)
+
+    class SleepingDpduElvBus:
+        h_tx = 0x20010142
+        _raw_prime_unproven = True
+        every_id_raw = False
+        spent = False
+        nonraw: dict[int, int] = {}
+        uds_only = False
+
+        def __init__(self, *, wake_delay: float | None = 0.085) -> None:
+            self.wake_delay = wake_delay
+            self.first_wake_at: float | None = None
+            self.nm_emitted_at: float | None = None
+            self.awake = False
+            self.sent: list[tuple[float, int, bool, bytes]] = []
+            self.rx: deque[can.Message] = deque()
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            raw = bytes(msg.data)
+            self.sent.append((clock[0], msg.arbitration_id, bool(msg.is_extended_id), raw))
+            if msg.arbitration_id == ELV_NM_WAKE_ID and msg.is_extended_id:
+                if self.first_wake_at is None:
+                    self.first_wake_at = clock[0]
+            elif msg.arbitration_id == ELV_UDS_TX_ID and self.awake and raw[:3] == b"\x02\x10\x03":
+                self.rx.append(
+                    can.Message(
+                        arbitration_id=ELV_UDS_RX_ID,
+                        data=bytes.fromhex("065003003201F455"),
+                        is_extended_id=False,
+                    )
+                )
+
+        def recv(self, timeout: float | None = None) -> can.Message | None:
+            if self.rx:
+                return self.rx.popleft()
+            if timeout and timeout > 0:
+                clock[0] += float(timeout)
+            if (
+                self.wake_delay is not None
+                and self.first_wake_at is not None
+                and self.nm_emitted_at is None
+                and clock[0] >= self.first_wake_at + self.wake_delay
+            ):
+                self.nm_emitted_at = clock[0]
+                self.awake = True
+                return can.Message(
+                    arbitration_id=ELV_NM_OWN_ID,
+                    data=bytes.fromhex("3140ffffffffffff"),
+                    is_extended_id=True,
+                )
+            return None
+
+        def shutdown(self) -> None:
+            pass
+
+    # 1. Direct `_send_elv_nm_wake` waits for 0x1B000031 at 85 ms + 30 ms settle and returns early (< 260 ms)
+    bus_wake = SleepingDpduElvBus(wake_delay=0.085)
+    t0 = clock[0]
+    with J533CanLink("VAS6154", interface="dpdu", bus=bus_wake) as link:
+        saw_live = workflows._send_elv_nm_wake(link)
+    elapsed = clock[0] - t0
+    wake_frames = [s for s in bus_wake.sent if s[1] == ELV_NM_WAKE_ID]
+    assert saw_live is True
+    assert len(wake_frames) >= 2
+    assert all(ext and data == ELV_NM_WAKE_PAYLOAD for _, _, ext, data in wake_frames)
+    assert bus_wake.nm_emitted_at is not None
+    assert elapsed >= 0.085 + 0.03 - 1e-6
+    assert elapsed < 0.26
+
+    # 2. Full `_probe_elv_uds_with_wake` wakes unproven D-PDU RawMode ELV and succeeds on 0x731 -> 0x79B
+    bus_probe = SleepingDpduElvBus(wake_delay=0.085)
+    logs: list[str] = []
+    rep = OperationReporter(on_log=lambda ev: logs.append(ev.message))
+    with J533CanLink("VAS6154", interface="dpdu", bus=bus_probe) as link:
+        ok, fbl = workflows._probe_elv_uds_with_wake(link, bus=None, interface="dpdu", reporter=rep)
+        assert (ok, fbl) == (True, False)
+        assert link.UDS_TX_ID == ELV_UDS_TX_ID
+        assert link.UDS_RX_ID == ELV_UDS_RX_ID
+    assert bus_probe.nm_emitted_at is not None
+    tx_731_times = [ts for ts, arb, _, _ in bus_probe.sent if arb == ELV_UDS_TX_ID]
+    assert len(tx_731_times) == 2
+    assert tx_731_times[1] >= bus_probe.nm_emitted_at + 0.03 - 1e-6
+    assert any("0x1B000010" in line for line in logs)
+
+    # 3. Silent bus (no ELV connected) exits cleanly after max_wait having sent at least 3 wake frames
+    bus_silent = SleepingDpduElvBus(wake_delay=None)
+    t_silent = clock[0]
+    with J533CanLink("VAS6154", interface="dpdu", bus=bus_silent) as link:
+        saw_silent = workflows._send_elv_nm_wake(link)
+    assert saw_silent is False
+    assert clock[0] - t_silent >= 0.26 - 1e-6
+    assert sum(1 for _, arb, _, _ in bus_silent.sent if arb == ELV_NM_WAKE_ID) >= 3
+
+
+def test_issue_195_elv_probe_falls_back_to_29bit_uds_after_wake(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#195: when 11-bit `0x731` gets no answer after NM wake, `_probe_elv_uds_with_wake` falls back to
+    29-bit `0x17FC0231 -> 0x17FE0231`, keeps `link.UDS_TX_ID`/`UDS_RX_ID` on the responding pair, and reads DIDs."""
+    from contitool.can import transport, workflows
+    from contitool.can.ecus import _read_ident_dids
+    from contitool.can.transport import J533CanLink
+    from contitool.core.elv import (
+        ELV_NM_OWN_ID,
+        ELV_NM_WAKE_ID,
+        ELV_UDS_EXT_RX_ID,
+        ELV_UDS_EXT_TX_ID,
+        ELV_UDS_RX_ID,
+        ELV_UDS_TX_ID,
+    )
+    from contitool.progress import OperationReporter
+
+    clock = [200.0]
+
+    def _fake_monotonic() -> float:
+        return clock[0]
+
+    def _fake_sleep(secs: float) -> None:
+        clock[0] += max(0.0, float(secs))
+
+    monkeypatch.setattr(workflows.time, "monotonic", _fake_monotonic)
+    monkeypatch.setattr(workflows.time, "sleep", _fake_sleep)
+    monkeypatch.setattr(transport.time, "monotonic", _fake_monotonic)
+    monkeypatch.setattr(transport.time, "sleep", _fake_sleep)
+
+    class Ext29OnlyElvBus:
+        h_tx = 0x20010142
+        _raw_prime_unproven = True
+        every_id_raw = False
+        spent = False
+        nonraw: dict[int, int] = {}
+        uds_only = False
+
+        def __init__(self, *, answer_29bit: bool = True) -> None:
+            self.answer_29bit = answer_29bit
+            self.first_wake_at: float | None = None
+            self.awake = False
+            self.sent: list[tuple[int, bool, bytes]] = []
+            self.rx: deque[can.Message] = deque()
+
+        def _enqueue_isotp_ext(self, payload: bytes) -> None:
+            if len(payload) <= 7:
+                self.rx.append(
+                    can.Message(
+                        arbitration_id=ELV_UDS_EXT_RX_ID,
+                        data=bytes([len(payload)]) + payload.ljust(7, b"\x55"),
+                        is_extended_id=True,
+                    )
+                )
+                return
+            self.rx.append(
+                can.Message(
+                    arbitration_id=ELV_UDS_EXT_RX_ID,
+                    data=bytes([0x10 | (len(payload) >> 8), len(payload) & 0xFF]) + payload[:6],
+                    is_extended_id=True,
+                )
+            )
+            for seq, off in enumerate(range(6, len(payload), 7), start=1):
+                self.rx.append(
+                    can.Message(
+                        arbitration_id=ELV_UDS_EXT_RX_ID,
+                        data=bytes([0x20 | (seq & 0x0F)]) + payload[off : off + 7].ljust(7, b"\x55"),
+                        is_extended_id=True,
+                    )
+                )
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            raw = bytes(msg.data)
+            self.sent.append((msg.arbitration_id, bool(msg.is_extended_id), raw))
+            if msg.arbitration_id == ELV_NM_WAKE_ID and msg.is_extended_id:
+                if self.first_wake_at is None:
+                    self.first_wake_at = clock[0]
+                return
+            if not (self.answer_29bit and self.awake and msg.arbitration_id == ELV_UDS_EXT_TX_ID and msg.is_extended_id):
+                return
+            if not raw or (raw[0] >> 4) != 0:
+                return
+            req = raw[1 : 1 + (raw[0] & 0x0F)]
+            if req == b"\x10\x03":
+                self._enqueue_isotp_ext(b"\x50\x03\x00\x32\x01\xf4")
+            elif req == b"\x22\xf1\x87":
+                self._enqueue_isotp_ext(b"\x62\xf1\x873Q0905861  ")
+            elif req[:1] == b"\x22":
+                self._enqueue_isotp_ext(b"\x7f\x22\x31")
+
+        def recv(self, timeout: float | None = None) -> can.Message | None:
+            if self.rx:
+                return self.rx.popleft()
+            if timeout and timeout > 0:
+                clock[0] += float(timeout)
+            if self.first_wake_at is not None and not self.awake and clock[0] >= self.first_wake_at + 0.085:
+                self.awake = True
+                return can.Message(
+                    arbitration_id=ELV_NM_OWN_ID,
+                    data=bytes.fromhex("3140ffffffffffff"),
+                    is_extended_id=True,
+                )
+            return None
+
+        def shutdown(self) -> None:
+            pass
+
+    # 1. 29-bit fallback succeeds and `_read_ident_dids` immediately reads passport on 0x17FC0231 -> 0x17FE0231
+    bus_ext = Ext29OnlyElvBus(answer_29bit=True)
+    with J533CanLink("VAS6154", interface="dpdu", bus=bus_ext) as link:
+        ok, fbl = workflows._probe_elv_uds_with_wake(link, bus=None, interface="dpdu", reporter=OperationReporter())
+        assert (ok, fbl) == (True, False)
+        assert link.UDS_TX_ID == ELV_UDS_EXT_TX_ID
+        assert link.UDS_RX_ID == ELV_UDS_EXT_RX_ID
+        ident = _read_ident_dids(link)
+    assert any(item["did"] == "F187" and item["value"] == "3Q0905861" for item in ident)
+    assert any(arb == ELV_UDS_EXT_TX_ID and ext for arb, ext, _ in bus_ext.sent)
+
+    # 2. If neither 11-bit nor 29-bit answers, default 11-bit UDS IDs are restored
+    bus_dead = Ext29OnlyElvBus(answer_29bit=False)
+    with J533CanLink("VAS6154", interface="dpdu", bus=bus_dead) as link:
+        ok_dead, fbl_dead = workflows._probe_elv_uds_with_wake(
+            link, bus=None, interface="dpdu", reporter=OperationReporter()
+        )
+        assert (ok_dead, fbl_dead) == (False, False)
+        assert link.UDS_TX_ID == ELV_UDS_TX_ID
+        assert link.UDS_RX_ID == ELV_UDS_RX_ID
+
 

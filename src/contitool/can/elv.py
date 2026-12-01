@@ -37,6 +37,8 @@ from contitool.core.elv import (
     ELV_GATEWAY_71_CAN_ID,
     ELV_GATEWAY_71_ENGINE_STOPPED,
     ELV_KL_STATUS_CAN_ID,
+    ELV_KN_STATUS_ID,
+    ELV_NM_OWN_ID,
     ELV_NM_WAKE_ID,
     ELV_NM_WAKE_PAYLOAD,
     ELV_UDS_EXT_RX_ID,
@@ -71,6 +73,9 @@ ELV_BRIDGE_RX_FILTER: tuple[tuple[int, bool], ...] = (
     (ELV_DEV_MEM_RX_ID, True),
     (ELV_WFS_ELV_CAN_ID, False),
 )
+
+# Live Komfort CAN frames emitted by an awake 2B ELV (OSEK-NM, KN_ELV, cyclic ELV_01 status 0x0656)
+ELV_LIVE_WAKE_IDS: frozenset[int] = frozenset({ELV_NM_OWN_ID, ELV_KN_STATUS_ID, 0x0656})
 
 ELV_PASSPORT_DIDS: tuple[tuple[str, int], ...] = (
     ("part_number", 0xF187),
@@ -127,6 +132,7 @@ class ElvCanLink(J533CanLink):
     UDS_TX_ID = ELV_UDS_TX_ID
     UDS_RX_ID = ELV_UDS_RX_ID
     UDS_FC_PAD = 0x55
+    ENGINE_STOPPED_REFRESH_S = 0.025
 
     def __init__(
         self,
@@ -151,6 +157,10 @@ class ElvCanLink(J533CanLink):
             bus=bus,
         )
         self.via_gateway = bool(via_gateway)
+        self._engine_stopped_keepalive: bool = False
+        self._engine_stopped_refresh_s: float = self.ENGINE_STOPPED_REFRESH_S
+        self._last_engine_stopped_tx: float = 0.0
+        self._sending_engine_stopped: bool = False
         if use_extended_uds:
             self.UDS_TX_ID = ELV_UDS_EXT_TX_ID
             self.UDS_RX_ID = ELV_UDS_EXT_RX_ID
@@ -206,6 +216,13 @@ class ElvCanLink(J533CanLink):
         )
 
     def send_frame(self, identifier: int, data: bytes | bytearray, pad: int | None = None) -> None:
+        if (
+            identifier == self.UDS_TX_ID
+            and self._engine_stopped_keepalive
+            and not self._sending_engine_stopped
+            and (time.monotonic() - self._last_engine_stopped_tx) >= self._engine_stopped_refresh_s
+        ):
+            self._send_engine_stopped_once()
         raw = bytes(data)
         if pad is not None and len(raw) < 8:
             raw += bytes([pad & 0xFF]) * (8 - len(raw))
@@ -214,27 +231,127 @@ class ElvCanLink(J533CanLink):
         self.bus.send(msg, timeout=FRAME_SEND_TIMEOUT)
         self.tx_frames += 1
 
+    def receive_flow_control(self, timeout: float = 2.0) -> tuple[int, int]:
+        res = super().receive_flow_control(timeout=timeout)
+        if self._engine_stopped_keepalive and not self._sending_engine_stopped:
+            self._send_engine_stopped_once()
+        return res
+
     def send_raw_frame(self, identifier: int, data: bytes | bytearray, *, pad: int | None = None) -> None:
         self.send_frame(identifier, data, pad=pad)
 
     def send_elv_wake_burst(self, count: int = 3) -> None:
-        """Broadcast Komfort CAN OSEK-NM wakeup (`0x1B000010`) so a sleeping bench ELV wakes up."""
-        in_mem = _is_in_memory_bus(self)
-        for _ in range(max(1, count)):
+        """Broadcast Komfort CAN OSEK-NM wakeup (`0x1B000010`) so a sleeping bench ELV wakes up.
+
+        Real Marquardt `3Q0 905 861` cold wakeup latency observed on hardware is ~85-148 ms.
+        On live buses, send `0x1B000010` spaced ~35 ms apart while polling for live ELV frames
+        (`0x1B000031`, `0x17F00031`, `0x0656`), returning early once the ECU is awake or after
+        ~0.24 s (<= 0.26 s).
+        """
+        if self._hw_uds or self._should_use_hw_uds():
+            return
+        n_frames = max(1, count)
+        if _is_in_memory_bus(self):
+            for _ in range(n_frames):
+                with contextlib.suppress(*TRANSPORT_ERRORS):
+                    self.send_raw_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)
+            return
+
+        wake_interval = 0.035
+        max_wait = 0.24
+        poll_slice = 0.015
+        settle_s = 0.03
+
+        start = time.monotonic()
+        deadline = start + max_wait
+        sent = 0
+        next_tx = start
+
+        while True:
+            now = time.monotonic()
+            if sent < n_frames and now >= next_tx:
+                with contextlib.suppress(*TRANSPORT_ERRORS):
+                    self.send_raw_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)
+                sent += 1
+                next_tx = time.monotonic() + wake_interval
+                now = time.monotonic()
+
+            rem = deadline - now
+            if rem <= 0:
+                break
+
+            wait = min(poll_slice, rem)
+            if sent < n_frames:
+                to_next = next_tx - now
+                if to_next <= 0:
+                    continue
+                wait = min(wait, to_next)
+
+            t_before = time.monotonic()
+            try:
+                msg = self.bus.recv(timeout=wait)
+            except TRANSPORT_ERRORS:
+                msg = None
+            if msg is None:
+                if (time.monotonic() - t_before) < 0.001:
+                    rem_after = deadline - time.monotonic()
+                    if rem_after > 0:
+                        time.sleep(min(wait, rem_after))
+                continue
+
+            raw = bytes(msg.data)
+            self.rx_frames += 1
+            self._write_trace("rx", msg.arbitration_id, msg.dlc, raw)
+            if msg.arbitration_id in ELV_LIVE_WAKE_IDS:
+                time.sleep(settle_s)
+                return
+
+    def _send_engine_stopped_once(self) -> None:
+        """Send one `0x3DC Gateway_71` engine-stopped frame with re-entrancy protection."""
+        if self._sending_engine_stopped:
+            return
+        self._sending_engine_stopped = True
+        try:
             with contextlib.suppress(*TRANSPORT_ERRORS):
-                self.send_raw_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)
-            if not in_mem:
-                time.sleep(0.02)
-        if not in_mem:
-            time.sleep(0.06)
+                self.send_raw_frame(ELV_GATEWAY_71_CAN_ID, ELV_GATEWAY_71_ENGINE_STOPPED)
+                self._last_engine_stopped_tx = time.monotonic()
+        finally:
+            self._sending_engine_stopped = False
 
     def send_engine_stopped_burst(self, count: int = 4) -> None:
         """Send `0x3DC Gateway_71` (`01 00 00 00 00 00`) engine-stopped frames required before `2E 02E2`."""
-        for _ in range(max(1, count)):
-            with contextlib.suppress(*TRANSPORT_ERRORS):
-                self.send_raw_frame(ELV_GATEWAY_71_CAN_ID, ELV_GATEWAY_71_ENGINE_STOPPED)
-            if not _is_in_memory_bus(self):
+        total = max(1, count)
+        in_mem = _is_in_memory_bus(self)
+        for idx in range(total):
+            self._send_engine_stopped_once()
+            if not in_mem and idx + 1 < total:
                 time.sleep(0.025)
+
+    @contextlib.contextmanager
+    def keep_engine_stopped_alive(
+        self,
+        *,
+        refresh_interval: float = 0.025,
+        send_initial_burst: bool = True,
+    ) -> Iterator[None]:
+        """Interleave single-threaded `0x3DC Gateway_71` refreshes during slow multi-frame `2E 02E2` transfers.
+
+        Marquardt `3Q0 905 861` SW `0032` (`0x0002827A`) times out `0x3DC` after 75 ms (15 x 5 ms ticks).
+        """
+        if self.via_gateway or self._hw_uds or self._should_use_hw_uds():
+            yield
+            return
+        if send_initial_burst:
+            self.send_engine_stopped_burst()
+        prev_keepalive = self._engine_stopped_keepalive
+        prev_refresh = self._engine_stopped_refresh_s
+        self._engine_stopped_keepalive = True
+        self._engine_stopped_refresh_s = max(0.0, float(refresh_interval))
+        try:
+            yield
+        finally:
+            self._engine_stopped_keepalive = prev_keepalive
+            self._engine_stopped_refresh_s = prev_refresh
 
     def send_kl_status(
         self,
@@ -1090,7 +1207,8 @@ def can_elv_adapt(
             cfg_byte=cfg_u8,
             brand_byte=brand_u8,
         )
-        link.request_uds(b"\x2e\x02\xe2" + payload_52, 0x6E, timeout=5.0)
+        with link.keep_engine_stopped_alive(send_initial_burst=False):
+            link.request_uds(b"\x2e\x02\xe2" + payload_52, 0x6E, timeout=5.0)
         if not _is_in_memory_bus(link):
             time.sleep(0.15)
 
@@ -1259,7 +1377,8 @@ def can_elv_virginize(
 
         reporter.step(3, 4, tr("Сброс ELV в Virgin Mode 1 (UDS 2E 02E2)", "Resetting ELV to Virgin Mode 1 (UDS 2E 02E2)"))
         payload_52 = elv_build_02e2_virgin_payload(cur_k5, virgin_k5=vk5)
-        link.request_uds(b"\x2e\x02\xe2" + payload_52, 0x6E, timeout=5.0)
+        with link.keep_engine_stopped_alive(send_initial_burst=False):
+            link.request_uds(b"\x2e\x02\xe2" + payload_52, 0x6E, timeout=5.0)
         if not _is_in_memory_bus(link):
             time.sleep(0.15)
 

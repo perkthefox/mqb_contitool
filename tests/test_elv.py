@@ -1636,4 +1636,274 @@ def test_elv_review_core_64k_trailer_marker_crc_valid_flags_empty_idac_and_kombi
         assert len(mat["slot_a_hex"]) == 32
 
 
+# ────────────────────────────── 7. Issue #194: 0x3DC Keepalive & Wake Timing ──────────────────────────────
+
+
+def test_elv_issue194_3dc_keepalive_during_slow_02e2_adapt_and_virginize(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#194: 0x3DC Gateway_71 must be refreshed after FC and every >=25 ms during slow 2E 02E2 ISO-TP transfers."""
+    import contitool.can.elv as elv_mod
+    from contitool.can.elv import ElvCanLink
+    from contitool.can.transport import UdsNegativeResponse
+
+    clock = [100.0]
+    monkeypatch.setattr(elv_mod.time, "monotonic", lambda: clock[0])
+
+    class StrictFresh3dcSlowBus(FakeElvBus):
+        """Simulates Marquardt 3Q0 905 861 SW 0032's 75 ms 0x3DC freshness timeout over a slow D-PDU link."""
+
+        FRESHNESS_TIMEOUT_S = 0.075  # 15 ticks x 5 ms in firmware 0x0002827A
+
+        def __init__(self, dflash_32k: bytes) -> None:
+            super().__init__(dflash_32k)
+            self.last_3dc_ts: float | None = None
+            self.observed_3dc_ages_at_02e2: list[float] = []
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            aid = msg.arbitration_id
+            data = bytes(msg.data)
+            if aid == ELV_GATEWAY_71_CAN_ID and len(data) >= 6 and (data[0] & 0x01) == 1:
+                self.last_3dc_ts = clock[0]
+                super().send(msg, timeout=timeout)
+                clock[0] += 0.004
+                return
+            if aid == ELV_UDS_TX_ID and data:
+                pci = data[0] >> 4
+                if pci == 1:
+                    # Simulate ~38 ms FF->FC latency observed on VAS 6154 / D-PDU RawMode (#194)
+                    clock[0] += 0.038
+                    super().send(msg, timeout=timeout)
+                    return
+                if pci == 2:
+                    # Simulate slow CF TX (~14 ms each -> 7 CFs = 98 ms > 75 ms even after FC alone)
+                    clock[0] += 0.014
+                    super().send(msg, timeout=timeout)
+                    return
+            super().send(msg, timeout=timeout)
+
+        def _handle_uds(self, req: bytes) -> None:
+            if len(req) == 55 and req[:3] == b"\x2e\x02\xe2":
+                age = (clock[0] - self.last_3dc_ts) if self.last_3dc_ts is not None else float("inf")
+                self.observed_3dc_ages_at_02e2.append(age)
+                if age > self.FRESHNESS_TIMEOUT_S:
+                    self._send_isotp(b"\x7f\x2e\x22")
+                    return
+            super()._handle_uds(req)
+
+    def _assert_02e2_3dc_interleaving(frames: list[can.Message]) -> None:
+        ff_indices = [
+            i
+            for i, m in enumerate(frames)
+            if m.arbitration_id == ELV_UDS_TX_ID
+            and len(m.data) >= 5
+            and (m.data[0] >> 4) == 1
+            and bytes(m.data[2:5]) == b"\x2e\x02\xe2"
+        ]
+        assert len(ff_indices) == 1
+        ff_idx = ff_indices[0]
+        cf_indices = [
+            i
+            for i in range(ff_idx + 1, len(frames))
+            if frames[i].arbitration_id == ELV_UDS_TX_ID and (frames[i].data[0] >> 4) == 2
+        ]
+        assert len(cf_indices) == 7
+        cf1_idx, cf7_idx = cf_indices[0], cf_indices[-1]
+
+        ids_before_ff = [m.arbitration_id for m in frames[:ff_idx]]
+        ids_between_ff_and_cf1 = [m.arbitration_id for m in frames[ff_idx + 1 : cf1_idx]]
+        ids_between_cfs = [m.arbitration_id for m in frames[cf1_idx + 1 : cf7_idx]]
+        ids_after_cf7 = [m.arbitration_id for m in frames[cf7_idx + 1 :]]
+
+        assert ELV_GATEWAY_71_CAN_ID in ids_before_ff  # initial burst before FF
+        assert ELV_GATEWAY_71_CAN_ID in ids_between_ff_and_cf1  # post-FC immediate refresh
+        assert ELV_GATEWAY_71_CAN_ID in ids_between_cfs  # periodic >=25 ms refresh during slow CFs
+        assert ELV_GATEWAY_71_CAN_ID not in ids_after_cf7  # keepalive cleanly disabled for step 4 reads
+
+    dflash = make_synth_elv_dflash(active_pool=1, format_64k=False)
+    orig_k5 = "102132435465768798A9BACBDCEDFE0F"
+    new_k5 = "00112233445566778899AABBCCDDEEFF"
+
+    # Negative control: without keep_engine_stopped_alive(), slow ISO-TP exceeds 75 ms and triggers 7F 2E 22
+    bus_ctrl = StrictFresh3dcSlowBus(dflash)
+    with ElvCanLink("fake", bus=bus_ctrl) as lnk:
+        lnk.send_engine_stopped_burst()
+        payload_52 = elv_build_02e2_virgin_payload(bytes.fromhex(orig_k5), virgin_k5=bytes.fromhex(orig_k5))
+        with pytest.raises(UdsNegativeResponse) as exc_info:
+            lnk.request_uds(b"\x2e\x02\xe2" + payload_52, 0x6E, timeout=5.0)
+        assert exc_info.value.nrc == 0x22
+    assert bus_ctrl.observed_3dc_ages_at_02e2[-1] > 0.075
+
+    # 1. can_elv_adapt on direct CAN refreshes 0x3DC mid-transfer and succeeds against strict 75 ms timeout
+    bus = StrictFresh3dcSlowBus(dflash)
+    res_ad = can_elv_adapt(
+        "fake",
+        new_vin="WVWZZZAUZJW000194",
+        new_k5=new_k5,
+        new_power_class=0x76,
+        current_k5=orig_k5,
+        bus=bus,
+    )
+    assert res_ad["ok"] is True
+    assert res_ad["post_passport"]["vin"] == "WVWZZZAUZJW000194"
+    assert res_ad["verify_02f9"]["match"] is True
+    assert bus.observed_3dc_ages_at_02e2[-1] <= 0.075
+    _assert_02e2_3dc_interleaving(bus.sent_frames)
+
+    # 2. can_elv_virginize on direct CAN also refreshes 0x3DC mid-transfer and disables keepalive before step 4
+    bus.sent_frames.clear()
+    res_vir = can_elv_virginize("fake", current_k5=new_k5, bus=bus)
+    assert res_vir["ok"] is True
+    assert res_vir["post_status"]["mode"] == 0x01
+    assert res_vir["verify_02f9"]["match"] is True
+    assert bus.observed_3dc_ages_at_02e2[-1] <= 0.075
+    _assert_02e2_3dc_interleaving(bus.sent_frames)
+
+
+def test_elv_issue194_keepalive_cleanup_on_exception_and_via_gateway_no_3dc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#194: keep_engine_stopped_alive() cleans up on error and never injects raw 0x3DC when via_gateway=True."""
+    import contitool.can.elv as elv_mod
+    from contitool.can.elv import ElvCanLink
+    from contitool.can.transport import UdsNegativeResponse
+
+    clock = [200.0]
+    monkeypatch.setattr(elv_mod.time, "monotonic", lambda: clock[0])
+
+    dflash = make_synth_elv_dflash(active_pool=1, format_64k=False)
+    orig_k5 = "102132435465768798A9BACBDCEDFE0F"
+    new_k5 = "11223344556677889900AABBCCDDEEFF"
+
+    # 1. Exception during 2E 02E2 (bad payload -> NRC 0x31) still disables keepalive so subsequent reads emit no 0x3DC
+    bus_err = FakeElvBus(dflash)
+    with ElvCanLink("fake", bus=bus_err) as lnk:
+        assert lnk._engine_stopped_keepalive is False
+        with pytest.raises(UdsNegativeResponse) as exc_info:
+            with lnk.keep_engine_stopped_alive():
+                assert lnk._engine_stopped_keepalive is True
+                lnk.request_uds(b"\x2e\x02\xe2" + bytes(52), 0x6E, timeout=2.0)
+        assert exc_info.value.nrc == 0x31
+        assert lnk._engine_stopped_keepalive is False
+
+        bus_err.sent_frames.clear()
+        clock[0] += 1.0  # well past 25 ms refresh threshold
+        resp_e0 = lnk.request_uds(b"\x22\x02\xe0", 0x62, timeout=2.0)
+        resp_f9 = lnk.request_uds(b"\x22\x02\xf9", 0x62, timeout=2.0)
+        assert resp_e0[:3] == b"\x62\x02\xe0"
+        assert resp_f9[:3] == b"\x62\x02\xf9"
+        assert not any(m.arbitration_id == ELV_GATEWAY_71_CAN_ID for m in bus_err.sent_frames)
+
+    # 2. via_gateway=True never injects raw 0x3DC during adapt, virginize, or keep_engine_stopped_alive()
+    bus_gw = FakeElvBus(dflash)
+    bus_gw.engine_stopped_seen = True  # Gateway J533 already transmits 0x3DC on Komfort CAN
+    res_ad = can_elv_adapt(
+        "fake",
+        new_vin="WVWZZZAUZJW000195",
+        new_k5=new_k5,
+        new_power_class=0x76,
+        current_k5=orig_k5,
+        via_gateway=True,
+        bus=bus_gw,
+    )
+    assert res_ad["ok"] is True
+    assert not any(m.arbitration_id == ELV_GATEWAY_71_CAN_ID for m in bus_gw.sent_frames)
+
+    bus_gw.sent_frames.clear()
+    res_vir = can_elv_virginize("fake", current_k5=new_k5, via_gateway=True, bus=bus_gw)
+    assert res_vir["ok"] is True
+    assert not any(m.arbitration_id == ELV_GATEWAY_71_CAN_ID for m in bus_gw.sent_frames)
+
+    bus_gw.sent_frames.clear()
+    with ElvCanLink("fake", bus=bus_gw, via_gateway=True) as lnk_gw:
+        with lnk_gw.keep_engine_stopped_alive():
+            assert lnk_gw._engine_stopped_keepalive is False
+            clock[0] += 1.0
+            lnk_gw.request_uds(b"\x22\x02\xe0", 0x62, timeout=2.0)
+    assert not any(m.arbitration_id == ELV_GATEWAY_71_CAN_ID for m in bus_gw.sent_frames)
+
+
+def test_elv_send_wake_burst_live_bus_cold_wakeup_and_early_return(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Live-bus send_elv_wake_burst() polls for ELV traffic, returns early with 30 ms settle, or waits ~0.24 s."""
+    import contitool.can.elv as elv_mod
+    from contitool.can.elv import ElvCanLink
+    from contitool.core.elv import ELV_KN_STATUS_ID, ELV_NM_OWN_ID, ELV_NM_WAKE_ID
+
+    clock = [500.0]
+
+    def fake_sleep(dt: float) -> None:
+        clock[0] += max(0.0, float(dt))
+
+    monkeypatch.setattr(elv_mod.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(elv_mod.time, "sleep", fake_sleep)
+
+    class LiveWakeBus:
+        """Minimal live-like bus (no rx_queue) with scheduled RX frames at virtual timestamps."""
+
+        def __init__(self, scheduled_rx: list[tuple[float, int, bytes]]) -> None:
+            self.scheduled_rx = list(scheduled_rx)
+            self.sent: list[tuple[float, int, bytes]] = []
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            self.sent.append((clock[0], msg.arbitration_id, bytes(msg.data)))
+
+        def recv(self, timeout: float | None = None) -> can.Message | None:
+            wait = 0.0 if timeout is None else max(0.0, float(timeout))
+            end_t = clock[0] + wait
+            if self.scheduled_rx and self.scheduled_rx[0][0] <= end_t:
+                ts, aid, payload = self.scheduled_rx.pop(0)
+                if ts > clock[0]:
+                    clock[0] = ts
+                return can.Message(arbitration_id=aid, data=payload, is_extended_id=bool(aid > 0x7FF))
+            clock[0] = end_t
+            return None
+
+        def shutdown(self) -> None:
+            pass
+
+    # 1. Cold-sleeping ELV: ignores wake echo (0x1B000010), wakes on 0x1B000031 at +110 ms, settles 30 ms -> +140 ms
+    t0 = clock[0]
+    bus_early = LiveWakeBus([
+        (t0 + 0.020, ELV_NM_WAKE_ID, bytes(8)),       # echo of our own wake frame -> must NOT return early
+        (t0 + 0.110, ELV_NM_OWN_ID, bytes(8)),        # ELV OSEK-NM alive frame at 110 ms
+    ])
+    with ElvCanLink("fake", bus=bus_early) as lnk:
+        lnk.send_elv_wake_burst(count=3)
+    elapsed_early = clock[0] - t0
+    assert 0.135 <= elapsed_early <= 0.150
+    assert len(bus_early.sent) == 3
+    assert all(aid == ELV_NM_WAKE_ID for _, aid, _ in bus_early.sent)
+    assert bus_early.sent[1][0] - bus_early.sent[0][0] == pytest.approx(0.035, abs=0.002)
+    assert bus_early.sent[2][0] - bus_early.sent[1][0] == pytest.approx(0.035, abs=0.002)
+
+    # 2. Late cold wake at +145 ms via 0x0656 / 0x17F00031 still detected and settled cleanly
+    for live_id in (0x0656, ELV_KN_STATUS_ID):
+        t0 = clock[0]
+        bus_late = LiveWakeBus([(t0 + 0.145, live_id, bytes(8))])
+        with ElvCanLink("fake", bus=bus_late) as lnk:
+            lnk.send_elv_wake_burst(count=3)
+        elapsed_late = clock[0] - t0
+        assert 0.170 <= elapsed_late <= 0.185
+
+    # 3. Silent bus (e.g. J533 bridge GAFL filter): sends all wake frames spaced ~35 ms and finishes after ~0.24 s
+    t0 = clock[0]
+    bus_silent = LiveWakeBus([])
+    with ElvCanLink("fake", bus=bus_silent) as lnk:
+        lnk.send_elv_wake_burst(count=3)
+    elapsed_silent = clock[0] - t0
+    assert 0.235 <= elapsed_silent <= 0.260
+    assert len(bus_silent.sent) == 3
+
+    # 4. In-memory FakeElvBus keeps instant zero-sleep wake behavior
+    t0 = clock[0]
+    bus_mem = FakeElvBus(make_synth_elv_dflash(active_pool=1, format_64k=False))
+    with ElvCanLink("fake", bus=bus_mem) as lnk:
+        lnk.send_elv_wake_burst(count=3)
+    assert clock[0] == t0
+    assert sum(1 for m in bus_mem.sent_frames if m.arbitration_id == ELV_NM_WAKE_ID) == 3
+
+
+
 

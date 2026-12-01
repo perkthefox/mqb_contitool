@@ -1191,6 +1191,9 @@ def can_scan_bus(
                     in_fbl=fbl_s,
                     bridge_adapter_ok=direct_raw_ok,
                 )
+                if spec.kind == "elv":
+                    ecu.uds_tx_id = link.UDS_TX_ID
+                    ecu.uds_rx_id = link.UDS_RX_ID
                 ecus.append(ecu)
                 if ka_direct and (
                     (ecu.kind == "kombi")
@@ -1306,12 +1309,11 @@ def _wake_direct_fpke_once(link: J533CanLink) -> None:
 
 
 def _wake_direct_elv_once(link: J533CanLink) -> None:
-    from contitool.core.elv import ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD
+    from contitool.can.workflows import _send_elv_nm_wake
 
-    for _ in range(3):
-        with contextlib.suppress(Exception):
-            link.send_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)
-        time.sleep(0.015)
+    _send_elv_nm_wake(link)
+    with contextlib.suppress(Exception):
+        link.drain_rx(quick=True)
 
 
 def can_uds_read_dtc(
@@ -1326,6 +1328,7 @@ def can_uds_read_dtc(
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
     """Read fault codes (`UDS 19 02 FF`) from any ECU at `(tx_id -> rx_id)` over Diagnosis or direct CAN."""
+    from contitool.can.workflows import _can_send_direct_wake
     from contitool.core import dtc as dtc_mod
 
     with J533CanLink(port, interface=interface, bus=bus) as link:
@@ -1333,12 +1336,16 @@ def can_uds_read_dtc(
         link.UDS_RX_ID = rx_id
         if tx_id == 0x70E or rx_id == 0x778 or ecu_kind == "bcm":
             link.UDS_FC_PAD = 0xAA
-        elif tx_id == 0x731 or rx_id == 0x79B or ecu_kind == "elv":
+        elif tx_id in (0x731, 0x17FC0231) or rx_id in (0x79B, 0x17FE0231) or ecu_kind == "elv":
             link.UDS_FC_PAD = 0x55
         reporter.step(1, 1, tr(f"Чтение ошибок DTC (0x{tx_id:03X} → 0x{rx_id:03X})", f"Reading DTCs (0x{tx_id:03X} → 0x{rx_id:03X})"))
         if ecu_kind in ("fpke", "kombi") and not via_gateway and bus is None and interface in BRIDGE_NATIVE_INTERFACES:
             _wake_direct_fpke_once(link)
-        elif (ecu_kind == "elv" or tx_id == 0x731) and not via_gateway and bus is None and interface in BRIDGE_NATIVE_INTERFACES:
+        elif (
+            (ecu_kind == "elv" or tx_id in (0x731, 0x17FC0231))
+            and not via_gateway
+            and _can_send_direct_wake(link, interface, bus=bus)
+        ):
             _wake_direct_elv_once(link)
         use_hw_session = (
             bool(getattr(link.bus, "uds_only", False) or getattr(link.bus, "nonraw", None))
@@ -1428,17 +1435,23 @@ def can_uds_clear_dtc(
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
     """Clear fault codes (`UDS 14 FF FF FF`) on any ECU at `(tx_id -> rx_id)`."""
+    from contitool.can.workflows import _can_send_direct_wake
+
     with J533CanLink(port, interface=interface, bus=bus) as link:
         link.UDS_TX_ID = tx_id
         link.UDS_RX_ID = rx_id
         if tx_id == 0x70E or rx_id == 0x778 or ecu_kind == "bcm":
             link.UDS_FC_PAD = 0xAA
-        elif tx_id == 0x731 or rx_id == 0x79B or ecu_kind == "elv":
+        elif tx_id in (0x731, 0x17FC0231) or rx_id in (0x79B, 0x17FE0231) or ecu_kind == "elv":
             link.UDS_FC_PAD = 0x55
         reporter.step(1, 1, tr(f"Сброс ошибок DTC (0x{tx_id:03X} → 0x{rx_id:03X})", f"Clearing DTCs (0x{tx_id:03X} → 0x{rx_id:03X})"))
         if ecu_kind in ("fpke", "kombi") and not via_gateway and bus is None and interface in BRIDGE_NATIVE_INTERFACES:
             _wake_direct_fpke_once(link)
-        elif (ecu_kind == "elv" or tx_id == 0x731) and not via_gateway and bus is None and interface in BRIDGE_NATIVE_INTERFACES:
+        elif (
+            (ecu_kind == "elv" or tx_id in (0x731, 0x17FC0231))
+            and not via_gateway
+            and _can_send_direct_wake(link, interface, bus=bus)
+        ):
             _wake_direct_elv_once(link)
         use_hw_session = (
             bool(getattr(link.bus, "uds_only", False) or getattr(link.bus, "nonraw", None))
