@@ -1,5 +1,36 @@
 # Changelog / История изменений
 
+## 2.3.0-rc10 — 2026-12-01
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc10` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc10` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc10` (поверх `2.3.0-rc9`)
+- **`2B ELV / J764` (`3Q0 905 861` SW `0032`) — поддержание `0x3DC Gateway_71` во время `UDS 2E 02E2` на `VAS 6154 / D-PDU` ([#194](https://github.com/perkthefox/mqb_contitool/issues/194)):**
+  - Прошивка `3Q0 905 861` SW `0032` проверяет актуальность кадра `0x3DC Gateway_71` с жёстким таймаутом `75 мс` (`15 × 5 мс`). На адаптерах `VAS 6154 / D-PDU RawMode` многокадровая передача `2E 02E2` (`FF + FC + 7 CF`) может занимать ~`100 мс`, из-за чего таймаут `0x3DC` истекал до сборки запроса (`NRC 0x22 conditionsNotCorrect`).
+  - Добавлено однопоточное обновление `0x3DC Gateway_71` прямо во время передачи `2E 02E2` (сразу после получения `FlowControl` и каждые `≥25 мс` между `ConsecutiveFrame`) в `can_elv_virginize()` и `can_elv_adapt()`.
+- **`2B ELV / J764` — надёжное NM-пробуждение на стенде, разрешение пробуждения на `D-PDU RawMode` и 29-битный fallback при сканировании ([#195](https://github.com/perkthefox/mqb_contitool/issues/195)):**
+  - В `_can_send_direct_wake()` разрешена отправка прямых кадров пробуждения на `D-PDU RawMode` с открытым каналом `h_tx`, даже пока от спящего ЭБУ ещё не пришёл первый кадр (`_raw_prime_unproven=True`).
+  - Ожидание после отправки NM-пробуждения `0x1B000010` увеличено с `45 мс` (`3 × 15 мс`) до `~240–260 мс` с ранним выходом по приходу живых кадров ELV (`0x1B000031`, `0x17F00031`, `0x0656`) + паузой стабилизации `30 мс` (перекрывает реальное время пробуждения `85–148 мс`).
+  - В опрос `2B ELV` при сканировании шины, идентификации и работе с DTC добавлен fallback на 29-битный UDS `0x17FC0231 → 0x17FE0231`, если 11-битный `0x731 → 0x79B` не ответил после пробуждения.
+- **`13 ACC Radar (MRR)` `SW 0771` ([#193](https://github.com/perkthefox/mqb_contitool/issues/193)):** подтверждено закрытие исправлением `Gen 2 MPC5675K` `TLB1[0x15]` / SRAM из `v2.3.0-rc9`.
+
+### 🇬🇧 What's New in `2.3.0-rc10` (since `2.3.0-rc9`)
+- **`2B ELV / J764` (`3Q0 905 861` SW `0032`) — `0x3DC Gateway_71` refresh during `UDS 2E 02E2` on `VAS 6154 / D-PDU` ([#194](https://github.com/perkthefox/mqb_contitool/issues/194)):**
+  - `3Q0 905 861` SW `0032` enforces a strict `75 ms` (`15 × 5 ms`) timeout on `0x3DC Gateway_71` when processing `2E 02E2`. Over `VAS 6154 / D-PDU RawMode`, the 8-frame ISO-TP transfer (`FF + FC + 7 CF`) can take ~`100 ms`, causing `0x3DC` to expire mid-transfer (`NRC 0x22 conditionsNotCorrect`).
+  - Added single-threaded `0x3DC Gateway_71` interleaving inside `ElvCanLink` during `can_elv_virginize()` and `can_elv_adapt()` (immediately after ISO-TP `FlowControl` and every `≥25 ms` between `ConsecutiveFrame`s).
+- **`2B ELV / J764` — reliable bench NM wakeup, `D-PDU RawMode` wake gating & 29-bit scan fallback ([#195](https://github.com/perkthefox/mqb_contitool/issues/195)):**
+  - Updated `_can_send_direct_wake()` to allow direct bench wake frames on `D-PDU RawMode` links with an open `h_tx` handle even while `_raw_prime_unproven=True` (before a sleeping ECU emits its first frame).
+  - Extended post-`0x1B000010` wakeup polling from `45 ms` (`3 × 15 ms`) to up to `~240–260 ms` with early exit upon receiving live ELV traffic (`0x1B000031`, `0x17F00031`, `0x0656`) plus a `30 ms` settle window (covering the observed `85–148 ms` cold-wakeup latency).
+  - Added 29-bit UDS fallback (`0x17FC0231 → 0x17FE0231`) in bus scan, `can_identify()`, and direct DTC helpers when 11-bit `0x731 → 0x79B` does not answer after wakeup.
+- **`13 ACC Radar (MRR)` `SW 0771` ([#193](https://github.com/perkthefox/mqb_contitool/issues/193)):** confirmed addressed by the `Gen 2 MPC5675K` `TLB1[0x15]` / SRAM layout fix shipped in `v2.3.0-rc9`.
+
+---
+
 ## 2.3.0-rc9 — 2026-12-01
 
 > [!WARNING]
