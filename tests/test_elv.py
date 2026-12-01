@@ -1905,5 +1905,30 @@ def test_elv_send_wake_burst_live_bus_cold_wakeup_and_early_return(
     assert sum(1 for m in bus_mem.sent_frames if m.arbitration_id == ELV_NM_WAKE_ID) == 3
 
 
+def test_elv_02e2_preconditions_interleaved_8byte_3dc_and_precond_03(tmp_path: Path) -> None:
+    """`2E 02E2` sends interleaved 0x3C0 (rolling BZ) + 8-byte 0x3DC frames, and `0x03` BL reason decodes cleanly."""
+    from contitool.can.elv import _ELV_PRECONDITION_LABELS
+    from contitool.core.elv import ELV_GATEWAY_71_ENGINE_STOPPED, ELV_KL_STATUS_CAN_ID, elv_build_3c0_frame
 
+    assert len(ELV_GATEWAY_71_ENGINE_STOPPED) == 8
+    assert ELV_GATEWAY_71_ENGINE_STOPPED == bytes.fromhex("0100000000000000")
+    assert 0x03 in _ELV_PRECONDITION_LABELS
 
+    dflash = make_synth_elv_dflash(active_pool=1, format_64k=False)
+    bus = FakeElvBus(dflash)
+    res = can_elv_virginize("fake", backup_dir=tmp_path / "vir_8b", bus=bus)
+    assert res["ok"] is True
+
+    frames_02e2_window = [
+        (m.arbitration_id, bytes(m.data))
+        for m in bus.sent_frames
+        if m.arbitration_id in (ELV_KL_STATUS_CAN_ID, ELV_GATEWAY_71_CAN_ID)
+    ]
+    assert frames_02e2_window[-8:] == [
+        item
+        for bz in range(4)
+        for item in (
+            (ELV_KL_STATUS_CAN_ID, elv_build_3c0_frame(bz=bz, kl_s=False, kl_15=False)),
+            (ELV_GATEWAY_71_CAN_ID, ELV_GATEWAY_71_ENGINE_STOPPED),
+        )
+    ]
