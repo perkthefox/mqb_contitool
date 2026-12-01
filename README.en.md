@@ -62,14 +62,14 @@ Servicing VAG MQB control units normally means juggling expensive dongles, bench
 
 | Addr | ECU | MCU / Platform | Verified Software | Adapters | Channel |
 | :---: | :--- | :--- | :--- | :--- | :---: |
-| **`19`** | **J533 Gateway**<br>`3Q0 907 530`, `8S0 907 468` | Renesas `RH850/F1L` | All Continental `3Q0`/`8S0` (`HW 517–527+`) | `CANable` / `SLCAN` / `candleLight`<br>`VAS 6154 / VNCI` · `J2534` | **`2.2.x` + `2.3`** |
-| **`17`** | **FPK_E / AID**<br>`83A`, `6F0`, `5E0`, `5NA`, `3G0` | Renesas `RH850/D1M2A` | `SW 83A (6181)`, `0510`, `0640`, `1651`, `1701`, `1703`, `1711`, `4193`, `4320`, `5320`, `5400` | **Direct (`T18`):** `CANable` / `SLCAN` / `candleLight`¹<br>**Via `J533` bridge:** also `VAS 6154 / VNCI` | **`2.3 RC`** |
-| **`17`** | **Kombi VDD**<br>`EV_DashBoardVDDMQBAB` | Renesas `V850E2/Dx4` | `5NA 920 740 B (0310)`<br>`8V0 920 860 E (2220)` | `CANable` / `SLCAN` / `candleLight`<br>`VAS 6154 / VNCI` · `J2534` *(direct & via gateway)* | **`2.3 RC`** |
-| **`09`** | **BCM MQBAB**<br>Continental `5Q0 937 084 / 085 ...` | Renesas `RH850` / `MPC5607B` | `SW 0112`, `0137`, `0173`, `0175`, `0212`, `0273`, `0511` (`S`/`AC`/`BL`/`BQ`/`DD`/`EA`, etc.) | `CANable` / `SLCAN` / `candleLight`<br>`VAS 6154 / VNCI` *(full RawMode, direct & bridged)*² | **`2.3 RC`** |
-| **`13`** | **ACC Radar MRRevo14F**<br>`3QF` / `5Q0` | NXP `MPC5674K` / `MPC5675K` | Gen1 / Gen2 (`0130`, `0192`, `0196`, `0272`, `0780`, etc.) | `CANable` / `SLCAN` / `candleLight`<br>`VAS 6154 / VNCI` *(full RawMode, direct & bridged)*² | **`2.3 RC`** |
-| **`2B`** | **ELV / J764**<br>`5Q0` / `3Q0` | Renesas `RH850/F1L` | Bench-verified: UDS + `32 KB DataFlash` (`0x1BFD8A0B/0A`) | UDS: any; `32 KB DataFlash`: `CANable` / `SLCAN` / `candleLight` or `VAS 6154 / VNCI` *(RawMode)*² | **`2.3 RC`** |
+| **`19`** | **J533 Gateway**<br>`3Q0 907 530`, `8S0 907 468` | Renesas `RH850/F1L` | All Continental `3Q0`/`8S0` (`HW 517–527+`) | `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`<br>`VAS 6154 / VNCI` · `J2534` | **`2.2.x` + `2.3`** |
+| **`17`** | **FPK_E / AID**<br>`83A`, `6F0`, `5E0`, `5NA`, `3G0` | Renesas `RH850/D1M2A` | `SW 83A (6181)`, `0510`, `0640`, `1651`, `1701`, `1703`, `1711`, `4193`, `4320`, `5320`, `5400` | **Direct (`T18`):** `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`¹<br>**Via `J533` bridge:** also `VAS 6154 / VNCI` | **`2.3 RC`** |
+| **`17`** | **Kombi VDD**<br>`EV_DashBoardVDDMQBAB` | Renesas `V850E2/Dx4` | `5NA 920 740 B (0310)`<br>`8V0 920 860 E (2220)` | `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`<br>`VAS 6154 / VNCI` · `J2534` *(direct & via gateway)* | **`2.3 RC`** |
+| **`09`** | **BCM MQBAB**<br>Continental `5Q0 937 084 / 085 ...` | Renesas `RH850` / `MPC5607B` | `SW 0112`, `0137`, `0173`, `0175`, `0212`, `0273`, `0511` (`S`/`AC`/`BL`/`BQ`/`DD`/`EA`, etc.) | `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`<br>`VAS 6154 / VNCI` *(full RawMode, direct & bridged)*² | **`2.3 RC`** |
+| **`13`** | **ACC Radar MRRevo14F**<br>`3QF` / `5Q0` | NXP `MPC5674K` / `MPC5675K` | Gen1 / Gen2 (`0130`, `0192`, `0196`, `0272`, `0780`, etc.) | `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`<br>`VAS 6154 / VNCI` *(full RawMode, direct & bridged)*² | **`2.3 RC`** |
+| **`2B`** | **ELV / J764**<br>`5Q0` / `3Q0` | Renesas `RH850/F1L` | Bench-verified: UDS + `32 KB DataFlash` (`0x1BFD8A0B/0A`) | UDS: any; `32 KB DataFlash`: `CANable` / `SLCAN` / `candleLight` / `CAN Hacker` or `VAS 6154 / VNCI` *(RawMode)*² | **`2.3 RC`** |
 
-> ¹ **Why direct `17 FPK_E` needs `CANable / candleLight`:** keyless level 8 requires ~1,000 frames paced at **`0.35 ms/frame`** (~0.36 s). A `VAS 6154 / VNCI` takes 3–7 ms per TCP frame and physically misses the timing window. **Through a `19 J533` gateway**, `VNCI` works because the gateway itself blasts the stream from RAM at full 500 kbit/s (`BURST-GO`).
+> ¹ **Why direct `17 FPK_E` needs a fast native adapter (`CANable` / `candleLight` / `CAN Hacker`):** keyless level 8 requires ~1,000 frames paced at **`0.35 ms/frame`** (~0.36 s). A `VAS 6154 / VNCI` takes 3–7 ms per TCP frame and physically misses the timing window. **Through a `19 J533` gateway**, `VNCI` works because the gateway itself blasts the stream from RAM at full 500 kbit/s (`BURST-GO`).
 >
 > ² **29-bit over `VAS 6154 / VNCI` (`BCM` / `MRR` / `ELV`):** 11-bit UDS (passport, status, DTCs, key/adaptation writes) works on every adapter; 29-bit RawMode TX (`TxFlag 0x100`) is implemented from DLL `27.2` RE and still awaits live VCI verification — if 29-bit XCP/WFS/ELV frames fail on your VNCI, use a native CAN adapter (`CANable / candleLight`).
 >
@@ -142,7 +142,7 @@ Build standalone packages locally: `pip install -r requirements-dev.txt && pytho
 
 ```mermaid
 flowchart LR
-    PC["ContiTool (GUI / CLI)<br/>CANable · VAS 6154 / VNCI · J2534"] -->|"Diag CAN 500 kbit/s (T20 Pin 19/9 + 120 Ω)"| GW["19 J533 Gateway (3Q0 907 530)<br/>RAM-Loader · FACI · RAM-Bridge"]
+    PC["ContiTool (GUI / CLI)<br/>CANable · CAN Hacker · VAS 6154 / VNCI · J2534"] -->|"Diag CAN 500 kbit/s (T20 Pin 19/9 + 120 Ω)"| GW["19 J533 Gateway (3Q0 907 530)<br/>RAM-Loader · FACI · RAM-Bridge"]
     GW -->|"ch0 Komfort / ch1 Ext / ch2 Drive"| SLV["Slave ECUs (2.3):<br/>17 FPK_E · 17 Kombi · 09 BCM · 13 MRR · 2B ELV"]
     PC -.->|"Direct bench wiring (+120 Ω)"| SLV
 ```
@@ -177,7 +177,7 @@ flowchart LR
 | **Pin 4** | `KL31 (GND)` | Common ground (PSU minus & adapter `GND`) |
 
 > [!IMPORTANT]
-> Always ensure a **`120 Ω`** termination resistor sits across `CAN-H` / `CAN-L` on direct bench connections (`VAS 6154 / VNCI` and `J2534` usually terminate internally; enable the `120 Ω` jumper or add a resistor on `CANable / SLCAN`).
+> Always ensure a **`120 Ω`** termination resistor sits across `CAN-H` / `CAN-L` on direct bench connections (`VAS 6154 / VNCI` and `J2534` usually terminate internally; enable the `120 Ω` jumper or add a resistor on `CANable / SLCAN`). **`CAN Hacker 3.x`** can switch its own built-in `120 Ω` terminator: in the GUI via the “enable the built-in terminator” checkbox, in the CLI via `contitool canhacker terminator --port COMx --on` (keep it OFF on a vehicle bus).
 
 <details>
 <summary><b>The 64 KB DataFlash Rule & All 12 Component Protection Banks (19 J533)</b></summary>

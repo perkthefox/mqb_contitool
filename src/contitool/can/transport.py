@@ -308,6 +308,11 @@ class J533CanLink:
 
                     self.bus = J2534Bus(port, bitrate)
                     self._owns_bus = True
+                elif interface == "canhacker":
+                    from contitool.can.canhacker import CanHackerBus
+
+                    self.bus = CanHackerBus(port or "", bitrate)
+                    self._owns_bus = True
                 else:
                     import can
 

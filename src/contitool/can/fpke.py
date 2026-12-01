@@ -85,7 +85,7 @@ FPKE_BLOCK_ID = 0x1BFCA2ED
 FPKE_ARM_RESPONSE_ID = 0x1BFCA2EE
 FPKE_CF_CH9_ID = 0x17FA0E14
 
-FPKE_NATIVE_INTERFACES: tuple[str, ...] = ("slcan", "gs_usb", "socketcan", "pcan", "kvaser", "vector")
+FPKE_NATIVE_INTERFACES: tuple[str, ...] = ("slcan", "gs_usb", "socketcan", "pcan", "kvaser", "vector", "canhacker")
 
 # SW 83A (83A920700E, SW 6181) block-stream & CanTp channel-9 addresses
 FPKE_BLOCK_BUFFER = 0xFEDE7820
@@ -1362,6 +1362,11 @@ class FpkeCanLink:
                 from contitool.can.j2534 import J2534Bus
 
                 self.bus = J2534Bus(port, bitrate)
+                self._owns_bus = True
+            elif interface == "canhacker":
+                from contitool.can.canhacker import CanHackerBus
+
+                self.bus = CanHackerBus(port or "", bitrate)
                 self._owns_bus = True
             else:
                 kwargs: dict[str, Any] = {

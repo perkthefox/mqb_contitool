@@ -33,7 +33,7 @@ from contitool.can.transport import J533CanLink, UdsNegativeResponse, Unexpected
 from contitool.i18n import tr
 from contitool.progress import NULL_REPORTER, OperationReporter
 
-BRIDGE_NATIVE_INTERFACES: tuple[str, ...] = ("slcan", "gs_usb", "socketcan", "pcan", "kvaser", "vector")
+BRIDGE_NATIVE_INTERFACES: tuple[str, ...] = ("slcan", "gs_usb", "socketcan", "pcan", "kvaser", "vector", "canhacker")
 
 
 def bridge_bus_ok(interface: str, bus: Any = None) -> bool:

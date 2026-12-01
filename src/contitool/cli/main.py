@@ -1358,6 +1358,65 @@ def cmd_can(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_canhacker(args: argparse.Namespace) -> int:
+    """Adapter-only tooling for CAN Hacker 3.x: identity and the built-in 120 Ω terminator."""
+    from contitool.can import canhacker
+
+    if not args.port:
+        raise ValueError(
+            tr(
+                "Укажите порт CAN Hacker через --port (например COM7).",
+                "Specify the CAN Hacker port via --port (e.g. COM7).",
+            )
+        )
+    canhacker.load_defaults()
+    channel_no = int(args.channel if args.channel is not None else canhacker.default_channel)
+    with canhacker.CanHackerBus(args.port, channel_no=channel_no, open_channel=False) as bus:
+        info = bus.device_info()
+        if args.canhacker_action == "info":
+            print(tr("CAN Hacker", "CAN Hacker"))
+            print(f"  {tr('Аппаратура', 'Hardware')}: {info.get('hardware') or '—'}")
+            print(f"  {tr('Прошивка', 'Firmware')}: {info.get('firmware') or '—'}")
+            print(f"  {tr('Серийный', 'Serial')}: {info.get('serial') or '—'}")
+            print(f"  {tr('Каналы', 'Channels')}: {info.get('channels') or '—'}")
+            feats = info.get("channel_features") or {}
+            for ch in sorted(feats):
+                names = ", ".join(feats[ch]) or tr("без особенностей", "none")
+                print(f"  {tr('канал', 'channel')} {ch}: {names}")
+            return 0
+
+        feats = info.get("channel_features") or {}
+        supported = "TERMINATOR" in feats.get(channel_no, [])
+        if not args.on and not args.off:
+            print(tr("Встроенный терминатор 120 Ом по каналам:", "Built-in 120 Ω terminator per channel:"))
+            for ch in sorted(feats):
+                print(f"  {tr('канал', 'channel')} {ch}: "
+                      + (tr("терминатор 120 Ом", "120 Ω terminator") if "TERMINATOR" in feats[ch]
+                         else tr("без терминатора", "no terminator")))
+            return 0
+        if not supported:
+            raise ValueError(tr(
+                f"Канал {channel_no} не поддерживает встроенный терминатор 120 Ом.",
+                f"Channel {channel_no} has no built-in 120 Ω terminator.",
+            ))
+        enabled = bool(args.on)
+        bus.set_terminator(channel_no, enabled)
+        # Keep the running process consistent: later links open with the same terminator/channel.
+        canhacker.default_terminator = enabled
+        canhacker.default_channel = channel_no
+        canhacker.save_defaults()
+        print(tr(
+            f"Канал {channel_no}: терминатор 120 Ом {'ВКЛЮЧЕН' if enabled else 'ВЫКЛЮЧЕН'}",
+            f"Channel {channel_no}: 120 Ω terminator {'ON' if enabled else 'OFF'}",
+        ))
+        if enabled:
+            print(tr(
+                "Внимание: на шине автомобиля терминатор должен быть ВЫКЛЮЧЕН — включайте только на стенде.",
+                "Note: on a vehicle bus the terminator must be OFF — enable it only on the bench.",
+            ))
+        return 0
+
+
 def cmd_fpke(args: argparse.Namespace) -> int:
     action = args.fpke_action
     if action == "check":
@@ -2855,6 +2914,25 @@ def build_arg_parser() -> argparse.ArgumentParser:
                 "Allow an unverified installed D-PDU driver version (it reflashes the VCI to its own version)"),
     )
     p_can.set_defaults(func=cmd_can)
+
+    p_canhacker = _add(
+        "canhacker",
+        tr(
+            "Адаптер CAN Hacker 3.x (canhacker.ru): информация и встроенный терминатор 120 Ом",
+            "CAN Hacker 3.x adapter (canhacker.ru): info and the built-in 120 Ω terminator",
+        ),
+    )
+    p_canhacker.add_argument(
+        "canhacker_action",
+        choices=("info", "terminator"),
+        help=tr("Действие: info, terminator", "Action: info, terminator"),
+    )
+    p_canhacker.add_argument("--port", help=tr("Порт адаптера (напр. COM7)", "Adapter port (e.g. COM7)"))
+    p_canhacker.add_argument("-c", "--channel", type=int, default=None, help=tr("Канал адаптера (1/2)", "Adapter channel (1/2)"))
+    term_grp = p_canhacker.add_mutually_exclusive_group()
+    term_grp.add_argument("--on", action="store_true", help=tr("Включить терминатор 120 Ом", "Enable 120 Ω terminator"))
+    term_grp.add_argument("--off", action="store_true", help=tr("Выключить терминатор 120 Ом", "Disable 120 Ω terminator"))
+    p_canhacker.set_defaults(func=cmd_canhacker)
 
     p_fpke = _add(
         "fpke",

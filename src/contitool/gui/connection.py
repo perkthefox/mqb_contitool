@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid as _qt_valid
 
 from contitool.can import SUPPORTED_CAN_INTERFACES, FoundAdapter, can_identify, discover_adapters, unsupported_ecu_reason
-from contitool.can import dpdu
+from contitool.can import dpdu, canhacker
 from contitool.gui.theme import set_tone
 from contitool.gui.widgets.page import Dialog, button, group_label, hint, row, run_dialog
 from contitool.gui.worker import OperationWorker
@@ -44,6 +44,7 @@ class CanConnection(QObject):
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
+        canhacker.load_defaults()
         s = QSettings()
         self.interface = str(s.value("can/interface", "slcan"))
         self.port = str(s.value("can/port", ""))
@@ -256,6 +257,13 @@ class ConnectionDialog(Dialog):
             "<b>The checkbox is only a reminder: ContiTool measures nothing.</b>",
         ))
         self.body.addWidget(self.lbl_term_help)
+        self.chk_canhacker_term = WrapCheckBox()
+        self.chk_canhacker_term.setText(tr(
+            "Включить встроенный терминатор 120 Ом адаптера (только стенд; в автомобиле — выключен)",
+            "Enable the adapter's built-in 120 Ω terminator (bench only; OFF in a vehicle)",
+        ))
+        self.chk_canhacker_term.toggled.connect(self._canhacker_term_toggled)
+        self.body.addWidget(self.chk_canhacker_term)
         self.chk_driver = WrapCheckBox()  # a D-PDU driver version ContiTool was not checked with
         self.chk_driver.toggled.connect(lambda *_a: self._sync())
         self.body.addWidget(self.chk_driver)
@@ -344,8 +352,10 @@ class ConnectionDialog(Dialog):
             self.list.addItem(item)
         usable = [i for i in range(self.list.count()) if self.list.item(i).flags() & Qt.ItemFlag.ItemIsEnabled]
         saved = [i for i in usable if self._adapter(self.list.item(i)).channel == self.conn.port]
+        # `0483:5740` yields two rows for one port: prefer the protocol that was saved, not just the port
+        saved_iface = [i for i in saved if self._adapter(self.list.item(i)).interface == self.conn.interface]
         if saved or usable:
-            self.list.setCurrentRow((saved or usable)[0])
+            self.list.setCurrentRow((saved_iface or saved or usable)[0])
         self.list.setFixedHeight(min(5, max(1, self.list.count())) * 46 + 6)
         if self._first_scan and self.list.currentItem() is None and self.conn.port:  # saved adapter not found
             self.cmb_iface.setCurrentIndex(max(0, self.cmb_iface.findData(self.conn.interface)))
@@ -403,18 +413,46 @@ class ConnectionDialog(Dialog):
             self._term_confirmed = on
         self._sync()
 
+    def _canhacker_term_toggled(self, on: bool) -> None:
+        canhacker.default_terminator = on
+        canhacker.save_defaults()
+        self._sync()
+
+    def _terminated(self) -> bool:
+        """The bus is terminated: by the adapter's built-in 120 Ω switch, or as confirmed by the user for the line."""
+        if self.selection()[0] == "canhacker" and self.chk_canhacker_term.isChecked():
+            return True
+        return self.chk_120ohm.isChecked()
+
     def _sync(self) -> None:
         iface, port, _title = self.selection()
         builtin = iface in BUILTIN_TERMINATION  # VAS 6154 / VNCI and J2534 terminate the bus themselves: nothing to ask
-        self.chk_120ohm.setText(tr(
-            "На стенде установлен резистор 120 Ом между CAN-H и CAN-L (в авто через OBD-II — выкл.), питание +12 В стабильное",
-            "120 Ω resistor between CAN-H and CAN-L on bench (OFF via in-vehicle OBD-II), +12 V supply is stable",
-        ))
-        self.chk_120ohm.setVisible(not builtin)
-        self.lbl_term_help.setVisible(not builtin)
+        is_canhacker = iface == "canhacker"
+        # CAN Hacker has a real terminator switch instead of the reminder. With that switch OFF the line still has to be
+        # terminated (the car via OBD-II, or a bench resistor), so the reminder stays as the user's confirmation.
+        hide_reminder = builtin or (is_canhacker and canhacker.default_terminator)
+        self.chk_120ohm.setText(
+            tr(
+                "Шина терминирована: в автомобиле — через OBD-II, на стенде — внешним резистором 120 Ом "
+                "(встроенный терминатор адаптера выключен)",
+                "Bus is terminated: by the car via OBD-II, or by an external 120 Ω resistor on the bench "
+                "(the adapter's built-in terminator is OFF)",
+            )
+            if is_canhacker
+            else tr(
+                "На стенде установлен резистор 120 Ом между CAN-H и CAN-L (в авто через OBD-II — выкл.), питание +12 В стабильное",
+                "120 Ω resistor between CAN-H and CAN-L on bench (OFF via in-vehicle OBD-II), +12 V supply is stable",
+            )
+        )
+        self.chk_120ohm.setVisible(not hide_reminder)
+        self.lbl_term_help.setVisible(not hide_reminder)
         self.chk_120ohm.blockSignals(True)
         self.chk_120ohm.setChecked(builtin or self._term_confirmed)
         self.chk_120ohm.blockSignals(False)
+        self.chk_canhacker_term.setVisible(is_canhacker)
+        self.chk_canhacker_term.blockSignals(True)
+        self.chk_canhacker_term.setChecked(canhacker.default_terminator)
+        self.chk_canhacker_term.blockSignals(False)
         self.lbl_vnci.setVisible(iface == "dpdu")  # only a D-PDU driver reflashes its adapter and shares it with ODIS
         drv = self._unverified_driver()
         self.chk_driver.setVisible(drv is not None)
@@ -438,11 +476,16 @@ class ConnectionDialog(Dialog):
         taken = self.conn.busy_reason()
         self.btn_check.setEnabled(picked and not busy and not taken)
         self.btn_check.setToolTip(taken)
-        ok = picked and self.chk_120ohm.isChecked() and not busy
+        terminated = self._terminated()
+        ok = picked and terminated and not busy
         self.btn_ok.setEnabled(ok)
         self.btn_ok.setToolTip(
-            "" if ok else tr("Выберите адаптер и подтвердите, что CAN-терминатор включён (и драйвер D-PDU, если спрошено)",
-                             "Pick an adapter and confirm the CAN terminator is on (and the D-PDU driver, if asked)")
+            "" if ok else (
+                tr("Включите встроенный терминатор 120 Ом адаптера или подтвердите, что шина терминирована",
+                   "Enable the adapter's built-in 120 Ω terminator or confirm the bus is terminated")
+                if is_canhacker else tr("Выберите адаптер и подтвердите, что CAN-терминатор включён (и драйвер D-PDU, если спрошено)",
+                                        "Pick an adapter and confirm the CAN terminator is on (and the D-PDU driver, if asked)")
+            )
         )
 
     # ---------------------------------------------------------------- link check
@@ -525,8 +568,11 @@ class ConnectionDialog(Dialog):
 
     def _save(self) -> None:
         iface, port, title = self.selection()
+        if iface == "canhacker":
+            canhacker.default_terminator = self.chk_canhacker_term.isChecked()
+            canhacker.save_defaults()
         self._accept_driver()
-        self.conn.update(iface, port, self.out_dir, self.chk_120ohm.isChecked(), title)
+        self.conn.update(iface, port, self.out_dir, self._terminated(), title)
         self.accept()
 
     def done(self, result: int) -> None:  # accept() and reject() both end here

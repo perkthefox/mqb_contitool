@@ -19,6 +19,7 @@ class DetectedCanPort:
     vid: int | None = None
     pid: int | None = None
     is_likely_can: bool = False
+    is_canhacker: bool = False
 
     @property
     def display_label(self) -> str:
@@ -33,6 +34,7 @@ class DetectedCanPort:
 
 SUPPORTED_CAN_INTERFACES: tuple[tuple[str, str, str], ...] = (
     ("slcan", "CANable / Cantact / USB-TIN (SLCAN Serial, 500 kbit/s)", "CANable / Cantact / USB-TIN (SLCAN Serial, 500 кбит/с)"),
+    ("canhacker", "CAN Hacker 3.x (canhacker.ru, CarBUS binary protocol, 120 Ω terminator)", "CAN Hacker 3.x (canhacker.ru, бинарный протокол CarBUS, терминатор 120 Ом)"),
     ("gs_usb", "CANable candlelight / Geschwister Schneider (gs_usb)", "CANable candlelight / gs_usb (нативный USB)"),
     ("socketcan", "Linux SocketCAN (can0 / slcan0)", "Linux SocketCAN (can0 / slcan0)"),
     ("pcan", "PEAK-System PCAN-USB (PCAN_USBBUS1)", "PEAK-System PCAN-USB (PCAN_USBBUS1)"),
@@ -50,6 +52,8 @@ def discover_serial_ports() -> list[DetectedCanPort]:
     except ImportError:
         return []
 
+    from contitool.can.canhacker import _is_canhacker_serial
+
     found: list[DetectedCanPort] = []
     for p in list_ports.comports():
         dev = p.device or ""
@@ -62,8 +66,9 @@ def discover_serial_ports() -> list[DetectedCanPort]:
                 continue
         desc = (p.description or "").strip()
         mfg = (p.manufacturer or "").strip()
+        is_canhacker = _is_canhacker_serial(p.vid, p.pid, desc)
         blob = f"{dev} {desc} {mfg}".lower()
-        likely = any(
+        likely = is_canhacker or any(
             kw in blob
             for kw in ("canable", "slcan", "cantact", "usbmodem", "ttyacm", "stm32", "candlelight", "lawicel", "com")
         )
@@ -77,6 +82,7 @@ def discover_serial_ports() -> list[DetectedCanPort]:
                 vid=p.vid,
                 pid=p.pid,
                 is_likely_can=likely,
+                is_canhacker=is_canhacker,
             )
         )
 
@@ -109,9 +115,21 @@ def _serial_title(p: DetectedCanPort) -> str:
 
 def discover_adapters() -> list[FoundAdapter]:
     """Everything that looks like a CAN adapter: SLCAN serial ports, J2534 drivers, PEAK / Kvaser / Vector / SocketCAN."""
+    from contitool.can.canhacker import is_ambiguous_stm32_vcp
     from contitool.can.j2534 import discover_j2534
 
-    found = [FoundAdapter("slcan", p.device, _serial_title(p), f"SLCAN · {p.device}") for p in discover_serial_ports() if p.is_likely_can]
+    found: list[FoundAdapter] = []
+    for p in discover_serial_ports():
+        if p.is_canhacker:
+            found.append(FoundAdapter("canhacker", p.device, "CAN Hacker", f"CAN Hacker · {p.device}"))
+            continue
+        if p.is_likely_can:
+            found.append(FoundAdapter("slcan", p.device, _serial_title(p), f"SLCAN · {p.device}"))
+            if is_ambiguous_stm32_vcp(p.vid, p.pid):
+                # `0483:5740` is the generic STM32 VCP: SLCAN CANables and CAN Hackers share it, so show both and let
+                # the user pick the protocol instead of silently taking the port away from SLCAN users.
+                found.append(FoundAdapter("canhacker", p.device, "CAN Hacker",
+                                          f"CAN Hacker · {p.device} ({tr('тот же порт, другой протокол', 'same port, other protocol')})"))
     from contitool.can.dpdu import discover_dpdu
 
     # One entry per D-PDU driver, the 27.2 that ships in dpdu/ first: they drive the same VCI, but a machine can hold

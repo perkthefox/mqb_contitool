@@ -62,14 +62,14 @@
 
 | Адрес | Блок | Платформа / MCU | Подтверждённые ПО | Адаптеры | Версия |
 | :---: | :--- | :--- | :--- | :--- | :---: |
-| **`19`** | **J533 Gateway**<br>`3Q0 907 530`, `8S0 907 468` | Renesas `RH850/F1L` | Все Continental `3Q0`/`8S0` (`HW 517–527+`) | `CANable` / `SLCAN` / `candleLight`<br>`VAS 6154 / VNCI` · `J2534` | **`2.2.x` + `2.3`** |
-| **`17`** | **FPK_E / AID**<br>`83A`, `6F0`, `5E0`, `5NA`, `3G0` | Renesas `RH850/D1M2A` | `SW 83A (6181)`, `0510`, `0640`, `1651`, `1701`, `1703`, `1711`, `4193`, `4320`, `5320`, `5400` | **Напрямую (`T18`):** `CANable` / `SLCAN` / `candleLight`¹<br>**Через мост `J533`:** также `VAS 6154 / VNCI` | **`2.3 RC`** |
-| **`17`** | **Kombi VDD**<br>`EV_DashBoardVDDMQBAB` | Renesas `V850E2/Dx4` | `5NA 920 740 B (0310)`<br>`8V0 920 860 E (2220)` | `CANable` / `SLCAN` / `candleLight`<br>`VAS 6154 / VNCI` · `J2534` *(прямо и через шлюз)* | **`2.3 RC`** |
-| **`09`** | **BCM MQBAB**<br>Continental `5Q0 937 084 / 085 ...` | Renesas `RH850` / `MPC5607B` | `SW 0112`, `0137`, `0173`, `0175`, `0212`, `0273`, `0511` (`S`/`AC`/`BL`/`BQ`/`DD`/`EA` и др.) | `CANable` / `SLCAN` / `candleLight`<br>`VAS 6154 / VNCI` *(полный RawMode, прямо и через мост)*² | **`2.3 RC`** |
-| **`13`** | **ACC Radar MRRevo14F**<br>`3QF` / `5Q0` | NXP `MPC5674K` / `MPC5675K` | Gen1 / Gen2 (`0130`, `0192`, `0196`, `0272`, `0780` и др.) | `CANable` / `SLCAN` / `candleLight`<br>`VAS 6154 / VNCI` *(полный RawMode, прямо и через мост)*² | **`2.3 RC`** |
-| **`2B`** | **ELV / J764**<br>`5Q0` / `3Q0` | Renesas `RH850/F1L` | Стенд: UDS + `32 КБ DataFlash` (`0x1BFD8A0B/0A`) | UDS: любой; `32 КБ DataFlash`: `CANable` / `SLCAN` / `candleLight` или `VAS 6154 / VNCI` *(RawMode)*² | **`2.3 RC`** |
+| **`19`** | **J533 Gateway**<br>`3Q0 907 530`, `8S0 907 468` | Renesas `RH850/F1L` | Все Continental `3Q0`/`8S0` (`HW 517–527+`) | `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`<br>`VAS 6154 / VNCI` · `J2534` | **`2.2.x` + `2.3`** |
+| **`17`** | **FPK_E / AID**<br>`83A`, `6F0`, `5E0`, `5NA`, `3G0` | Renesas `RH850/D1M2A` | `SW 83A (6181)`, `0510`, `0640`, `1651`, `1701`, `1703`, `1711`, `4193`, `4320`, `5320`, `5400` | **Напрямую (`T18`):** `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`¹<br>**Через мост `J533`:** также `VAS 6154 / VNCI` | **`2.3 RC`** |
+| **`17`** | **Kombi VDD**<br>`EV_DashBoardVDDMQBAB` | Renesas `V850E2/Dx4` | `5NA 920 740 B (0310)`<br>`8V0 920 860 E (2220)` | `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`<br>`VAS 6154 / VNCI` · `J2534` *(прямо и через шлюз)* | **`2.3 RC`** |
+| **`09`** | **BCM MQBAB**<br>Continental `5Q0 937 084 / 085 ...` | Renesas `RH850` / `MPC5607B` | `SW 0112`, `0137`, `0173`, `0175`, `0212`, `0273`, `0511` (`S`/`AC`/`BL`/`BQ`/`DD`/`EA` и др.) | `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`<br>`VAS 6154 / VNCI` *(полный RawMode, прямо и через мост)*² | **`2.3 RC`** |
+| **`13`** | **ACC Radar MRRevo14F**<br>`3QF` / `5Q0` | NXP `MPC5674K` / `MPC5675K` | Gen1 / Gen2 (`0130`, `0192`, `0196`, `0272`, `0780` и др.) | `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`<br>`VAS 6154 / VNCI` *(полный RawMode, прямо и через мост)*² | **`2.3 RC`** |
+| **`2B`** | **ELV / J764**<br>`5Q0` / `3Q0` | Renesas `RH850/F1L` | Стенд: UDS + `32 КБ DataFlash` (`0x1BFD8A0B/0A`) | UDS: любой; `32 КБ DataFlash`: `CANable` / `SLCAN` / `candleLight` / `CAN Hacker` или `VAS 6154 / VNCI` *(RawMode)*² | **`2.3 RC`** |
 
-> ¹ **Почему для прямого `17 FPK_E` нужен `CANable / candleLight`:** бесключевой вход level 8 шлёт ~1000 кадров с шагом **`0.35 мс/кадр`** (~0.36 с). `VAS 6154 / VNCI` по TCP отправляет 1 кадр за 3–7 мс и физически не попадает в окно. Зато **через шлюз `19 J533`** работает и `VNCI`: шлюз сам стреляет этот поток из RAM на полных 500 кбит/с (`BURST-GO`).
+> ¹ **Почему для прямого `17 FPK_E` нужен быстрый нативный адаптер (`CANable` / `candleLight` / `CAN Hacker`):** бесключевой вход level 8 шлёт ~1000 кадров с шагом **`0.35 мс/кадр`** (~0.36 с). `VAS 6154 / VNCI` по TCP отправляет 1 кадр за 3–7 мс и физически не попадает в окно. Зато **через шлюз `19 J533`** работает и `VNCI`: шлюз сам стреляет этот поток из RAM на полных 500 кбит/с (`BURST-GO`).
 >
 > ² **29-бит через `VAS 6154 / VNCI` (`BCM` / `MRR` / `ELV`):** 11-битный UDS (паспорт, статус, DTC, запись ключей/адаптации) работает на любом адаптере; 29-битный TX в D-PDU RawMode (`TxFlag 0x100`) добавлен по реверсу DLL `27.2` и ещё обкатывается на живых VNCI — при сбое 29-битных операций XCP/WFS/ELV используйте нативный CAN (`CANable / candleLight`).
 >
@@ -142,7 +142,7 @@ python3 conti_cp_tool.py         # без аргументов — GUI; с по�
 
 ```mermaid
 flowchart LR
-    PC["ContiTool (GUI / CLI)<br/>CANable · VAS 6154 / VNCI · J2534"] -->|"Diag CAN 500 кбит/с (T20 Pin 19/9 + 120 Ω)"| GW["19 J533 Gateway (3Q0 907 530)<br/>RAM-Loader · FACI · RAM-Мост"]
+    PC["ContiTool (GUI / CLI)<br/>CANable · CAN Hacker · VAS 6154 / VNCI · J2534"] -->|"Diag CAN 500 кбит/с (T20 Pin 19/9 + 120 Ω)"| GW["19 J533 Gateway (3Q0 907 530)<br/>RAM-Loader · FACI · RAM-Мост"]
     GW -->|"ch0 Komfort / ch1 Ext / ch2 Drive"| SLV["Ведомые ЭБУ (2.3):<br/>17 FPK_E · 17 Kombi · 09 BCM · 13 MRR · 2B ELV"]
     PC -.->|"Прямое подключение на столе (+120 Ω)"| SLV
 ```
@@ -177,7 +177,7 @@ flowchart LR
 | **Pin 4** | `KL31 (GND)` | Общий минус блока питания и `GND` адаптера |
 
 > [!IMPORTANT]
-> При прямом подключении на столе всегда проверяйте терминатор **`120 Ом`** между `CAN-H` и `CAN-L` (`VAS 6154 / VNCI` и `J2534` обычно терминируют линию сами, а на `CANable / SLCAN` нужно включить перемычку `120 Ω` или повесить резистор).
+> При прямом подключении на столе всегда проверяйте терминатор **`120 Ом`** между `CAN-H` и `CAN-L` (`VAS 6154 / VNCI` и `J2534` обычно терминируют линию сами, а на `CANable / SLCAN` нужно включить перемычку `120 Ω` или повесить резистор). **`CAN Hacker 3.x`** умеет включать свой встроенный терминатор `120 Ом` сам: в GUI — галочка «включить встроенный терминатор», в CLI — `contitool canhacker terminator --port COMx --on` (на шине автомобиля терминатор должен быть выключен).
 
 <details>
 <summary><b>Правило 64 КБ DataFlash для программаторов и карта всех 12 банков CP (19 J533)</b></summary>
