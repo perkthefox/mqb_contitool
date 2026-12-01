@@ -115,14 +115,21 @@ def _serial_title(p: DetectedCanPort) -> str:
 
 def discover_adapters() -> list[FoundAdapter]:
     """Everything that looks like a CAN adapter: SLCAN serial ports, J2534 drivers, PEAK / Kvaser / Vector / SocketCAN."""
+    from contitool.can.canhacker import is_ambiguous_stm32_vcp
     from contitool.can.j2534 import discover_j2534
 
     found: list[FoundAdapter] = []
     for p in discover_serial_ports():
         if p.is_canhacker:
             found.append(FoundAdapter("canhacker", p.device, "CAN Hacker", f"CAN Hacker · {p.device}"))
-        elif p.is_likely_can:
+            continue
+        if p.is_likely_can:
             found.append(FoundAdapter("slcan", p.device, _serial_title(p), f"SLCAN · {p.device}"))
+            if is_ambiguous_stm32_vcp(p.vid, p.pid):
+                # `0483:5740` is the generic STM32 VCP: SLCAN CANables and CAN Hackers share it, so show both and let
+                # the user pick the protocol instead of silently taking the port away from SLCAN users.
+                found.append(FoundAdapter("canhacker", p.device, "CAN Hacker",
+                                          f"CAN Hacker · {p.device} ({tr('тот же порт, другой протокол', 'same port, other protocol')})"))
     from contitool.can.dpdu import discover_dpdu
 
     # One entry per D-PDU driver, the 27.2 that ships in dpdu/ first: they drive the same VCI, but a machine can hold

@@ -1369,7 +1369,8 @@ def cmd_canhacker(args: argparse.Namespace) -> int:
                 "Specify the CAN Hacker port via --port (e.g. COM7).",
             )
         )
-    channel_no = int(getattr(args, "channel", canhacker.default_channel))
+    canhacker.load_defaults()
+    channel_no = int(args.channel if args.channel is not None else canhacker.default_channel)
     with canhacker.CanHackerBus(args.port, channel_no=channel_no, open_channel=False) as bus:
         info = bus.device_info()
         if args.canhacker_action == "info":

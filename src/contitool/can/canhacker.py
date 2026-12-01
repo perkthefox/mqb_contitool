@@ -1,4 +1,7 @@
-"""CAN Hacker 3.x (canhacker.ru, STM32 VCP `0483:5740`) transport for ContiTool.
+"""CAN Hacker 3.x (canhacker.ru) transport for ContiTool.
+
+The adapter exposes an STM32 virtual COM port (`0483:5740`), the same VID:PID as STM32 CANables running SLCAN, so a
+port is only recognised by name (`CAN Hacker` / `CarBUS Analyzer`); an unnamed `0483:5740` is offered as both.
 
 The adapter speaks the native CarBUS Analyzer binary protocol, not textual Lawicel/SLCAN (on `V`/`v`/`N` it answers,
 on everything else — BEL). This module re-implements the minimal protocol subset ContiTool needs — device info,
@@ -45,6 +48,13 @@ CMD_BUS_ERROR = 0x48
 CMD_ERROR = 0xFF
 EXT_HEADER_CMDS = {CMD_MESSAGE, CMD_BUS_ERROR}
 FLAG_CONFIG_TERMINATOR = 0x05  # CHANNEL_CONFIG header flag selecting the 120 Ω terminator
+# Requests plus their ACK (`cmd | 0x80`) responses: anything else in the stream is line noise to resync past.
+KNOWN_CMDS = frozenset(
+    {CMD_SYNC, CMD_DEVICE_INFO, CMD_DEVICE_OPEN, CMD_DEVICE_CLOSE, CMD_CHANNEL_CONFIG, CMD_CHANNEL_OPEN,
+     CMD_MESSAGE, CMD_BUS_ERROR, CMD_ERROR}
+) | frozenset(c | 0x80 for c in (CMD_SYNC, CMD_DEVICE_INFO, CMD_DEVICE_OPEN, CMD_DEVICE_CLOSE, CMD_CHANNEL_CONFIG,
+                                 CMD_CHANNEL_OPEN, CMD_MESSAGE, CMD_BUS_ERROR, CMD_ERROR))
+MAX_EXT_PAYLOAD = 4096  # a longer extended packet is garbage, not CAN FD data
 
 MF_EXTID = 0x00000001
 MF_RTR = 0x00000002
@@ -115,12 +125,23 @@ def save_defaults() -> None:
         pass
 
 
+CANHACKER_NAME_HINTS = ("can hacker", "canhacker", "carbus", "car bus analyzer", "carhus analyzer")
+
+
 def _is_canhacker_serial(vid: int | None, pid: int | None, description: str) -> bool:
-    """True when a serial port looks like a CAN Hacker adapter (STM32 VCP or a matching product name)."""
-    if vid == CANHACKER_VID and pid == CANHACKER_PID:
-        return True
+    """True only when the port is *named* as a CAN Hacker.
+
+    `0483:5740` is the generic STM32 virtual COM port shared with STM32 CANables running SLCAN, so the VID:PID alone
+    proves nothing: such a port stays ambiguous and is offered by `discover_adapters` as both SLCAN and CAN Hacker.
+    """
+    del vid, pid  # see `is_ambiguous_stm32_vcp`: the VID:PID cannot tell a CAN Hacker from an STM32 CANable
     blob = (description or "").lower()
-    return "can hacker" in blob or "canhacker" in blob or "car bus analyzer" in blob or "carhus analyzer" in blob
+    return any(hint in blob for hint in CANHACKER_NAME_HINTS)
+
+
+def is_ambiguous_stm32_vcp(vid: int | None, pid: int | None) -> bool:
+    """True for `0483:5740`: a CAN Hacker or an STM32 CANable in SLCAN mode — the user has to pick the protocol."""
+    return vid == CANHACKER_VID and pid == CANHACKER_PID
 
 
 def parse_device_info(payload: bytes) -> dict[str, Any]:
@@ -202,6 +223,7 @@ class CanHackerBus(can.BusABC):
         self._rx_queue: queue.Queue[can.Message] = queue.Queue(maxsize=200_000)
         self.dropped = 0
         self.bus_errors = 0
+        self.resyncs = 0
         self._stop = threading.Event()
         self._reader: threading.Thread | None = None
         self._ts_last: int | None = None
@@ -232,7 +254,15 @@ class CanHackerBus(can.BusABC):
             if open_channel:
                 self._open_channel(self.channel_no, bitrate, mode="normal")
                 if self._terminator:
-                    self.set_terminator(self.channel_no, True)
+                    try:
+                        self.set_terminator(self.channel_no, True)
+                    except CarBusError as exc:
+                        raise can.CanInitializationError(tr(
+                            f"Канал {self.channel_no} не подтвердил встроенный терминатор 120 Ом ({exc}). "
+                            "Выключите его: contitool canhacker terminator --off",
+                            f"Channel {self.channel_no} did not accept the built-in 120 Ω terminator ({exc}). "
+                            "Turn it off: contitool canhacker terminator --off",
+                        )) from exc
         except BaseException:
             self.shutdown()
             raise
@@ -306,12 +336,20 @@ class CanHackerBus(can.BusABC):
     def _parse_packets(self, buf: bytearray) -> None:
         while len(buf) >= 4:
             cmd = buf[0]
+            if cmd not in KNOWN_CMDS:  # line noise or half a packet: drop one byte and resync on the next header
+                del buf[:1]
+                self.resyncs += 1
+                continue
             if cmd in EXT_HEADER_CMDS:
                 if len(buf) < 6:
                     return
                 seq = buf[1]
                 flags, dsize = struct.unpack_from("<HH", buf, 2)
                 hdr_len = 6
+                if dsize > MAX_EXT_PAYLOAD:
+                    del buf[:1]
+                    self.resyncs += 1
+                    continue
             else:
                 seq, flags, dsize = buf[1], buf[2], buf[3]
                 hdr_len = 4

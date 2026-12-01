@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import queue
 import struct
 import threading
 
@@ -56,6 +57,10 @@ def _bare_bus(channel_no: int = 1) -> CanHackerBus:
     bus._ts_last = None
     bus._ts_wraps = 0
     bus._ts_anchor = None
+    bus._rx_queue = queue.Queue()
+    bus.dropped = 0
+    bus.bus_errors = 0
+    bus.resyncs = 0
     return bus
 
 
@@ -139,8 +144,10 @@ def _set_terminator_direct(bus: CanHackerBus, channel_no: int, enabled: bool) ->
 
 
 def test_is_canhacker_serial() -> None:
-    assert _is_canhacker_serial(0x0483, 0x5740, "USB Serial Device")
-    assert _is_canhacker_serial(None, None, "CAN Hacker 3.x")
+    assert _is_canhacker_serial(0x0483, 0x5740, "CAN Hacker 3.x")
+    assert _is_canhacker_serial(None, None, "CarBUS Analyzer")
+    # `0483:5740` is the generic STM32 VCP shared with SLCAN CANables: on its own it proves nothing
+    assert not _is_canhacker_serial(0x0483, 0x5740, "USB Serial Device")
     assert not _is_canhacker_serial(0x16D0, 0x117E, "CANable2")
 
 
@@ -175,6 +182,32 @@ def test_discover_adapters_lists_canhacker_as_its_own_interface(monkeypatch) -> 
     assert len(slcan_rows) == 1 and slcan_rows[0].channel == "COM8"
 
 
+def test_parse_packets_resyncs_after_garbage() -> None:
+    bus = _bare_bus()
+    payload = struct.pack("<IIIII", 0, 0, 0, 0x714, 2) + b"\x01\x02"
+    packet = bytes((CMD_MESSAGE, 1)) + struct.pack("<HH", 0x2000, len(payload)) + payload
+    bus._parse_packets(bytearray(b"\x13\x37" + packet))  # two stray bytes before the header
+    assert bus.resyncs == 2
+    msg = bus._rx_queue.get_nowait()
+    assert msg.arbitration_id == 0x714 and msg.data == b"\x01\x02"
+
+
+def test_discover_adapters_offers_both_protocols_for_generic_stm32_vcp(monkeypatch) -> None:
+    from contitool.can import dpdu, j2534
+
+    monkeypatch.setattr("contitool.can.ports.discover_serial_ports", lambda: [
+        DetectedCanPort(device="COM9", description="STMicroelectronics Virtual COM Port",
+                        manufacturer="STMicroelectronics", vid=0x0483, pid=0x5740,
+                        is_likely_can=True, is_canhacker=False),
+    ])
+    monkeypatch.setattr(dpdu, "discover_dpdu", lambda: [])
+    monkeypatch.setattr(j2534, "discover_j2534", lambda: [])
+    monkeypatch.setattr(can, "detect_available_configs", lambda **k: [])
+
+    rows = [a for a in discover_adapters() if a.channel == "COM9"]
+    assert [a.interface for a in rows] == ["slcan", "canhacker"]  # SLCAN CANables must keep their entry
+
+
 def test_cli_parser_registers_canhacker() -> None:
     from contitool.cli.main import build_arg_parser
 
@@ -183,6 +216,38 @@ def test_cli_parser_registers_canhacker() -> None:
     assert args.port == "COM7"
     assert args.on is True and args.off is False
     assert args.channel == 2
+
+
+def test_cli_canhacker_without_channel_uses_the_saved_default(monkeypatch) -> None:
+    from contitool.can import canhacker
+    from contitool.cli.main import build_arg_parser, cmd_canhacker
+
+    used: dict[str, int] = {}
+
+    class _Bus:
+        def __init__(self, port: str, **kwargs) -> None:
+            used["channel"] = kwargs["channel_no"]
+
+        def __enter__(self) -> "_Bus":
+            return self
+
+        def __exit__(self, *_a) -> bool:
+            return False
+
+        def device_info(self) -> dict:
+            return {"channel_features": {2: ["TERMINATOR"]}}
+
+        def set_terminator(self, channel_no: int, enabled: bool) -> None:
+            used["terminator"] = int(channel_no if enabled else -1)
+
+    monkeypatch.setattr(canhacker, "CanHackerBus", _Bus)
+    monkeypatch.setattr(canhacker, "load_defaults", lambda: None)
+    monkeypatch.setattr(canhacker, "save_defaults", lambda: None)
+    monkeypatch.setattr(canhacker, "default_channel", 2)
+
+    args = build_arg_parser().parse_args(["canhacker", "terminator", "--port", "COM7", "--on"])
+    assert cmd_canhacker(args) == 0
+    assert used == {"channel": 2, "terminator": 2}  # no -c: the saved channel, not a TypeError
 
 
 @pytest.fixture
@@ -217,12 +282,18 @@ def test_connection_dialog_shows_canhacker_terminator_checkbox(monkeypatch, _gui
     assert dlg.selection() == ("canhacker", "COM7", "CAN Hacker")
     assert dlg.chk_canhacker_term.isVisibleTo(dlg)
     assert not dlg.chk_canhacker_term.isChecked()
-    assert not dlg.chk_120ohm.isVisibleTo(dlg)  # the real terminator switch replaces the reminder
+    assert dlg.chk_120ohm.isVisibleTo(dlg)  # built-in terminator is OFF: the line still needs confirmation
+    assert not dlg.btn_ok.isEnabled()
+
+    dlg.chk_120ohm.setChecked(True)  # car via OBD-II or an external 120 Ω resistor
+    assert dlg.btn_ok.isEnabled()
+    dlg.chk_120ohm.setChecked(False)
     assert not dlg.btn_ok.isEnabled()
 
     dlg.chk_canhacker_term.setChecked(True)
     assert _gui_defaults.default_terminator is True
     assert dlg.btn_ok.isEnabled()
+    assert not dlg.chk_120ohm.isVisibleTo(dlg)  # the adapter terminates the bus itself
 
     dlg.list.setCurrentRow(1)  # CANable: the canhacker terminator control disappears, the reminder returns
     assert not dlg.chk_canhacker_term.isVisibleTo(dlg)
