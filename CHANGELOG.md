@@ -1,5 +1,38 @@
 # Changelog / История изменений
 
+## 2.3.0-rc11 — 2026-12-01
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc11` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc11` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc11` (поверх `2.3.0-rc10`)
+- **`2B ELV / J764` (`3Q0 905 861`) — исправление ошибки `CRC 37/47` (автоопределение `seed10`, пассивное восстановление `K_5` из RAM и строгий fail-closed):**
+  - В `elv_parse_dflash()`, `elv_adapt_dflash()` и `elv_virginize_dflash()` добавлено автоматическое определение однородного `seed10` (`0xFF`, `0x00`, `0x55`, `0xAA` и все `0x00..0xFF`) для экземпляров ELV, у которых защищённая область PFLASH `0x0003FC00..0x0003FFFF` заполнена не стандартным байтом `0x17`, с сохранением определённого `seed10` при офлайн-сборке дампов.
+  - В `can_elv_read_dflash()` для `SW 0032` добавлена пассивная (read-only) попытка восстановления расшифрованного Блока 34 (`K_5`) из буферов EEH RAM (`0xFFFFD4D5`, `0xFFFFD53D`, `0xFFFFD5A5`) с обязательной двойной проверкой EEH CRC-32 и живой криптоподписи `22 02F9` (при сохранении честного счётчика `37/47` по DFLASH).
+  - Исправлен критический fail-closed баг в `core/elv.py`, `can/elv.py` и `gui/screens/elv.py`: при провале CRC-32 на зашифрованных блоках EEH (Блоки 2, 4, 5, 34 — характерные `37/47`) программа больше не подставляет искажённые байты в `K_5`, `IDp`, `IDac`, `Config`, счётчики Блока 2 и `virgin_opens_left`, не запускает заведомо ложную проверку `22 02F9` и не рисует зелёный статус `Ключ K_5: считан`. В интерфейсе и отчёте сохраняются достоверные UDS-данные (`VIN`, `02ED`, `02EE`), выводится понятное пояснение о нестандартном `seed10`, а ранее сохранённые `elv_report.json` очищаются при открытии.
+- **`2B ELV / J764` — чтение реальных 64 КБ дампов программатора Renesas V850:**
+  - Исправлен сканер `_scan_eeelib_pool()` для 64 КБ дампов программаторов (VVDI / Multiprog и т.п.), где маркер `0x00000000` выставлен только на заголовке записи, а маркер трейлера равен `0xFFFFFFFF` (при сохранении проверки битого трейлера на полных маркерах).
+- **`2B ELV / J764` — 8-байтный `0x3DC Gateway_71`, прекондиции `0x3C0` + `0x3DC` перед `2E 02E2` и код `0x03` условий загрузчика ([PR #197](https://github.com/perkthefox/mqb_contitool/pull/197)):**
+  - `ELV_GATEWAY_71_ENGINE_STOPPED` (`0x3DC`) расширен с 6 до 8 байт (`01 00 00 00 00 00 00 00`) по спецификации MQB `Gateway_73` (`DLC=8`).
+  - В `ElvCanLink` добавлен `send_02e2_preconditions()` — чередование `0x3C0` (`KL_S=0, KL_15=0`, rolling `BZ 0..3`) и 8-байтного `0x3DC` перед `2E 02E2` в `can_elv_adapt()` и `can_elv_virginize()` с адаптивным минимальным шагом `20 мс` между парами (без хвостовой паузы и без лишних задержек на `VAS 6154 / D-PDU`).
+  - В `_ELV_PRECONDITION_LABELS` добавлена расшифровка кода `0x03` (`обороты первичного вала КП не равны 0`).
+
+### 🇬🇧 What's New in `2.3.0-rc11` (since `2.3.0-rc10`)
+- **`2B ELV / J764` (`3Q0 905 861`) — fix `CRC 37/47` (`seed10` auto-detection, passive SW `0032` RAM `K_5` recovery & strict fail-closed handling):**
+  - Added automatic uniform single-byte `seed10` detection (`0xFF`, `0x00`, `0x55`, `0xAA`, and all `0x00..0xFF`) in `elv_parse_dflash()`, `elv_adapt_dflash()`, and `elv_virginize_dflash()` for ELV units whose protected PFLASH `0x0003FC00..0x0003FFFF` region is not padded with `0x17`, preserving the detected `seed10` during offline dump rebuilds.
+  - Added strictly read-only SW `0032` Block 34 (`K_5`) fallback in `can_elv_read_dflash()` probing EEH RAM scratch buffers (`0xFFFFD4D5`, `0xFFFFD53D`, `0xFFFFD5A5`) and accepting a key only after both EEH CRC-32 and live `22 02F9` MAC verification succeed (while keeping honest `37/47` DFLASH CRC counts).
+  - Fixed fail-closed decoding and UI presentation across `core/elv.py`, `can/elv.py`, and `gui/screens/elv.py`: when encrypted EEH blocks (Blocks 2, 4, 5, 34 — typical `37/47`) fail CRC-32, ContiTool no longer displays garbled bytes for `K_5`, `IDp`, `IDac`, `Config`, Block 2 counters, or `virgin_opens_left`, skips bogus `22 02F9` MAC verification, and never shows a green `Key K_5: read` badge. Valid live UDS fields (`VIN`, `02ED`, `02EE`) remain visible alongside an actionable `seed10` explanation, and legacy saved `elv_report.json` files are sanitized on load.
+- **`2B ELV / J764` — real 64 KB Renesas V850 programmer dump compatibility:**
+  - Fixed `_scan_eeelib_pool()` so genuine 64 KB programmer dumps (where only the record header slot carries `0x00000000` and trailer slots stay `0xFFFFFFFF`) parse cleanly at `47/47`, while keeping torn-trailer rejection on full-marker dumps.
+- **`2B ELV / J764` — 8-byte `0x3DC Gateway_71`, `0x3C0` + `0x3DC` `2E 02E2` preconditions & bootloader precondition `0x03` ([PR #197](https://github.com/perkthefox/mqb_contitool/pull/197)):**
+  - Extended `ELV_GATEWAY_71_ENGINE_STOPPED` (`0x3DC`) from 6 bytes to 8 bytes (`01 00 00 00 00 00 00 00`) matching MQB `Gateway_73` `DLC=8`.
+  - Added `ElvCanLink.send_02e2_preconditions()` interleaving `0x3C0` (`KL_S=0, KL_15=0`, rolling `BZ 0..3`) and 8-byte `0x3DC` before `2E 02E2` in `can_elv_adapt()` and `can_elv_virginize()` with adaptive `20 ms` minimum pair spacing (zero trailing wait and zero extra delay on `VAS 6154 / D-PDU`).
+  - Added bootloader precondition `0x03` (`transmission input speed not zero`) to `_ELV_PRECONDITION_LABELS`.
+
 ## 2.3.0-rc10 — 2026-12-01
 
 > [!WARNING]
