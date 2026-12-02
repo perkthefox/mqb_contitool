@@ -1,4 +1,4 @@
-"""Regression tests for 13 ACC Radar (MRR) issues #116, #124, #140, #141, #142, #143, #144, #145, #174, #178, #180, #183, #202."""
+"""Regression tests for 13 ACC Radar (MRR) issues #116, #124, #140, #141, #142, #143, #144, #145, #174, #178, #180, #183, #201, #202, #209, #211."""
 
 from __future__ import annotations
 
@@ -21,9 +21,11 @@ from contitool.can.mrr import (
     can_mrr_swap_status,
 )
 from contitool.core.mrr import (
+    MRR_FLASH_STAGE_BUFFER,
     MRR_GEN2_DRIVER_ADDRESS,
     MRR_GEN2_DRIVER_CONTROL,
     MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
+    MRR_GEN2_FLASH_STAGE_BUFFER,
     MRR_GEN2_MMU_R31_BASE,
     MRR_PROFILES,
     MRR_UDS_RX_ID,
@@ -532,7 +534,7 @@ def test_mrr_xcp_request_recycles_dpdu_tx_and_holds_during_sram_exec() -> None:
         def maybe_recycle_tx(self) -> None:
             self.recycle_checks += 1
             ptr = bytes(self.sram.get(0x40000748 + i, 0) for i in range(4))
-            sent = bytes(self.sram.get(0x4005FC08 + i, 0) for i in range(4))
+            sent = bytes(self.sram.get(0x40068C08 + i, 0) for i in range(4))
             ptr48 = bytes(self.sram.get(0x40000048 + i, 0) for i in range(4))
             if ptr != b"\x00\x00\x00\x00" or sent != b"\x00\x00\x00\x00" or ptr48 != b"\x00\x00\x00\x00":
                 self.recycle_during_ptr48 = True
@@ -599,60 +601,68 @@ def test_mrr_issue_116_gen2_0780_user_stack_layout_and_tlb1_flash_driver(tmp_pat
     assert res["flash_result"]["user_stack_canary_after"] == "5a5aa5a5a5a55a5a"
 
 
-# ── Issues #174 (SW 0780) & #178 (SW 0682): MPC5675K Gen 2 SRAM & TLB1[0x15] layout ──
-@pytest.mark.parametrize("sw", ["0682", "0780"])
-def test_mrr_issues_174_178_gen2_tlb1_15_sram_layout_and_safe_r31_hook(tmp_path: Path, sw: str) -> None:
-    """#174/#178: MPC5675K Gen 2 uses TLB1[0x15] (0x40040000, 128 KiB, tsz=0x07), free SRAM 0x40057000/57100/5A800,
-    and r31_base=0x40000700 (ptr=0x40000748, sentinel=0x4005FC08) leaving 0x40000048 and 0x40038000..0x40039FFF untouched."""
-    # 1. All 4 MPC5675K profiles must use TLB1[0x15] and Gen 2 free-SRAM addresses
+# ── Issues #174/#178/#201/#202/#209/#211: MPC5675K Gen 2 SRAM & TLB1[0x04] layout ──
+@pytest.mark.parametrize("sw", ["0682", "X720", "0771", "0780"])
+def test_mrr_issues_174_178_209_gen2_tlb1_04_sram_layout_and_safe_r31_hook(tmp_path: Path, sw: str) -> None:
+    """#174/#178/#201/#202/#209/#211: MPC5675K Gen 2 uses unused TLB1[0x04] (0x40060000..0x40061FFF, 8 KiB, tsz=0x03),
+    free SRAM 0x40060000/60100/60700/60800, and r31_base=0x40000700 (ptr=0x40000748, sentinel=0x40068C08 in unused
+    TLB1[0x08]), leaving system stack (0x40000048), OS SRAM (0x40038000..0x40039FFF), and the live 40-element radar
+    track array in TLB1[0x15] (0x40053410..0x4005FFFF across 0682/X720/0771/0780) completely untouched."""
+    # 1. All 4 MPC5675K profiles must use TLB1[0x04] and Gen 2 free-SRAM addresses inside 0x40060000..0x40061FFF
     for g2_sw in ("0682", "X720", "0771", "0780"):
         p = mrr_get_profile(g2_sw)
-        assert p["tlb1_sram_entry"] == 0x15
-        assert p["driver_control_addr"] == MRR_GEN2_DRIVER_CONTROL == 0x40057000
-        assert p["driver_address"] == MRR_GEN2_DRIVER_ADDRESS == 0x40057100
-        assert p["flash_sector_driver_addr"] == MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR == 0x4005A800
+        assert p["tlb1_sram_entry"] == 0x04
+        assert p["driver_control_addr"] == MRR_GEN2_DRIVER_CONTROL == 0x40060000
+        assert p["driver_address"] == MRR_GEN2_DRIVER_ADDRESS == 0x40060100
+        assert p["flash_stage_buffer_addr"] == MRR_GEN2_FLASH_STAGE_BUFFER == 0x40060700
+        assert p["flash_sector_driver_addr"] == MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR == 0x40060800
 
-    # Verify sentinel address math: (0x40057000 + 8 + ((0x40000700 * 20) & 0xFFFFFFFF)) & 0xFFFFFFFF == 0x4005FC08
+    # Verify sentinel address math: (0x40060000 + 8 + ((0x40000700 * 20) & 0xFFFFFFFF)) & 0xFFFFFFFF == 0x40068C08
     expected_ptr_addr = MRR_GEN2_MMU_R31_BASE + 0x48
     expected_sentinel_addr = (
         MRR_GEN2_DRIVER_CONTROL + 8 + ((MRR_GEN2_MMU_R31_BASE * 20) & 0xFFFFFFFF)
     ) & 0xFFFFFFFF
     assert expected_ptr_addr == 0x40000748
-    assert expected_sentinel_addr == 0x4005FC08
+    assert expected_sentinel_addr == 0x40068C08
 
-    # 2. Verify Gen 2 TLB1[0x15] descriptor layout (exec and non-exec, plus custom r31_base)
+    # 2. Verify Gen 2 TLB1[0x04] descriptor layout (exec and non-exec, plus custom r31_base)
     prof = mrr_get_profile(sw)
     desc_exec = mrr_build_tlb1_0b_descriptor(
         True,
         mmu_load_single_entry=int(prof["mmu_load_single_entry"]),
-        tlb1_entry=0x15,
+        tlb1_entry=0x04,
         driver_control_addr=MRR_GEN2_DRIVER_CONTROL,
     )
     assert len(desc_exec) == 0x68
     assert desc_exec[0x00:0x04] == b"\xff\x00\x00\x00"
     assert int.from_bytes(desc_exec[0x04:0x08], "big") == MRR_GEN2_MMU_R31_BASE == 0x40000700
-    assert desc_exec[0x0C:0x10] == bytes([0x02, 0x15, 0x00, 0x07])  # tsz == 0x07 (128 KiB), NOT 0x06
+    assert desc_exec[0x0C:0x10] == bytes([0x02, 0x04, 0x00, 0x03])  # tsz == 0x03 (8 KiB) matching stock TLB1[0x04]
+    assert desc_exec[0x10:0x14] == bytes([0x30, 0x00, 0x00, 0x00])
     assert int.from_bytes(desc_exec[0x14:0x18], "big") == 0x00000037
-    assert int.from_bytes(desc_exec[0x18:0x1C], "big") == 0x40040000  # EPN
-    assert int.from_bytes(desc_exec[0x1C:0x20], "big") == 0x40040000  # RPN
+    assert int.from_bytes(desc_exec[0x18:0x1C], "big") == 0x40060000  # EPN
+    assert int.from_bytes(desc_exec[0x1C:0x20], "big") == 0x40060000  # RPN
     assert int.from_bytes(desc_exec[0x64:0x68], "big") == int(prof["mmu_load_single_entry"])
 
     desc_noexec = mrr_build_tlb1_0b_descriptor(
         False,
         mmu_load_single_entry=int(prof["mmu_load_single_entry"]),
-        tlb1_entry=0x15,
+        tlb1_entry=0x04,
         driver_control_addr=MRR_GEN2_DRIVER_CONTROL,
         r31_base=0x40000800,
     )
     assert int.from_bytes(desc_noexec[0x04:0x08], "big") == 0x40000800
     assert int.from_bytes(desc_noexec[0x14:0x18], "big") == 0x00000007
 
-    # Non-0x15 Gen 2 entry still uses 0x40020000 with tsz == 0x07
+    # Legacy TLB1[0x15] / TLB1[0x14] entries still resolve to 0x40040000 / 0x40020000 with tsz == 0x07
+    desc_15 = mrr_build_tlb1_0b_descriptor(True, tlb1_entry=0x15)
+    assert desc_15[0x0C:0x10] == bytes([0x02, 0x15, 0x00, 0x07])
+    assert int.from_bytes(desc_15[0x18:0x1C], "big") == 0x40040000
     desc_14 = mrr_build_tlb1_0b_descriptor(True, tlb1_entry=0x14)
     assert desc_14[0x0C:0x10] == bytes([0x02, 0x14, 0x00, 0x07])
     assert int.from_bytes(desc_14[0x18:0x1C], "big") == 0x40020000
 
-    # 3. Verify Gen 2 parameterized drivers embed 0x40057000 / 0x40057060 / 0x4005A804 (never 0x40039800 / 0x40038804)
+    # 3. Verify Gen 2 parameterized drivers embed 0x40060000 / 0x40060060 / 0x40060700 / 0x40060804
+    #    (never Gen 1 0x40039800 / 0x40058000 or old overlapping 0x40057000) and fit strictly inside TLB1[0x04]
     fr_g2 = mrr_build_fast_read_ram_driver(
         dto_buffer_addr=int(prof["xcp_dto_buffer"]),
         driver_control_addr=MRR_GEN2_DRIVER_CONTROL,
@@ -668,26 +678,42 @@ def test_mrr_issues_174_178_gen2_tlb1_15_sram_layout_and_safe_r31_hook(tmp_path:
         dto_buffer_addr=int(prof["xcp_dto_buffer"]),
         driver_control_addr=MRR_GEN2_DRIVER_CONTROL,
         sector_driver_addr=MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
+        stage_buffer_addr=MRR_GEN2_FLASH_STAGE_BUFFER,
     )
+    assert MRR_GEN2_DRIVER_CONTROL + 0x70 <= MRR_GEN2_DRIVER_ADDRESS
+    assert MRR_GEN2_DRIVER_ADDRESS + len(fw_g2) <= MRR_GEN2_FLASH_STAGE_BUFFER
+    assert MRR_GEN2_FLASH_STAGE_BUFFER + 64 <= MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR
+    assert MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR + len(fs_g2) <= 0x40062000
+
     b_wd = _VleBuilder()
     b_wd.li32(3, MRR_GEN2_DRIVER_CONTROL + 0x60)
     wd_ctrl_seq = b_wd.finish()
     b_cb = _VleBuilder()
     b_cb.li32(24, MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR + 4)
     wd_cb_seq = b_cb.finish()
+    b_stage_g2 = _VleBuilder()
+    b_stage_g2.li32(6, MRR_GEN2_FLASH_STAGE_BUFFER)
+    stage_g2_seq = b_stage_g2.finish()
+    b_stage_g1 = _VleBuilder()
+    b_stage_g1.li32(6, MRR_FLASH_STAGE_BUFFER)
+    stage_g1_seq = b_stage_g1.finish()
     for drv in (fr_g2, fw_g2, fs_g2):
-        assert bytes.fromhex("73e8e0051fff7000") in drv
+        assert bytes.fromhex("73e8e0061fff0000") in drv
         assert bytes.fromhex("73e8e0041fff9800") not in drv
+        assert bytes.fromhex("73e8e0051fff7000") not in drv
     assert fw_g2.count(wd_ctrl_seq) == 2
     assert fs_g2.count(wd_ctrl_seq) == 2
     assert wd_cb_seq in fs_g2
+    assert fs_g2.count(stage_g2_seq) == 3
+    assert stage_g1_seq not in fs_g2
 
     # 4. Live CP flash on Gen 2 with guarded bus verifying forbidden areas are never written and hook words are restored
     orig_canary_48 = bytes.fromhex("a1b2c3d4")
     orig_ptr_748 = bytes.fromhex("11223344")
-    orig_sentinel_fc08 = bytes.fromhex("55667788")
+    orig_sentinel_68c08 = bytes.fromhex("55667788")
     orig_os_38000 = bytes.fromhex("cafebabedeadbeef")
     orig_os_39800 = bytes.fromhex("feedface12345678")
+    orig_track_sentinel = bytes.fromhex("80000000")
 
     class GuardedGen2Bus(FakeMrrBus):
         def __init__(self) -> None:
@@ -698,15 +724,21 @@ def test_mrr_issues_174_178_gen2_tlb1_15_sram_layout_and_safe_r31_hook(tmp_path:
             self._write_mem(0x40038000, orig_os_38000)
             self._write_mem(0x40039800, orig_os_39800)
             self._write_mem(0x40000748, orig_ptr_748)
-            self._write_mem(0x4005FC08, orig_sentinel_fc08)
+            self._write_mem(0x40068C08, orig_sentinel_68c08)
+            # Live radar track-array sub-object sentinels from #211 (0682), #202/#209 (0771), #201 (0780) + old stage buf
+            for track_addr in (0x40057430, 0x400574A8, 0x400574C8, 0x40058000):
+                self._write_mem(track_addr, orig_track_sentinel)
             self.forbidden_writes.clear()
 
         def _write_mem(self, address: int, data: bytes) -> None:
             end = address + len(data)
-            # System stack canary window 0x40000000..0x40000664 (incl. 0x40000048) and live OS SRAM 0x40038000..0x40039FFF
+            # System stack canary 0x40000000..0x40000664, live OS SRAM 0x40038000..0x40039FFF,
+            # and live 40-element radar track array 0x40053410..0x4005FFFF across all 4 Gen 2 firmwares
             if max(address, 0x40000000) < min(end, 0x40000664):
                 self.forbidden_writes.append((address, len(data)))
             if max(address, 0x40038000) < min(end, 0x4003A000):
+                self.forbidden_writes.append((address, len(data)))
+            if max(address, 0x40053410) < min(end, 0x40060000):
                 self.forbidden_writes.append((address, len(data)))
             super()._write_mem(address, data)
 
@@ -717,7 +749,7 @@ def test_mrr_issues_174_178_gen2_tlb1_15_sram_layout_and_safe_r31_hook(tmp_path:
                 self.mmu_dispatch_snapshots.append(
                     (
                         self._read_mem(0x40000748, 4),
-                        self._read_mem(0x4005FC08, 4),
+                        self._read_mem(0x40068C08, 4),
                         self._read_mem(MRR_GEN2_DRIVER_CONTROL + 8, 0x68),
                     )
                 )
@@ -730,15 +762,17 @@ def test_mrr_issues_174_178_gen2_tlb1_15_sram_layout_and_safe_r31_hook(tmp_path:
     assert bus._read_mem(0x40000048, 4) == orig_canary_48
     assert bus._read_mem(0x40038000, 8) == orig_os_38000
     assert bus._read_mem(0x40039800, 8) == orig_os_39800
+    for track_addr in (0x40057430, 0x400574A8, 0x400574C8, 0x40058000):
+        assert bus._read_mem(track_addr, 4) == orig_track_sentinel
     # Hook locations MUST have been actively written during both MMU enable & disable dispatches, then restored!
     assert len(bus.mmu_dispatch_snapshots) == 2
     for ptr_snap, sent_snap, desc_snap in bus.mmu_dispatch_snapshots:
-        assert int.from_bytes(ptr_snap, "big") == MRR_GEN2_DRIVER_CONTROL + 0x14 == 0x40057014
+        assert int.from_bytes(ptr_snap, "big") == MRR_GEN2_DRIVER_CONTROL + 0x14 == 0x40060014
         assert sent_snap == b"\xff\x00\x00\x00"
-        assert desc_snap[0x0C:0x10] == bytes([0x02, 0x15, 0x00, 0x07])
-        assert int.from_bytes(desc_snap[0x18:0x1C], "big") == 0x40040000
+        assert desc_snap[0x0C:0x10] == bytes([0x02, 0x04, 0x00, 0x03])
+        assert int.from_bytes(desc_snap[0x18:0x1C], "big") == 0x40060000
     assert bus._read_mem(0x40000748, 4) == orig_ptr_748
-    assert bus._read_mem(0x4005FC08, 4) == orig_sentinel_fc08
+    assert bus._read_mem(0x40068C08, 4) == orig_sentinel_68c08
 
     # Gen 2 fast-read remains disabled on xcp_read_fast_regions
     with MrrCanLink("fake", interface="slcan", bus=bus, sw_profile=sw) as link:
@@ -926,7 +960,10 @@ def test_mrr_issue_202_xcp_write_ram_retries_with_mta_resync_and_restores_r3_arg
     """#202: `xcp_write_ram_unchecked` retries dropped `0xF0` DOWNLOAD chunks with MTA re-sync (preventing +6 B drift),
     and `xcp_configure_sram_exec` saves/restores `xcp_r3_arg_state` immediately on both success and failure."""
     prof = mrr_get_profile("0771")
-    drv_addr = int(prof["driver_address"])  # 0x40057100
+    drv_addr = int(prof["driver_address"])  # 0x40060100
+    fail_addr = drv_addr + 0x3B4  # 0x400604B4
+    tx_drop_addr = drv_addr + 0x3CC  # 0x400604CC
+    sentinel_addr = 0x40068C08
     ram_end = int(prof["ram_safe_end"])
     r3_arg_state = int(prof["xcp_r3_arg_state"])  # 0x4001AA64
     fast_wr_drv = mrr_build_fast_write_ram_driver(
@@ -934,10 +971,10 @@ def test_mrr_issue_202_xcp_write_ram_retries_with_mta_resync_and_restores_r3_arg
         dto_buffer_addr=int(prof["xcp_dto_buffer"]),
         driver_control_addr=int(prof["driver_control_addr"]),
     )
-    # Confirm exact #202 failure offset: 0x400574B4 (drv_addr + 0x3B4) carries `780000c57f03`
+    # Confirm exact #202 offset inside fast_wr_drv (+0x3B4) carries `780000c57f03`
     assert fast_wr_drv[0x3B4 : 0x3BA] == bytes.fromhex("780000c57f03")
 
-    # 1. Verify Gen 2 0771 descriptor layout (`0x68` bytes, 0x000599DC at +0x64, leaves 0x40057070 untouched)
+    # 1. Verify Gen 2 0771 descriptor layout (`0x68` bytes, 0x000599DC at +0x64, leaves ctrl+0x70 untouched)
     desc = mrr_build_tlb1_0b_descriptor(
         True,
         mmu_load_single_entry=int(prof["mmu_load_single_entry"]),
@@ -945,15 +982,16 @@ def test_mrr_issue_202_xcp_write_ram_retries_with_mta_resync_and_restores_r3_arg
         driver_control_addr=int(prof["driver_control_addr"]),
     )
     assert len(desc) == 0x68
+    assert desc[0x0C:0x10] == bytes([0x02, 0x04, 0x00, 0x03])
     assert int.from_bytes(desc[0x64:0x68], "big") == 0x000599DC
 
     class FlakyDownloadAndHookBus(FakeMrrBus):
         def __init__(self) -> None:
             super().__init__(sw_profile="0771", xcp_gate_open=True)
-            # Simulate lost DTO ACK AFTER ECU applied DOWNLOAD + post-incremented MTA at exact #202 address
-            self.drop_dto_after_write: dict[int, int] = {0x400574B4: 2}
+            # Simulate lost DTO ACK AFTER ECU applied DOWNLOAD + post-incremented MTA at +0x3B4
+            self.drop_dto_after_write: dict[int, int] = {fail_addr: 2}
             # Simulate lost TX frame BEFORE ECU received DOWNLOAD (MTA unchanged) at another 6-byte aligned offset
-            self.drop_tx_before_write: dict[int, int] = {0x400574CC: 1}
+            self.drop_tx_before_write: dict[int, int] = {tx_drop_addr: 1}
             self.mta_sets: list[int] = []
             self.fail_synch_once = False
             self.seen_r3_during_synch: list[bytes] = []
@@ -987,7 +1025,7 @@ def test_mrr_issue_202_xcp_write_ram_retries_with_mta_resync_and_restores_r3_arg
     orig_after_desc = bytes.fromhex("deadbeef")
     bus._write_mem(r3_arg_state, orig_r3)
     bus._write_mem(MRR_GEN2_MMU_R31_BASE + 0x48, orig_ptr)
-    bus._write_mem(0x4005FC08, orig_sent)
+    bus._write_mem(sentinel_addr, orig_sent)
     bus._write_mem(MRR_GEN2_DRIVER_CONTROL + 0x70, orig_after_desc)
 
     with MrrCanLink("fake", bus=bus, sw_profile="0771") as link:
@@ -999,7 +1037,7 @@ def test_mrr_issue_202_xcp_write_ram_retries_with_mta_resync_and_restores_r3_arg
         assert bus.seen_r3_during_synch == [expected_arg_state]
         assert bus._read_mem(r3_arg_state, 8) == orig_r3
         assert bus._read_mem(MRR_GEN2_MMU_R31_BASE + 0x48, 4) == orig_ptr
-        assert bus._read_mem(0x4005FC08, 4) == orig_sent
+        assert bus._read_mem(sentinel_addr, 4) == orig_sent
         assert bus._read_mem(MRR_GEN2_DRIVER_CONTROL + 0x70, 4) == orig_after_desc
 
         # 3. xcp_configure_sram_exec also restores r3_arg_state, ptr, and sentinel if FC 00 times out
@@ -1008,20 +1046,20 @@ def test_mrr_issue_202_xcp_write_ram_retries_with_mta_resync_and_restores_r3_arg
             link.xcp_configure_sram_exec(True, profile=prof)
         assert bus._read_mem(r3_arg_state, 8) == orig_r3
         assert bus._read_mem(MRR_GEN2_MMU_R31_BASE + 0x48, 4) == orig_ptr
-        assert bus._read_mem(0x4005FC08, 4) == orig_sent
+        assert bus._read_mem(sentinel_addr, 4) == orig_sent
 
         # 4. Full fast_wr_drv upload recovers from both dropped DTO ACK (post-incremented MTA) and dropped TX
         bus.mta_sets.clear()
         readback = link.xcp_write_ram(drv_addr, fast_wr_drv, ram_end=ram_end, timeout=0.05, retries=3)
         assert readback == fast_wr_drv
         assert bus._read_mem(drv_addr, len(fast_wr_drv)) == fast_wr_drv
-        assert bus.mta_sets.count(0x400574B4) == 2  # MTA explicitly resynced twice at exact #202 address!
-        assert bus.mta_sets.count(0x400574CC) == 1  # MTA explicitly resynced once after dropped TX!
+        assert bus.mta_sets.count(fail_addr) == 2  # MTA explicitly resynced twice at +0x3B4!
+        assert bus.mta_sets.count(tx_drop_addr) == 1  # MTA explicitly resynced once after dropped TX!
 
         # 5. Persistent drops exceeding retry budget still surface TimeoutError on exact failing frame
-        bus.drop_tx_before_write[0x400574B4] = 5
+        bus.drop_tx_before_write[fail_addr] = 5
         with pytest.raises(TimeoutError, match="f006780000c57f03"):
-            link.xcp_write_ram_unchecked(0x400574B4, bytes.fromhex("780000c57f03"), ram_end=ram_end, timeout=0.03, retries=2)
+            link.xcp_write_ram_unchecked(fail_addr, bytes.fromhex("780000c57f03"), ram_end=ram_end, timeout=0.03, retries=2)
 
 
 

@@ -90,10 +90,12 @@ MRR_FLASH_DRIVER_SIZE = 0x4000
 MRR_FLASH_SECTOR_DRIVER_ADDR = 0x40038800
 MRR_FLASH_STAGE_BUFFER = 0x40058000
 
-# Gen 2 (MPC5675K) free-SRAM workspace inside TLB1[0x15] (0x40040000..0x4005FFFF)
-MRR_GEN2_DRIVER_CONTROL = 0x40057000
-MRR_GEN2_DRIVER_ADDRESS = 0x40057100
-MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR = 0x4005A800
+# Gen 2 (MPC5675K) free-SRAM workspace inside TLB1[0x04] (0x40060000..0x40061FFF, 8 KiB).
+# Verified zero code/data references across 0682/X720/0771/0780 (avoids live radar track array in TLB1[0x15]).
+MRR_GEN2_DRIVER_CONTROL = 0x40060000
+MRR_GEN2_DRIVER_ADDRESS = 0x40060100
+MRR_GEN2_FLASH_STAGE_BUFFER = 0x40060700
+MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR = 0x40060800
 MRR_GEN2_MMU_R31_BASE = 0x40000700
 
 C90FL_SECTORS_5674K: tuple[tuple[int, int], ...] = (
@@ -477,9 +479,10 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "mmu_dispatch_wrapper": 0x00099652,
         "mmu_load_single_entry": 0x00057BD8,
         "sbc_last_tb_addr": 0x40016F68,
-        "tlb1_sram_entry": 0x15,
+        "tlb1_sram_entry": 0x04,
         "driver_control_addr": MRR_GEN2_DRIVER_CONTROL,
         "driver_address": MRR_GEN2_DRIVER_ADDRESS,
+        "flash_stage_buffer_addr": MRR_GEN2_FLASH_STAGE_BUFFER,
         "flash_sector_driver_addr": MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
         "flash_driver_addr": 0x4007C000,
         "flash_driver_upper_phys": 0x40076000,
@@ -558,9 +561,10 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "mmu_dispatch_wrapper": 0x0009AE16,
         "mmu_load_single_entry": 0x00058744,
         "sbc_last_tb_addr": 0x40017760,
-        "tlb1_sram_entry": 0x15,
+        "tlb1_sram_entry": 0x04,
         "driver_control_addr": MRR_GEN2_DRIVER_CONTROL,
         "driver_address": MRR_GEN2_DRIVER_ADDRESS,
+        "flash_stage_buffer_addr": MRR_GEN2_FLASH_STAGE_BUFFER,
         "flash_sector_driver_addr": MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
         "flash_driver_addr": 0x4007C000,
         "flash_driver_upper_phys": 0x40076000,
@@ -639,9 +643,10 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "mmu_dispatch_wrapper": 0x0009C922,
         "mmu_load_single_entry": 0x000599DC,
         "sbc_last_tb_addr": 0x40017CE8,
-        "tlb1_sram_entry": 0x15,
+        "tlb1_sram_entry": 0x04,
         "driver_control_addr": MRR_GEN2_DRIVER_CONTROL,
         "driver_address": MRR_GEN2_DRIVER_ADDRESS,
+        "flash_stage_buffer_addr": MRR_GEN2_FLASH_STAGE_BUFFER,
         "flash_sector_driver_addr": MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
         "flash_driver_addr": 0x4007C000,
         "flash_driver_upper_phys": 0x40076000,
@@ -720,9 +725,10 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "mmu_dispatch_wrapper": 0x0009CB46,
         "mmu_load_single_entry": 0x00059B3C,
         "sbc_last_tb_addr": 0x40017D00,
-        "tlb1_sram_entry": 0x15,
+        "tlb1_sram_entry": 0x04,
         "driver_control_addr": MRR_GEN2_DRIVER_CONTROL,
         "driver_address": MRR_GEN2_DRIVER_ADDRESS,
+        "flash_stage_buffer_addr": MRR_GEN2_FLASH_STAGE_BUFFER,
         "flash_sector_driver_addr": MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
         "flash_driver_addr": 0x4007C000,
         "flash_driver_upper_phys": 0x40076000,
@@ -3522,7 +3528,7 @@ def mrr_build_tlb1_0b_descriptor(
     driver_control_addr: int = MRR_DRIVER_CONTROL,
     r31_base: int | None = None,
 ) -> bytes:
-    """Build MMU TLB1 descriptor block at driver_control_addr + 8 for Gen 1 (TLB1[0x0B]) or Gen 2 (TLB1[0x15])."""
+    """Build MMU TLB1 descriptor block at driver_control_addr + 8 for Gen 1 (TLB1[0x0B]) or Gen 2 (TLB1[0x04])."""
     perms = 0x00000037 if executable else 0x00000007
     if tlb1_entry == 0x0B and mmu_dispatch_mode == "indirect_r29":
         # SW 0130 wrapper (0x0010DE7C): r7=*(r3+0), r31=*(r7+0), r29=*(r31+0x10)=MAS2.EPN, CTR=*(r29+0x14)
@@ -3548,12 +3554,21 @@ def mrr_build_tlb1_0b_descriptor(
         blob[0x1C:0x20] = (0x40020000).to_bytes(4, "big")
         blob[0x30:0x34] = mmu_load_single_entry.to_bytes(4, "big")
         return bytes(blob)
-    sram_page = 0x40040000 if (tlb1_entry & 0xFF) == 0x15 else 0x40020000
+    entry = tlb1_entry & 0xFF
+    if 0x04 <= entry <= 0x13:
+        sram_page = 0x40060000 + (entry - 0x04) * 0x2000
+        tsz = 0x03
+    elif entry == 0x15:
+        sram_page = 0x40040000
+        tsz = 0x07
+    else:
+        sram_page = 0x40020000
+        tsz = 0x07
     eff_r31_base = MRR_GEN2_MMU_R31_BASE if r31_base is None else r31_base
     blob = bytearray(0x68)
     blob[0x00:0x04] = b"\xFF\x00\x00\x00"
     blob[0x04:0x08] = (eff_r31_base & 0xFFFFFFFF).to_bytes(4, "big")
-    blob[0x0C:0x10] = bytes([0x02, tlb1_entry & 0xFF, 0x00, 0x07])
+    blob[0x0C:0x10] = bytes([0x02, entry, 0x00, tsz])
     blob[0x10:0x14] = bytes([0x30, 0x00, 0x00, 0x00])
     blob[0x14:0x18] = perms.to_bytes(4, "big")
     blob[0x18:0x1C] = sram_page.to_bytes(4, "big")
@@ -3768,6 +3783,7 @@ def mrr_build_flash_sector_write_driver(
     dto_buffer_addr: int = 0x4003A26C,
     driver_control_addr: int = MRR_DRIVER_CONTROL,
     sector_driver_addr: int = MRR_FLASH_SECTOR_DRIVER_ADDR,
+    stage_buffer_addr: int = MRR_FLASH_STAGE_BUFFER,
 ) -> bytes:
     """Build return-safe VLE driver that erases and streams a C90FL Code Flash sector."""
     is_5674k = mcu == "MPC5674K"
@@ -4063,7 +4079,7 @@ def mrr_build_flash_sector_write_driver(
 
     b.label("tx_done")
     b.stw(4, 30, 0x30)
-    b.li32(6, MRR_FLASH_STAGE_BUFFER)
+    b.li32(6, stage_buffer_addr)
     b.emit("4885")
     b.li32(4, 0x40000000)
     b.li32(7, 0x04200000)
@@ -4112,7 +4128,7 @@ def mrr_build_flash_sector_write_driver(
     b.li32(3, ssd_config)
     b.word(_ppc_or(4, 28, 28))
     b.emit("70a00040")
-    b.li32(6, MRR_FLASH_STAGE_BUFFER)
+    b.li32(6, stage_buffer_addr)
     b.word(_ppc_or(7, 24, 24))
     b.li32(25, ssd_flash_program)
     b.word(_ppc_or(0, 25, 25))
@@ -4131,7 +4147,7 @@ def mrr_build_flash_sector_write_driver(
     b.li32(3, ssd_config)
     b.word(_ppc_or(4, 28, 28))
     b.emit("70a00040")
-    b.li32(6, MRR_FLASH_STAGE_BUFFER)
+    b.li32(6, stage_buffer_addr)
     b.word(_e_addi8(7, 1, 0x08))
     b.word(_e_addi8(8, 1, 0x10))
     b.word(_e_addi8(9, 1, 0x18))

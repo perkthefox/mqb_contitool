@@ -1069,7 +1069,7 @@ class MrrCanLink(J533CanLink):
         *,
         profile: dict[str, Any] | None = None,
     ) -> None:
-        """Return-safe TLB1[0x0B / 0x15] SX configuration via MMU_DISPATCH_WRAPPER -> MMU_LOAD_SINGLE_ENTRY."""
+        """Return-safe TLB1[0x0B / 0x04] SX configuration via MMU_DISPATCH_WRAPPER -> MMU_LOAD_SINGLE_ENTRY."""
         prof = profile or mrr_get_profile(self.sw_profile or "0192")
         r3_arg_state = int(prof["xcp_r3_arg_state"])
         synch_slot = int(prof["xcp_synch_slot"])
@@ -1589,6 +1589,7 @@ class MrrCanLink(J533CanLink):
         flash_drv_high_addr = int(prof.get("flash_driver_upper_phys") or MRR_FLASH_DRIVER_UPPER_PHYS)
         ctrl_addr = int(prof.get("driver_control_addr") or MRR_DRIVER_CONTROL)
         drv_addr = int(prof.get("driver_address") or MRR_DRIVER_ADDRESS)
+        stage_buf_addr = int(prof.get("flash_stage_buffer_addr") or MRR_FLASH_STAGE_BUFFER)
         sector_drv_addr = int(prof.get("flash_sector_driver_addr") or MRR_FLASH_SECTOR_DRIVER_ADDR)
 
         canary_before = self.xcp_read_memory(canary_addr, 8)
@@ -1607,6 +1608,7 @@ class MrrCanLink(J533CanLink):
                 dto_buffer_addr=dto_buf,
                 driver_control_addr=ctrl_addr,
                 sector_driver_addr=sector_drv_addr,
+                stage_buffer_addr=stage_buf_addr,
             )
             padded_sector_drv = sector_drv_code + b"\x00" * ((-len(sector_drv_code)) % 8)
             fast_wr_drv = mrr_build_fast_write_ram_driver(
@@ -1620,7 +1622,7 @@ class MrrCanLink(J533CanLink):
                     ("orig_drv_low", flash_drv_low_addr, MRR_FLASH_DRIVER_HALF_SIZE),
                     ("orig_drv_high", flash_drv_high_addr, MRR_FLASH_DRIVER_HALF_SIZE),
                     ("orig_sector_drv", sector_drv_addr, len(padded_sector_drv)),
-                    ("orig_stage", MRR_FLASH_STAGE_BUFFER, MRR_FLASH_STREAM_BATCH_BYTES),
+                    ("orig_stage", stage_buf_addr, MRR_FLASH_STREAM_BATCH_BYTES),
                 ],
                 profile=prof,
                 reporter=reporter,
@@ -1639,13 +1641,13 @@ class MrrCanLink(J533CanLink):
                     with self.suspend_rx_trace():
                         self._write_fast_ram_raw(
                             [
-                                ("flash_drv_low", flash_drv_low_addr, drv_bytes[:MRR_FLASH_DRIVER_HALF_SIZE]),
+                                ("flash_sector_drv", sector_drv_addr, padded_sector_drv),
                                 (
                                     "flash_drv_high",
                                     flash_drv_high_addr,
                                     drv_bytes[MRR_FLASH_DRIVER_HALF_SIZE:MRR_FLASH_DRIVER_SIZE],
                                 ),
-                                ("flash_sector_drv", sector_drv_addr, padded_sector_drv),
+                                ("flash_drv_low", flash_drv_low_addr, drv_bytes[:MRR_FLASH_DRIVER_HALF_SIZE]),
                             ],
                             profile=prof,
                             timeout_loops=timeout_loops,
@@ -1709,10 +1711,10 @@ class MrrCanLink(J533CanLink):
                             with self.suspend_rx_trace():
                                 self._write_fast_ram_raw(
                                     [
-                                        ("restore_sector_drv", sector_drv_addr, orig_sector_drv),
-                                        ("restore_stage", MRR_FLASH_STAGE_BUFFER, orig_stage),
-                                        ("restore_drv_high", flash_drv_high_addr, orig_drv_high),
                                         ("restore_drv_low", flash_drv_low_addr, orig_drv_low),
+                                        ("restore_drv_high", flash_drv_high_addr, orig_drv_high),
+                                        ("restore_stage", stage_buf_addr, orig_stage),
+                                        ("restore_sector_drv", sector_drv_addr, orig_sector_drv),
                                     ],
                                     profile=prof,
                                     timeout_loops=timeout_loops,
