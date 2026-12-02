@@ -66,6 +66,10 @@ ELV_DFLASH_BASE_ADDR = 0xFCFF8000
 ELV_DFLASH_COMPACT_SIZE = 32_768
 ELV_DFLASH_RAW64K_SIZE = 65_536
 ELV_DFLASH_POOL_SIZE = 16_384
+ELV_PFLASH_SIZE = 262_144
+ELV_PFLASH_SEED_OFFSET = 0x3FC00
+ELV_PFLASH_SEED_SIZE = 1_024
+ELV_PFLASH_SEED_MODULO = 0x3E1
 ELV_EEELIB_DIR_COUNT = 47
 ELV_EEELIB_ACTIVE_MARKER = 0x55555555
 
@@ -380,6 +384,54 @@ def elv_crc8_autosar(data: bytes) -> int:
         for _ in range(8):
             crc = ((crc << 1) ^ 0x2F) & 0xFF if (crc & 0x80) else (crc << 1)
     return (crc ^ 0xFF) & 0xFF
+
+
+def elv_is_pflash_bytes(raw: bytes | bytearray | memoryview) -> bool:
+    """Structural detector for 256 KiB Renesas V850ES/FJ3 (uPD70F3624) Marquardt 3Q0 905 861 PFLASH dumps."""
+    if len(raw) != ELV_PFLASH_SIZE:
+        return False
+    buf = bytes(raw)
+    hdr = buf[0x10000:0x12000]
+    if b"3Q0905861" in hdr or b"5Q0905861" in hdr or b"2Q0905861" in hdr or b"ELV-MQB" in hdr:
+        return True
+    return (_SBOX_1089D + _SBOX_108AD) in hdr
+
+
+def elv_extract_seed10_from_pflash(pflash: bytes | bytearray | memoryview) -> bytes:
+    """Derive the 10-byte Marquardt EEH LFSR seed (`seed10`) from PFLASH (`FUN_ram_00018304`).
+
+    Accepts either a full 256 KiB PFLASH dump (extracts `0x0003FC00..0x0003FFFF`) or a standalone
+    1 KiB (`1024` B) dump of the `0x0003FC00..0x0003FFFF` seed sector.
+    """
+    buf = bytes(pflash)
+    if len(buf) == ELV_PFLASH_SIZE:
+        sector = buf[ELV_PFLASH_SEED_OFFSET : ELV_PFLASH_SEED_OFFSET + ELV_PFLASH_SEED_SIZE]
+    elif len(buf) == ELV_PFLASH_SEED_SIZE:
+        sector = buf
+    else:
+        raise ValueError(
+            tr(
+                f"Неподдерживаемый размер PFLASH ELV: {len(buf)} Б "
+                f"(ожидается {ELV_PFLASH_SIZE} Б полного PFLASH или {ELV_PFLASH_SEED_SIZE} Б сектора 0x3FC00..0x3FFFF)",
+                f"Unsupported ELV PFLASH size: {len(buf)} bytes "
+                f"(expected {ELV_PFLASH_SIZE} B full PFLASH or {ELV_PFLASH_SEED_SIZE} B 0x3FC00..0x3FFFF seed sector)",
+            )
+        )
+    u = ((sector[1] << 8) | sector[0]) % ELV_PFLASH_SEED_MODULO
+    return bytes(
+        (
+            sector[u + 0] ^ sector[u + 1] ^ sector[u + 2],
+            sector[u + 4] ^ sector[u + 6] ^ sector[u + 9],
+            sector[u + 5] ^ sector[u + 7] ^ sector[u + 8],
+            sector[u + 11] ^ sector[u + 12] ^ sector[u + 14],
+            sector[u + 10] ^ sector[u + 13] ^ sector[u + 15],
+            sector[u + 16] ^ sector[u + 17] ^ sector[u + 19],
+            sector[u + 18] ^ sector[u + 20] ^ sector[u + 23],
+            sector[u + 20] ^ sector[u + 21] ^ sector[u + 25],
+            sector[u + 24] ^ sector[u + 27] ^ sector[u + 30],
+            sector[u + 26] ^ sector[u + 29] ^ sector[u + 31],
+        )
+    )
 
 
 def elv_derive_eeprom_key(vaddr: int, seed10: bytes = ELV_EEH_DEFAULT_SEED10) -> bytes:
@@ -718,13 +770,11 @@ def _select_active_pool(
     compact: bytes | bytearray,
     markers: list[int] | None,
     *,
-    seed10: bytes | None = None,
+    seed10: bytes | str | None = None,
 ) -> tuple[dict[str, Any], dict[int, dict[str, Any]]]:
     explicit_seed: bytes | None = None
     if seed10 is not None:
-        explicit_seed = bytes(seed10)
-        if len(explicit_seed) != 10:
-            raise ValueError(f"seed10 must be 10 bytes, got {len(explicit_seed)}")
+        explicit_seed = _norm_hex_bytes(seed10, 10, "seed10")
     scan_seed = explicit_seed if explicit_seed is not None else ELV_EEH_DEFAULT_SEED10
 
     p0 = _scan_eeelib_pool(compact, markers, 0, seed10=scan_seed)
@@ -790,13 +840,13 @@ def _select_valid_triple_copy(
     return valid_copies[0]
 
 
-def elv_is_dflash_bytes(raw: bytes, *, seed10: bytes | None = None) -> bool:
+def elv_is_dflash_bytes(raw: bytes, *, seed10: bytes | str | None = None) -> bool:
     """Fast structural detector for 32 KiB CAN compact or 64 KiB programmer Marquardt ELV Data Flash dumps."""
     if len(raw) not in (ELV_DFLASH_COMPACT_SIZE, ELV_DFLASH_RAW64K_SIZE):
         return False
     try:
         compact, markers, _ = _unpack_dflash_input(raw)
-        scan_seed = ELV_EEH_DEFAULT_SEED10 if seed10 is None else seed10
+        scan_seed = ELV_EEH_DEFAULT_SEED10 if seed10 is None else _norm_hex_bytes(seed10, 10, "seed10")
         chosen, _ = _select_active_pool(compact, markers, seed10=scan_seed)
         active = chosen["active_records"]
         dec0 = _select_valid_triple_copy((0x0001, 0x0069, 0x00D1), active, scan_seed)
@@ -806,7 +856,7 @@ def elv_is_dflash_bytes(raw: bytes, *, seed10: bytes | None = None) -> bool:
         return False
 
 
-def elv_parse_dflash(raw: bytes, *, seed10: bytes | None = None) -> dict[str, Any]:
+def elv_parse_dflash(raw: bytes, *, seed10: bytes | str | None = None) -> dict[str, Any]:
     """Decode and verify all 47 EEELib records of a 32 KiB or 64 KiB Marquardt 3Q0 905 861 Data Flash dump."""
     compact, markers, fmt = _unpack_dflash_input(raw)
     chosen, pools = _select_active_pool(compact, markers, seed10=seed10)
@@ -1076,7 +1126,7 @@ def elv_update_dflash_records(
     raw: bytes,
     updates: dict[int, bytes],
     *,
-    seed10: bytes | None = None,
+    seed10: bytes | str | None = None,
 ) -> bytes:
     """Rebuild all committed copies of each updated `vaddr` in the active EEELib pool, preserving 32K or 64K format."""
     compact, markers, fmt = _unpack_dflash_input(raw)
@@ -1161,7 +1211,7 @@ def elv_virginize_dflash(
     raw: bytes,
     *,
     virgin_k5: bytes | str | None = None,
-    seed10: bytes | None = None,
+    seed10: bytes | str | None = None,
 ) -> bytes:
     """Offline Virginizer (`Mode 2 -> Mode 1`): clears VIN/IDac/lockouts and sets Virgin state across all triple copies."""
     compact, markers, _ = _unpack_dflash_input(raw)
@@ -1227,7 +1277,7 @@ def elv_adapt_dflash(
     idac: bytes | str | None = None,
     config_byte: int | None = None,
     brand_byte: int | None = None,
-    seed10: bytes | None = None,
+    seed10: bytes | str | None = None,
 ) -> bytes:
     """Offline direct vehicle adapter: writes VIN, `K_5 / Slot A`, `PowerClass`, `Mode=2`, and `IDac` (or auto-learn)."""
     compact, markers, _ = _unpack_dflash_input(raw)
@@ -1565,7 +1615,7 @@ def elv_build_dev_mem_read_frame(addr: int, length: int = 8) -> bytes:
 
 
 def elv_decode_status_dids(raw_dids: dict[int, bytes]) -> dict[str, Any]:
-    """Decode live ELV UDS status DIDs (`1105`, `02ED`, `02EE`, `02EF`, `02E0`, `02F9`, `2C8B`, `1109`, `0600`, `F1DF`)."""
+    """Decode live ELV UDS status DIDs (`1105`, `1108`, `02ED`, `02EE`, `02EF`, `02E0`, `02F9`, `2C8B`, `1109`, `0600`, `F1DF`)."""
     out: dict[str, Any] = {
         "raw_dids": {f"{k:04X}": bytes(v).hex().upper() for k, v in sorted(raw_dids.items())},
     }
@@ -1575,6 +1625,9 @@ def elv_decode_status_dids(raw_dids: dict[int, bytes]) -> dict[str, Any]:
         out["mode"] = mode
         out["mode_hex"] = f"0x{mode:02X}"
         out["mode_label"] = elv_mode_label(mode)
+
+    if 0x1108 in raw_dids and len(raw_dids[0x1108]) >= 2:
+        out["virgin_opens_left"] = struct.unpack_from(">H", raw_dids[0x1108], 0)[0]
 
     if 0x02ED in raw_dids and len(raw_dids[0x02ED]) >= 4:
         d = raw_dids[0x02ED]
@@ -1789,7 +1842,7 @@ elv_support_info = elv_detect_profile
 
 
 def elv_detect_folder_files(folder: Path) -> dict[str, Path]:
-    """Find ELV Data Flash dump (32 KiB or 64 KiB) and optional `elv_report.json` inside `folder`."""
+    """Find ELV Data Flash dump (32 KiB or 64 KiB), optional 256 KiB PFLASH dump, and `elv_report.json` inside `folder`."""
     found: dict[str, Path] = {}
     if not folder.is_dir():
         return found
@@ -1812,18 +1865,19 @@ def elv_detect_folder_files(folder: Path) -> dict[str, Path]:
             except OSError:
                 pass
 
-    if "dflash" not in found:
-        for cand in sorted(folder.iterdir()):
-            if not cand.is_file() or cand.suffix.lower() not in (".bin", ".raw"):
-                continue
-            try:
-                sz = cand.stat().st_size
-                if sz in (ELV_DFLASH_COMPACT_SIZE, ELV_DFLASH_RAW64K_SIZE):
-                    if elv_is_dflash_bytes(cand.read_bytes()):
-                        found["dflash"] = cand
-                        break
-            except OSError:
-                continue
+    for cand in sorted(folder.iterdir()):
+        if not cand.is_file() or cand.suffix.lower() not in (".bin", ".raw"):
+            continue
+        try:
+            sz = cand.stat().st_size
+            if "dflash" not in found and sz in (ELV_DFLASH_COMPACT_SIZE, ELV_DFLASH_RAW64K_SIZE):
+                if elv_is_dflash_bytes(cand.read_bytes()):
+                    found["dflash"] = cand
+            elif "pflash" not in found and sz == ELV_PFLASH_SIZE:
+                if elv_is_pflash_bytes(cand.read_bytes()):
+                    found["pflash"] = cand
+        except OSError:
+            continue
 
     for jname in ("elv_report.json", "elv_read_report.json", "elv_backup_report.json"):
         jcand = folder / jname

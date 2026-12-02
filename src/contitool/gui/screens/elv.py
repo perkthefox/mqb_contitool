@@ -43,14 +43,17 @@ from contitool.core.dtc import describe_elv, status_text as dtc_status_text
 from contitool.core.elv import (
     ELV_DFLASH_COMPACT_SIZE,
     ELV_DFLASH_RAW64K_SIZE,
+    ELV_PFLASH_SIZE,
     ELV_UDS_RX_ID,
     ELV_UDS_TX_ID,
     elv_adapt_dflash,
     elv_bolt_state_label,
     elv_detect_profile,
     elv_extract_cluster_material,
+    elv_extract_seed10_from_pflash,
     elv_idac_state_label,
     elv_is_dflash_bytes,
+    elv_is_pflash_bytes,
     elv_mode_label,
     elv_parse_dflash,
     elv_virginize_dflash,
@@ -484,6 +487,8 @@ class ElvScreen(QWidget):
         self._dflash_bytes: bytes | None = None
         self._dflash_parsed: dict[str, Any] | None = None
         self._dflash_path: Path | None = None
+        self._active_seed10: bytes | None = None
+        self._pflash_path: Path | None = None
         self._report_path: Path | None = None
         self._verify_02f9: dict[str, Any] | None = None
         self._bootloader_check: dict[str, Any] | None = None
@@ -631,6 +636,8 @@ class ElvScreen(QWidget):
         self._dflash_bytes = None
         self._dflash_parsed = None
         self._dflash_path = None
+        self._active_seed10 = None
+        self._pflash_path = None
         self._report_path = None
         self._verify_02f9 = None
         self._dtcs = None
@@ -679,6 +686,8 @@ class ElvScreen(QWidget):
             self._dflash_bytes = None
             self._dflash_parsed = None
             self._dflash_path = None
+            self._active_seed10 = None
+            self._pflash_path = None
             self._verify_02f9 = None
             self._bootloader_check = None
             self._dtcs = None
@@ -717,10 +726,46 @@ class ElvScreen(QWidget):
         self._refresh_all()
         self.changed.emit()
 
-    def open_from_dflash_file(self, path: Path, raw: bytes | None = None) -> None:
-        """Open an offline 32 KiB or 64 KiB ELV Data Flash dump file."""
+    @staticmethod
+    def _find_sibling_pflash_seed10(folder: Path, dflash_bytes: bytes) -> tuple[bytes, Path, dict[str, Any]] | None:
+        """Look for a matching 256 KiB Marquardt ELV PFLASH in `folder` to decrypt non-uniform `seed10` DFLASH."""
+        if not folder.is_dir():
+            return None
+        for cand in sorted(folder.iterdir()):
+            if not cand.is_file() or cand.suffix.lower() not in (".bin", ".raw"):
+                continue
+            try:
+                if cand.stat().st_size != ELV_PFLASH_SIZE:
+                    continue
+                pf_raw = cand.read_bytes()
+                if not elv_is_pflash_bytes(pf_raw):
+                    continue
+                seed10 = elv_extract_seed10_from_pflash(pf_raw)
+                re_parsed = elv_parse_dflash(dflash_bytes, seed10=seed10)
+                if re_parsed.get("encrypted_crc_ok"):
+                    return seed10, cand, re_parsed
+            except (OSError, ValueError):
+                continue
+        return None
+
+    def open_from_dflash_file(
+        self,
+        path: Path,
+        raw: bytes | None = None,
+        *,
+        seed10: bytes | None = None,
+        pflash_path: Path | None = None,
+    ) -> None:
+        """Open an offline 32 KiB or 64 KiB ELV Data Flash dump file (auto-loading sibling PFLASH if needed)."""
         data = path.read_bytes() if raw is None else bytes(raw)
-        parsed = _sanitize_dflash_parsed(elv_parse_dflash(data))
+        eff_seed10 = seed10
+        eff_pflash = pflash_path
+        parsed_raw = elv_parse_dflash(data, seed10=eff_seed10)
+        if eff_seed10 is None and not parsed_raw.get("encrypted_crc_ok", True):
+            sib = self._find_sibling_pflash_seed10(path.parent, data)
+            if sib is not None:
+                eff_seed10, eff_pflash, parsed_raw = sib
+        parsed = _sanitize_dflash_parsed(parsed_raw)
 
         self._session_gen += 1
         self._is_open = True
@@ -731,6 +776,8 @@ class ElvScreen(QWidget):
         self._dflash_bytes = data
         self._dflash_parsed = parsed
         self._dflash_path = path
+        self._active_seed10 = eff_seed10
+        self._pflash_path = eff_pflash
         self._report_path = None
         self._verify_02f9 = None
         self._bootloader_check = None
@@ -797,10 +844,12 @@ class ElvScreen(QWidget):
                 tr("JSON-отчёт ELV должен содержать объект.", "ELV JSON report must contain a JSON object.")
             )
 
-        # Look for a sibling DFLASH binary in the same session folder
+        # Look for a sibling DFLASH binary (and matching PFLASH if needed) in the same session folder
         sibling_bytes: bytes | None = None
         sibling_parsed: dict[str, Any] | None = None
         sibling_path: Path | None = None
+        sibling_seed10: bytes | None = None
+        sibling_pflash_path: Path | None = None
         parent_dir = path.parent
         if parent_dir.is_dir():
             for fname in _SIBLING_DFLASH_NAMES:
@@ -811,6 +860,10 @@ class ElvScreen(QWidget):
                     raw_bin = cand.read_bytes()
                     if elv_is_dflash_bytes(raw_bin):
                         sibling_parsed = elv_parse_dflash(raw_bin)
+                        if not sibling_parsed.get("encrypted_crc_ok", True):
+                            sib_pf = self._find_sibling_pflash_seed10(parent_dir, raw_bin)
+                            if sib_pf is not None:
+                                sibling_seed10, sibling_pflash_path, sibling_parsed = sib_pf
                         sibling_bytes = raw_bin
                         sibling_path = cand
                         break
@@ -829,6 +882,8 @@ class ElvScreen(QWidget):
 
         self._dflash_bytes = sibling_bytes
         self._dflash_path = sibling_path
+        self._active_seed10 = sibling_seed10
+        self._pflash_path = sibling_pflash_path
 
         verify_02f9_in = dict(data["verify_02f9"]) if isinstance(data.get("verify_02f9"), dict) else None
 
@@ -969,6 +1024,8 @@ class ElvScreen(QWidget):
         self._dflash_bytes = None
         self._dflash_parsed = None
         self._dflash_path = None
+        self._active_seed10 = None
+        self._pflash_path = None
         self._report_path = None
         self._verify_02f9 = None
         self._bootloader_check = None
@@ -1655,10 +1712,18 @@ class ElvScreen(QWidget):
 
         if self._key == "immo":
             btn_open = button(tr("Открыть .bin…", "Open .bin…"), "InlineBtn", slot=self.action_open_dflash_file)
+            btn_pflash = button(tr("Загрузить PFLASH…", "Load PFLASH…"), "InlineBtn", slot=self.action_load_pflash_file)
+            btn_pflash.setToolTip(
+                tr(
+                    "Загрузить PFLASH (256 КБ или сектор 0x3FC00..0x3FFFF 1 КБ) для расчёта seed10 и расшифровки 47/47",
+                    "Load PFLASH (256 KB or 1 KB 0x3FC00..0x3FFFF sector) to derive seed10 and decrypt all 47/47 records",
+                )
+            )
             btn_save = button(tr("Сохранить DFLASH…", "Save DFLASH…"), "InlineBtn", slot=self.action_save_dflash)
             btn_open.setEnabled(not busy)
+            btn_pflash.setEnabled(not busy)
             btn_save.setEnabled(not busy and self._dflash_bytes is not None)
-            for b in (btn_open, btn_save):
+            for b in (btn_open, btn_pflash, btn_save):
                 b.setCursor(Qt.CursorShape.PointingHandCursor)
                 head_row.addWidget(b)
         elif self._key == "adapt":
@@ -1861,6 +1926,8 @@ class ElvScreen(QWidget):
         lay.addWidget(sec_read)
 
         # Actionable Callout when encrypted EEH blocks failed CRC-32 (non-standard PFLASH seed10)
+        ram_rec_meta = (parsed or {}).get("ram_recovery") if isinstance(parsed, dict) else None
+        ram_is_1102 = isinstance(ram_rec_meta, dict) and ram_rec_meta.get("source") == "ram_boot_window_1102"
         enc_crc_failed = bool(
             parsed
             and parsed.get("crc_total_count")
@@ -1875,18 +1942,28 @@ class ElvScreen(QWidget):
             xfer_en = "The 64 KB Data Flash dump" if is_64k else "The 32 KB CAN Data Flash transfer"
             co_enc = Callout("warn" if b34_ram_ok else "err")
             if b34_ram_ok:
+                src_ru = (
+                    "в окне инициализации после штатного сброса <code>UDS 11 02</code>"
+                    if ram_is_1102
+                    else "из рабочего буфера RAM блока"
+                )
+                src_en = (
+                    "during the post-<code>UDS 11 02</code> startup window"
+                    if ram_is_1102
+                    else "from ECU RAM"
+                )
                 co_enc.label.setText(
                     tr(
                         f"<b>Зашифрованные блоки EEH (2, 4, 5, 34) не прошли CRC-32 (нестандартный <code>seed10</code> в PFLASH <code>0x0003FC00..0x0003FFFF</code>).</b> "
                         f"{xfer_ru} выполнено без ошибок (открытые блоки дампа валидны). "
-                        "Текущий ключ <code>K_5</code> восстановлен из RAM блока и подтверждён подписью <code>22 02F9</code>; "
+                        f"Текущий ключ <code>K_5</code> восстановлен {src_ru} и подтверждён подписью <code>22 02F9</code>; "
                         "остальные зашифрованные поля (IDp, IDac, счётчики) скрыты во избежание искажённых байтов. "
-                        "Известный ключ <code>K_5</code> из приборной панели (<code>17 FPK_E</code> / иммо) также можно ввести вручную на вкладке «Привязка и сброс».",
+                        "Для полной расшифровки 47/47 загрузите PFLASH этого блока (256 КБ или сектор 0x3FC00).",
                         f"<b>Encrypted EEH blocks (2, 4, 5, 34) failed CRC-32 (non-standard PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> on this unit).</b> "
                         f"{xfer_en} completed cleanly (unencrypted blocks are valid). "
-                        "<code>K_5</code> was recovered from ECU RAM and verified via <code>22 02F9</code>; "
+                        f"<code>K_5</code> was recovered {src_en} and verified via <code>22 02F9</code>; "
                         "other encrypted fields (IDp, IDac, counters) are withheld to prevent corrupted output. "
-                        "A known <code>K_5</code> from the cluster (<code>17 FPK_E</code> / immo) can also be entered manually on the “Adaptation & Reset” tab.",
+                        "Load this unit's PFLASH (256 KB or 1 KB 0x3FC00 sector) for full 47/47 decryption.",
                     )
                 )
             else:
@@ -1895,13 +1972,27 @@ class ElvScreen(QWidget):
                         f"<b>Зашифрованные блоки EEH (2, 4, 5, 34) не прошли CRC-32 (нестандартный <code>seed10</code> в PFLASH <code>0x0003FC00..0x0003FFFF</code>).</b> "
                         f"{xfer_ru} выполнено без ошибок (открытые блоки дампа валидны), но расшифровка AES не сошлась по CRC-32. "
                         "Ключ <code>K_5</code> и зашифрованные поля (IDp, IDac, счётчики) скрыты, чтобы не выводить искажённые байты. "
-                        "Если известен исходный ключ <code>K_5</code> из приборной панели (<code>17 FPK_E</code> / иммо), введите его вручную на вкладке «Привязка и сброс».",
+                        "Загрузите PFLASH этого блока для расшифровки 47/47 либо введите известный ключ <code>K_5</code> из приборной панели (<code>17 FPK_E</code> / иммо) вручную на вкладке «Привязка и сброс».",
                         f"<b>Encrypted EEH blocks (2, 4, 5, 34) failed CRC-32 (non-standard PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> on this unit).</b> "
                         f"{xfer_en} completed cleanly (unencrypted blocks are valid), but AES decryption failed CRC-32 verification. "
                         "<code>K_5</code> and encrypted fields (IDp, IDac, counters) are withheld to prevent corrupted output. "
-                        "A known <code>K_5</code> from the cluster (<code>17 FPK_E</code> / immo) can still be entered manually on the “Adaptation & Reset” tab.",
+                        "Load this unit's PFLASH for full 47/47 decryption, or enter a known <code>K_5</code> from the cluster (<code>17 FPK_E</code> / immo) manually on the “Adaptation & Reset” tab.",
                     )
                 )
+            co_enc_lay = co_enc.layout()
+            if co_enc_lay is not None and self._dflash_bytes is not None:
+                pf_row = QHBoxLayout()
+                pf_row.setContentsMargins(0, 4, 0, 0)
+                btn_co_pflash = button(
+                    tr("Загрузить PFLASH (seed10)…", "Load PFLASH (seed10)…"),
+                    "InlineBtn",
+                    slot=self.action_load_pflash_file,
+                )
+                btn_co_pflash.setEnabled(not busy)
+                btn_co_pflash.setCursor(Qt.CursorShape.PointingHandCursor)
+                pf_row.addWidget(btn_co_pflash)
+                pf_row.addStretch(1)
+                co_enc_lay.addLayout(pf_row)  # type: ignore[attr-defined]
             lay.addWidget(co_enc)
 
         # ── Card 2: WFS5 Immobilizer Data ──
@@ -1962,7 +2053,7 @@ class ElvScreen(QWidget):
         k5_crc_err = (not slot_a) and bool(parsed and parsed.get("crc_total_count")) and not b34_k5_ok
         if slot_a:
             k5_ph = ""
-            k5_badge = "16 B · RAM" if b34_ram_ok else "16 B"
+            k5_badge = ("16 B · RAM (11 02)" if ram_is_1102 else "16 B · RAM") if b34_ram_ok else "16 B"
             k5_btone = "ok"
         elif k5_crc_err:
             k5_ph = tr(
@@ -2080,8 +2171,8 @@ class ElvScreen(QWidget):
                 or (parsed and not b34_k5_ok)
             )
         )
-        show_seed10 = bool(parsed and parsed.get("seed10_detected"))
-        if parsed or show_02f9_verified or show_02f9_skipped:
+        show_seed10 = bool((parsed and parsed.get("seed10_detected")) or self._active_seed10 is not None)
+        if parsed or show_02f9_verified or show_02f9_skipped or show_seed10:
             strip = QFrame()
             strip.setObjectName("ResultStrip")
             sl = QHBoxLayout(strip)
@@ -2113,7 +2204,11 @@ class ElvScreen(QWidget):
             if show_02f9_verified:
                 m_ok = bool(self._verify_02f9.get("match"))
                 mac_hex = str(self._verify_02f9.get("actual_mac_hex") or "")
-                ram_note = " (RAM K_5)" if self._verify_02f9.get("ram_recovered") else ""
+                ram_note = (
+                    (" (RAM K_5 · 11 02)" if ram_is_1102 else " (RAM K_5)")
+                    if self._verify_02f9.get("ram_recovered")
+                    else ""
+                )
                 lbl_mac = QLabel(
                     tr(
                         f"Подпись 02F9: {mac_hex} ({'совпала' if m_ok else 'НЕ совпала'}){ram_note}",
@@ -2134,8 +2229,14 @@ class ElvScreen(QWidget):
                 set_tone(lbl_mac, "warn")
                 sl.addWidget(lbl_mac)
             if show_seed10:
-                s10_hex = str(parsed.get("seed10_hex") or "")
-                lbl_s10 = QLabel(f"seed10 auto: {s10_hex}" if s10_hex else "seed10 auto")
+                if self._active_seed10 is not None:
+                    s10_hex = self._active_seed10.hex().upper()
+                    lbl_s10 = QLabel(f"seed10 PFLASH: {s10_hex}")
+                    if self._pflash_path is not None:
+                        lbl_s10.setToolTip(str(self._pflash_path))
+                else:
+                    s10_hex = str((parsed or {}).get("seed10_hex") or "")
+                    lbl_s10 = QLabel(f"seed10 auto: {s10_hex}" if s10_hex else "seed10 auto")
                 lbl_s10.setFont(mono_font(10))
                 set_tone(lbl_s10, "info")
                 sl.addWidget(lbl_s10)
@@ -2168,7 +2269,11 @@ class ElvScreen(QWidget):
             lockout_txt, lockout_tone = "—", "muted"
 
         err_cnt = str((b02.get("error_counters_hex") if b02_ok else None) or "—")
-        v_opens = b02.get("virgin_opens_left") if b02_ok else None
+        v_opens = (
+            b02.get("virgin_opens_left")
+            if (b02_ok and b02.get("virgin_opens_left") is not None)
+            else self._status.get("virgin_opens_left")
+        )
         v_opens_txt = str(v_opens) if v_opens is not None else "—"
 
         if "unlock_time_ms" in self._status and "lock_time_ms" in self._status:
@@ -2182,7 +2287,7 @@ class ElvScreen(QWidget):
         mech_items = (
             (tr("ПОЛОЖЕНИЕ РИГЕЛЯ", "BOLT POSITION"), elv_bolt_state_label(bolt), "ok" if bolt == 0xC3 else ""),
             (tr("СЧЁТЧИК ЦИКЛОВ (2C8B)", "LOCK CYCLES (2C8B)"), str(cycles) if cycles is not None else "—", ""),
-            (tr("ОСТАТОК ПРОБНЫХ ОТКРЫТИЙ (VIRGIN)", "VIRGIN TEST UNLOCKS LEFT"), v_opens_txt, ""),
+            (tr("ОСТАТОК ПРОБНЫХ ОТКРЫТИЙ (1108)", "VIRGIN TEST UNLOCKS (1108)"), v_opens_txt, ""),
             (tr("ТАЙМЕРЫ ЗАЩИТЫ (02EF)", "SECURITY TIMERS (02EF)"), lockout_txt, lockout_tone),
             (tr("СЧЁТЧИКИ ОШИБОК (БЛОК 2)", "ERROR COUNTERS (BLOCK 2)"), err_cnt, ""),
             (tr("ВРЕМЯ ХОДА РИГЕЛЯ (1109)", "BOLT TRAVEL TIME (1109)"), bolt_time_txt, ""),
@@ -3009,6 +3114,94 @@ class ElvScreen(QWidget):
         self._cluster_dflash_sha = hashlib.sha256(raw).hexdigest()
         self._apply_cluster_material_to_form()
 
+    def load_pflash_file(self, path: Path, raw: bytes | None = None) -> bool:
+        """Load a 256 KiB ELV PFLASH (or 1 KiB `0x3FC00..0x3FFFF` sector) to derive `seed10` and re-parse DFLASH."""
+        pf_bytes = path.read_bytes() if raw is None else bytes(raw)
+        seed10 = elv_extract_seed10_from_pflash(pf_bytes)
+
+        if self._dflash_bytes is not None:
+            new_parsed_raw = elv_parse_dflash(self._dflash_bytes, seed10=seed10)
+            if not new_parsed_raw.get("encrypted_crc_ok"):
+                return False
+            self._active_seed10 = seed10
+            self._pflash_path = path
+            self._dflash_parsed = _sanitize_dflash_parsed(new_parsed_raw, verify_02f9=self._verify_02f9)
+            b34 = self._dflash_parsed.get("block34") or {}
+            b04 = self._dflash_parsed.get("block04") or {}
+            if b34.get("vin") and (self._offline_mode or not self._passport.get("vin")):
+                self._passport["vin"] = b34["vin"]
+            if self._offline_mode:
+                if b34.get("mode") is not None:
+                    self._status["mode"] = b34["mode"]
+                    self._status["mode_hex"] = b34.get("mode_hex")
+                    self._status["mode_label"] = b34.get("mode_label")
+                if b34.get("power_class") is not None:
+                    self._status["power_class"] = b34["power_class"]
+                    self._status["power_class_hex"] = b34.get("power_class_hex")
+                if b34.get("brand") is not None:
+                    self._status["brand"] = b34["brand"]
+                    self._status["brand_hex"] = b34.get("brand_hex")
+                if b04.get("idac_state") is not None:
+                    self._status["idac_locked"] = b04.get("idac_state") == 0xAA
+            if self.current_k5_hex:
+                self._draft_cur_k5 = self.current_k5_hex
+            self._refresh_all()
+            self.changed.emit()
+            return True
+
+        self._active_seed10 = seed10
+        self._pflash_path = path
+        self._refresh_all()
+        self.changed.emit()
+        return True
+
+    def action_load_pflash_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            tr(
+                "Загрузить PFLASH ELV (256 КБ или сектор 0x3FC00..0x3FFFF 1 КБ) для расчёта seed10",
+                "Load ELV PFLASH (256 KB or 1 KB 0x3FC00..0x3FFFF sector) to derive seed10",
+            ),
+            "",
+            "Binary (*.bin *.raw);;All (*)",
+        )
+        if not path:
+            return
+        p = Path(path)
+        try:
+            matched = self.load_pflash_file(p)
+        except OSError as exc:
+            QMessageBox.warning(
+                self,
+                tr("Ошибка чтения PFLASH", "PFLASH Read Error"),
+                tr(f"Не удалось открыть файл PFLASH:\n{exc}", f"Could not open PFLASH file:\n{exc}"),
+            )
+            return
+        except Exception as exc:
+            QMessageBox.warning(self, tr("Ошибка разбора PFLASH ELV", "ELV PFLASH Parse Error"), str(exc))
+            return
+
+        if not matched:
+            QMessageBox.warning(
+                self,
+                tr("PFLASH не подходит к DFLASH", "PFLASH Does Not Match DFLASH"),
+                tr(
+                    f"Ключ seed10 из файла {p.name} не прошёл проверку CRC-32 на зашифрованных блоках "
+                    "загруженного Data Flash — вероятно, этот PFLASH снят с другого блока ELV.",
+                    f"The seed10 derived from {p.name} failed CRC-32 verification on the loaded Data Flash — "
+                    "this PFLASH likely belongs to a different ELV control unit.",
+                ),
+            )
+            return
+
+        s10_hex = self._active_seed10.hex().upper() if self._active_seed10 else ""
+        self.note.emit(
+            tr(
+                f"Загружен PFLASH {p.name} (seed10: {s10_hex}) — расшифровка Data Flash обновлена.",
+                f"Loaded PFLASH {p.name} (seed10: {s10_hex}) — Data Flash decryption updated.",
+            )
+        )
+
     def action_open_dflash_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
@@ -3206,11 +3399,13 @@ class ElvScreen(QWidget):
         if s_dir is None:
             return
         gen = self._session_gen
+        active_seed10 = self._active_seed10
 
         def _task(rep: Any) -> dict[str, Any]:
             res = can_elv_read_dflash(
                 port,
                 out_dir=s_dir,
+                seed10=active_seed10,
                 interface=iface,
                 via_gateway=via_gw,
                 gateway_bridge=gw_br,
@@ -3277,6 +3472,7 @@ class ElvScreen(QWidget):
         if s_dir is None:
             return
         gen = self._session_gen
+        active_seed10 = self._active_seed10
 
         def _task(rep: Any) -> dict[str, Any]:
             res = can_elv_adapt(
@@ -3285,6 +3481,7 @@ class ElvScreen(QWidget):
                 new_k5=new_k5,
                 new_power_class=pc,
                 current_k5=cur_k5,
+                seed10=active_seed10,
                 cfg_byte=cfg,
                 brand_byte=brand,
                 backup_dir=s_dir,
@@ -3349,6 +3546,7 @@ class ElvScreen(QWidget):
                 idac=off_idac,
                 config_byte=cfg,
                 brand_byte=brand,
+                seed10=self._active_seed10,
             )
         except Exception as exc:
             QMessageBox.warning(self, tr("Ошибка сборки DFLASH", "DFLASH Rebuild Error"), str(exc))
@@ -3429,12 +3627,14 @@ class ElvScreen(QWidget):
         if s_dir is None:
             return
         gen = self._session_gen
+        active_seed10 = self._active_seed10
 
         def _task(rep: Any) -> dict[str, Any]:
             res = can_elv_virginize(
                 port,
                 current_k5=cur_k5,
                 virgin_k5=vir_k5,
+                seed10=active_seed10,
                 backup_dir=s_dir,
                 interface=iface,
                 via_gateway=via_gw,
@@ -3496,7 +3696,7 @@ class ElvScreen(QWidget):
                 if vir_k5_raw
                 else None
             )
-            rebuilt = elv_virginize_dflash(self._dflash_bytes, virgin_k5=vir_k5)
+            rebuilt = elv_virginize_dflash(self._dflash_bytes, virgin_k5=vir_k5, seed10=self._active_seed10)
         except Exception as exc:
             QMessageBox.warning(self, tr("Ошибка сборки Virgin DFLASH", "Virgin DFLASH Error"), str(exc))
             return
@@ -3568,11 +3768,13 @@ class ElvScreen(QWidget):
         if s_dir is None:
             return
         gen = self._session_gen
+        active_seed10 = self._active_seed10
 
         def _task(rep: Any) -> dict[str, Any]:
             res = can_elv_reset_idac(
                 port,
                 current_k5=cur_k5,
+                seed10=active_seed10,
                 backup_dir=s_dir,
                 interface=iface,
                 via_gateway=via_gw,

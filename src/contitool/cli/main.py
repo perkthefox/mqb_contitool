@@ -135,6 +135,7 @@ from contitool.core import (
     mrr_read_frf,
     elv_adapt_dflash,
     elv_extract_cluster_material,
+    elv_extract_seed10_from_pflash,
     elv_parse_dflash,
     elv_virginize_dflash,
     inject_mke_preset,
@@ -2357,15 +2358,32 @@ def cmd_mrr(args: argparse.Namespace) -> int:
 def cmd_elv(args: argparse.Namespace) -> int:
     """Offline and live CAN workflows for VAG MQB 2B ELV / J764 (Marquardt 3Q0 905 861)."""
     import json
+    from contitool.core.elv import _norm_hex_bytes, _norm_vin17, _validate_u8
 
     action = args.elv_action
+
+    # Optional explicit seed10 or PFLASH (256 KiB / 1 KiB 0x3FC00..0x3FFFF sector)
+    eff_seed10: bytes | None = None
+    pflash_arg = getattr(args, "pflash", None)
+    seed10_arg = getattr(args, "seed10", None)
+    if pflash_arg and seed10_arg:
+        raise ValueError(
+            tr(
+                "Укажите либо --pflash, либо --seed10 (не оба одновременно)",
+                "Specify either --pflash or --seed10 (not both)",
+            )
+        )
+    if pflash_arg:
+        eff_seed10 = elv_extract_seed10_from_pflash(clean_user_path(pflash_arg).read_bytes())
+    elif seed10_arg:
+        eff_seed10 = _norm_hex_bytes(seed10_arg, 10, "--seed10")
 
     # ── Offline DFLASH workflows ──
     if action == "inspect":
         if not args.dflash:
             raise ValueError(tr("Для elv inspect укажите --dflash ПУТЬ_К_ДАМПУ.bin", "elv inspect requires --dflash PATH.bin"))
         df_p = clean_user_path(args.dflash)
-        info = elv_parse_dflash(df_p.read_bytes())
+        info = elv_parse_dflash(df_p.read_bytes(), seed10=eff_seed10)
         if not getattr(args, "records", False):
             info = {k: v for k, v in info.items() if k != "records"}
         out_txt = json.dumps(info, ensure_ascii=False, indent=2)
@@ -2388,10 +2406,14 @@ def cmd_elv(args: argparse.Namespace) -> int:
         out_p = clean_user_path(args.output)
         if in_p.resolve() == out_p.resolve():
             raise ValueError(tr("Отказ перезаписывать исходный дамп", "Refusing to overwrite input dump"))
-        new_raw = elv_virginize_dflash(in_p.read_bytes(), virgin_k5=getattr(args, "virgin_k5", None))
+        new_raw = elv_virginize_dflash(
+            in_p.read_bytes(),
+            virgin_k5=getattr(args, "virgin_k5", None),
+            seed10=eff_seed10,
+        )
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_bytes(new_raw)
-        summary = elv_parse_dflash(new_raw)
+        summary = elv_parse_dflash(new_raw, seed10=eff_seed10)
         summary = {k: v for k, v in summary.items() if k != "records"}
         summary["output_path"] = str(out_p)
         print(json.dumps(summary, ensure_ascii=False, indent=2))
@@ -2447,17 +2469,17 @@ def cmd_elv(args: argparse.Namespace) -> int:
             idac=idac,
             config_byte=getattr(args, "cfg", None),
             brand_byte=getattr(args, "brand", None),
+            seed10=eff_seed10,
         )
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_bytes(new_raw)
-        summary = elv_parse_dflash(new_raw)
+        summary = elv_parse_dflash(new_raw, seed10=eff_seed10)
         summary = {k: v for k, v in summary.items() if k != "records"}
         summary["output_path"] = str(out_p)
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return 0
 
     # ── Online CAN workflows ──
-    from contitool.core.elv import _norm_hex_bytes, _norm_vin17, _validate_u8
 
     needs_confirm = action in ("adapt", "virginize", "reset-idac", "clear-dtc") or (
         action == "check-bootloader" and bool(getattr(args, "enter_programming", False))
@@ -2559,6 +2581,7 @@ def cmd_elv(args: argparse.Namespace) -> int:
             res = can_elv_read_dflash(
                 port,
                 out_dir=s_dir,
+                seed10=eff_seed10,
                 interface=args.interface,
                 via_gateway=via_gw,
                 gateway_bridge=via_gw,
@@ -2578,6 +2601,7 @@ def cmd_elv(args: argparse.Namespace) -> int:
                 new_k5=adapt_k5,
                 new_power_class=int(adapt_pc),
                 current_k5=getattr(args, "current_k5", None),
+                seed10=eff_seed10,
                 cfg_byte=0x80 if getattr(args, "cfg", None) is None else int(args.cfg),
                 brand_byte=0x01 if getattr(args, "brand", None) is None else int(args.brand),
                 backup_dir=s_dir,
@@ -2595,6 +2619,7 @@ def cmd_elv(args: argparse.Namespace) -> int:
                 port,
                 current_k5=getattr(args, "current_k5", None),
                 virgin_k5=getattr(args, "virgin_k5", None),
+                seed10=eff_seed10,
                 backup_dir=s_dir,
                 interface=args.interface,
                 via_gateway=via_gw,
@@ -2607,6 +2632,7 @@ def cmd_elv(args: argparse.Namespace) -> int:
             res = can_elv_reset_idac(
                 port,
                 current_k5=getattr(args, "current_k5", None),
+                seed10=eff_seed10,
                 backup_dir=s_dir,
                 interface=args.interface,
                 via_gateway=via_gw,
@@ -3172,6 +3198,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_elv.add_argument("--via-gateway", action="store_true", help=tr("Работать через диагностический CAN шлюза J533 (RAM-мост ch3 ↔ ch0 Komfort CAN)", "Access ELV through J533 gateway Diagnosis CAN (RAM-Bridge ch3 ↔ ch0 Komfort CAN)"))
     p_elv.add_argument("--gateway-channel", type=int, default=0, help=tr("Канал RSCAN0 шлюза J533 (по умолчанию 0 — Komfort CAN)", "J533 RSCAN0 sub-bus channel (default 0 — Komfort CAN)"))
     p_elv.add_argument("--dflash", help=tr("Путь к дампу Data Flash ELV (32 КБ или 64 КБ) для inspect / virginize-dflash / adapt-dflash", "Path to ELV Data Flash dump (32 KB or 64 KB) for inspect / virginize-dflash / adapt-dflash"))
+    p_elv.add_argument("--pflash", help=tr("Опциональный путь к PFLASH ELV (256 КБ или сектор 0x3FC00..0x3FFFF 1 КБ) для расчёта нестандартного seed10", "Optional path to ELV PFLASH (256 KB or 1 KB 0x3FC00..0x3FFFF sector) to derive a custom seed10"))
+    p_elv.add_argument("--seed10", help=tr("Опциональный 10-байтный ключ seed10 EEH (20 hex) для нестандартной шифрации Data Flash", "Optional 10-byte EEH seed10 key (20 hex) for custom Data Flash encryption"))
     p_elv.add_argument("--cluster-dflash", help=tr("Путь к Dflash.bin (64 КБ) панели приборов 17 FPK_E для автозаполнения VIN / Slot A / PowerClass", "Path to 17 FPK_E cluster Dflash.bin (64 KB) to extract VIN / Slot A / PowerClass"))
     p_elv.add_argument("--cluster-cflash", help=tr("Опциональный Cflash.bin панели приборов 17 FPK_E", "Optional 17 FPK_E cluster Cflash.bin"))
     p_elv.add_argument("--vin", help=tr("Целевой 17-символьный VIN автомобиля", "Target 17-character vehicle VIN"))
