@@ -958,16 +958,32 @@ class MrrCanLink(J533CanLink):
         *,
         ram_end: int = 0x4005E000,
         timeout: float = 0.6,
+        retries: int = 3,
     ) -> None:
         if address < MRR_SRAM_ADDR or address + len(data) > ram_end:
             raise ValueError(
                 f"RAM writes are restricted to 0x{MRR_SRAM_ADDR:08X}..0x{ram_end - 1:08X}"
             )
+        if not data:
+            return
         eff_timeout = self._xcp_timeout(timeout)
-        self.xcp_set_mta(address, timeout=eff_timeout)
+        attempts = max(1, int(retries) + 1)
+        self.xcp_set_mta(address, timeout=eff_timeout, retries=retries)
         for offset in range(0, len(data), 6):
             chunk = data[offset:offset + 6]
-            self.xcp_request(bytes([0xF0, len(chunk)]) + chunk, timeout=eff_timeout)
+            cmd = bytes([0xF0, len(chunk)]) + chunk
+            for attempt in range(attempts):
+                try:
+                    if attempt > 0:
+                        # XCP DOWNLOAD (0xF0) post-increments MTA on the ECU; always re-sync MTA
+                        # before retrying so a dropped DTO ACK never shifts subsequent chunks (#202).
+                        self.xcp_set_mta(address + offset, timeout=eff_timeout, retries=0)
+                    self.xcp_request(cmd, timeout=eff_timeout)
+                    break
+                except TimeoutError:
+                    if attempt + 1 >= attempts:
+                        raise
+                    self._drain_after_xcp_timeout()
 
     def xcp_write_ram(
         self,
@@ -977,11 +993,12 @@ class MrrCanLink(J533CanLink):
         verify: bool = True,
         ram_end: int = 0x4005E000,
         timeout: float = 0.6,
+        retries: int = 3,
     ) -> bytes:
-        self.xcp_write_ram_unchecked(address, data, ram_end=ram_end, timeout=timeout)
+        self.xcp_write_ram_unchecked(address, data, ram_end=ram_end, timeout=timeout, retries=retries)
         if not verify:
             return data
-        readback = self.xcp_read_memory(address, len(data), timeout=timeout)
+        readback = self.xcp_read_memory(address, len(data), timeout=timeout, retries=retries)
         if readback != data:
             raise RuntimeError(
                 f"XCP RAM readback mismatch at 0x{address:08X}: expected {data.hex()}, got {readback.hex()}"
@@ -1064,7 +1081,6 @@ class MrrCanLink(J533CanLink):
         ctrl_addr = int(prof.get("driver_control_addr") or MRR_DRIVER_CONTROL)
 
         arg_state = (0).to_bytes(4, "big") + (ctrl_addr + 8).to_bytes(4, "big")
-        self.xcp_write_ram(r3_arg_state, arg_state, ram_end=ram_end)
         self.xcp_write_ram(
             ctrl_addr + 8,
             mrr_build_tlb1_0b_descriptor(
@@ -1076,6 +1092,8 @@ class MrrCanLink(J533CanLink):
             ),
             ram_end=ram_end,
         )
+        self.xcp_write_ram(synch_slot, mmu_wrapper.to_bytes(4, "big"), ram_end=ram_end)
+        saved_arg_state = self.xcp_read_memory(r3_arg_state, 8)
         ptr_addr: int | None = None
         saved_ptr: bytes | None = None
         sentinel_addr: int | None = None
@@ -1085,29 +1103,41 @@ class MrrCanLink(J533CanLink):
             sentinel_addr = (ctrl_addr + 8 + ((MRR_GEN2_MMU_R31_BASE * 20) & 0xFFFFFFFF)) & 0xFFFFFFFF
             saved_ptr = self.xcp_read_memory(ptr_addr, 4)
             saved_sentinel = self.xcp_read_memory(sentinel_addr, 4)
-        self.xcp_write_ram(synch_slot, mmu_wrapper.to_bytes(4, "big"), ram_end=ram_end)
+        arg_written = False
+        sentinel_written = False
+        ptr_written = False
         with self.no_link_recycle():
             try:
+                arg_written = True
+                self.xcp_write_ram(r3_arg_state, arg_state, ram_end=ram_end)
                 if sentinel_addr is not None:
+                    sentinel_written = True
                     self.xcp_write_ram_unchecked(
                         sentinel_addr,
                         b"\xFF\x00\x00\x00",
                         ram_end=ram_end,
                     )
                 if ptr_addr is not None:
+                    ptr_written = True
                     self.xcp_write_ram_unchecked(
                         ptr_addr,
                         (ctrl_addr + 0x14).to_bytes(4, "big"),
                         ram_end=ram_end,
                     )
                 self.xcp_request(b"\xFC\x00", timeout=self._xcp_timeout(1.0))
+            except TimeoutError:
+                self._drain_after_xcp_timeout()
+                raise
             finally:
-                if ptr_addr is not None and saved_ptr is not None:
+                if ptr_written and ptr_addr is not None and saved_ptr is not None:
                     with contextlib.suppress(Exception):
                         self.xcp_write_ram_unchecked(ptr_addr, saved_ptr, ram_end=ram_end)
-                if sentinel_addr is not None and saved_sentinel is not None:
+                if sentinel_written and sentinel_addr is not None and saved_sentinel is not None:
                     with contextlib.suppress(Exception):
                         self.xcp_write_ram_unchecked(sentinel_addr, saved_sentinel, ram_end=ram_end)
+                if arg_written:
+                    with contextlib.suppress(Exception):
+                        self.xcp_write_ram_unchecked(r3_arg_state, saved_arg_state, ram_end=ram_end)
 
     def xcp_read_fast_regions(
         self,

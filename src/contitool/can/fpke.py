@@ -555,7 +555,7 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
     },
     "5400": {
         "name": "5400",
-        "target_label": "Audi FPK_E SW 5400 (83A920700D / 83A920800B)",
+        "target_label": "Audi FPK_E SW 5400 (83A920700D)",
         "block_buffer": 0xFEDE78F4,
         "cantp_channel": 9,
         "cantp_ptr": 0xFEDE98B4,
@@ -639,7 +639,7 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
     },
     "4320": {
         "name": "4320",
-        "target_label": "Audi FPK_E SW 4320 (83A920700B)",
+        "target_label": "Audi FPK_E SW 4320 (83A920700B / 83A920800B)",
         "block_buffer": 0xFEDEC0A4,
         "cantp_channel": 9,
         "cantp_ptr": 0xFEDEE038,

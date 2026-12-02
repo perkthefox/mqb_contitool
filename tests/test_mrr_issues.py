@@ -1,4 +1,4 @@
-"""Regression tests for 13 ACC Radar (MRR) issues #116, #124, #140, #141, #142, #143, #144, #145, #174, #178, #180, #183."""
+"""Regression tests for 13 ACC Radar (MRR) issues #116, #124, #140, #141, #142, #143, #144, #145, #174, #178, #180, #183, #202."""
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ from contitool.core.mrr import (
     mrr_build_flash_sector_write_driver,
     mrr_build_tlb1_0b_descriptor,
     mrr_get_profile,
+    mrr_support_info,
     mrr_xcp_compute_key,
 )
 from contitool.i18n import set_lang
@@ -858,5 +859,169 @@ def test_mrr_issues_180_183_non_bosch_2q0_radar_blocked_cleanly_without_login_24
     sw_st = can_mrr_swap_status("fake", bus=uds_bus)
     assert sw_st["passport"]["part_number"] == pn_str
     assert "swap_uds" in sw_st
+
+
+# ── Bosch MRR 5Q0 907 572 K (`EV_ACCMRRBoschVW372`) support classification ──
+def test_mrr_5q0907572k_ev_accmrrboschvw372_recognized_as_bosch_mrr(tmp_path: Path) -> None:
+    """5Q0 907 572 K reports ASAM/ODX `EV_ACCMRRBoschVW372` and must be classified as Bosch MRR (not alien platform)."""
+    for ident_in in (
+        {
+            "part_number": "5Q0907572K",
+            "sw_version": "0650",
+            "system_name": "ACC BOSCHVIEW",
+            "asam_odx": "EV_ACCMRRBoschVW372",
+        },
+        [
+            {"did": "F187", "value": "5Q0907572K"},
+            {"did": "F189", "value": "0650"},
+            {"did": "F197", "value": "ACC BOSCHVIEW"},
+            {"did": "F19E", "value": "EV_ACCMRRBoschVW372"},
+        ],
+        {
+            "part_number": "",
+            "sw_version": "0650",
+            "system_name": "",
+            "asam_odx": "EV_ACCMRRBoschVW372",
+        },
+    ):
+        sup = mrr_support_info(ident_in)
+        assert sup["bosch_family"] is True
+        assert sup["verified"] is False
+        assert sup["tone"] == "info"
+        assert sup["warning"] is not None
+
+    # Live read-only XCP memory dump must NOT be blocked by _require_bosch_mrr_platform
+    class Bosch372Bus(FakeMrrBus):
+        def _handle_uds(self, pdu: bytes) -> None:
+            if pdu[:3] == b"\x22\xf1\x87":
+                self._enqueue_isotp(MRR_UDS_RX_ID, b"\x62\xf1\x875Q0907572K ")
+                return
+            if pdu[:3] == b"\x22\xf1\x89":
+                self._enqueue_isotp(MRR_UDS_RX_ID, b"\x62\xf1\x890650")
+                return
+            if pdu[:3] == b"\x22\xf1\x91":
+                self._enqueue_isotp(MRR_UDS_RX_ID, b"\x62\xf1\x915Q0907572K ")
+                return
+            if pdu[:3] == b"\x22\xf1\x97":
+                self._enqueue_isotp(MRR_UDS_RX_ID, b"\x62\xf1\x97ACC BOSCHVIEW")
+                return
+            if pdu[:3] == b"\x22\xf1\x9e":
+                self._enqueue_isotp(MRR_UDS_RX_ID, b"\x62\xf1\x9eEV_ACCMRRBoschVW372")
+                return
+            super()._handle_uds(pdu)
+
+    bus = Bosch372Bus(sw_profile="0771", xcp_gate_open=True)
+    st = can_mrr_status("fake", bus=bus)
+    assert st["support_warning_tone"] == "info"
+    assert st["officially_supported"] is False
+
+    rd = can_mrr_read_memory("fake", region="dflash", session_dir=tmp_path / "mrr_372", bus=bus)
+    assert rd["passport"]["part_number"] == "5Q0907572K"
+    assert rd["passport"]["asam_odx"] == "EV_ACCMRRBoschVW372"
+    assert rd["regions"][0]["length"] == 65536
+
+
+# ── Issue #202: SW 0771 XCP DOWNLOAD MTA-resync retries & xcp_r3_arg_state restore ──
+def test_mrr_issue_202_xcp_write_ram_retries_with_mta_resync_and_restores_r3_arg_state() -> None:
+    """#202: `xcp_write_ram_unchecked` retries dropped `0xF0` DOWNLOAD chunks with MTA re-sync (preventing +6 B drift),
+    and `xcp_configure_sram_exec` saves/restores `xcp_r3_arg_state` immediately on both success and failure."""
+    prof = mrr_get_profile("0771")
+    drv_addr = int(prof["driver_address"])  # 0x40057100
+    ram_end = int(prof["ram_safe_end"])
+    r3_arg_state = int(prof["xcp_r3_arg_state"])  # 0x4001AA64
+    fast_wr_drv = mrr_build_fast_write_ram_driver(
+        sbc_last_tb_addr=int(prof["sbc_last_tb_addr"]),
+        dto_buffer_addr=int(prof["xcp_dto_buffer"]),
+        driver_control_addr=int(prof["driver_control_addr"]),
+    )
+    # Confirm exact #202 failure offset: 0x400574B4 (drv_addr + 0x3B4) carries `780000c57f03`
+    assert fast_wr_drv[0x3B4 : 0x3BA] == bytes.fromhex("780000c57f03")
+
+    # 1. Verify Gen 2 0771 descriptor layout (`0x68` bytes, 0x000599DC at +0x64, leaves 0x40057070 untouched)
+    desc = mrr_build_tlb1_0b_descriptor(
+        True,
+        mmu_load_single_entry=int(prof["mmu_load_single_entry"]),
+        tlb1_entry=int(prof["tlb1_sram_entry"]),
+        driver_control_addr=int(prof["driver_control_addr"]),
+    )
+    assert len(desc) == 0x68
+    assert int.from_bytes(desc[0x64:0x68], "big") == 0x000599DC
+
+    class FlakyDownloadAndHookBus(FakeMrrBus):
+        def __init__(self) -> None:
+            super().__init__(sw_profile="0771", xcp_gate_open=True)
+            # Simulate lost DTO ACK AFTER ECU applied DOWNLOAD + post-incremented MTA at exact #202 address
+            self.drop_dto_after_write: dict[int, int] = {0x400574B4: 2}
+            # Simulate lost TX frame BEFORE ECU received DOWNLOAD (MTA unchanged) at another 6-byte aligned offset
+            self.drop_tx_before_write: dict[int, int] = {0x400574CC: 1}
+            self.mta_sets: list[int] = []
+            self.fail_synch_once = False
+            self.seen_r3_during_synch: list[bytes] = []
+
+        def _on_xcp_frame(self, data: bytes) -> None:
+            cmd = data[0]
+            if cmd == 0xF6:
+                self.mta_sets.append(int.from_bytes(data[4:8], "big"))
+            elif cmd == 0xF0:
+                cur_mta = self.xcp_mta
+                if self.drop_dto_after_write.get(cur_mta, 0) > 0:
+                    self.drop_dto_after_write[cur_mta] -= 1
+                    n = data[1]
+                    self._write_mem(cur_mta, data[2 : 2 + n])
+                    self.xcp_mta = (cur_mta + n) & 0xFFFFFFFF
+                    return  # drop 0xFF DTO ACK after ECU already incremented MTA!
+                if self.drop_tx_before_write.get(cur_mta, 0) > 0:
+                    self.drop_tx_before_write[cur_mta] -= 1
+                    return  # drop TX frame completely (MTA unchanged)
+            elif cmd == 0xFC:
+                self.seen_r3_during_synch.append(self._read_mem(r3_arg_state, 8))
+                if self.fail_synch_once:
+                    self.fail_synch_once = False
+                    return  # simulate TimeoutError on FC 00
+            super()._on_xcp_frame(data)
+
+    bus = FlakyDownloadAndHookBus()
+    orig_r3 = bytes.fromhex("1122334455667788")
+    orig_ptr = bytes.fromhex("a1b2c3d4")
+    orig_sent = bytes.fromhex("55667788")
+    orig_after_desc = bytes.fromhex("deadbeef")
+    bus._write_mem(r3_arg_state, orig_r3)
+    bus._write_mem(MRR_GEN2_MMU_R31_BASE + 0x48, orig_ptr)
+    bus._write_mem(0x4005FC08, orig_sent)
+    bus._write_mem(MRR_GEN2_DRIVER_CONTROL + 0x70, orig_after_desc)
+
+    with MrrCanLink("fake", bus=bus, sw_profile="0771") as link:
+        link.xcp_connect_and_unlock()
+
+        # 2. xcp_configure_sram_exec writes arg_state for FC 00 and restores it immediately on success
+        link.xcp_configure_sram_exec(True, profile=prof)
+        expected_arg_state = (0).to_bytes(4, "big") + (MRR_GEN2_DRIVER_CONTROL + 8).to_bytes(4, "big")
+        assert bus.seen_r3_during_synch == [expected_arg_state]
+        assert bus._read_mem(r3_arg_state, 8) == orig_r3
+        assert bus._read_mem(MRR_GEN2_MMU_R31_BASE + 0x48, 4) == orig_ptr
+        assert bus._read_mem(0x4005FC08, 4) == orig_sent
+        assert bus._read_mem(MRR_GEN2_DRIVER_CONTROL + 0x70, 4) == orig_after_desc
+
+        # 3. xcp_configure_sram_exec also restores r3_arg_state, ptr, and sentinel if FC 00 times out
+        bus.fail_synch_once = True
+        with pytest.raises(TimeoutError, match="fc00"):
+            link.xcp_configure_sram_exec(True, profile=prof)
+        assert bus._read_mem(r3_arg_state, 8) == orig_r3
+        assert bus._read_mem(MRR_GEN2_MMU_R31_BASE + 0x48, 4) == orig_ptr
+        assert bus._read_mem(0x4005FC08, 4) == orig_sent
+
+        # 4. Full fast_wr_drv upload recovers from both dropped DTO ACK (post-incremented MTA) and dropped TX
+        bus.mta_sets.clear()
+        readback = link.xcp_write_ram(drv_addr, fast_wr_drv, ram_end=ram_end, timeout=0.05, retries=3)
+        assert readback == fast_wr_drv
+        assert bus._read_mem(drv_addr, len(fast_wr_drv)) == fast_wr_drv
+        assert bus.mta_sets.count(0x400574B4) == 2  # MTA explicitly resynced twice at exact #202 address!
+        assert bus.mta_sets.count(0x400574CC) == 1  # MTA explicitly resynced once after dropped TX!
+
+        # 5. Persistent drops exceeding retry budget still surface TimeoutError on exact failing frame
+        bus.drop_tx_before_write[0x400574B4] = 5
+        with pytest.raises(TimeoutError, match="f006780000c57f03"):
+            link.xcp_write_ram_unchecked(0x400574B4, bytes.fromhex("780000c57f03"), ram_end=ram_end, timeout=0.03, retries=2)
+
 
 

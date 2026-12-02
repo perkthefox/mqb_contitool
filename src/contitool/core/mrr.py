@@ -1129,7 +1129,7 @@ def mrr_support_info(
         pn_norm.startswith(("2Q0", "5WA", "7N0"))
         or "CONTI" in sys_name
         or "ARS" in sys_name
-        or (bool(asam) and not asam.startswith(("EV_ACCBOSCHVW48", "EV_ACCBOSCHVW416", "EV_ACCBOSCHVW372")))
+        or (bool(asam) and not asam.startswith(("EV_ACCBOSCHVW48", "EV_ACCBOSCHVW416", "EV_ACCBOSCHVW372", "EV_ACCMRRBOSCHVW372")))
     )
     if not pn and not sw and not alien_platform:
         return {
@@ -1158,7 +1158,7 @@ def mrr_support_info(
             ("3Q0907572", "3QF907572", "3QF907561", "5QF907572", "5QF907561", "5Q0907572", "5Q0907561", "561907567")
         )
         or "MRR" in sys_name
-        or asam.startswith(("EV_ACCBOSCHVW48", "EV_ACCBOSCHVW416", "EV_ACCBOSCHVW372"))
+        or asam.startswith(("EV_ACCBOSCHVW48", "EV_ACCBOSCHVW416", "EV_ACCBOSCHVW372", "EV_ACCMRRBOSCHVW372"))
     )
 
     disp_sw = str(p.get("sw_version") or p.get("F189") or sw).strip() if alien_platform else sw

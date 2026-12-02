@@ -1,4 +1,4 @@
-"""Regression tests for FPK_E (17) cluster profiles, classification, and EC arming rejections (#121, #130, #134, #149, #154)."""
+"""Regression tests for FPK_E (17) cluster profiles, classification, and EC arming rejections (#121, #130, #134, #149, #154, #196)."""
 
 from __future__ import annotations
 
@@ -647,4 +647,11 @@ def test_issue_176_sw4193_saved_return_and_live_stack_scan(tmp_path: Path) -> No
         with pytest.raises(RuntimeError, match="Unexpected saved return"):
             with _applet_ram_guard(link, b"\x00" * 16):
                 pass
+
+
+def test_issue_196_fpke_5400_and_4320_target_labels() -> None:
+    """#196: 83A920800B ships with SW 4320 (not 5400); verify corrected target_label strings on both profiles."""
+    assert FPKE_PROFILES["5400"]["target_label"] == "Audi FPK_E SW 5400 (83A920700D)"
+    assert FPKE_PROFILES["4320"]["target_label"] == "Audi FPK_E SW 4320 (83A920700B / 83A920800B)"
+
 

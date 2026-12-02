@@ -13,6 +13,7 @@ from contitool.can.bcm import (
     BcmCanLink,
     _enter_bcm_diagnostic_session,
     _request_bcm_cp_challenge,
+    can_bcm_adapt_ffb,
     can_bcm_read_gfa,
     can_bcm_read_keys,
     can_bcm_status,
@@ -24,6 +25,7 @@ from contitool.core.bcm import (
     BCM_PROFILES,
     BCM_UDS_RX_ID,
     BCM_UDS_TX_ID,
+    BCM_WFS_RX_ID,
     BCM_XCP_RX_ID,
     BCM_XCP_TX_ID,
     bcm_build_job3_injection_stages,
@@ -949,5 +951,173 @@ def test_issue_195_elv_probe_falls_back_to_29bit_uds_after_wake(monkeypatch: pyt
         assert (ok_dead, fbl_dead) == (False, False)
         assert link.UDS_TX_ID == ELV_UDS_TX_ID
         assert link.UDS_RX_ID == ELV_UDS_RX_ID
+
+
+# ────────────────────────────── 09 BCM WFS 7F 80 02 35 (GFA Mismatch Auto-Recovery & GUI CP Guard) ──────────────────────────────
+
+
+def test_bcm_wfs_80_02_nrc35_auto_recovers_via_xcp_gfa_fallback() -> None:
+    """When provided GFA mismatches 09 BCM's stored GFA (causing 7F 80 02 35 NRC 0x35 invalidKey),
+    `can_bcm_adapt_ffb` auto-reads the actual BCM GFA over XCP and retries 80 01 + 80 02."""
+    actual_bcm_gfa = bytes.fromhex("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf")
+    wrong_cluster_gfa = bytes.fromhex("0102030405060708090a0b0c0d0e0f10")
+    k_ffb = bytes.fromhex("112233445566778899aabbccddeeff00")
+
+    bus = FakeBcmBus(profile_id="ea_0511", gfa=actual_bcm_gfa, freq_code=0x03)
+    res = can_bcm_adapt_ffb(
+        "fake",
+        gfa=wrong_cluster_gfa,
+        k_ffb=k_ffb,
+        keys=[{"serial_id": "532B3512", "rolling_counter": 100}],
+        interface="slcan",
+        bus=bus,
+    )
+    assert res["gfa_source"] == "bcm_xcp_fallback"
+    assert res["gfa_hex"] == actual_bcm_gfa.hex()
+    assert res["k_ffb_hex"] == k_ffb.hex()
+    assert bus.k_ffb == k_ffb
+    assert bus.ffb_serials[1] == bytes.fromhex("532B3512")
+    assert bus.ffb_counters[1] == (100).to_bytes(4, "big")
+
+
+@pytest.mark.parametrize(
+    "lang,expected_tokens",
+    [
+        ("ru", ("7F 80 02 35", "NRC 0x35", "GFA", "2E 00BD")),
+        ("en", ("7F 80 02 35", "NRC 0x35", "GFA", "2E 00BD")),
+    ],
+)
+def test_bcm_wfs_80_02_nrc35_raises_clear_bilingual_error_when_fallback_unavailable(
+    lang: str,
+    expected_tokens: tuple[str, ...],
+) -> None:
+    """When XCP fallback is impossible (unverified profile, silent XCP, or XCP GFA matches provided),
+    `can_bcm_adapt_ffb` raises a clear bilingual RuntimeError explaining the 7F 80 02 35 GFA mismatch."""
+    set_lang(lang)
+    actual_bcm_gfa = bytes.fromhex("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf")
+    wrong_cluster_gfa = bytes.fromhex("0102030405060708090a0b0c0d0e0f10")
+    k_ffb = bytes.fromhex("112233445566778899aabbccddeeff00")
+
+    # 1. Unverified BCM SW profile -> cannot XCP fallback -> direct clear error
+    class UnverifiedBcmBus(FakeBcmBus):
+        def _handle_uds(self, pdu: bytes) -> None:
+            if pdu == b"\x22\xf1\x87":
+                self._enqueue_isotp(BCM_UDS_RX_ID, b"\x62\xf1\x875Q0937084ZZ ")
+                return
+            if pdu == b"\x22\xf1\x89":
+                self._enqueue_isotp(BCM_UDS_RX_ID, b"\x62\xf1\x899999")
+                return
+            super()._handle_uds(pdu)
+
+    bus_unv = UnverifiedBcmBus(profile_id="ea_0511", gfa=actual_bcm_gfa, freq_code=0x03)
+    with pytest.raises(RuntimeError) as exc_unv:
+        can_bcm_adapt_ffb(
+            "fake",
+            gfa=wrong_cluster_gfa,
+            k_ffb=k_ffb,
+            keys=[{"serial_id": "532B3512", "rolling_counter": 100}],
+            interface="slcan",
+            bus=bus_unv,
+        )
+    msg_unv = str(exc_unv.value)
+    for tok in expected_tokens:
+        assert tok in msg_unv
+
+    # 2. Verified profile where XCP fails during fallback -> clear error with XCP detail
+    class SilentXcpBcmBus(FakeBcmBus):
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            if msg.arbitration_id == BCM_XCP_TX_ID:
+                self._enqueue_frame(BCM_XCP_RX_ID, b"\xfe\x25\x00\x00\x00\x00\x00\x00")
+                return
+            super().send(msg, timeout=timeout)
+
+    bus_noxcp = SilentXcpBcmBus(profile_id="ea_0511", gfa=actual_bcm_gfa, freq_code=0x03)
+    with pytest.raises(RuntimeError) as exc_noxcp:
+        can_bcm_adapt_ffb(
+            "fake",
+            gfa=wrong_cluster_gfa,
+            k_ffb=k_ffb,
+            keys=[{"serial_id": "532B3512", "rolling_counter": 100}],
+            interface="slcan",
+            bus=bus_noxcp,
+        )
+    msg_noxcp = str(exc_noxcp.value)
+    for tok in expected_tokens:
+        assert tok in msg_noxcp
+
+    # 3. Verified profile where BCM always rejects 80 02 with NRC 0x35 even after XCP GFA fallback
+    class AlwaysNrc35BcmBus(FakeBcmBus):
+        def _handle_wfs(self, pdu: bytes) -> None:
+            if pdu[:2] == b"\x80\x02":
+                self._enqueue_isotp(BCM_WFS_RX_ID, b"\x7f\x80\x02\x35")
+                return
+            super()._handle_wfs(pdu)
+
+    bus_always35 = AlwaysNrc35BcmBus(profile_id="ea_0511", gfa=actual_bcm_gfa, freq_code=0x03)
+    with pytest.raises(RuntimeError) as exc_retry35:
+        can_bcm_adapt_ffb(
+            "fake",
+            gfa=wrong_cluster_gfa,
+            k_ffb=k_ffb,
+            keys=[{"serial_id": "532B3512", "rolling_counter": 100}],
+            interface="slcan",
+            bus=bus_always35,
+        )
+    msg_retry35 = str(exc_retry35.value)
+    for tok in expected_tokens:
+        assert tok in msg_retry35
+
+
+def test_gui_bcm_screen_skips_cluster_gfa_prefill_when_cp_active() -> None:
+    """GUI BcmScreen must NOT prefill cluster 17 GFA into the 09 BCM GFA field when cp_active is True,
+    while still prefilling it when cp_active is False."""
+    from contitool.gui.app import create_window
+
+    set_lang("en")
+    app, win = create_window()
+    try:
+        cluster_gfa = "0102030405060708090A0B0C0D0E0F10"
+        cluster_kc = "1112131415161718191A1B1C1D1E1F20"
+        cluster_kffb = "2122232425262728292A2B2C2D2E2F30"
+        cluster_mat = {
+            "gfa_hex": cluster_gfa,
+            "kc_hex": cluster_kc,
+            "k_ffb_hex": cluster_kffb,
+            "active_transponders": [{"slot_number": 1, "display_id": "532B3512", "rolling_counter": 42}],
+        }
+
+        bus = FakeBcmBus(profile_id="ea_0511", freq_code=0x03)
+        st = can_bcm_status("fake", interface="slcan", bus=bus)
+
+        # 1. With cp_active=True: cluster GFA must NOT be copied into ed_ffb_gfa / _draft_ffb_gfa
+        st_cp = dict(st, status=dict(st["status"], cp_active=True))
+        win.bcm_screen.open_from_discovered(None)
+        win.bcm_screen._on_status_read(st_cp)
+        win.bcm_screen._apply_cluster_material_to_drafts(cluster_mat)
+        win.bcm_screen.select("ffb")
+        app.processEvents()
+        assert win.bcm_screen._draft_ffb_gfa is None
+        assert win.bcm_screen.ed_ffb_gfa.text() == ""
+        assert win.bcm_screen.ed_ffb_kc.text().upper() == cluster_kc
+        assert win.bcm_screen.ed_ffb_kffb.text().upper() == cluster_kffb
+
+        # 2. With cp_active=False: cluster GFA IS prefilled normally
+        st_ok = dict(st, status=dict(st["status"], cp_active=False))
+        win.bcm_screen._on_status_read(st_ok)
+        win.bcm_screen._apply_cluster_material_to_drafts(cluster_mat)
+        win.bcm_screen.select("ffb")
+        app.processEvents()
+        assert win.bcm_screen._draft_ffb_gfa == cluster_gfa
+        assert win.bcm_screen.ed_ffb_gfa.text().upper() == cluster_gfa
+
+        # 3. If cp_active=True arrives AFTER cluster GFA was prefilled, stale cluster GFA is cleared
+        win.bcm_screen._on_status_read(st_cp)
+        win.bcm_screen.select("ffb")
+        app.processEvents()
+        assert win.bcm_screen._draft_ffb_gfa is None
+        assert win.bcm_screen.ed_ffb_gfa.text() == ""
+    finally:
+        win.close()
+
 
 

@@ -2345,6 +2345,80 @@ def can_bcm_adapt_ffb(
         pdu_80_01 = bcm_build_wfs_80_01(gfa_bytes, k_ffb_bytes)
         pdu_80_02 = bcm_build_wfs_80_02(norm_entries)
 
+        def _err_wfs_80_02_nrc35(extra_detail: str = "") -> RuntimeError:
+            suffix = f" ({extra_detail})" if extra_detail else ""
+            return RuntimeError(
+                tr(
+                    f"09 BCM отклонил записи радиоключей 80 02 с кодом 7F 80 02 35 (NRC 0x35 invalidKey — ошибка CRC-32 при расшифровке на стороне BCM){suffix}. "
+                    "Это означает, что ключ GFA, которым был зашифрован шаг 80 01, не совпадает с фактическим ключом GFA внутри 09 BCM "
+                    "(частая причина — донорский BCM или панель приборов 17, либо активная защита компонентов). "
+                    "Очистите поле GFA для авточтения реального GFA из 09 BCM по XCP, либо предварительно синхронизируйте GFA блока 09 BCM с панелью 17 (2E 00BD).",
+                    f"09 BCM rejected 80 02 FFB key records with 7F 80 02 35 (NRC 0x35 invalidKey — CRC-32 decryption mismatch inside BCM){suffix}. "
+                    "This means the GFA key used to encrypt step 80 01 does not match the actual GFA currently stored inside 09 BCM "
+                    "(common with a donor BCM or cluster 17, or active Component Protection). "
+                    "Clear the GFA field to auto-read 09 BCM's actual GFA via XCP, or synchronize 09 BCM GFA to cluster 17 first (2E 00BD).",
+                )
+            )
+
+        def _run_wfs_80_01_02(cur_pdu_80_01: bytes) -> tuple[bytes, bytes, int, list[tuple[int, bytes]], bytes]:
+            nonlocal norm_entries, eff_freq, pdu_80_02
+            r_80_01 = link.request_wfs(cur_pdu_80_01, expected_first_byte=0xC0, timeout=3.0)
+            if r_80_01[:2] != b"\xc0\x01":
+                raise RuntimeError(
+                    tr(
+                        f"BCM отклонил команду 80 01: получен ответ {r_80_01.hex().upper()} (ожидался C0 01)",
+                        f"BCM rejected 80 01: received {r_80_01.hex().upper()} (expected C0 01)",
+                    )
+                )
+
+            reporter.step(
+                3,
+                4,
+                tr(
+                    f"Шаг 2 WFS Ch 3 (0x17F8140E): передача списка радиоключей 80 02 ({len(norm_entries)} шт., {BCM_FREQUENCIES.get(eff_freq, hex(eff_freq))})",
+                    f"WFS Ch 3 Step 2 (0x17F8140E): sending FFB key records 80 02 ({len(norm_entries)} key(s), {BCM_FREQUENCIES.get(eff_freq, hex(eff_freq))})",
+                ),
+            )
+            try:
+                r_80_02 = link.request_wfs(pdu_80_02, expected_first_byte=0xC0, timeout=3.5)
+            except UdsNegativeResponse as exc_22:
+                if exc_22.nrc != 0x22 or not parsed_key_specs:
+                    raise
+                # NRC 0x22 on `80 02` is exclusively a 2-bit RF frequency code mismatch (`P[8] != (DID_0A65[0] >> 1) & 3`).
+                # Probe remaining 2-bit frequency codes (prioritizing 0x03 = 434.42 MHz).
+                r_80_02 = b""
+                for cand_freq in (0x03, 0x02, 0x01, 0x00):
+                    if cand_freq == eff_freq:
+                        continue
+                    cand_entries = [
+                        (
+                            seq_i,
+                            bcm_encrypt_ffb_key_record(
+                                k_ffb_bytes,
+                                s_arg,
+                                rolling_counter=c_arg,
+                                freq_code=cand_freq,
+                            ),
+                        )
+                        for seq_i, (s_arg, c_arg) in enumerate(parsed_key_specs, start=1)
+                    ]
+                    cand_80_02 = bcm_build_wfs_80_02(cand_entries)
+                    try:
+                        r_80_01 = link.request_wfs(cur_pdu_80_01, expected_first_byte=0xC0, timeout=3.0)
+                        r_80_02 = link.request_wfs(cand_80_02, expected_first_byte=0xC0, timeout=3.5)
+                        if r_80_02[:2] == b"\xc0\x02":
+                            eff_freq = cand_freq
+                            norm_entries = cand_entries
+                            pdu_80_02 = cand_80_02
+                            break
+                    except UdsNegativeResponse as retry_exc:
+                        if retry_exc.nrc == 0x22:
+                            continue
+                        raise
+                if r_80_02[:2] != b"\xc0\x02":
+                    raise
+            return r_80_01, r_80_02, eff_freq, norm_entries, pdu_80_02
+
         reporter.step(
             2,
             4,
@@ -2353,61 +2427,45 @@ def can_bcm_adapt_ffb(
                 "WFS Ch 3 Step 1 (0x17F8140E): sending FFB channel secret 80 01 || AES_GFA(K_ffb)",
             ),
         )
-        resp_80_01 = link.request_wfs(pdu_80_01, expected_first_byte=0xC0, timeout=3.0)
-        if resp_80_01[:2] != b"\xc0\x01":
-            raise RuntimeError(
-                tr(
-                    f"BCM отклонил команду 80 01: получен ответ {resp_80_01.hex().upper()} (ожидался C0 01)",
-                    f"BCM rejected 80 01: received {resp_80_01.hex().upper()} (expected C0 01)",
-                )
-            )
-
-        reporter.step(
-            3,
-            4,
-            tr(
-                f"Шаг 2 WFS Ch 3 (0x17F8140E): передача списка радиоключей 80 02 ({len(norm_entries)} шт., {BCM_FREQUENCIES.get(eff_freq, hex(eff_freq))})",
-                f"WFS Ch 3 Step 2 (0x17F8140E): sending FFB key records 80 02 ({len(norm_entries)} key(s), {BCM_FREQUENCIES.get(eff_freq, hex(eff_freq))})",
-            ),
-        )
         try:
-            resp_80_02 = link.request_wfs(pdu_80_02, expected_first_byte=0xC0, timeout=3.5)
-        except UdsNegativeResponse as exc_22:
-            if exc_22.nrc != 0x22 or not parsed_key_specs:
+            resp_80_01, resp_80_02, eff_freq, norm_entries, pdu_80_02 = _run_wfs_80_01_02(pdu_80_01)
+        except UdsNegativeResponse as exc_wfs:
+            if exc_wfs.nrc != 0x35:
                 raise
-            # NRC 0x22 on `80 02` is exclusively a 2-bit RF frequency code mismatch (`P[8] != (DID_0A65[0] >> 1) & 3`).
-            # Probe remaining 2-bit frequency codes (prioritizing 0x03 = 434.42 MHz).
-            resp_80_02 = b""
-            for cand_freq in (0x03, 0x02, 0x01, 0x00):
-                if cand_freq == eff_freq:
-                    continue
-                cand_entries = [
-                    (
-                        seq_i,
-                        bcm_encrypt_ffb_key_record(
-                            k_ffb_bytes,
-                            s_arg,
-                            rolling_counter=c_arg,
-                            freq_code=cand_freq,
-                        ),
+            can_xcp_fallback = (
+                gfa_source == "provided"
+                and not (passport and bcm_is_non_continental(passport))
+                and (bool(profile.get("matched")) or bool(sw_profile))
+            )
+            if can_xcp_fallback:
+                reporter.warning(
+                    tr(
+                        "09 BCM отклонил 80 02 с кодом 7F 80 02 35 (указанный GFA не совпадает с GFA внутри 09 BCM) — считываем фактический GFA из 09 BCM по XCP и повторяем 80 01 + 80 02…",
+                        "09 BCM rejected 80 02 with 7F 80 02 35 (provided GFA does not match 09 BCM's stored GFA) — reading actual GFA from 09 BCM via XCP and retrying 80 01 + 80 02…",
                     )
-                    for seq_i, (s_arg, c_arg) in enumerate(parsed_key_specs, start=1)
-                ]
-                cand_80_02 = bcm_build_wfs_80_02(cand_entries)
+                )
                 try:
-                    resp_80_01 = link.request_wfs(pdu_80_01, expected_first_byte=0xC0, timeout=3.0)
-                    resp_80_02 = link.request_wfs(cand_80_02, expected_first_byte=0xC0, timeout=3.5)
-                    if resp_80_02[:2] == b"\xc0\x02":
-                        eff_freq = cand_freq
-                        norm_entries = cand_entries
-                        pdu_80_02 = cand_80_02
-                        break
-                except UdsNegativeResponse as retry_exc:
-                    if retry_exc.nrc == 0x22:
-                        continue
+                    gfa_info = _read_bcm_gfa_in_session(link, profile, preserve_ffb=False, reporter=reporter)
+                    actual_bcm_gfa = bytes.fromhex(gfa_info["gfa_working_hex"])
+                except Exception as xcp_exc:
+                    raise _err_wfs_80_02_nrc35(str(xcp_exc)) from exc_wfs
+                if actual_bcm_gfa == gfa_bytes:
+                    raise _err_wfs_80_02_nrc35(
+                        tr("считанный по XCP GFA совпадает с указанным", "XCP-read GFA matches the provided value")
+                    ) from exc_wfs
+                gfa_bytes = actual_bcm_gfa
+                gfa_source = "bcm_xcp_fallback"
+                pdu_80_01 = bcm_build_wfs_80_01(gfa_bytes, k_ffb_bytes)
+                try:
+                    resp_80_01, resp_80_02, eff_freq, norm_entries, pdu_80_02 = _run_wfs_80_01_02(pdu_80_01)
+                except UdsNegativeResponse as retry_35:
+                    if retry_35.nrc == 0x35:
+                        raise _err_wfs_80_02_nrc35(
+                            tr("повтор после авточтения GFA из 09 BCM также вернул 7F 80 02 35", "retry after auto-reading 09 BCM GFA also returned 7F 80 02 35")
+                        ) from retry_35
                     raise
-            if resp_80_02[:2] != b"\xc0\x02":
-                raise
+            else:
+                raise _err_wfs_80_02_nrc35() from exc_wfs
         if resp_80_02[:2] != b"\xc0\x02":
             raise RuntimeError(
                 tr(

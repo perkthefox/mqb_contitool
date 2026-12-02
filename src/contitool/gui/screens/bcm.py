@@ -1125,10 +1125,12 @@ class BcmScreen(QWidget):
         # Row 1: GFA + Frequency
         r1 = QHBoxLayout()
         r1.setSpacing(10)
+        cp_active = bool(st.get("cp_active"))
+        gfa_fallback = "" if cp_active else (cm.get("gfa_hex") or "")
         gfa_val = (
             self._draft_ffb_gfa
             if self._draft_ffb_gfa is not None
-            else (self._gfa_hex or cm.get("gfa_hex") or "")
+            else (self._gfa_hex or gfa_fallback)
         ).upper()
         self.ed_ffb_gfa = QLineEdit(gfa_val)
         self.ed_ffb_gfa.setFont(mono_font(12))
@@ -1594,8 +1596,13 @@ class BcmScreen(QWidget):
             self._draft_ffb_kc = str(mat["kc_hex"]).upper()
         if mat.get("k_ffb_hex"):
             self._draft_ffb_kffb = str(mat["k_ffb_hex"]).upper()
-        if mat.get("gfa_hex") and self._draft_ffb_gfa is None and not self._gfa_hex:
-            self._draft_ffb_gfa = str(mat["gfa_hex"]).upper()
+        if mat.get("gfa_hex") and not self._gfa_hex:
+            cm_gfa = str(mat["gfa_hex"]).upper()
+            if self._status.get("cp_active"):
+                if self._draft_ffb_gfa == cm_gfa:
+                    self._draft_ffb_gfa = None
+            elif self._draft_ffb_gfa is None:
+                self._draft_ffb_gfa = cm_gfa
         bcm_by_slot = {
             int(s["slot"]): s
             for s in (self._status.get("ffb_slots") or [])
@@ -2108,10 +2115,11 @@ class BcmScreen(QWidget):
         if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
         cm = self._cluster_material or {}
+        gfa_fallback = "" if self._status.get("cp_active") else (cm.get("gfa_hex") or "")
         gfa_raw = (
             self.ed_ffb_gfa.text()
             if hasattr(self, "ed_ffb_gfa") and _qt_valid(self.ed_ffb_gfa)
-            else (self._draft_ffb_gfa if self._draft_ffb_gfa is not None else (self._gfa_hex or cm.get("gfa_hex") or ""))
+            else (self._draft_ffb_gfa if self._draft_ffb_gfa is not None else (self._gfa_hex or gfa_fallback))
         ).strip()
         kc_raw = (
             self.ed_ffb_kc.text()
@@ -2247,10 +2255,11 @@ class BcmScreen(QWidget):
         if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
         cm = self._cluster_material or {}
+        gfa_fallback = "" if self._status.get("cp_active") else (cm.get("gfa_hex") or "")
         gfa_raw = (
             self.ed_ffb_gfa.text()
             if hasattr(self, "ed_ffb_gfa") and _qt_valid(self.ed_ffb_gfa)
-            else (self._draft_ffb_gfa if self._draft_ffb_gfa is not None else (self._gfa_hex or cm.get("gfa_hex") or ""))
+            else (self._draft_ffb_gfa if self._draft_ffb_gfa is not None else (self._gfa_hex or gfa_fallback))
         ).strip()
         kc_raw = (
             self.ed_ffb_kc.text()

@@ -9,6 +9,7 @@ import zlib
 
 from contitool.can.ecus import ECU_SPEC_BY_KIND, _build_slave_ecu, get_ecu_spec
 from contitool.can.kombi import (
+    KOMBI_KNOWN_STAGING_ADDRS,
     can_kombi_write_dflash,
     kombi_authenticate_fd11,
     kombi_check_sl7,
@@ -18,10 +19,14 @@ from contitool.can.kombi import (
     kombi_prepare_additive_coil_learning,
     kombi_read_all_eel_in_session,
 )
-from contitool.core.fpke import build_fd11_proof, fpke_slots_from_s0_s1, is_fpke_ident
+from contitool.core.fpke import EEL_MARK, build_fd11_proof, eel_cs24, fpke_slots_from_s0_s1, is_fpke_ident
 from contitool.core.kombi import (
     EEL_KOMBI_0310_IDS,
+    EEL_KOMBI_2210_IDS,
     EEL_KOMBI_2220_IDS,
+    KOMBI_2210_RAM_EEL_PHYS_TABLE_ADDR,
+    KOMBI_2210_RAM_SL7_KEY_ADDR,
+    KOMBI_2210_RAM_STAGING_ADDR,
     KOMBI_2220_RAM_EEL67_ADDR,
     KOMBI_2220_RAM_EEL68_ADDR,
     KOMBI_2220_RAM_EEL69_ADDR,
@@ -40,6 +45,7 @@ from contitool.core.kombi import (
     KOMBI_2220_RAM_STAGING_ADDR,
     KOMBI_2220_RETAIN_ODO_DPOOL_ADDR,
     KOMBI_2220_SA1_DELTA,
+    KOMBI_EEL_2210_LOGICAL_SIZE,
     KOMBI_EEL_2220_LOGICAL_SIZE,
     KOMBI_EEL_LOGICAL_SIZE,
     KOMBI_NVM_BLOCK_CODING,
@@ -72,6 +78,8 @@ from contitool.core.kombi import (
     plan_kombi_a_to_b_transfer,
     summarize_kombi_dflash_changes,
     transfer_kombi_donor_to_target,
+    unpack_kombi_logical_eel,
+    unpack_kombi_physical_dflash,
 )
 
 
@@ -1626,6 +1634,162 @@ def test_kombi_rc5_fixes_secdata_derivation_fd11_recovery_and_coil_exit(
     # 4) Verify FPK part numbers 5G1920895B (#112) and 3G0920320B (#69) are excluded from V850E2 Kombi
     assert is_kombi_ident([{"did": "F187", "value": "5G1920895B"}, {"did": "F189", "value": "4191"}]) is False
     assert is_kombi_ident([{"did": "F187", "value": "3G0920320B"}, {"did": "F189", "value": "5176"}]) is False
+
+
+def test_kombi_2210_5e0920861b_profile_and_64k_v850_interleaved_t05_dflash(tmp_path: Path) -> None:
+    """Škoda Octavia III 5E0 920 861 B (SW 2210): profile metadata, 8,321 B EEL table, EEL T05 hdr[5],
+    and 64 KiB V850 programmer interleaved format (`[data_u32_le, blank_flag_u32_le]` x 8,192)."""
+    # 1. Profile & support verification
+    ident_2210 = [
+        {"did": "F187", "value": "5E0920861B"},
+        {"did": "F189", "value": "2210"},
+        {"did": "F197", "value": "KOMBI"},
+        {"did": "F19E", "value": "EV_DashBoardVDDMQBAB"},
+        {"did": "F17C", "value": "TST-00001.01.14********"},
+    ]
+    assert is_kombi_ident(ident_2210) is True
+    assert is_fpke_ident(ident_2210) is False
+    sup = kombi_support_info(ident_2210)
+    assert sup["verified"] is True
+    assert sup["warning"] is None
+
+    prof = get_kombi_sw_profile(sw_version="2210", part_number="5E0920861B")
+    assert prof["platform"] == "V850E2-KOMBI-2210"
+    assert prof["ram_staging_addr"] == KOMBI_2210_RAM_STAGING_ADDR == 0xFEDD2878
+    assert prof["ram_sl7_key_addr"] == KOMBI_2210_RAM_SL7_KEY_ADDR == 0xFEDD28A0
+    assert prof["ram_eel_phys_table_addr"] == KOMBI_2210_RAM_EEL_PHYS_TABLE_ADDR == 0xFEDC8B0C
+    assert prof["nvm_block_delta"] == -1
+    assert prof["eel_logical_size"] == KOMBI_EEL_2210_LOGICAL_SIZE == 8321
+    assert len(EEL_KOMBI_2210_IDS) == 130
+    assert KOMBI_2210_RAM_STAGING_ADDR in KOMBI_KNOWN_STAGING_ADDRS
+
+    # 2. Build purely synthetic 130-record SW 2210 EEL dataset
+    synth_vin = "TMBZZZ5E0E0000001"
+    synth_kc = bytes.fromhex("102030405060708090a0b0c0d0e0f001")
+    synth_ika = bytes.fromhex("2132435465768798a9bacbdcedfe0f10")
+    synth_gfa = bytes.fromhex("a1b2c3d4e5f60718293a4b5c6d7e8f90")
+    synth_sl7 = bytes.fromhex("b470743235eb2e588d41888aed960e42")
+    base_0310 = _build_synthetic_kombi_records(
+        vin=synth_vin,
+        part_number="5E0920861B ",
+        sw_version="2210",
+        sl7_key=synth_sl7,
+        cs_kc=synth_kc,
+        ika=synth_ika,
+        gfa=synth_gfa,
+        odometer_km=123456,
+    )
+    recs_2210: dict[int, bytes] = {}
+    for ident, sz in sorted(EEL_KOMBI_2210_IDS.items()):
+        if ident in base_0310 and len(base_0310[ident]) == sz:
+            recs_2210[ident] = base_0310[ident]
+        elif ident in base_0310:
+            recs_2210[ident] = struct.pack("<H", sz) + base_0310[ident][2:sz].ljust(sz - 2, b"\xff")
+        else:
+            recs_2210[ident] = struct.pack("<H", sz) + (b"\xff" * (sz - 2))
+
+    # 3. Verify 8,321 B contiguous logical EEL unpack & recognition
+    logical_2210 = b"".join(recs_2210[i] for i in sorted(EEL_KOMBI_2210_IDS))
+    assert len(logical_2210) == KOMBI_EEL_2210_LOGICAL_SIZE == 8321
+    assert is_kombi_dflash(logical_2210) is True
+    assert unpack_kombi_logical_eel(logical_2210) == recs_2210
+
+    # 4. Pack into synthetic 32 KiB physical V850E2 EEL T05 layout (erase counter in hdr[5], hdr[7]=0xFFFFFFFF)
+    #    including one invalidated VB (hdr[0]==hdr[1]==EEL_MARK) that must be ignored!
+    vb_size = 0x800
+    raw_32k = bytearray(b"\xff" * 0x8000)
+    blank_32k = bytearray(b"\xff" * 0x8000)
+
+    def _write_word(off: int, val: int) -> None:
+        struct.pack_into("<I", raw_32k, off, val & 0xFFFFFFFF)
+        struct.pack_into("<I", blank_32k, off, 0x00000000)
+
+    def _write_bytes_4b(off: int, data: bytes) -> None:
+        assert len(data) % 4 == 0
+        raw_32k[off : off + len(data)] = data
+        blank_32k[off : off + len(data)] = b"\x00" * len(data)
+
+    # VB 0: invalidated EEL T05 block carrying stale VIN — must be skipped by _kombi_physical_active_vbs
+    _write_word(0x00, EEL_MARK)
+    _write_word(0x04, EEL_MARK)
+    _write_word(0x0C, EEL_MARK)
+    _write_word(0x10, EEL_MARK)
+    _write_word(0x14, eel_cs24(1))
+    stale_68 = bytearray(recs_2210[0x0068])
+    stale_68[0x17:0x28] = b"TMBZZZ5E0E0000002"
+    stale_padded = bytes(stale_68).ljust((len(stale_68) + 3) & ~3, b"\xff")
+    stale_top = vb_size - 4
+    for i in range(0, len(stale_padded), 4):
+        _write_bytes_4b(stale_top - i, stale_padded[i : i + 4])
+    _write_word(0x20, 0x0068 | ((stale_top // 4) << 16))
+    _write_word(0x24, EEL_MARK)
+
+    # Active EEL T05 VBs starting at VB 1 with erase counter in hdr[5] (`+0x14`) and hdr[7] (`+0x1C`) left 0xFFFFFFFF
+    cur_vb = 1
+    ec = 2
+
+    def _init_t05_vb(blk: int, ec_val: int) -> tuple[int, int]:
+        base = blk * vb_size
+        _write_word(base + 0x0C, EEL_MARK)       # hdr[3]
+        _write_word(base + 0x10, EEL_MARK)       # hdr[4]
+        _write_word(base + 0x14, eel_cs24(ec_val))  # hdr[5] = EEL T05 erase counter
+        # hdr[7] (+0x1C) remains erased (0xFFFFFFFF)
+        return base + 0x20, base + vb_size - 4
+
+    drp_off, top_off = _init_t05_vb(cur_vb, ec)
+    for ident in sorted(EEL_KOMBI_2210_IDS):
+        rec = recs_2210[ident]
+        padded = rec.ljust((len(rec) + 3) & ~3, b"\xff")
+        bottom_off = top_off - len(padded) + 4
+        if drp_off + 16 > bottom_off:
+            # Leave a non-0xFF noise word with blank_flag=0xFFFFFFFF right after the last DRP to test blank_mask_32k!
+            struct.pack_into("<I", raw_32k, drp_off, 0x12345678)
+            cur_vb += 1
+            ec += 1
+            drp_off, top_off = _init_t05_vb(cur_vb, ec)
+            bottom_off = top_off - len(padded) + 4
+        for i in range(0, len(padded), 4):
+            _write_bytes_4b(top_off - i, padded[i : i + 4])
+        _write_word(drp_off, ident | ((top_off // 4) << 16))
+        _write_word(drp_off + 4, EEL_MARK)
+        drp_off += 8
+        top_off = bottom_off - 4
+
+    # 5. Interleave into 64 KiB V850 programmer format (`[data_u32_le, blank_flag_u32_le]` x 8,192)
+    interleaved_64k = bytearray(65536)
+    for w_off in range(0, 0x8000, 4):
+        dst = w_off * 2
+        interleaved_64k[dst : dst + 4] = raw_32k[w_off : w_off + 4]
+        interleaved_64k[dst + 4 : dst + 8] = blank_32k[w_off : w_off + 4]
+    interleaved_bytes = bytes(interleaved_64k)
+
+    # Verify raw 32 KiB T05 (when clean blank words) AND 64 KiB interleaved programmer dump
+    parsed_recs = unpack_kombi_physical_dflash(bytes(raw_32k), blank_mask_32k=bytes(blank_32k))
+    assert len(parsed_recs) == 130
+    assert parsed_recs == recs_2210
+
+    assert is_kombi_dflash(interleaved_bytes) is True
+    norm_64k = normalize_kombi_dflash_input(interleaved_bytes)
+    assert len(norm_64k) == 65536
+    assert is_kombi_dflash(norm_64k) is True
+
+    info = analyze_kombi_dflash(interleaved_bytes)
+    assert info["metadata"]["part_number"] == "5E0920861B"
+    assert info["metadata"]["sw_version_eel"] == "2210"
+    assert info["metadata"]["vin"] == synth_vin
+    assert info["metadata"]["odometer_km"] == 123456
+    keys_by_id = {it["key_id"]: it for it in info["items"]}
+    assert keys_by_id["kc"]["hex"] == synth_kc.hex()
+    assert keys_by_id["ika_cp3"]["hex"] == synth_ika.hex()
+    assert keys_by_id["cp1_bank_0"]["hex"] == synth_gfa.hex()
+    assert keys_by_id["fd11_l7"]["hex"] == synth_sl7.hex()
+
+    # Folder detection recognizes a 64 KiB V850 programmer dump automatically
+    prog_file = tmp_path / "Df_0.bin"
+    prog_file.write_bytes(interleaved_bytes)
+    detected = detect_kombi_files([tmp_path])
+    assert detected["dflash"] == prog_file
+
 
 
 
