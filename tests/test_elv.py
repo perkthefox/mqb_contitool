@@ -19,6 +19,7 @@ from contitool.can.elv import (
     can_elv_check_bootloader,
     can_elv_clear_dtc,
     can_elv_read_dflash,
+    can_elv_read_idp,
     can_elv_reset_idac,
     can_elv_status,
     can_elv_virginize,
@@ -244,6 +245,8 @@ class FakeElvBus:
         self.bl_seed: int = 0x12345678
         self.bl_unlocked: bool = False
         self.dtcs: list[tuple[int, int]] = [(0x100100, 0x09), (0xC14000, 0x08)]
+        self.reset_idac_count: int = 0
+        self._last_r_chal: bytes = b"\x00\x00\x00\x00"
         # ISO-TP reassembly state
         self._rx_buf = bytearray()
         self._rx_expected = 0
@@ -442,6 +445,8 @@ class FakeElvBus:
                     )
                 )
                 self.parsed = elv_parse_dflash(bytes(self.dflash), seed10=self.seed10)
+                self.reset_idac_count += 1
+                self._last_r_chal = b"\x00\x00\x00\x00"
                 self._send_isotp(b"\x6e\x02\xe1")
                 return
             if did == 0x02E2 and len(payload) == 52:
@@ -476,6 +481,7 @@ class FakeElvBus:
                         )
                     )
                 self.parsed = elv_parse_dflash(bytes(self.dflash), seed10=self.seed10)
+                self._last_r_chal = b"\x00\x00\x00\x00"
                 self._send_isotp(b"\x6e\x02\xe2")
                 return
             self._send_isotp(b"\x7f\x2e\x31")
@@ -521,27 +527,70 @@ class FakeElvBus:
                     self._awaiting_31_01_02_03 = False
                     self._send_isotp(b"\x71\x01\x02\x03\x02")
                 return
+            # Autonomous 0x01B 'casc' -> 0x01A Type 3 (FUN_ram_000272aa + FUN_ram_00026eb2)
+            if b34["mode"] != 2:
+                return
+            b31 = self.parsed["block31"]
+            if b31.get("bolt_state") != 0x5A:
+                # Unlocked bolt (0xC3): firmware skips auth and emits state_byte == 0x00 without writing Block 4
+                self._enqueue(ELV_WFS_ELV_CAN_ID, b"\x03\x00\x00\x00\x00\x00\x00\x00")
+                return
             mac_in = elv_wfs5_mac(b34["slot_a_hex"], b34["power_class"], ELV_WFS5_CASC, r_chal, ELV_WFS5_SUFFIX_01B_CASC)
-            if data[0] == mac_in[0] and data[1] == mac_in[1]:
-                cand_idac = bytes([data[2] ^ mac_in[2], data[3] ^ mac_in[3]])
-                if cand_idac.hex().upper() == b04["idac_hex"]:
-                    # Autonomous 'casc' sets bfdc bit 0 only — NOT bit 0x10 (so it does NOT unlock `10 02`).
-                    self.wfs5_authorized = True
-                    mac_out = elv_wfs5_mac(
-                        b34["slot_a_hex"], b34["power_class"], r_chal, ELV_WFS5_CASC, ELV_WFS5_SUFFIX_01A_TYPE3
+            if data[0] != mac_in[0] or data[1] != mac_in[1]:
+                self._enqueue(ELV_WFS_ELV_CAN_ID, b"\x03\x00\x00\x00\x00\x00\x00\x00")
+                return
+            cand_idac = bytes([data[2] ^ mac_in[2], data[3] ^ mac_in[3]])
+            cand_idac_hex = cand_idac.hex().upper()
+            idac_state = b04.get("idac_state")
+            auth_ok = False
+            if idac_state == 0xAA:
+                auth_ok = cand_idac_hex == b04["idac_hex"]
+            elif idac_state == 0x00:
+                # Step 1 learning: 0x00 -> 0x55 (stores candidate IDac & R1; returns state_byte 0x04)
+                b04["idac_hex"] = cand_idac_hex
+                b04["idac_state"] = 0x55
+                b04["idac_state_hex"] = "0x55"
+                self._last_r_chal = r_chal
+                auth_ok = False
+            elif idac_state == 0x55:
+                # Step 2 learning: 0x55 -> 0xAA requires matching IDac and fresh R2 != R1
+                if cand_idac_hex == b04["idac_hex"] and r_chal != self._last_r_chal:
+                    self.dflash = bytearray(
+                        elv_adapt_dflash(
+                            bytes(self.dflash),
+                            vin=b34["vin"],
+                            k5=b34["slot_a_hex"],
+                            power_class=b34["power_class"],
+                            idac=cand_idac,
+                            config_byte=b34["config"],
+                            brand_byte=b34["brand"],
+                            seed10=self.seed10,
+                        )
                     )
-                    idp = bytes.fromhex(b04["idp_hex"])
-                    rep = bytes([
-                        0x03,
-                        mac_out[0],
-                        mac_out[1],
-                        mac_out[2] ^ idp[0],
-                        mac_out[3] ^ idp[1],
-                        0x00,
-                        0x00,
-                        0x07,
-                    ])
-                    self._enqueue(ELV_WFS_ELV_CAN_ID, rep)
+                    self.parsed = elv_parse_dflash(bytes(self.dflash), seed10=self.seed10)
+                    b04 = self.parsed["block04"]
+                    self._last_r_chal = r_chal
+                    auth_ok = True
+            if auth_ok:
+                # Autonomous 'casc' sets bfdc bit 0 only — NOT bit 0x10 (so it does NOT unlock `10 02`).
+                self.wfs5_authorized = True
+                mac_out = elv_wfs5_mac(
+                    b34["slot_a_hex"], b34["power_class"], r_chal, ELV_WFS5_CASC, ELV_WFS5_SUFFIX_01A_TYPE3
+                )
+                idp = bytes.fromhex(b04["idp_hex"])
+                rep = bytes([
+                    0x03,
+                    mac_out[0],
+                    mac_out[1],
+                    mac_out[2] ^ idp[0],
+                    mac_out[3] ^ idp[1],
+                    0x00,
+                    0x00,
+                    0x07,
+                ])
+                self._enqueue(ELV_WFS_ELV_CAN_ID, rep)
+            else:
+                self._enqueue(ELV_WFS_ELV_CAN_ID, b"\x03\xde\xad\xbe\xef\x00\x00\x04")
             return
 
         if aid == ELV_DEV_MEM_TX_ID and len(data) == 8 and data[5:8] == b"42B":
@@ -1052,9 +1101,10 @@ def test_elv_c2_c3_c4_h1_h3_h8_can_safety_and_dpdu(tmp_path: Path) -> None:
     from contitool.can.elv import ElvCanLink
     from contitool.progress import OperationCancelledError
 
-    # C3: (0x731, 0x79B) registered in D-PDU SLAVE_UDS_PAIRS & PRIME_PAIRS
+    # C3: (0x731, 0x79B) registered in D-PDU SLAVE_UDS_PAIRS & PRIME_PAIRS, and WFS5 (0x01B, 0x01A) in PRIME_PAIRS
     assert (0x731, 0x79B) in SLAVE_UDS_PAIRS
     assert PRIME_PAIRS[0x731] == (0x731, 0x79B)
+    assert PRIME_PAIRS[0x01B] == (0x01B, 0x01A)
 
     # C4: 29-bit UDS ID sets is_extended_id=True on send_frame
     sent_msgs: list[can.Message] = []
@@ -2892,6 +2942,242 @@ def test_elv_1102_boot_window_k5_recovery_and_backup_resolve_fixes(tmp_path: Pat
     finally:
         win.close()
         set_lang("ru")
+
+
+def test_elv_wfs5_idp_recovery_can_cli_and_gui(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """WFS5 0x01B 'casc' -> 0x01A Type 3 IDp (ELV MAC) recovery works read-only, with 2E 02E1 reset+restore, in adapt/reset-idac, CLI, and GUI."""
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QLabel, QLineEdit
+
+    from contitool.gui.app import create_window
+    from contitool.gui.screens.elv import ElvReadIdpDialog
+    from contitool.i18n import set_lang
+
+    custom_seed10 = bytes.fromhex("5C21A904F3887E1B6D42")
+    vin = "WVWZZZAUZJW000001"
+    k5_hex = "0F1E2D3C4B5A69788796A5B4C3D2E1F0"
+    pc = 0x5C
+    idp_hex = "A956"
+    idac_hex = "6BAB"
+
+    raw_locked = make_synth_elv_dflash(
+        active_pool=1,
+        format_64k=False,
+        vin=vin,
+        k5_hex=k5_hex,
+        power_class=pc,
+        cfg=0x80,
+        brand=0x01,
+        mode=0x02,
+        idp_hex=idp_hex,
+        idac_hex=idac_hex,
+        idac_state=0xAA,
+        bolt_state=0x5A,
+        seed10=custom_seed10,
+    )
+    raw_unlocked = make_synth_elv_dflash(
+        active_pool=1,
+        format_64k=False,
+        vin=vin,
+        k5_hex=k5_hex,
+        power_class=pc,
+        cfg=0x80,
+        brand=0x01,
+        mode=0x02,
+        idp_hex=idp_hex,
+        idac_hex=idac_hex,
+        idac_state=0xAA,
+        bolt_state=0xC3,
+        seed10=custom_seed10,
+    )
+    parsed_true = elv_parse_dflash(raw_locked, seed10=custom_seed10)
+    assert parsed_true["all_crc_ok"] is True
+    assert elv_parse_dflash(raw_locked)["crc_valid_count"] == 37
+    dec33 = bytes.fromhex(next(r["data_hex"] for r in parsed_true["records"] if r["vaddr"] == 0x0789))
+
+    class Wfs5BootWindowBus(FakeElvBus):
+        """37/47 custom-seed10 ELV with UDS 11 02 boot-window K_5 recovery + firmware-faithful 0x01B/0x01A Type 3."""
+
+        def __init__(self, dflash_32k: bytes, *, seed10: bytes) -> None:
+            super().__init__(dflash_32k, seed10=seed10)
+            self._window_left = 0
+
+        def _current_block34_ram(self) -> bytes:
+            dec34 = bytes.fromhex(next(r["data_hex"] for r in self.parsed["records"] if r["vaddr"] == 0x07D1))
+            return (dec34 + b"\x0b" + struct.pack(">I", elv_crc32(dec34 + b"\x0b")) + b"\xff\xff\xff").ljust(0x68, b"\xff")
+
+        def _handle_uds(self, req: bytes) -> None:
+            if req[:2] == b"\x11\x02" and not self.in_bootloader:
+                self._window_left = 4
+            super()._handle_uds(req)
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            if msg.arbitration_id == ELV_DEV_MEM_TX_ID and len(msg.data) == 8 and bytes(msg.data[5:8]) == b"42B":
+                addr = struct.unpack_from("<I", msg.data, 0)[0]
+                length = msg.data[4]
+                if 1 <= length <= 8 and 0xFFFFD4D5 <= addr < 0xFFFFD4D5 + 0x138:
+                    self.sent_frames.append(msg)
+                    if self._window_left > 0 and 0xFFFFD4D5 <= addr < 0xFFFFD4D5 + 0x68:
+                        self._window_left -= 1
+                        off = addr - 0xFFFFD4D5
+                        chunk = self._current_block34_ram()[off : off + length].ljust(8, b"\xff")
+                        self._enqueue(ELV_DEV_MEM_RX_ID, chunk)
+                        return
+                    if 0xFFFFD4D5 <= addr < 0xFFFFD4D5 + len(dec33):
+                        off = addr - 0xFFFFD4D5
+                        chunk = dec33[off : off + length].ljust(8, b"\xff")
+                    else:
+                        chunk = b"\xff" * 8
+                    self._enqueue(ELV_DEV_MEM_RX_ID, chunk)
+                    return
+            super().send(msg, timeout=timeout)
+
+    # 1. Strictly read-only can_elv_read_dflash(cluster_idac=6BAB) recovers BOTH K_5 (11 02) AND IDp + IDac (0x01B/0x01A)
+    bus_ro = Wfs5BootWindowBus(raw_locked, seed10=custom_seed10)
+    rd_ro = can_elv_read_dflash("fake", out_dir=tmp_path / "ro_ok", cluster_idac=idac_hex, bus=bus_ro)
+    assert bus_ro.reset_idac_count == 0
+    assert rd_ro["verify_02f9"]["match"] is True
+    assert rd_ro["dflash_parsed"]["block34"]["slot_a_hex"] == k5_hex
+    assert rd_ro["dflash_parsed"]["block04"]["idp_hex"] == idp_hex
+    assert rd_ro["dflash_parsed"]["block04"]["idac_hex"] == idac_hex
+    assert rd_ro["dflash_parsed"]["block04"]["idac_state"] == 0xAA
+    assert rd_ro["dflash_parsed"]["block04"]["wfs5_recovered"] is True
+    assert rd_ro["dflash_parsed"]["wfs5_idp_recovery"]["source"] == "wfs5_01b_casc_readonly"
+    assert rd_ro["dflash_parsed"]["wfs5_idp_recovery"]["mutated"] is False
+    rep_ro = json.loads((tmp_path / "ro_ok" / "elv_report.json").read_text(encoding="utf-8"))
+    assert rep_ro["wfs5_idp_recovery"]["idp_hex"] == idp_hex
+    assert rep_ro["block04"]["idp_hex"] == idp_hex
+
+    # 2. Wrong cluster_idac in can_elv_read_dflash stays fail-closed with zero writes
+    bus_bad = Wfs5BootWindowBus(raw_locked, seed10=custom_seed10)
+    rd_bad = can_elv_read_dflash("fake", out_dir=tmp_path / "ro_bad", cluster_idac="9999", bus=bus_bad)
+    assert bus_bad.reset_idac_count == 0
+    assert rd_bad["dflash_parsed"]["block34"]["slot_a_hex"] == k5_hex
+    assert rd_bad["dflash_parsed"]["block04"]["idp_hex"] == ""
+    assert rd_bad["dflash_parsed"]["wfs5_idp_recovery_diag"]["reason"] == "idac_mismatch"
+
+    # 3. Direct can_elv_read_idp: read-only with matching IDac (0 writes) vs blocked without IDac/reset
+    res_ro = can_elv_read_idp("fake", current_k5=k5_hex, cluster_idac=idac_hex, allow_reset_idac=False, bus=bus_ro)
+    assert res_ro["ok"] is True and res_ro["idp_hex"] == idp_hex and res_ro["mutated"] is False
+    assert bus_ro.reset_idac_count == 0
+    with pytest.raises(RuntimeError, match="IDac"):
+        can_elv_read_idp("fake", current_k5=k5_hex, allow_reset_idac=False, bus=bus_ro)
+    assert bus_ro.reset_idac_count == 0
+
+    # 4. Direct can_elv_read_idp with allow_reset_idac=True on unknown-IDac locked (0x5A) unit:
+    #    preflight -> 2E 02E1 reset -> 2-step learn (0x00 -> 0x55 -> 0xAA) + R3 verify -> restore 0x00
+    bus_rst = Wfs5BootWindowBus(raw_locked, seed10=custom_seed10)
+    res_rst = can_elv_read_idp("fake", current_k5=k5_hex, allow_reset_idac=True, bus=bus_rst)
+    assert res_rst["ok"] is True
+    assert res_rst["idp_hex"] == idp_hex
+    assert res_rst["source"] == "wfs5_01b_casc_learn_restore"
+    assert res_rst["reset_idac_before"] is True
+    assert res_rst["idac_restored_unlearned"] is True
+    assert res_rst["restore_ok"] is True
+    assert res_rst["status"]["idac_locked"] is False
+    assert bus_rst.reset_idac_count == 2  # Once before probe + once to restore 0x00
+
+    # 5. Unlocked bolt (0xC3) with allow_reset_idac=True MUST abort during read-only preflight BEFORE 2E 02E1!
+    bus_unl = Wfs5BootWindowBus(raw_unlocked, seed10=custom_seed10)
+    with pytest.raises(RuntimeError, match="0x00"):
+        can_elv_read_idp("fake", current_k5=k5_hex, allow_reset_idac=True, bus=bus_unl)
+    assert bus_unl.reset_idac_count == 0
+    assert bus_unl.parsed["block04"]["idac_state"] == 0xAA  # Original pairing untouched
+
+    # 6. can_elv_reset_idac & can_elv_adapt on 37/47 locked (0x5A) unit auto-recover IDp and keep IDac at 0x00
+    bus_ops = Wfs5BootWindowBus(raw_locked, seed10=custom_seed10)
+    rid = can_elv_reset_idac("fake", backup_dir=tmp_path / "ops_rid", bus=bus_ops)
+    assert rid["ok"] is True
+    assert rid["idp_hex"] == idp_hex
+    assert rid["post_status"]["idac_locked"] is False
+
+    ad = can_elv_adapt(
+        "fake",
+        new_vin="WVWZZZAUZJW000002",
+        new_k5="AA" * 16,
+        new_power_class=0x76,
+        backup_dir=tmp_path / "ops_ad",
+        bus=bus_ops,
+    )
+    assert ad["ok"] is True
+    assert ad["idp_hex"] == idp_hex
+    assert ad["post_status"]["idac_locked"] is False
+
+    # 7. CLI `elv read-idp` gating & execution
+    capsys.readouterr()
+    assert cli_main(["elv", "read-idp", "--port", "COM9", "--reset-idac"]) == 1
+    assert "--yes" in capsys.readouterr().err
+
+    called_cli: dict[str, Any] = {}
+
+    def _fake_cli_read_idp(port: str, **kwargs: Any) -> dict[str, Any]:
+        called_cli["port"] = port
+        called_cli.update(kwargs)
+        return {"ok": True, "verified": True, "idp_hex": idp_hex, "mutated": False}
+
+    import importlib
+
+    cli_mod = importlib.import_module("contitool.cli.main")
+
+    monkeypatch.setattr(cli_mod, "can_elv_read_idp", _fake_cli_read_idp)
+    assert cli_main(["elv", "read-idp", "--port", "COM9", "--cluster-idac", idac_hex, "--current-k5", k5_hex]) == 0
+    cli_out = json.loads(capsys.readouterr().out)
+    assert cli_out["idp_hex"] == idp_hex
+    assert called_cli["cluster_idac"] == idac_hex
+    assert called_cli["allow_reset_idac"] is False
+
+    # 8. Headless Qt GUI (EN & RU): open_from_read_result + open_from_report_file + ElvReadIdpDialog validation
+    QSettings().clear()
+    set_lang("en")
+    app, win = create_window()
+    try:
+        ro_report_path = Path(rd_ro["saved_files"]["report"])
+        for open_fn in (
+            lambda: win.elv_screen.open_from_report_file(ro_report_path),
+            lambda: (win.elv_screen.close_elv(), win.elv_screen.open_from_read_result(rd_ro)),
+        ):
+            open_fn()
+            for lang in ("en", "ru"):
+                set_lang(lang)
+                app.processEvents()
+                assert win.elv_screen.current_k5_hex == k5_hex
+                assert win.elv_screen.current_idp_hex == idp_hex
+                page_w = win.elv_screen.page_area.widget()
+                assert page_w is not None
+                labels = [lbl.text() for lbl in page_w.findChildren(QLabel)]
+                edits = [ed.text() for ed in page_w.findChildren(QLineEdit)]
+                ledger = [lbl.text() for lbl in win.elv_screen.nav_dumps.findChildren(QLabel)]
+                assert k5_hex in edits
+                assert idp_hex in edits
+                assert any(idac_hex in e for e in edits)
+                assert any("2 B · WFS5" in t for t in labels)
+                assert any(f"IDp WFS5: {idp_hex}" in t for t in labels)
+                assert any(f"{idp_hex} (WFS5)" in t for t in ledger)
+
+        # Dialog validation checks
+        dlg_locked = ElvReadIdpDialog(idac_locked=True, initial_idac="", has_k5=True, parent=win)
+        assert dlg_locked.cb_reset_idac.isChecked() is True
+        assert dlg_locked.btn_ok.isEnabled() is True
+        dlg_locked.cb_reset_idac.setChecked(False)
+        assert dlg_locked.btn_ok.isEnabled() is False
+        dlg_locked.ed_idac.setText(idac_hex)
+        assert dlg_locked.btn_ok.isEnabled() is True
+        assert dlg_locked.selected_idac_hex == idac_hex
+        assert dlg_locked.allow_reset_idac is False
+        dlg_locked.close()
+
+        dlg_unlearned = ElvReadIdpDialog(idac_locked=False, initial_idac="", has_k5=True, parent=win)
+        assert dlg_unlearned.btn_ok.isEnabled() is True
+        assert dlg_unlearned.allow_reset_idac is False
+        dlg_unlearned.close()
+    finally:
+        win.close()
+        set_lang("ru")
+
 
 
 

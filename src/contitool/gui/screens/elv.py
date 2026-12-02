@@ -12,6 +12,7 @@ from typing import Any
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -35,6 +36,7 @@ from contitool.can.elv import (
     can_elv_check_bootloader,
     can_elv_clear_dtc,
     can_elv_read_dflash,
+    can_elv_read_idp,
     can_elv_reset_idac,
     can_elv_status,
     can_elv_virginize,
@@ -255,6 +257,24 @@ def _is_ram_k5_confirmed(
     return True
 
 
+def _is_wfs5_idp_confirmed(parsed: dict[str, Any] | None) -> bool:
+    if not isinstance(parsed, dict):
+        return False
+    b04 = parsed.get("block04")
+    if not isinstance(b04, dict) or len(str(b04.get("idp_hex") or "").strip()) != 4:
+        return False
+    wfs_rec = parsed.get("wfs5_idp_recovery")
+    flagged = bool(b04.get("wfs5_recovered")) or (
+        isinstance(wfs_rec, dict) and bool(wfs_rec.get("ok") and wfs_rec.get("verified"))
+    )
+    if not flagged:
+        return False
+    if isinstance(wfs_rec, dict):
+        if wfs_rec.get("ok") is False or wfs_rec.get("verified") is False:
+            return False
+    return True
+
+
 def _is_parsed_block_crc_valid(
     parsed: dict[str, Any] | None,
     block_key: str,
@@ -301,6 +321,7 @@ def _sanitize_dflash_parsed(
     """Clear garbled Block 34 / 4 / 2 fields in parsed dicts or legacy JSON reports when CRC-32 failed."""
     out = dict(parsed)
     ram_ok = _is_ram_k5_confirmed(out, verify_02f9)
+    wfs5_idp_ok = _is_wfs5_idp_confirmed(out)
 
     if isinstance(out.get("block34"), dict) and not _is_parsed_block_crc_valid(out, "block34", _ELV_BLOCK34_VADDRS):
         b34 = dict(out["block34"])
@@ -322,12 +343,13 @@ def _sanitize_dflash_parsed(
     if isinstance(out.get("block04"), dict) and not _is_parsed_block_crc_valid(out, "block04", _ELV_BLOCK04_VADDRS):
         b04 = dict(out["block04"])
         b04["crc_ok"] = False
-        b04["idp_hex"] = ""
-        b04["idac_hex"] = ""
-        b04["idac_state"] = None
-        b04["idac_state_hex"] = None
-        b04["idac_state_label"] = elv_idac_state_label(None)
         b04["last_r_hex"] = ""
+        if not wfs5_idp_ok:
+            b04["idp_hex"] = ""
+            b04["idac_hex"] = ""
+            b04["idac_state"] = None
+            b04["idac_state_hex"] = None
+            b04["idac_state_label"] = elv_idac_state_label(None)
         out["block04"] = b04
 
     if isinstance(out.get("block02"), dict) and not _is_parsed_block_crc_valid(out, "block02", _ELV_BLOCK02_VADDRS):
@@ -454,6 +476,168 @@ class ElvConfirmWriteDialog(Dialog):
         self.finish(ok=self.btn_ok)
 
 
+class ElvReadIdpDialog(Dialog):
+    """Dialog to read ELV partner MAC `IDp` over Komfort CAN via WFS5 `0x01B` `'casc'` → `0x01A` Type 3."""
+
+    def __init__(
+        self,
+        *,
+        idac_locked: bool | None,
+        initial_idac: str = "",
+        has_k5: bool = False,
+        uses_bridge: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(
+            parent,
+            tr("Чтение IDp (MAC ELV) по WFS5 0x01B/0x01A", "Read IDp (ELV MAC) via WFS5 0x01B/0x01A"),
+            tr(
+                "Считывает 2-байтный партнёрский IDp (MAC ELV) напрямую по шине Komfort CAN с подтверждением по двум независимым челленджам.",
+                "Reads ELV's 2-byte partner IDp (ELV MAC) directly over Komfort CAN, confirmed across two independent challenges.",
+            ),
+            width=600,
+        )
+        self.body.setSpacing(10)
+        self._idac_locked = idac_locked
+
+        info = Callout("info")
+        if idac_locked is False:
+            info.label.setText(
+                tr(
+                    "<b>Привязка приборки сейчас сброшена (<code>IDac = 0x00</code>):</b> программа выполнит "
+                    "2-шаговый обмен <code>0x01B → 0x01A</code>, подтвердит <code>IDp</code> и автоматически "
+                    "вернёт <code>IDac</code> обратно в автообучение (<code>0x00</code>).",
+                    "<b>Cluster pairing is currently unlearned (<code>IDac = 0x00</code>):</b> ContiTool will run "
+                    "the 2-step <code>0x01B → 0x01A</code> handshake, verify <code>IDp</code>, and automatically "
+                    "restore <code>IDac</code> back to auto-learn (<code>0x00</code>).",
+                )
+            )
+        else:
+            info.label.setText(
+                tr(
+                    "<b>Режим без записи (read-only):</b> если известен <code>IDac</code> приборной панели, "
+                    "привязанной к этой ELV (4 HEX), укажите его ниже — ELV подтвердит пару и вернёт "
+                    "<code>IDp</code> без каких-либо записей и без счётчиков ошибок.<br>"
+                    "<b>Если <code>IDac</code> неизвестен (донорская ELV):</b> включите опцию сброса "
+                    "<code>2E 02E1</code> — программа проверит связь и закрытый ригель, временно сбросит "
+                    "<code>IDac</code>, считает <code>IDp</code> и вернёт <code>IDac</code> в автообучение (<code>0x00</code>).",
+                    "<b>Read-only mode (0 writes):</b> if you know the paired cluster's <code>IDac</code> (4 hex), "
+                    "enter it below — ELV verifies it and returns <code>IDp</code> with zero ECU writes and zero error counters.<br>"
+                    "<b>If <code>IDac</code> is unknown (donor ELV):</b> enable the <code>2E 02E1</code> reset option — "
+                    "ContiTool preflights the bus and locked bolt first, resets <code>IDac</code>, reads <code>IDp</code>, "
+                    "and restores <code>IDac</code> back to auto-learn (<code>0x00</code>).",
+                )
+            )
+        self.body.addWidget(info)
+
+        bolt_note = Callout("warn")
+        bolt_note.label.setText(
+            tr(
+                "<b>Условие:</b> ригель рулевой колонки должен быть <b>закрыт (<code>0x5A</code>)</b>, режим — "
+                "<code>Adapted (Mode 2)</code>. При открытом ригеле (<code>0xC3</code>) обмен безопасно отменится до любых записей.",
+                "<b>Precondition:</b> steering lock bolt must be <b>locked (<code>0x5A</code>)</b> in "
+                "<code>Adapted (Mode 2)</code>. If the bolt is unlocked (<code>0xC3</code>), preflight aborts before any writes.",
+            )
+        )
+        self.body.addWidget(bolt_note)
+
+        if uses_bridge:
+            br_box = Callout("warn")
+            br_box.label.setText(
+                tr(
+                    "<b>Через RAM-мост шлюза J533:</b> на время обмена WFS5 шлюз временно переводит канал ch0 в режим моста.",
+                    "<b>Via J533 RAM-Bridge:</b> the gateway temporarily bridges Komfort channel ch0 during the WFS5 exchange.",
+                )
+            )
+            self.body.addWidget(br_box)
+
+        if not has_k5:
+            k5_note = hint(
+                tr(
+                    "Текущий ключ K_5 ещё не считан — при запуске он будет автоматически получен из Data Flash / RAM.",
+                    "Current K_5 is not loaded yet — it will be auto-resolved from Data Flash / RAM.",
+                )
+            )
+            self.body.addWidget(k5_note)
+
+        self.ed_idac = QLineEdit(initial_idac.strip().upper())
+        self.ed_idac.setFont(mono_font(12))
+        self.ed_idac.setPlaceholderText(
+            tr("4 HEX, например A1B2 (пусто при сбросе IDac)", "4 hex, e.g. A1B2 (optional if resetting IDac)")
+        )
+        cell_idac, lbl_badge = ElvScreen._field_box(
+            tr("ID ПРИБОРНОЙ ПАНЕЛИ (IDAC, 2 БАЙТА HEX)", "CLUSTER ID (IDAC, 2 BYTES HEX)"),
+            self.ed_idac,
+        )
+        ElvScreen._bind_hex_validator(
+            self.ed_idac,
+            lbl_badge,
+            2,
+            allow_empty=True,
+            empty_label=tr("опц.", "opt."),
+        )
+        self.body.addWidget(cell_idac)
+
+        self.cb_reset_idac = QCheckBox(
+            tr(
+                "Разрешить сброс привязки IDac (2E 02E1) с автовозвратом в 0x00, если IDac неизвестен / не совпал",
+                "Allow IDac reset (2E 02E1) with auto-restore to 0x00 if IDac is unknown or mismatched",
+            )
+        )
+        self.cb_reset_idac.setChecked(idac_locked is True and not initial_idac.strip())
+        if idac_locked is False:
+            self.cb_reset_idac.setVisible(False)
+        self.body.addWidget(self.cb_reset_idac)
+
+        self.btn_ok = button(tr("Считать IDp", "Read IDp"), "PrimaryBtn", slot=self._try_accept)
+        self.btn_ok.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.finish(ok=self.btn_ok)
+
+        self.ed_idac.textChanged.connect(self._update_btn_state)
+        self.cb_reset_idac.toggled.connect(self._update_btn_state)
+        self._update_btn_state()
+
+    @property
+    def selected_idac_hex(self) -> str | None:
+        raw = _clean_hex(self.ed_idac.text()).upper()
+        return raw if len(raw) == 4 else None
+
+    @property
+    def allow_reset_idac(self) -> bool:
+        return bool(self.cb_reset_idac.isChecked()) if self._idac_locked is not False else False
+
+    def _update_btn_state(self) -> None:
+        raw = _clean_hex(self.ed_idac.text())
+        hex_valid = len(raw) == 4 and all(c in "0123456789abcdefABCDEF" for c in raw)
+        if raw and not hex_valid:
+            self.btn_ok.setEnabled(False)
+            return
+        if self._idac_locked is False:
+            self.btn_ok.setEnabled(True)
+            return
+        self.btn_ok.setEnabled(hex_valid or self.cb_reset_idac.isChecked())
+
+    def _try_accept(self) -> None:
+        raw = _clean_hex(self.ed_idac.text())
+        if raw:
+            try:
+                _validate_hex_exact(raw, 2, "IDac")
+            except ValueError as exc:
+                QMessageBox.warning(self, tr("Проверьте IDac", "Check IDac"), str(exc))
+                return
+        elif self._idac_locked is not False and not self.cb_reset_idac.isChecked():
+            QMessageBox.warning(
+                self,
+                tr("Укажите IDac или разрешите сброс", "Enter IDac or Allow Reset"),
+                tr(
+                    "Введите известный IDac приборной панели (4 HEX) для read-only чтения либо отметьте сброс IDac (2E 02E1).",
+                    "Enter the known cluster IDac (4 hex) for read-only readout, or check IDac reset (2E 02E1).",
+                ),
+            )
+            return
+        self.accept()
+
+
 class ElvScreen(QWidget):
     """Unified workspace for 2B ELV / J764 (Marquardt 3Q0 905 861) matching BcmScreen and MrrScreen."""
 
@@ -491,6 +675,8 @@ class ElvScreen(QWidget):
         self._pflash_path: Path | None = None
         self._report_path: Path | None = None
         self._verify_02f9: dict[str, Any] | None = None
+        self._recovered_idp_hex: str = ""
+        self._recovered_idp_source: str = ""
         self._bootloader_check: dict[str, Any] | None = None
         self._dtcs: list[dict[str, Any]] | None = None
 
@@ -569,6 +755,9 @@ class ElvScreen(QWidget):
     def _is_block04_valid(self) -> bool:
         return _is_parsed_block_crc_valid(self._dflash_parsed, "block04", _ELV_BLOCK04_VADDRS)
 
+    def _is_block04_idp_valid(self) -> bool:
+        return self._is_block04_valid() or _is_wfs5_idp_confirmed(self._dflash_parsed)
+
     def _is_block02_valid(self) -> bool:
         return _is_parsed_block_crc_valid(self._dflash_parsed, "block02", _ELV_BLOCK02_VADDRS)
 
@@ -581,10 +770,12 @@ class ElvScreen(QWidget):
 
     @property
     def current_idp_hex(self) -> str:
-        if not self._is_block04_valid():
-            return ""
-        b04 = (self._dflash_parsed or {}).get("block04") or {}
-        return str(b04.get("idp_hex") or "").upper()
+        if self._is_block04_idp_valid():
+            b04 = (self._dflash_parsed or {}).get("block04") or {}
+            val = str(b04.get("idp_hex") or "").upper()
+            if val:
+                return val
+        return self._recovered_idp_hex
 
     def _current_mode(self) -> int | None:
         if "mode" in self._status and self._status["mode"] is not None:
@@ -640,6 +831,8 @@ class ElvScreen(QWidget):
         self._pflash_path = None
         self._report_path = None
         self._verify_02f9 = None
+        self._recovered_idp_hex = ""
+        self._recovered_idp_source = ""
         self._dtcs = None
         self._bootloader_check = None
         self._show_eeelib_records = False
@@ -689,6 +882,8 @@ class ElvScreen(QWidget):
             self._active_seed10 = None
             self._pflash_path = None
             self._verify_02f9 = None
+            self._recovered_idp_hex = ""
+            self._recovered_idp_source = ""
             self._bootloader_check = None
             self._dtcs = None
             self._show_eeelib_records = False
@@ -713,6 +908,9 @@ class ElvScreen(QWidget):
                 dict(res["dflash_parsed"]),
                 verify_02f9=self._verify_02f9,
             )
+            if self._is_block04_idp_valid():
+                self._recovered_idp_hex = ""
+                self._recovered_idp_source = ""
             if not self._draft_cur_k5 and self.current_k5_hex:
                 self._draft_cur_k5 = self.current_k5_hex
         if dflash_path is not None:
@@ -780,6 +978,8 @@ class ElvScreen(QWidget):
         self._pflash_path = eff_pflash
         self._report_path = None
         self._verify_02f9 = None
+        self._recovered_idp_hex = ""
+        self._recovered_idp_source = ""
         self._bootloader_check = None
         self._dtcs = None
         self._show_eeelib_records = False
@@ -877,6 +1077,8 @@ class ElvScreen(QWidget):
         self._gateway_bridge = False
         self._gateway_channel = 0
         self._bootloader_check = None
+        self._recovered_idp_hex = ""
+        self._recovered_idp_source = ""
         self._show_eeelib_records = False
         self._report_path = path
 
@@ -922,40 +1124,68 @@ class ElvScreen(QWidget):
                     report_parsed[opt_k] = data[opt_k]
             if isinstance(data.get("ram_recovery"), dict):
                 report_parsed["ram_recovery"] = dict(data["ram_recovery"])
+            if isinstance(data.get("wfs5_idp_recovery"), dict):
+                report_parsed["wfs5_idp_recovery"] = dict(data["wfs5_idp_recovery"])
 
         if sibling_parsed is not None:
             sanitized_sibling = _sanitize_dflash_parsed(sibling_parsed, verify_02f9=verify_02f9_in)
+            rep_sha = str((report_parsed or {}).get("sha256") or "")
+            sib_sha = str(sanitized_sibling.get("sha256") or "")
+            sha_ok = not rep_sha or not sib_sha or rep_sha == sib_sha
             if (
                 report_parsed is not None
+                and sha_ok
                 and not _is_parsed_block_crc_valid(sanitized_sibling, "block34", _ELV_BLOCK34_VADDRS)
                 and _is_ram_k5_confirmed(report_parsed, verify_02f9_in)
             ):
-                rep_sha = str(report_parsed.get("sha256") or "")
-                sib_sha = str(sanitized_sibling.get("sha256") or "")
-                if not rep_sha or not sib_sha or rep_sha == sib_sha:
-                    sib_b34 = dict(sanitized_sibling.get("block34") or {})
-                    rep_b34 = report_parsed.get("block34") or {}
-                    for k_b34 in (
-                        "vin",
-                        "slot_a_hex",
-                        "power_class",
-                        "power_class_hex",
-                        "config",
-                        "config_hex",
-                        "brand",
-                        "brand_hex",
-                        "mode",
-                        "mode_hex",
-                        "mode_label",
-                    ):
-                        if k_b34 in rep_b34 and rep_b34[k_b34] not in (None, ""):
-                            sib_b34[k_b34] = rep_b34[k_b34]
-                    sib_b34["slot_a_hex"] = str(sib_b34.get("slot_a_hex") or "").upper()
-                    sib_b34["ram_recovered"] = True
-                    sib_b34["crc_ok"] = False
-                    sanitized_sibling["block34"] = sib_b34
-                    if isinstance(report_parsed.get("ram_recovery"), dict):
-                        sanitized_sibling["ram_recovery"] = dict(report_parsed["ram_recovery"])
+                sib_b34 = dict(sanitized_sibling.get("block34") or {})
+                rep_b34 = report_parsed.get("block34") or {}
+                for k_b34 in (
+                    "vin",
+                    "slot_a_hex",
+                    "power_class",
+                    "power_class_hex",
+                    "config",
+                    "config_hex",
+                    "brand",
+                    "brand_hex",
+                    "mode",
+                    "mode_hex",
+                    "mode_label",
+                ):
+                    if k_b34 in rep_b34 and rep_b34[k_b34] not in (None, ""):
+                        sib_b34[k_b34] = rep_b34[k_b34]
+                sib_b34["slot_a_hex"] = str(sib_b34.get("slot_a_hex") or "").upper()
+                sib_b34["ram_recovered"] = True
+                sib_b34["crc_ok"] = False
+                sanitized_sibling["block34"] = sib_b34
+                if isinstance(report_parsed.get("ram_recovery"), dict):
+                    sanitized_sibling["ram_recovery"] = dict(report_parsed["ram_recovery"])
+            if (
+                report_parsed is not None
+                and sha_ok
+                and not _is_parsed_block_crc_valid(sanitized_sibling, "block04", _ELV_BLOCK04_VADDRS)
+                and _is_wfs5_idp_confirmed(report_parsed)
+            ):
+                sib_b04 = dict(sanitized_sibling.get("block04") or {})
+                rep_b04 = report_parsed.get("block04") or {}
+                for k_b04 in (
+                    "idp_hex",
+                    "idac_hex",
+                    "idac_state",
+                    "idac_state_hex",
+                    "idac_state_label",
+                ):
+                    if k_b04 in rep_b04 and rep_b04[k_b04] not in (None, ""):
+                        sib_b04[k_b04] = rep_b04[k_b04]
+                sib_b04["idp_hex"] = str(sib_b04.get("idp_hex") or "").upper()
+                if sib_b04.get("idac_hex"):
+                    sib_b04["idac_hex"] = str(sib_b04["idac_hex"]).upper()
+                sib_b04["wfs5_recovered"] = True
+                sib_b04["crc_ok"] = False
+                sanitized_sibling["block04"] = sib_b04
+                if isinstance(report_parsed.get("wfs5_idp_recovery"), dict):
+                    sanitized_sibling["wfs5_idp_recovery"] = dict(report_parsed["wfs5_idp_recovery"])
             self._dflash_parsed = sanitized_sibling
         elif report_parsed is not None:
             self._dflash_parsed = _sanitize_dflash_parsed(report_parsed, verify_02f9=verify_02f9_in)
@@ -967,7 +1197,7 @@ class ElvScreen(QWidget):
         parsed_b04 = (self._dflash_parsed or {}).get("block04") or {}
         parsed_b31 = (self._dflash_parsed or {}).get("block31") or {}
         b34_crc_ok = _is_parsed_block_crc_valid(self._dflash_parsed, "block34", _ELV_BLOCK34_VADDRS) or _is_ram_k5_confirmed(self._dflash_parsed, verify_02f9_in)
-        b04_crc_ok = _is_parsed_block_crc_valid(self._dflash_parsed, "block04", _ELV_BLOCK04_VADDRS)
+        b04_crc_ok = _is_parsed_block_crc_valid(self._dflash_parsed, "block04", _ELV_BLOCK04_VADDRS) or _is_wfs5_idp_confirmed(self._dflash_parsed)
         b31_crc_ok = parsed_b31.get("crc_ok") is not False
 
         passport_in = dict(data.get("passport") or {}) if isinstance(data.get("passport"), dict) else {}
@@ -1028,6 +1258,8 @@ class ElvScreen(QWidget):
         self._pflash_path = None
         self._report_path = None
         self._verify_02f9 = None
+        self._recovered_idp_hex = ""
+        self._recovered_idp_source = ""
         self._bootloader_check = None
         self._dtcs = None
 
@@ -1640,13 +1872,20 @@ class ElvScreen(QWidget):
         )
 
         idp_hex = self.current_idp_hex
+        idp_wfs5 = bool(
+            idp_hex
+            and not self._is_block04_valid()
+            and (_is_wfs5_idp_confirmed(self._dflash_parsed) or bool(self._recovered_idp_hex))
+        )
         idp_crc_err = bool(
             not idp_hex
             and self._dflash_parsed
             and self._dflash_parsed.get("crc_total_count")
-            and not self._is_block04_valid()
+            and not self._is_block04_idp_valid()
         )
-        if idp_hex:
+        if idp_hex and idp_wfs5:
+            idp_txt, idp_tone = f"{idp_hex} (WFS5)", "ok"
+        elif idp_hex:
             idp_txt, idp_tone = idp_hex, "info"
         elif idp_crc_err:
             idp_txt, idp_tone = tr("ошибка CRC", "CRC error"), "err"
@@ -1804,7 +2043,9 @@ class ElvScreen(QWidget):
         b34_crc_ok = self._is_block34_crc_valid()
         b34_k5_ok = self._is_block34_k5_valid()
         b34_ram_ok = _is_ram_k5_confirmed(parsed, self._verify_02f9)
-        b04_ok = self._is_block04_valid()
+        b04_crc_ok = self._is_block04_valid()
+        b04_wfs5_ok = _is_wfs5_idp_confirmed(parsed)
+        b04_ok = b04_crc_ok or b04_wfs5_ok
         b02_ok = self._is_block02_valid()
         b31_ok = b31.get("crc_ok") is not False
 
@@ -1952,17 +2193,33 @@ class ElvScreen(QWidget):
                     if ram_is_1102
                     else "from ECU RAM"
                 )
+                if b04_wfs5_ok:
+                    idp_tail_ru = (
+                        " Партнёрский <code>IDp</code> (MAC ELV) также считан и подтверждён по WFS5 <code>0x01B/0x01A</code>."
+                    )
+                    idp_tail_en = (
+                        " Partner <code>IDp</code> (ELV MAC) was also recovered and verified via WFS5 <code>0x01B/0x01A</code>."
+                    )
+                else:
+                    idp_tail_ru = (
+                        " Партнёрский <code>IDp</code> (MAC ELV) можно считать по CAN кнопкой «Считать IDp…» "
+                        "(read-only при известном <code>IDac</code> или со сбросом <code>2E 02E1</code> и автовозвратом в <code>0x00</code>)."
+                    )
+                    idp_tail_en = (
+                        " Partner <code>IDp</code> (ELV MAC) can be read over CAN via “Read IDp…” "
+                        "(read-only with known <code>IDac</code>, or via <code>2E 02E1</code> reset with auto-restore to <code>0x00</code>)."
+                    )
                 co_enc.label.setText(
                     tr(
                         f"<b>Зашифрованные блоки EEH (2, 4, 5, 34) не прошли CRC-32 (нестандартный <code>seed10</code> в PFLASH <code>0x0003FC00..0x0003FFFF</code>).</b> "
                         f"{xfer_ru} выполнено без ошибок (открытые блоки дампа валидны). "
-                        f"Текущий ключ <code>K_5</code> восстановлен {src_ru} и подтверждён подписью <code>22 02F9</code>; "
-                        "остальные зашифрованные поля (IDp, IDac, счётчики) скрыты во избежание искажённых байтов. "
+                        f"Текущий ключ <code>K_5</code> восстановлен {src_ru} и подтверждён подписью <code>22 02F9</code>."
+                        f"{idp_tail_ru} "
                         "Для полной расшифровки 47/47 загрузите PFLASH этого блока (256 КБ или сектор 0x3FC00).",
                         f"<b>Encrypted EEH blocks (2, 4, 5, 34) failed CRC-32 (non-standard PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> on this unit).</b> "
                         f"{xfer_en} completed cleanly (unencrypted blocks are valid). "
-                        f"<code>K_5</code> was recovered {src_en} and verified via <code>22 02F9</code>; "
-                        "other encrypted fields (IDp, IDac, counters) are withheld to prevent corrupted output. "
+                        f"<code>K_5</code> was recovered {src_en} and verified via <code>22 02F9</code>."
+                        f"{idp_tail_en} "
                         "Load this unit's PFLASH (256 KB or 1 KB 0x3FC00 sector) for full 47/47 decryption.",
                     )
                 )
@@ -1980,17 +2237,29 @@ class ElvScreen(QWidget):
                     )
                 )
             co_enc_lay = co_enc.layout()
-            if co_enc_lay is not None and self._dflash_bytes is not None:
+            if co_enc_lay is not None and (self._dflash_bytes is not None or (not self._offline_mode and not self.current_idp_hex)):
                 pf_row = QHBoxLayout()
                 pf_row.setContentsMargins(0, 4, 0, 0)
-                btn_co_pflash = button(
-                    tr("Загрузить PFLASH (seed10)…", "Load PFLASH (seed10)…"),
-                    "InlineBtn",
-                    slot=self.action_load_pflash_file,
-                )
-                btn_co_pflash.setEnabled(not busy)
-                btn_co_pflash.setCursor(Qt.CursorShape.PointingHandCursor)
-                pf_row.addWidget(btn_co_pflash)
+                pf_row.setSpacing(8)
+                if not self._offline_mode and not self.current_idp_hex:
+                    btn_co_idp = button(
+                        tr("Считать IDp по CAN (WFS5)…", "Read IDp over CAN (WFS5)…"),
+                        "PrimaryBtn" if b34_ram_ok else "InlineBtn",
+                        slot=self.action_read_idp,
+                    )
+                    btn_co_idp.setEnabled(not busy and not bridge_blocked)
+                    btn_co_idp.setToolTip(self._bridge_blocked_tip() if bridge_blocked else "")
+                    btn_co_idp.setCursor(Qt.CursorShape.PointingHandCursor)
+                    pf_row.addWidget(btn_co_idp)
+                if self._dflash_bytes is not None:
+                    btn_co_pflash = button(
+                        tr("Загрузить PFLASH (seed10)…", "Load PFLASH (seed10)…"),
+                        "InlineBtn",
+                        slot=self.action_load_pflash_file,
+                    )
+                    btn_co_pflash.setEnabled(not busy)
+                    btn_co_pflash.setCursor(Qt.CursorShape.PointingHandCursor)
+                    pf_row.addWidget(btn_co_pflash)
                 pf_row.addStretch(1)
                 co_enc_lay.addLayout(pf_row)  # type: ignore[attr-defined]
             lay.addWidget(co_enc)
@@ -2085,8 +2354,11 @@ class ElvScreen(QWidget):
         wfs_grid.addWidget(c_k5, 1, 0, 1, 2)
 
         # Row 2: IDp | IDac
+        idp_via_wfs5 = bool(idp_val and not b04_crc_ok and (b04_wfs5_ok or bool(self._recovered_idp_hex)))
         idp_crc_err = (not idp_val) and bool(parsed and parsed.get("crc_total_count")) and not b04_ok
-        if idp_val:
+        if idp_val and idp_via_wfs5:
+            idp_badge, idp_btone = "2 B · WFS5", "ok"
+        elif idp_val:
             idp_badge, idp_btone = "2 B", "info"
         elif idp_crc_err:
             idp_badge, idp_btone = tr("ошибка CRC", "CRC ERR"), "err"
@@ -2096,13 +2368,36 @@ class ElvScreen(QWidget):
         ed_idp = _ro_line(idp_val, "—", bold=True)
         btn_cp_idp = button(tr("Копировать", "Copy"), "InlineBtn", slot=lambda v=idp_val: self._copy_text(v, "IDp"))
         btn_cp_idp.setEnabled(bool(idp_val))
+        idp_trailing: list[QWidget] = [btn_cp_idp]
+        if not self._offline_mode and not idp_val:
+            btn_rd_idp = button(tr("Считать IDp…", "Read IDp…"), "InlineBtn", slot=self.action_read_idp)
+            btn_rd_idp.setEnabled(not busy and not bridge_blocked)
+            btn_rd_idp.setToolTip(
+                self._bridge_blocked_tip()
+                if bridge_blocked
+                else tr(
+                    "Считать IDp (MAC ELV) напрямую по WFS5 0x01B/0x01A",
+                    "Read IDp (ELV MAC) directly via WFS5 0x01B/0x01A",
+                )
+            )
+            idp_trailing.append(btn_rd_idp)
         c_idp, _ = self._field_box(
             tr("ID ПАРТНЁРА ELV (IDP ДЛЯ ПРИБОРКИ)", "ELV PARTNER ID (IDP FOR CLUSTER)"),
             ed_idp,
             badge_text=idp_badge,
             badge_tone=idp_btone,
-            trailing=(btn_cp_idp,),
-            tip=tr("Уникальный 2-байтный ID этой защёлки для прописки в приборной панели 17", "Unique 2-byte ID of this ELV to register in 17 instrument cluster"),
+            trailing=tuple(idp_trailing),
+            tip=(
+                tr(
+                    "2-байтный ID этой защёлки, подтверждённый по двум челленджам WFS5 0x01B/0x01A",
+                    "2-byte ID of this ELV verified across two WFS5 0x01B/0x01A challenges",
+                )
+                if idp_via_wfs5
+                else tr(
+                    "Уникальный 2-байтный ID этой защёлки для прописки в приборной панели 17",
+                    "Unique 2-byte ID of this ELV to register in 17 instrument cluster",
+                )
+            ),
         )
         wfs_grid.addWidget(c_idp, 2, 0)
 
@@ -2172,7 +2467,7 @@ class ElvScreen(QWidget):
             )
         )
         show_seed10 = bool((parsed and parsed.get("seed10_detected")) or self._active_seed10 is not None)
-        if parsed or show_02f9_verified or show_02f9_skipped or show_seed10:
+        if parsed or show_02f9_verified or show_02f9_skipped or show_seed10 or idp_via_wfs5:
             strip = QFrame()
             strip.setObjectName("ResultStrip")
             sl = QHBoxLayout(strip)
@@ -2240,6 +2535,11 @@ class ElvScreen(QWidget):
                 lbl_s10.setFont(mono_font(10))
                 set_tone(lbl_s10, "info")
                 sl.addWidget(lbl_s10)
+            if idp_via_wfs5:
+                lbl_idp_wfs = QLabel(f"IDp WFS5: {idp_val} (0x01B/0x01A)")
+                lbl_idp_wfs.setFont(mono_font(10))
+                set_tone(lbl_idp_wfs, "ok")
+                sl.addWidget(lbl_idp_wfs)
             sl.addStretch(1)
             sec_wfs.body.addWidget(strip)
 
@@ -3260,7 +3560,7 @@ class ElvScreen(QWidget):
         )
         if not out:
             return
-        payload = {
+        payload: dict[str, Any] = {
             "ecu_kind": "elv",
             "diag_addr": "2B",
             "passport": self._passport,
@@ -3269,6 +3569,9 @@ class ElvScreen(QWidget):
             "verify_02f9": self._verify_02f9,
             "dtcs": self._dtcs,
         }
+        if self._recovered_idp_hex:
+            payload["recovered_idp_hex"] = self._recovered_idp_hex
+            payload["recovered_idp_source"] = self._recovered_idp_source
         try:
             Path(out).write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         except OSError as exc:
@@ -3400,12 +3703,16 @@ class ElvScreen(QWidget):
             return
         gen = self._session_gen
         active_seed10 = self._active_seed10
+        if self._is_open:
+            self._refresh_cluster_from_provider()
+        cluster_idac = str((self._cluster_material or {}).get("cluster_mac_id") or "").strip() or None
 
         def _task(rep: Any) -> dict[str, Any]:
             res = can_elv_read_dflash(
                 port,
                 out_dir=s_dir,
                 seed10=active_seed10,
+                cluster_idac=cluster_idac,
                 interface=iface,
                 via_gateway=via_gw,
                 gateway_bridge=gw_br,
@@ -3428,6 +3735,117 @@ class ElvScreen(QWidget):
         self.runner.run_task(
             tr("Чтение 32 КБ Data Flash ELV", "Read 32 KB ELV Data Flash"),
             _task,
+            on_success=_done,
+        )
+
+    def action_read_idp(self) -> None:
+        if self.runner.is_busy:
+            return
+        self._sync_drafts()
+        if self._via_gateway and not self._gateway_bridge:
+            QMessageBox.warning(
+                self,
+                tr("Чтение IDp недоступно", "IDp Read Unavailable"),
+                self._bridge_blocked_tip(),
+            )
+            return
+
+        cur_k5: str | None = self.current_k5_hex or None
+        if cur_k5 is None:
+            cur_k5_raw = _clean_hex(self._draft_cur_k5)
+            if cur_k5_raw:
+                try:
+                    cur_k5 = _validate_hex_exact(cur_k5_raw, 16, tr("Текущий ключ K_5 защёлки", "Current ELV K_5 key"))
+                except ValueError as exc:
+                    QMessageBox.warning(self, tr("Проверьте ключ K_5", "Check K_5 Key"), str(exc))
+                    return
+
+        if not ensure_ready(self.conn, self):
+            return
+
+        if self._is_open:
+            self._refresh_cluster_from_provider()
+        init_idac = str((self._cluster_material or {}).get("cluster_mac_id") or "").strip().upper()
+        idac_locked = self._status.get("idac_locked")
+        uses_bridge = bool(self._via_gateway and self._gateway_bridge)
+
+        dlg = ElvReadIdpDialog(
+            idac_locked=idac_locked if isinstance(idac_locked, bool) else None,
+            initial_idac=init_idac,
+            has_k5=bool(cur_k5),
+            uses_bridge=uses_bridge,
+            parent=self,
+        )
+        if not run_dialog(dlg) or self.runner.is_busy:
+            return
+
+        cand_idac = dlg.selected_idac_hex
+        allow_reset = dlg.allow_reset_idac
+        port, iface = self.conn.port, self.conn.interface
+        via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
+        active_seed10 = self._active_seed10
+        b34 = (self._dflash_parsed or {}).get("block34") or {}
+        pc = self._status.get("power_class")
+        if pc is None and self._is_block34_k5_valid():
+            pc = b34.get("power_class")
+        gen = self._session_gen
+
+        def _done(res: dict[str, Any]) -> None:
+            if not _qt_valid(self) or not self._is_open or self._session_gen != gen:
+                return
+            if isinstance(res.get("passport"), dict):
+                for k, v in res["passport"].items():
+                    if v is not None and v != "":
+                        self._passport[k] = v
+            if isinstance(res.get("status"), dict):
+                for k, v in res["status"].items():
+                    if v is not None and v != "":
+                        self._status[k] = v
+            idp_val = str(res.get("idp_hex") or "").upper()
+            if idp_val:
+                self._recovered_idp_hex = idp_val
+                self._recovered_idp_source = str(res.get("source") or "wfs5")
+                if isinstance(self._dflash_parsed, dict) and not self._is_block04_valid():
+                    self._dflash_parsed["wfs5_idp_recovery"] = {
+                        k: v for k, v in res.items() if k not in ("passport", "status", "profile")
+                    }
+                    b04 = dict(self._dflash_parsed.get("block04") or {})
+                    b04["idp_hex"] = idp_val
+                    b04["wfs5_recovered"] = True
+                    b04["crc_ok"] = False
+                    if res.get("idac_hex"):
+                        b04["idac_hex"] = str(res["idac_hex"]).upper()
+                    if res.get("idac_state") is not None:
+                        st_i = int(res["idac_state"])
+                        b04["idac_state"] = st_i
+                        b04["idac_state_hex"] = f"0x{st_i:02X}"
+                        b04["idac_state_label"] = elv_idac_state_label(st_i)
+                    self._dflash_parsed["block04"] = b04
+            self._refresh_all()
+            self.changed.emit()
+            if idp_val:
+                self.note.emit(
+                    tr(
+                        f"IDp (MAC ELV) = {idp_val} успешно считан и подтверждён по WFS5 0x01B/0x01A.",
+                        f"IDp (ELV MAC) = {idp_val} read and verified via WFS5 0x01B/0x01A.",
+                    )
+                )
+
+        self.runner.run_task(
+            tr("Чтение IDp (MAC ELV) по WFS5", "Read IDp (ELV MAC) via WFS5"),
+            lambda rep: can_elv_read_idp(
+                port,
+                current_k5=cur_k5,
+                power_class=pc,
+                cluster_idac=cand_idac,
+                allow_reset_idac=allow_reset,
+                seed10=active_seed10,
+                interface=iface,
+                via_gateway=via_gw,
+                gateway_bridge=gw_br,
+                gateway_channel=gw_ch,
+                reporter=rep,
+            ),
             on_success=_done,
         )
 
@@ -3508,10 +3926,19 @@ class ElvScreen(QWidget):
                 self._dflash_bytes = None
                 self._dflash_parsed = None
                 self._dflash_path = None
+                if res.get("idp_hex"):
+                    self._recovered_idp_hex = str(res["idp_hex"]).upper()
+                    self._recovered_idp_source = str(res.get("idp_source") or "wfs5")
                 self._draft_cur_k5 = new_k5
                 self._refresh_all()
                 self.changed.emit()
-                self.note.emit(tr("ELV успешно привязана к автомобилю (2E 02E2).", "ELV adapted to vehicle successfully (2E 02E2)."))
+                idp_note = f" (IDp: {self._recovered_idp_hex})" if self._recovered_idp_hex else ""
+                self.note.emit(
+                    tr(
+                        f"ELV успешно привязана к автомобилю (2E 02E2){idp_note}.",
+                        f"ELV adapted to vehicle successfully (2E 02E2){idp_note}.",
+                    )
+                )
             else:
                 if (self._verify_02f9 or {}).get("match"):
                     self._draft_cur_k5 = new_k5
@@ -3792,11 +4219,41 @@ class ElvScreen(QWidget):
                 self._passport = dict(res["post_passport"])
             if isinstance(res.get("post_status"), dict):
                 self._status = dict(res["post_status"])
+            idp_val = str(res.get("idp_hex") or "").upper()
+            if idp_val:
+                self._recovered_idp_hex = idp_val
+                self._recovered_idp_source = str(res.get("idp_source") or "wfs5")
+                if isinstance(self._dflash_parsed, dict) and not self._is_block04_valid():
+                    self._dflash_parsed["wfs5_idp_recovery"] = {
+                        "ok": True,
+                        "verified": True,
+                        "source": self._recovered_idp_source,
+                        "idp_hex": idp_val,
+                        "idac_hex": "0000",
+                        "idac_state": 0x00,
+                        "mutated": True,
+                        "idac_restored_unlearned": True,
+                    }
+                    b04 = dict(self._dflash_parsed.get("block04") or {})
+                    b04["idp_hex"] = idp_val
+                    b04["idac_hex"] = "0000"
+                    b04["idac_state"] = 0x00
+                    b04["idac_state_hex"] = "0x00"
+                    b04["idac_state_label"] = elv_idac_state_label(0x00)
+                    b04["wfs5_recovered"] = True
+                    b04["crc_ok"] = False
+                    self._dflash_parsed["block04"] = b04
             self._refresh_all()
             self.changed.emit()
 
             if res.get("ok"):
-                self.note.emit(tr("Привязка приборки (IDac) сброшена в автообучение.", "Cluster link (IDac) reset to auto-learn."))
+                idp_note = f" (IDp: {idp_val})" if idp_val else ""
+                self.note.emit(
+                    tr(
+                        f"Привязка приборки (IDac) сброшена в автообучение{idp_note}.",
+                        f"Cluster link (IDac) reset to auto-learn{idp_note}.",
+                    )
+                )
             else:
                 msg = tr(
                     "Команда 2E 02E1 выполнена, но флаг привязки приборки (DID 0x02EE) остался активным.",
@@ -3864,7 +4321,7 @@ class ElvScreen(QWidget):
             pc = self._status.get("power_class")
         if pc is None and self._is_block34_k5_valid():
             pc = b34.get("power_class")
-        idac = (b04.get("idac_hex") or None) if self._is_block04_valid() else None
+        idac = (b04.get("idac_hex") or None) if self._is_block04_idp_valid() else None
         gen = self._session_gen
 
         def _done(res: dict[str, Any]) -> None:

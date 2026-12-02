@@ -136,9 +136,11 @@ OBJT_PROTOCOL, OBJT_BUSTYPE, OBJT_COMPARAM, OBJT_PINTYPE = 0x8021, 0x8022, 0x802
 NONRAW_PAIRS = ((0x710, 0x77A), (0x6F0, 0x6F1))  # diagnostics, then the factory RAM-loader
 # Known slave ECU UDS pairs behind J533 (17 Kombi / FPK_E, 09 BCM / J519, 13 ACC Radar / MRRevo14F, 2B ELV / J764).
 SLAVE_UDS_PAIRS = ((0x714, 0x77E), (0x70E, 0x778), (0x757, 0x7C1), (0x731, 0x79B))
+# Non-UDS raw CAN request/response pairs that also need CAN1 priming on primed D-PDU VCIs (e.g. 2B ELV WFS5 0x01B -> 0x01A).
+PRIME_RAW_PAIRS = ((0x01B, 0x01A),)
 # A VCI that needs CAN1 primed filters the raw monitor to the priming link's response id, so CAN1 is primed with the
-# pair of whatever id we are about to send on: gateway UDS, the RAM-loader, or a slave ECU UDS channel.
-PRIME_PAIRS = {tx: (tx, rx) for tx, rx in (*NONRAW_PAIRS, *SLAVE_UDS_PAIRS)}
+# pair of whatever id we are about to send on: gateway UDS, the RAM-loader, a slave ECU UDS channel, or WFS5 0x01B/0x01A.
+PRIME_PAIRS = {tx: (tx, rx) for tx, rx in (*NONRAW_PAIRS, *SLAVE_UDS_PAIRS, *PRIME_RAW_PAIRS)}
 NONRAW_BUS, NONRAW_PROTOCOL = "ISO_11898_2_DWCAN", "ISO_11898_RAW"
 NONRAW_PINS = ((6, "HI"), (14, "LOW"))
 NONRAW_VERIFY_WAIT = 2.0  # the gateway answers 10 03 in under a millisecond; this only has to outlast the driver

@@ -47,6 +47,7 @@ from contitool.can import (
     can_elv_check_bootloader,
     can_elv_clear_dtc,
     can_elv_read_dflash,
+    can_elv_read_idp,
     can_elv_reset_idac,
     can_elv_status,
     can_elv_virginize,
@@ -2481,8 +2482,13 @@ def cmd_elv(args: argparse.Namespace) -> int:
 
     # ── Online CAN workflows ──
 
-    needs_confirm = action in ("adapt", "virginize", "reset-idac", "clear-dtc") or (
-        action == "check-bootloader" and bool(getattr(args, "enter_programming", False))
+    needs_confirm = (
+        action in ("adapt", "virginize", "reset-idac", "clear-dtc")
+        or (action == "check-bootloader" and bool(getattr(args, "enter_programming", False)))
+        or (
+            action == "read-idp"
+            and (bool(getattr(args, "reset_idac", False)) or bool(getattr(args, "lock_cluster_idac", False)))
+        )
     )
     if needs_confirm and not getattr(args, "yes", False):
         if action == "check-bootloader":
@@ -2492,6 +2498,15 @@ def cmd_elv(args: argparse.Namespace) -> int:
                     "и выполняет сброс (11 01). Для подтверждения добавьте флаг --yes.",
                     "elv check-bootloader --enter-programming switches 2B ELV into bootloader mode (10 02) "
                     "and resets it (11 01). Pass --yes to confirm.",
+                )
+            )
+        if action == "read-idp":
+            raise ValueError(
+                tr(
+                    "Команда elv read-idp с флагом --reset-idac / --lock-cluster-idac изменяет привязку IDac "
+                    "в блоке 2B ELV. Для подтверждения добавьте флаг --yes.",
+                    "elv read-idp with --reset-idac / --lock-cluster-idac modifies cluster IDac pairing "
+                    "in the 2B ELV module. Pass --yes to confirm.",
                 )
             )
         raise ValueError(
@@ -2577,11 +2592,17 @@ def cmd_elv(args: argparse.Namespace) -> int:
                 reporter=rep,
             )
         elif action == "read-dflash":
+            eff_cl_idac = getattr(args, "idac", None)
+            if eff_cl_idac is None and getattr(args, "cluster_dflash", None):
+                cl_df_b = clean_user_path(args.cluster_dflash).read_bytes()
+                cl_cf_b = clean_user_path(args.cluster_cflash).read_bytes() if getattr(args, "cluster_cflash", None) else None
+                eff_cl_idac = elv_extract_cluster_material(cl_df_b, cl_cf_b).get("cluster_mac_id") or None
             s_dir = default_session_dir(base_out, "elv_dflash")
             res = can_elv_read_dflash(
                 port,
                 out_dir=s_dir,
                 seed10=eff_seed10,
+                cluster_idac=eff_cl_idac,
                 interface=args.interface,
                 via_gateway=via_gw,
                 gateway_bridge=via_gw,
@@ -2592,6 +2613,32 @@ def cmd_elv(args: argparse.Namespace) -> int:
             res = {k: v for k, v in res.items() if k != "dflash_bytes"}
             if "dflash_parsed" in res and not getattr(args, "records", False):
                 res["dflash_parsed"] = {k: v for k, v in res["dflash_parsed"].items() if k != "records"}
+        elif action == "read-idp":
+            eff_cl_idac = getattr(args, "idac", None)
+            eff_cur_k5 = getattr(args, "current_k5", None)
+            eff_pc = getattr(args, "power_class", None)
+            if getattr(args, "cluster_dflash", None):
+                cl_df_b = clean_user_path(args.cluster_dflash).read_bytes()
+                cl_cf_b = clean_user_path(args.cluster_cflash).read_bytes() if getattr(args, "cluster_cflash", None) else None
+                cl_mat = elv_extract_cluster_material(cl_df_b, cl_cf_b)
+                if eff_cl_idac is None:
+                    eff_cl_idac = cl_mat.get("cluster_mac_id") or None
+                if eff_pc is None:
+                    eff_pc = cl_mat.get("power_class")
+            res = can_elv_read_idp(
+                port,
+                current_k5=eff_cur_k5,
+                power_class=eff_pc,
+                cluster_idac=eff_cl_idac,
+                allow_reset_idac=bool(getattr(args, "reset_idac", False)),
+                lock_cluster_idac=bool(getattr(args, "lock_cluster_idac", False)),
+                seed10=eff_seed10,
+                interface=args.interface,
+                via_gateway=via_gw,
+                gateway_bridge=via_gw,
+                gateway_channel=gw_ch,
+                reporter=rep,
+            )
         elif action == "adapt":
             assert adapt_vin is not None and adapt_k5 is not None and adapt_pc is not None
             s_dir = default_session_dir(base_out, "elv_adapt")
@@ -3179,6 +3226,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         choices=(
             "status",
             "read-dflash",
+            "read-idp",
             "adapt",
             "virginize",
             "reset-idac",
@@ -3189,8 +3237,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "adapt-dflash",
         ),
         help=tr(
-            "Действие: status, read-dflash, adapt, virginize, reset-idac, check-bootloader, clear-dtc, inspect, virginize-dflash, adapt-dflash",
-            "Action: status, read-dflash, adapt, virginize, reset-idac, check-bootloader, clear-dtc, inspect, virginize-dflash, adapt-dflash",
+            "Действие: status, read-dflash, read-idp, adapt, virginize, reset-idac, check-bootloader, clear-dtc, inspect, virginize-dflash, adapt-dflash",
+            "Action: status, read-dflash, read-idp, adapt, virginize, reset-idac, check-bootloader, clear-dtc, inspect, virginize-dflash, adapt-dflash",
         ),
     )
     p_elv.add_argument("--port", help=tr("Порт CAN-адаптера", "CAN adapter port"))
@@ -3207,8 +3255,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_elv.add_argument("--current-k5", help=tr("Текущий 16-байтный ключ K_5 защёлки (32 hex; если не указан — считывается автоматически из Data Flash по CAN)", "Current 16-byte ELV K_5 key (32 hex; auto-read from CAN Data Flash if omitted)"))
     p_elv.add_argument("--virgin-k5", help=tr("Опциональный 16-байтный транспортный ключ K_5 для Virgin (по умолчанию сохраняется текущий)", "Optional 16-byte Virgin transport K_5 key (keeps current key by default)"))
     p_elv.add_argument("--power-class", type=_parse_u8_hex, help=tr("Байт PowerClass автомобиля в hex (например 6F или 0x76)", "Vehicle PowerClass byte in hex (e.g. 6F or 0x76)"))
-    p_elv.add_argument("--idac", help=tr("Опциональный 2-байтный IDac приборной панели (4 hex; для adapt-dflash без указания — автообучение 0x00)", "Optional 2-byte instrument cluster IDac (4 hex; omit in adapt-dflash for auto-learn 0x00)"))
-    p_elv.add_argument("--lock-cluster-idac", action="store_true", help=tr("В adapt-dflash сразу прописать и залочить (0xAA) IDac из --cluster-dflash", "In adapt-dflash immediately lock (0xAA) cluster IDac from --cluster-dflash"))
+    p_elv.add_argument("--idac", "--cluster-idac", dest="idac", help=tr("Опциональный 2-байтный IDac приборной панели (4 hex; read-only чтение IDp в read-dflash / read-idp; в adapt-dflash без указания — автообучение 0x00)", "Optional 2-byte instrument cluster IDac (4 hex; read-only IDp probe in read-dflash / read-idp; omit in adapt-dflash for auto-learn 0x00)"))
+    p_elv.add_argument("--reset-idac", action="store_true", help=tr("В read-idp разрешить сброс IDac (2E 02E1) → чтение IDp → возврат в автообучение 0x00 (требует --yes)", "In read-idp allow resetting IDac (2E 02E1) → read IDp → restore auto-learn 0x00 (requires --yes)"))
+    p_elv.add_argument("--lock-cluster-idac", action="store_true", help=tr("В adapt-dflash / read-idp сразу залочить (0xAA) указанный IDac вместо автообучения 0x00", "In adapt-dflash / read-idp lock (0xAA) the supplied cluster IDac instead of restoring auto-learn 0x00"))
     p_elv.add_argument("--cfg", type=_parse_u8_hex, help=tr("Байт конфигурации WFS5 в hex (например 80 или 0x80, по умолчанию 0x80)", "WFS5 config byte in hex (e.g. 80 or 0x80, default 0x80)"))
     p_elv.add_argument("--brand", type=_parse_u8_hex, help=tr("Байт бренда WFS5 в hex (например 01 или 0x01, по умолчанию 0x01)", "WFS5 brand byte in hex (e.g. 01 or 0x01, default 0x01)"))
     p_elv.add_argument("--no-verify-02f9", action="store_true", help=tr("Пропустить онлайн-проверку криптоподписи 22 02F9 после read-dflash", "Skip live 22 02F9 MAC check after read-dflash"))
