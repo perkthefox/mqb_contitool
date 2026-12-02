@@ -1,5 +1,26 @@
 # Changelog / История изменений
 
+## 2.3.0-rc14 — 2026-12-03
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc14` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc14` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc14` (поверх `2.3.0-rc13`)
+- **`13 ACC Radar` Gen 2 (`MPC5675K`: `0682`, `X720`, `0771`, `0780`, [issues #201](https://github.com/perkthefox/mqb_contitool/issues/201), [#202](https://github.com/perkthefox/mqb_contitool/issues/202), [#209](https://github.com/perkthefox/mqb_contitool/issues/209), [#211](https://github.com/perkthefox/mqb_contitool/issues/211)) — устранена корневая причина перезагрузки ЭБУ (таймаута `XCP DTO` на `f006…`) при загрузке RAM-драйвера прошивки:**
+  - Прежняя рабочая область Gen 2 в `TLB1[0x15]` (`0x40057000`, `0x40057100`, `0x40058000`, `0x4005A800`) перекрывала активный 40-элементный массив радарных треков в SRAM (`0x40053410..0x4005FE8B`), и перезапись указателя под-объекта элемента (`+0x34C`, маркер `0x80000000`) вызывала мгновенное исключение и сброс радара по CAN при любом адаптере (`SLCAN`, `CANable`, `CAN Hacker`, `VAS 6154A`).
+  - Рабочая область всех профилей Gen 2 перенесена в проверенную свободную 8-КиБ страницу **`TLB1[0x04]` (`0x40060000..0x40061FFF`, `tsz=0x03`, нулевые ссылки в прошивках `0682 / X720 / 0771 / 0780`)**: блок управления `0x40060000`, драйвер быстрой записи `0x40060100`, буфер 64-байтного батча `0x40060700` (параметризованный `stage_buffer_addr` вместо `0x40058000`), драйвер прошивки сектора `0x40060800`, маркер MMU-хука `0x40068C08` (внутри неиспользуемой `TLB1[0x08]`).
+  - В `xcp_flash_write_sectors()` изменён порядок загрузки и восстановления буферов в SRAM: `flash_drv_low` (`0x4007C000`) теперь записывается последним непосредственно перед запуском драйвера сектора и восстанавливается первым в блоке `finally`, сокращая окно перекрытия области KS/NvM.
+
+### 🇬🇧 What's New in `2.3.0-rc14` (since `2.3.0-rc13`)
+- **`13 ACC Radar` Gen 2 (`MPC5675K`: `0682`, `X720`, `0771`, `0780`, [issues #201](https://github.com/perkthefox/mqb_contitool/issues/201), [#202](https://github.com/perkthefox/mqb_contitool/issues/202), [#209](https://github.com/perkthefox/mqb_contitool/issues/209), [#211](https://github.com/perkthefox/mqb_contitool/issues/211)) — fixed the root cause of ECU resets (`Timed out waiting for XCP DTO` on `f006…`) during flash RAM driver upload:**
+  - The previous Gen 2 workspace in `TLB1[0x15]` (`0x40057000`, `0x40057100`, `0x40058000`, `0x4005A800`) overlapped the live 40-element radar track array in SRAM (`0x40053410..0x4005FE8B`); overwriting an element's `+0x34C` sub-object pointer (`0x80000000` sentinel) triggered an immediate exception and ECU reboot across all adapter types (`SLCAN`, `CANable`, `CAN Hacker`, `VAS 6154A`).
+  - Relocated all Gen 2 profiles into the verified unused 8 KiB **`TLB1[0x04]` (`0x40060000..0x40061FFF`, `tsz=0x03`, zero code/data references across `0682 / X720 / 0771 / 0780`)**: control block `0x40060000`, fast-write RAM driver `0x40060100`, parameterized 64-byte staging buffer `0x40060700` (replacing `0x40058000`), flash sector driver `0x40060800`, and MMU hook sentinel `0x40068C08` (inside unused `TLB1[0x08]`).
+  - Reordered SRAM upload/restore in `xcp_flash_write_sectors()` so `flash_drv_low` (`0x4007C000`) is written last immediately before launching the sector driver and restored first in `finally`, minimizing the KS/NvM SRAM overlap window.
+
 ## 2.3.0-rc13 — 2026-12-02
 
 > [!WARNING]
