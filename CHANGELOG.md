@@ -1,5 +1,54 @@
 # Changelog / История изменений
 
+## 2.3.0-rc13 — 2026-12-02
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc13` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc13` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc13` (поверх `2.3.0-rc12`)
+- **`2B ELV / J764` (`3Q0 905 861`, ПО `0032`) — чтение 2-байтного партнёрского `IDp` (MAC ELV) по CAN (`WFS5 0x01B 'casc' → 0x01A Type 3`) на блоках с нестандартным `seed10` (`37/47 CRC`):**
+  - Добавлена функция `can_elv_read_idp()` и внутренний протокол `_recover_idp_via_wfs5_casc()` с обязательной проверкой по двум независимым случайным челленджам (`R1 != R2`, вероятность ложного срабатывания `2^-48`), работающий как на прямом Komfort CAN, так и через RAM-мост `J533` (`ch0`), включая адаптеры `VAS 6154 / VNCI 6154A` (пара `(0x01B, 0x01A)` добавлена в `PRIME_PAIRS` D-PDU).
+  - **Режим без записи (read-only):** если в `can_elv_read_dflash()` (или GUI при открытой панели `17 FPK_E / Kombi`) известен `IDac` приборной панели, привязанной к ELV, программа автоматически считывает и подтверждает `IDp` + `IDac` по `0x01B/0x01A` при закрытом ригеле (`0x5A`) с нулём записей в ЭБУ и нулём счётчиков ошибок, сохраняя `wfs5_idp_recovery` в `elv_report.json`.
+  - **Режим для неизвестного `IDac` / сброшенной привязки (`0x00`):** в `can_elv_read_idp(..., allow_reset_idac=True)` перед любым сбросом `2E 02E1` выполняется read-only preflight `0x01B` (гарантирует отмену до записей при открытом ригеле `0xC3` или отсутствии связи), затем выполняется 2-шаговое обучение + проверочный челлендж и автоматический возврат `IDac` в автообучение (`0x00`) в блоке `finally`.
+  - В `can_elv_adapt()` и `can_elv_reset_idac()` на блоках `37/47` с закрытым ригелем (`0x5A`) добавлено автоматическое считывание `IDp` по `0x01B/0x01A` с сохранением состояния `IDac = 0x00`.
+  - **GUI и CLI:** добавлены диалог `ElvReadIdpDialog` и кнопка **«Считать IDp…»** на экране `2B ELV`, отображение подтверждённого `IDp` (`2 B · WFS5`, сводка в боковой панели, сравнение с `17 FPK_E` и сохранение при открытии `elv_report.json`), а также CLI-команда `contitool elv read-idp` и флаги `--cluster-idac` / `--reset-idac`.
+- **`13 ACC Radar` (`5Q0 907 572 R` ПО `0771`, [issue #202](https://github.com/perkthefox/mqb_contitool/issues/202) & `5Q0 907 572 K`):**
+  - В `xcp_write_ram_unchecked()` / `xcp_write_ram()` добавлены безопасные повторы (`retries=3`) с очисткой приёмной очереди и обязательной ресинхронизацией адреса `XCP SET_MTA (0xF6)` перед повтором `XCP DOWNLOAD (0xF0)` — устраняет обрыв загрузки RAM-драйвера при единичных потерях/задержках XCP DTO без сдвига MTA.
+  - В `xcp_configure_sram_exec()` добавлено сохранение и немедленное восстановление `xcp_r3_arg_state` в блоке `finally` (одновременно с восстановлением указателя и маркера `TLB1[0x15]`) как при успешном выполнении, так и при таймауте `XCP SYNCH (0xFC)`.
+  - В `mrr_support_info()` добавлен префикс ASAM/ODX `EV_ACCMRRBoschVW372` (фикс классификации радаров Bosch `5Q0 907 572 K` для XCP-чтения и диагностики).
+- **`17 Kombi VDD` (`5E0 920 861 B`, Škoda Octavia III, ПО `2210`):**
+  - Добавлен подтверждённый профиль `SW 2210` (`0xFEDD2878` / `0xFEDC8B0C` / `nvm_block_delta=-1`) и таблица `EEL_KOMBI_2210_IDS` (`130` блоков, `8 321` Б).
+  - Добавлена поддержка 64 КБ формата дампов программатора V850 (`4 Б` данные + `4 Б` статус-маска пустых слов) и разбор заголовков `EEL T05` со счётчиком стираний в `hdr[5]` (`is_kombi_dflash`, `normalize_kombi_dflash_input`, `unpack_kombi_physical_dflash`).
+- **`09 BCM` — обработка `7F 80 02 35` (`NRC 0x35 invalidKey`) при адаптации радиоключей FFB:**
+  - При несовпадении переданного GFA с фактическим GFA внутри `09 BCM` функция `can_bcm_adapt_ffb()` автоматически считывает реальный GFA из BCM по XCP и повторяет `80 01 + 80 02` (`gfa_source="bcm_xcp_fallback"`), а если авточтение невозможно — выводит понятную двуязычную ошибку с причиной и рекомендациями.
+  - В GUI (`BcmScreen`) ключ GFA открытой панели `17` больше не подставляется автоматически в поле GFA `09 BCM`, если в BCM активна защита компонентов (`cp_active`).
+- **`17 FPK_E / AID` ([issue #196](https://github.com/perkthefox/mqb_contitool/issues/196)):**
+  - Исправлены подписи `target_label` профилей `5400` (`83A920700D`) и `4320` (`83A920700B / 83A920800B`).
+
+### 🇬🇧 What's New in `2.3.0-rc13` (since `2.3.0-rc12`)
+- **`2B ELV / J764` (`3Q0 905 861`, SW `0032`) — recover 2-byte partner `IDp` (ELV MAC) over CAN (`WFS5 0x01B 'casc' → 0x01A Type 3`) on custom-`seed10` (`37/47 CRC`) units:**
+  - Added `can_elv_read_idp()` and `_recover_idp_via_wfs5_casc()` requiring two independent random challenges (`R1 != R2`, `2^-48` false-positive bound), supporting both direct Komfort CAN and `J533 RAM-bridge ch0`, including `VAS 6154 / VNCI 6154A` primed D-PDU adapters (`(0x01B, 0x01A)` registered in `dpdu.PRIME_PAIRS`).
+  - **Strictly read-only mode:** when `cluster_idac` is supplied to `can_elv_read_dflash()` (or an open `17 FPK_E / Kombi` cluster is present in GUI), ContiTool automatically recovers and verifies `IDp` + `IDac` via `0x01B/0x01A` while the steering bolt is locked (`0x5A`) with zero ECU writes and zero error counters, persisting `wfs5_idp_recovery` in `elv_report.json`.
+  - **Unknown `IDac` / unlearned (`0x00`) mode:** `can_elv_read_idp(..., allow_reset_idac=True)` performs a read-only `0x01B` preflight before any `2E 02E1` reset (aborting before writes if the bolt is unlocked `0xC3` or unreachable), runs the 2-step learn + confirmation challenge, and restores `IDac` back to auto-learn (`0x00`) in `finally`.
+  - `can_elv_adapt()` and `can_elv_reset_idac()` automatically recover and return `idp_hex` on `37/47` locked (`0x5A`) units while leaving `IDac = 0x00`.
+  - **GUI & CLI:** added `ElvReadIdpDialog` and **“Read IDp…”** action on the `2B ELV` screen, `2 B · WFS5` badge/ledger/cluster comparison and `elv_report.json` reload support, plus `contitool elv read-idp` and `--cluster-idac` / `--reset-idac` flags.
+- **`13 ACC Radar` (`5Q0 907 572 R` SW `0771`, [issue #202](https://github.com/perkthefox/mqb_contitool/issues/202) & `5Q0 907 572 K`):**
+  - Added safe timeout retries (`retries=3`) with RX drain and mandatory `XCP SET_MTA (0xF6)` resynchronization in `xcp_write_ram_unchecked()` / `xcp_write_ram()` so a single dropped or delayed `XCP DOWNLOAD (0xF0)` DTO ACK never aborts RAM driver upload or shifts MTA.
+  - Updated `xcp_configure_sram_exec()` to save and immediately restore `xcp_r3_arg_state` inside `finally` (alongside the `TLB1[0x15]` pointer and sentinel) on both success and `XCP SYNCH (0xFC)` timeout.
+  - Added ASAM/ODX prefix `EV_ACCMRRBoschVW372` to `mrr_support_info()` so Bosch `5Q0 907 572 K` radars are classified as Bosch MRR for XCP reads and diagnostics.
+- **`17 Kombi VDD` (`5E0 920 861 B`, Škoda Octavia III, SW `2210`):**
+  - Added verified SW `2210` profile (`0xFEDD2878` / `0xFEDC8B0C` / `nvm_block_delta=-1`) and `EEL_KOMBI_2210_IDS` (`130` blocks, `8,321` B).
+  - Added 64 KiB V850 programmer interleaved dump support (`4 B` data + `4 B` blank-flag mask) and `EEL T05` virtual-block header parsing with erase counter in `hdr[5]` (`is_kombi_dflash`, `normalize_kombi_dflash_input`, `unpack_kombi_physical_dflash`).
+- **`09 BCM` — `7F 80 02 35` (`NRC 0x35 invalidKey`) handling during FFB key adaptation:**
+  - When a provided GFA key mismatches `09 BCM`'s stored GFA, `can_bcm_adapt_ffb()` now automatically reads the actual GFA from `09 BCM` via XCP and retries `80 01 + 80 02` (`gfa_source="bcm_xcp_fallback"`), or raises an actionable bilingual error if XCP fallback is unavailable.
+  - GUI (`BcmScreen`) no longer auto-fills cluster `17`'s GFA into the `09 BCM` GFA field while Component Protection (`cp_active`) is active on the BCM.
+- **`17 FPK_E / AID` ([issue #196](https://github.com/perkthefox/mqb_contitool/issues/196)):**
+  - Corrected `target_label` metadata for profiles `5400` (`83A920700D`) and `4320` (`83A920700B / 83A920800B`).
+
 ## 2.3.0-rc12 — 2026-12-02
 
 > [!WARNING]
