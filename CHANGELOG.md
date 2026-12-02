@@ -1,5 +1,40 @@
 # Changelog / История изменений
 
+## 2.3.0-rc12 — 2026-12-02
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc12` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc12` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc12` (поверх `2.3.0-rc11`)
+- **`2B ELV / J764` (`3Q0 905 861`, ПО `0032`) — автоматическое чтение `K_5` в окне инициализации после `UDS 11 02` (`KeyOffOnReset`) на блоках с нестандартным `seed10` (`37/47 CRC`):**
+  - В `_try_recover_block34_from_ram()` добавлен 2-й этап после пассивной проверки `0xFFFFD4D5 / 0xFFFFD53D / 0xFFFFD5A5`: на блоках `SW 0032`, где рабочий буфер EEH Copy 0 (`0xFFFFD4D5`) в покое уже перезаписан Блоком 33, ContiTool выполняет штатный `UDS 11 02` (`KeyOffOnReset`, работает без SecurityAccess и при закрытом ригеле `0x5A`, при условии `RPM = 0, Speed = 0`) и читает 3 перекрывающихся 8-байтных фрагмента (`0xFFFFD4E5`, `0xFFFFD4EC`, `0xFFFFD4F3`) в окне инициализации EEH до перезаписи Блоком 33.
+  - Работает как на быстрых USB CAN-адаптерах (все 3 фрагмента за 1 сброс), так и на медленных каналах (`VAS 6154` / `J533 RAM-мост`, 1–3 сброса с фильтрацией запоздалых дублей и немедленной остановкой при NRC вроде `0x81`).
+  - Собранный ключ `K_5` принимается только после криптографической проверки живой подписью `22 02F9` (`AES-128` MAC). Подробная диагностика (`ram_recovery_diag`) сохраняется в `elv_report.json`.
+- **`2B ELV / J764` — поддержка PFLASH (`0x0003FC00..0x0003FFFF`) для расчёта индивидуального `seed10` и полной расшифровки `47/47`:**
+  - В `core/elv.py` добавлены `elv_is_pflash_bytes()` и `elv_extract_seed10_from_pflash()` (точная формула `FUN_ram_00018304` для полного 256 КБ PFLASH или 1 КБ сектора `0x3FC00..0x3FFFF`).
+  - В GUI ELV добавлена кнопка **«Загрузить PFLASH…»** (в шапке и в баннере `37/47`), а также автоматический подхват парного PFLASH из той же папки при открытии DFLASH / отчёта; выбранный `seed10` автоматически передаётся в офлайн- и онлайн-операции.
+  - В CLI добавлены флаги `--pflash` и `--seed10` для команд `elv inspect`, `virginize-dflash`, `adapt-dflash`, `read-dflash`, `adapt`, `virginize` и `reset-idac`.
+- **`2B ELV / J764` — исправление записи при `37/47` и живой счётчик `22 1108`:**
+  - В `_backup_and_resolve_current_k5()` исправлен отказ при `37/47`: если все 37 открытых блоков целостны, явно указанный `current_k5` больше не блокируется на этапе бэкапа (подтверждается по `22 02F9` перед записью), а при пустом `current_k5` автоматически запускается восстановление `K_5` через `11 02`. При повреждении открытых блоков сохраняется строгий fail-closed отказ.
+  - В `ELV_STATUS_DIDS` и `elv_decode_status_dids()` добавлено чтение живого UDS DID `0x1108` (`virgin_opens_left`), благодаря чему остаток пробных открытий отображается в GUI даже при нерасшифрованном Блоке 2 (`37/47`).
+
+### 🇬🇧 What's New in `2.3.0-rc12` (since `2.3.0-rc11`)
+- **`2B ELV / J764` (`3Q0 905 861`, SW `0032`) — automatic `K_5` recovery during the post-`UDS 11 02` (`KeyOffOnReset`) startup window on custom-`seed10` (`37/47 CRC`) units:**
+  - Extended `_try_recover_block34_from_ram()` with Stage 2 after the passive `0xFFFFD4D5 / 0xFFFFD53D / 0xFFFFD5A5` check: on SW `0032` units where the resting EEH Copy 0 buffer (`0xFFFFD4D5`) has already been overwritten by Block 33, ContiTool issues standard `UDS 11 02` (`KeyOffOnReset`, allowed without SecurityAccess even with the steering bolt locked `0x5A`, provided `RPM = 0, Speed = 0`) and captures 3 overlapping 8-byte chunks (`0xFFFFD4E5`, `0xFFFFD4EC`, `0xFFFFD4F3`) during the EEH startup window before Block 33 overwrites it.
+  - Works on both fast USB CAN adapters (all 3 chunks in 1 reset) and higher-latency links (`VAS 6154` / `J533 RAM-bridge`, 1–3 resets with duplicate-reply filtering and immediate abort on NRC such as `0x81`).
+  - Assembled `K_5` is accepted only after live `22 02F9` (`AES-128` MAC) verification. Structured diagnostics (`ram_recovery_diag`) are recorded in `elv_report.json`.
+- **`2B ELV / J764` — PFLASH (`0x0003FC00..0x0003FFFF`) `seed10` derivation for full `47/47` decryption:**
+  - Added `elv_is_pflash_bytes()` and `elv_extract_seed10_from_pflash()` in `core/elv.py` (exact `FUN_ram_00018304` derivation for full 256 KB PFLASH or standalone 1 KB `0x3FC00..0x3FFFF` sector dumps).
+  - Added a **“Load PFLASH…”** button in the ELV GUI (header and `37/47` callout) plus automatic sibling-PFLASH detection when opening DFLASH/report folders, propagating the active `seed10` to offline and online operations.
+  - Added `--pflash` and `--seed10` CLI flags across `elv inspect`, `virginize-dflash`, `adapt-dflash`, `read-dflash`, `adapt`, `virginize`, and `reset-idac`.
+- **`2B ELV / J764` — write-path fix on `37/47` units & live UDS `22 1108` counter:**
+  - Fixed `_backup_and_resolve_current_k5()` when only AES-encrypted EEH blocks fail CRC-32 (all 37 unencrypted blocks valid): an explicitly supplied `current_k5` is no longer aborted during pre-write backup (verified live via `22 02F9`), and omitted `current_k5` automatically runs `11 02` boot-window `K_5` recovery. Genuine corruption of unencrypted blocks remains strictly fail-closed.
+  - Added live UDS DID `0x1108` (`virgin_opens_left`) polling and GUI display fallback so remaining Virgin test unlocks show even when DFLASH Block 2 is undecrypted (`37/47`).
+
 ## 2.3.0-rc11 — 2026-12-01
 
 > [!WARNING]
