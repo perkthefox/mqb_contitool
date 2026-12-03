@@ -453,13 +453,20 @@ class CanHackerBus(can.BusABC):
         ch = self.channel_no if channel_no is None else channel_no
         state = 0x01 if enabled else 0x00
         hflags = ((ch & 0x0F) * 0x20) | FLAG_CONFIG_TERMINATOR
-        cmd, _fl, _payload = self.request(CMD_CHANNEL_CONFIG, flags=hflags, payload=bytes((state,)))
-        if cmd != (CMD_CHANNEL_CONFIG | 0x80):
-            raise CarBusError(tr(
-                f"Неожиданный ответ на TERMINATOR: 0x{cmd:02X}",
-                f"Unexpected TERMINATOR response: 0x{cmd:02X}",
-            ))
-        self._terminator = enabled
+        for attempt in range(3):
+            try:
+                cmd, _fl, _payload = self.request(CMD_CHANNEL_CONFIG, flags=hflags, payload=bytes((state,)))
+            except CarBusError:
+                if attempt == 2:
+                    raise
+            else:
+                if cmd != (CMD_CHANNEL_CONFIG | 0x80):
+                    raise CarBusError(tr(
+                        f"Неожиданный ответ на TERMINATOR: 0x{cmd:02X}",
+                        f"Unexpected TERMINATOR response: 0x{cmd:02X}",
+                    ))
+                self._terminator = enabled
+                return
 
     # ---------------------------------------------------------------- BusABC
     def send(self, msg: can.Message, timeout: float | None = None) -> None:  # noqa: ARG002 - python-can API

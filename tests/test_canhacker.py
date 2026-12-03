@@ -17,6 +17,7 @@ from contitool.can.canhacker import (
     CMD_MESSAGE,
     FLAG_CONFIG_TERMINATOR,
     CanHackerBus,
+    CarBusError,
     _is_canhacker_serial,
     parse_device_info,
 )
@@ -224,6 +225,24 @@ def test_bus_error_frames_are_short_headers() -> None:
     assert bus.bus_errors == 2 and bus.last_bus_error == 0x180
     msg = bus._rx_queue.get_nowait()
     assert msg.arbitration_id == 0x714 and msg.data == b"\x02\x3e"
+
+
+def test_terminator_retries_a_lost_ack(monkeypatch) -> None:
+    """An idempotent CHANNEL_CONFIG write is retried after a transient ACK timeout."""
+    bus = _bare_bus()
+    calls = 0
+
+    def flaky_request(cmd, **_kw):
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            raise CarBusError("timeout")
+        return CMD_CHANNEL_CONFIG | 0x80, 0, b""
+
+    monkeypatch.setattr(bus, "request", flaky_request)
+    bus.set_terminator(1, True)
+    assert calls == 3
+    assert bus._terminator is True
 
 
 def test_cli_parser_registers_canhacker() -> None:
