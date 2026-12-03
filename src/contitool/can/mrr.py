@@ -16,6 +16,7 @@ import can
 from contitool.can.bridge import j533_can_bridge
 from contitool.can.transport import (
     FRAME_SEND_TIMEOUT,
+    P2_STAR_WAIT,
     TRANSPORT_ERRORS,
     J533CanLink,
     UdsNegativeResponse,
@@ -1550,8 +1551,8 @@ class MrrCanLink(J533CanLink):
         if count_in_bytes and (len(data) % MRR_FLASH_STREAM_BATCH_BYTES) != 0:
             raise ValueError("Flash stream payload length must be a multiple of 64")
         self.drain_rx(max_frames=64, quick=True)
-        self._stream_left_ecu_active = True
         self.send_frame(self.xcp_tx_id, b"\xFC\x00", pad=0x00)
+        self._stream_left_ecu_active = True
         started = time.monotonic()
         total = len(data)
         batches = 0
@@ -1639,19 +1640,24 @@ class MrrCanLink(J533CanLink):
         if not self._stream_left_ecu_active:
             return
         self._stream_left_ecu_active = False
+        if getattr(self.bus, "spent", False):
+            return
         if self._is_fake_bus():
             self.drain_rx(max_frames=64, quick=True)
             return
         watch_ids = {self.fast_can_id, self.xcp_rx_id}
         deadline = time.monotonic() + max(0.2, float(timeout))
         while time.monotonic() < deadline:
+            if getattr(self.bus, "spent", False):
+                return
             rem = max(0.01, min(0.5, deadline - time.monotonic()))
             msg = self._recv_matching(watch_ids, rem)
             if msg is None:
                 continue
             if msg.arbitration_id == self.xcp_rx_id and bytes(msg.data)[:1] in (b"\xFE", b"\xFF"):
                 break
-        self.drain_rx(max_frames=64, quick=True)
+        if not getattr(self.bus, "spent", False):
+            self.drain_rx(max_frames=64, quick=True)
 
     def _write_fast_ram_raw(
         self,
@@ -1997,6 +2003,11 @@ class MrrCanLink(J533CanLink):
                                     f"SRAM cleanup warning after Flash write ({step_name}): {exc}",
                                 )
                             )
+                        except BaseException:
+                            if self._stream_left_ecu_active:
+                                with contextlib.suppress(Exception):
+                                    self._quiesce_aborted_sram_stream()
+                            raise
                     if cleanup_err is not None and not primary_exc:
                         raise cleanup_err
 
@@ -4085,6 +4096,122 @@ def _mrr_upload_fblv_block(
     }
 
 
+def _enter_mrr_fblv_recovery_session(
+    link: MrrCanLink,
+    *,
+    has_app_passport: bool = False,
+    timeout: float = 30.0,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> bytes:
+    """Enter FBLv Programming Session (`10 02`) in recovery mode, catching short cold-boot / boot-loop windows.
+
+    When an application sector (e.g. `0x140000`) was partially erased while the application validity marker remained
+    intact, `MPC5674K/5675K` `FBLv` may jump to the broken application after a brief startup window and watchdog-reset
+    in a loop. Rapidly polling `0x757: 02 10 02` (~15 ms interval) catches `FBLv` on power-on or the next reset cycle,
+    handles `7F 10 78` pending responses, and drains any duplicate `50 02` before `27 11/12`.
+    """
+    if has_app_passport:
+        with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+            link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+        return link.request_uds(b"\x10\x02", 0x50, timeout=timeout)
+
+    fake_bus = link._is_fake_bus()
+    eff_timeout = min(timeout, 2.0) if fake_bus else timeout
+    reporter.info(
+        tr(
+            "Ожидание загрузчика FBLv (повторяем UDS 10 02) — если радар не отвечает, выключите и снова включите питание +12 В…",
+            "Waiting for FBLv bootloader (polling UDS 10 02) — if the radar does not respond, cycle +12 V power now…",
+        )
+    )
+    deadline = time.monotonic() + eff_timeout
+    use_hw_uds = bool(link._should_use_hw_uds() or getattr(link, "_hw_uds", False))
+
+    if use_hw_uds:
+        while time.monotonic() < deadline:
+            reporter.check_cancelled()
+            if getattr(link.bus, "spent", False):
+                raise TimeoutError("CAN adapter link lost while waiting for FBLv bootloader (10 02)")
+            try:
+                return link.request_uds(b"\x10\x02", 0x50, timeout=0.6)
+            except UdsNegativeResponse as exc:
+                if exc.nrc in (0x22, 0x7E, 0x33):
+                    with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+                        link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
+                    return link.request_uds(b"\x10\x02", 0x50, timeout=min(10.0, max(1.0, deadline - time.monotonic())))
+                time.sleep(0.05)
+            except (*TRANSPORT_ERRORS, UnexpectedUdsResponse):
+                time.sleep(0.01 if fake_bus else 0.05)
+        raise TimeoutError(
+            tr(
+                "Загрузчик FBLv радара 13 ACC не ответил на UDS 10 02 в режиме восстановления. "
+                "Проверьте питание +12 В, резистор 120 Ом и подключение к Extended CAN.",
+                "13 ACC Radar FBLv bootloader did not respond to UDS 10 02 in recovery mode. "
+                "Verify +12 V power, 120 Ω termination, and direct Extended CAN wiring.",
+            )
+        )
+
+    poll_interval = 0.005 if fake_bus else 0.015
+    link.drain_rx(max_frames=64, quick=True)
+    while time.monotonic() < deadline:
+        reporter.check_cancelled()
+        if getattr(link.bus, "spent", False):
+            raise TimeoutError("CAN adapter link lost while waiting for FBLv bootloader (10 02)")
+        link.send_frame(link.UDS_TX_ID, b"\x02\x10\x02", pad=0x55)
+        step_end = min(deadline, time.monotonic() + poll_interval)
+        while time.monotonic() < step_end:
+            rem = max(0.001, step_end - time.monotonic())
+            msg = link._recv_matching({link.UDS_RX_ID}, rem)
+            if msg is None:
+                break
+            raw = bytes(msg.data)
+            if len(raw) < 3 or (raw[0] & 0xF0) != 0x00:
+                continue
+            sf_len = raw[0] & 0x0F
+            pdu = raw[1 : 1 + sf_len] if 2 <= sf_len <= len(raw) - 1 else raw[1:]
+            if len(pdu) >= 2 and pdu[0] == 0x50 and pdu[1] == 0x02:
+                if not fake_bus:
+                    time.sleep(0.05)
+                link.drain_rx(max_frames=64, quick=True)
+                return pdu
+            if len(pdu) >= 3 and pdu[0] == 0x7F and pdu[1] == 0x10:
+                nrc = pdu[2]
+                if nrc == 0x78:
+                    # FBLv acknowledged 10 02 with responsePending — wait for final 50 02 without sending more 10 02
+                    pend_deadline = time.monotonic() + P2_STAR_WAIT
+                    while time.monotonic() < pend_deadline:
+                        reporter.check_cancelled()
+                        p_msg = link._recv_matching({link.UDS_RX_ID}, max(0.01, min(0.5, pend_deadline - time.monotonic())))
+                        if p_msg is None:
+                            continue
+                        p_raw = bytes(p_msg.data)
+                        if len(p_raw) < 3 or (p_raw[0] & 0xF0) != 0x00:
+                            continue
+                        p_len = p_raw[0] & 0x0F
+                        p_pdu = p_raw[1 : 1 + p_len] if 2 <= p_len <= len(p_raw) - 1 else p_raw[1:]
+                        if len(p_pdu) >= 2 and p_pdu[0] == 0x50 and p_pdu[1] == 0x02:
+                            if not fake_bus:
+                                time.sleep(0.05)
+                            link.drain_rx(max_frames=64, quick=True)
+                            return p_pdu
+                        if len(p_pdu) >= 3 and p_pdu[0] == 0x7F and p_pdu[1] == 0x10 and p_pdu[2] == 0x78:
+                            pend_deadline = time.monotonic() + P2_STAR_WAIT
+                            continue
+                    raise TimeoutError("Timed out waiting for FBLv 50 02 after 7F 10 78 responsePending")
+                if nrc in (0x22, 0x7E, 0x33):
+                    link.drain_rx(max_frames=32, quick=True)
+                    with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+                        link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+                    return link.request_uds(b"\x10\x02", 0x50, timeout=min(30.0, max(2.0, deadline - time.monotonic())))
+    raise TimeoutError(
+        tr(
+            "Загрузчик FBLv радара 13 ACC не ответил на UDS 10 02 за 30 с в режиме восстановления. "
+            "Проверьте питание +12 В (переподключите питание во время ожидания), резистор 120 Ом и подключение к Extended CAN.",
+            "13 ACC Radar FBLv bootloader did not respond to UDS 10 02 within 30 s in recovery mode. "
+            "Check +12 V power (cycle power while polling), 120 Ω termination, and direct Extended CAN wiring.",
+        )
+    )
+
+
 def can_mrr_flash_frf(
     port: str,
     frf: MrrFrfImage | Path | bytes,
@@ -4153,6 +4280,10 @@ def can_mrr_flash_frf(
             )
             passport_before: dict[str, Any] = {}
             try:
+                if recovery_mode:
+                    # Fast read-only probe so a boot-looping / FBLv-stuck radar skips 10 s of DID timeouts
+                    # without ever sending 10 01 (which could reset an ECU already locked in FBLv).
+                    link.read_did(0xF187, timeout=0.5)
                 passport_before = link.read_passport()
             except Exception as exc:  # noqa: BLE001
                 if not recovery_mode:
@@ -4197,11 +4328,15 @@ def can_mrr_flash_frf(
                     ),
                 )
                 if recovery_mode:
-                    with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
-                        link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+                    _enter_mrr_fblv_recovery_session(
+                        link,
+                        has_app_passport=bool(passport_before),
+                        timeout=30.0,
+                        reporter=reporter,
+                    )
                 else:
                     link.request_uds(b"\x10\x03", 0x50, timeout=3.0)
-                link.request_uds(b"\x10\x02", 0x50, timeout=30.0)
+                    link.request_uds(b"\x10\x02", 0x50, timeout=30.0)
                 in_programming_session = True
 
                 seed_resp = link.request_uds(b"\x27\x11", 0x67, timeout=5.0)

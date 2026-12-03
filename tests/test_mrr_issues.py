@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from pathlib import Path
+import time
 from typing import Any
 
 import can
@@ -1742,7 +1743,7 @@ def test_mrr_xcp_flash_write_quiesces_aborted_sram_stream_before_cleanup() -> No
                 self.pending_driver_exit = False
                 return can.Message(
                     arbitration_id=MRR_XCP_RX_ID,
-                    is_extended_id=False,
+                    is_extended_id=True,
                     data=b"\xff\x00\x03\x00\x00\x00\x00\x00",
                 )
             return msg
@@ -1832,6 +1833,71 @@ def test_mrr_xcp_flash_write_quiesces_aborted_sram_stream_before_cleanup() -> No
             )
     assert bus2.saw_set_mta_while_driver_alive is False
     assert any("restore_flash_drv_sram" in w for w in rep2.warnings)
+
+    # 3. Spent bus exits _quiesce_aborted_sram_stream immediately without stalling for 6s
+    class SpentBus(FakeMrrBus):
+        __module__ = "can.interfaces.slcan"
+
+        def __init__(self) -> None:
+            super().__init__(sw_profile="0682", xcp_gate_open=True)
+            self.spent = True
+            self.recv_calls = 0
+
+        def recv(self, timeout: float | None = None):
+            self.recv_calls += 1
+            return None
+
+    spent_bus = SpentBus()
+    with MrrCanLink("fake", interface="slcan", bus=spent_bus, sw_profile="0682") as link3:
+        link3._stream_left_ecu_active = True
+        t0 = time.monotonic()
+        link3._quiesce_aborted_sram_stream(timeout=6.0)
+        assert time.monotonic() - t0 < 0.25
+        assert spent_bus.recv_calls == 0
+
+
+def test_mrr_fblv_recovery_catches_boot_loop_1002_window_and_handles_pending() -> None:
+    """In recovery mode, FBLv polling catches a boot-looping/power-cycled radar on 0x757: 02 10 02 (incl. 7F 10 78 + dup 50 02)."""
+    from contitool.can.mrr import _enter_mrr_fblv_recovery_session
+    from contitool.core.mrr import MRR_UDS_TX_ID
+
+    class BootLoopFblvBus(FakeMrrBus):
+        def __init__(self, *, use_pending: bool = False) -> None:
+            super().__init__(sw_profile="0682", xcp_gate_open=False)
+            self.use_pending = use_pending
+            self.attempts_1002 = 0
+            self.saw_1001 = False
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            arb = msg.arbitration_id
+            data = bytes(msg.data)
+            if arb == MRR_UDS_TX_ID and len(data) >= 3 and data[1] == 0x10 and data[2] == 0x01:
+                self.saw_1001 = True
+            if arb == MRR_UDS_TX_ID and len(data) >= 3 and data[1] == 0x10 and data[2] == 0x02:
+                self.attempts_1002 += 1
+                # First 3 frames arrive before radar power-on / during crash loop -> dropped silently
+                if self.attempts_1002 < 4:
+                    return
+                if self.use_pending:
+                    self._enqueue_frame(MRR_UDS_RX_ID, b"\x03\x7f\x10\x78\x55\x55\x55\x55")
+                    self._enqueue_frame(MRR_UDS_RX_ID, b"\x06\x50\x02\x00\x32\x01\xf4\x55")
+                else:
+                    # Simulate two pipelined 50 02 replies — recovery must drain the extra one cleanly
+                    self._enqueue_frame(MRR_UDS_RX_ID, b"\x06\x50\x02\x00\x32\x01\xf4\x55")
+                    self._enqueue_frame(MRR_UDS_RX_ID, b"\x06\x50\x02\x00\x32\x01\xf4\x55")
+                return
+            super().send(msg, timeout=timeout)
+
+    for use_pending in (False, True):
+        bus = BootLoopFblvBus(use_pending=use_pending)
+        with MrrCanLink("fake", interface="slcan", bus=bus, sw_profile="0682") as link:
+            resp = _enter_mrr_fblv_recovery_session(link, has_app_passport=False, timeout=2.0)
+            assert resp[:2] == b"\x50\x02"
+            assert bus.attempts_1002 == 4
+            assert bus.saw_1001 is False
+            # Queue must be clean (no leftover duplicate 50 02 polluting next 27 11)
+            assert link.bus.recv(timeout=0.01) is None
+
 
 
 
