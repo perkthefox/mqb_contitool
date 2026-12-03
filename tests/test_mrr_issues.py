@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,7 @@ from contitool.core.mrr import (
     MRR_PROFILES,
     MRR_UDS_RX_ID,
     MRR_XCP_RX_ID,
+    MRR_XCP_TX_ID,
     _VleBuilder,
     mrr_build_fast_read_ram_driver,
     mrr_build_fast_write_ram_driver,
@@ -1709,6 +1711,128 @@ def test_mrr_review_fixes_wake_crc_legacy_3c01_inspect_restore_stock_and_vw372(t
             link_372.enable_xcp_gate_uds()
     assert bus_372.keys_tried == [(0x01020304 + 20976) & 0xFFFFFFFF]
     assert 0x4F not in bus_372.sessions
+
+
+def test_mrr_xcp_flash_write_quiesces_aborted_sram_stream_before_cleanup() -> None:
+    """Aborting mid-stream (primary upload or restore_flash_drv_sram cleanup) must passively wait for ECU 0xFF/0xFE DTO before SET_MTA cleanup."""
+    prof = mrr_get_profile("0682")
+
+    class LiveLikeAbortedBus(FakeMrrBus):
+        __module__ = "can.interfaces.slcan"
+
+        def __init__(self) -> None:
+            super().__init__(sw_profile="0682", xcp_gate_open=True)
+            self.saw_set_mta_while_driver_alive = False
+            self.pending_driver_exit = False
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            arb = msg.arbitration_id
+            data = bytes(msg.data)
+            if arb == MRR_XCP_TX_ID and self.pending_driver_exit:
+                if data[0] == 0xF6:
+                    self.saw_set_mta_while_driver_alive = True
+                self.pending_driver_exit = False
+                self._enqueue_frame(MRR_XCP_RX_ID, b"\xff\x00\x03\x00\x00\x00\x00\x00")
+                return
+            super().send(msg, timeout=timeout)
+
+        def recv(self, timeout: float | None = None):
+            msg = super().recv(timeout=timeout)
+            if msg is None and self.pending_driver_exit:
+                self.pending_driver_exit = False
+                return can.Message(
+                    arbitration_id=MRR_XCP_RX_ID,
+                    is_extended_id=False,
+                    data=b"\xff\x00\x03\x00\x00\x00\x00\x00",
+                )
+            return msg
+
+    class CapturingReporter:
+        def __init__(self) -> None:
+            self.warnings: list[str] = []
+
+        def info(self, _msg: str) -> None:
+            pass
+
+        def warning(self, msg: str) -> None:
+            self.warnings.append(msg)
+
+        def error(self, _msg: str) -> None:
+            pass
+
+        def progress(self, *_args, **_kwargs) -> None:
+            pass
+
+        def step(self, *_args, **_kwargs) -> None:
+            pass
+
+        def check_cancelled(self) -> None:
+            pass
+
+        @contextlib.contextmanager
+        def uninterruptible(self):
+            yield
+
+    # 1. Primary _stream_on_ready abort quiesces before restore_synch_pre (zero cleanup warnings)
+    bus = LiveLikeAbortedBus()
+    rep = CapturingReporter()
+    with MrrCanLink("fake", interface="slcan", bus=bus, sw_profile="0682") as link:
+        link.xcp_connect_and_unlock()
+        orig_stream = link._stream_on_ready
+
+        def failing_primary_stream(data, start_addr, **kwargs):
+            link._stream_on_ready = orig_stream
+            link._stream_left_ecu_active = True
+            bus.pending_driver_exit = True
+            raise RuntimeError("flash_drv_high READY mismatch test abort")
+
+        link._stream_on_ready = failing_primary_stream  # type: ignore[method-assign]
+        orig_sec = bytes(bus._read_mem(0x140000, 0x40000))
+        new_sec = bytes([orig_sec[0] ^ 0xFF]) + orig_sec[1:]
+        with pytest.raises(RuntimeError, match="READY mismatch test abort"):
+            link.xcp_flash_write_sectors(
+                [(0x140000, new_sec)],
+                profile=prof,
+                skip_unchanged=False,
+                pre_read_sectors={0x140000: orig_sec},
+                reporter=rep,
+            )
+    assert bus.saw_set_mta_while_driver_alive is False
+    assert rep.warnings == []
+
+    # 2. Nested abort inside restore_flash_drv_sram cleanup also quiesces before restore_synch_mid / disable_sram_exec
+    bus2 = LiveLikeAbortedBus()
+    rep2 = CapturingReporter()
+    with MrrCanLink("fake", interface="slcan", bus=bus2, sw_profile="0682") as link2:
+        link2.xcp_connect_and_unlock()
+        orig_stream2 = link2._stream_on_ready
+
+        def failing_nested_stream(data, start_addr, **kwargs):
+            if kwargs.get("label") == "restore_drv_low":
+                link2._stream_on_ready = orig_stream2
+                link2._stream_left_ecu_active = True
+                bus2.pending_driver_exit = True
+                raise RuntimeError("restore_drv_low stream abort")
+            if kwargs.get("label") == "flash_drv_high":
+                link2._stream_left_ecu_active = True
+                bus2.pending_driver_exit = True
+                raise RuntimeError("primary stream abort")
+            return orig_stream2(data, start_addr, **kwargs)
+
+        link2._stream_on_ready = failing_nested_stream  # type: ignore[method-assign]
+        orig_sec2 = bytes(bus2._read_mem(0x140000, 0x40000))
+        new_sec2 = bytes([orig_sec2[0] ^ 0xFF]) + orig_sec2[1:]
+        with pytest.raises(RuntimeError, match="primary stream abort"):
+            link2.xcp_flash_write_sectors(
+                [(0x140000, new_sec2)],
+                profile=prof,
+                skip_unchanged=False,
+                pre_read_sectors={0x140000: orig_sec2},
+                reporter=rep2,
+            )
+    assert bus2.saw_set_mta_while_driver_alive is False
+    assert any("restore_flash_drv_sram" in w for w in rep2.warnings)
+
 
 
 
