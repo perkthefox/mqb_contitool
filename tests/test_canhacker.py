@@ -60,6 +60,7 @@ def _bare_bus(channel_no: int = 1) -> CanHackerBus:
     bus._rx_queue = queue.Queue()
     bus.dropped = 0
     bus.bus_errors = 0
+    bus.last_bus_error = 0
     bus.resyncs = 0
     return bus
 
@@ -206,6 +207,23 @@ def test_discover_adapters_offers_both_protocols_for_generic_stm32_vcp(monkeypat
 
     rows = [a for a in discover_adapters() if a.channel == "COM9"]
     assert [a.interface for a in rows] == ["slcan", "canhacker"]  # SLCAN CANables must keep their entry
+
+
+def test_bus_error_frames_are_short_headers() -> None:
+    """Hardware: `48 seq ch 04 <error32>` — 8 bytes, not an extended header. Parsing it as extended desyncs the stream."""
+    bus = _bare_bus()
+    stream = (
+        bytes.fromhex("48 01 20 04 01 00 00 00")  # bus error, ACK error on channel 1
+        + bytes.fromhex("00 00 00 00")  # idle frame
+        + bytes.fromhex("48 02 20 04 80 01 00 00")  # bus error 0x180
+        + bytes((CMD_MESSAGE, 3)) + struct.pack("<HH", 0x2000, 20 + 2) + struct.pack("<IIIII", 0, 0, 0, 0x714, 2)
+        + b"\x02\x3e"
+    )
+    bus._parse_packets(bytearray(stream))
+    assert bus.resyncs == 0
+    assert bus.bus_errors == 2 and bus.last_bus_error == 0x180
+    msg = bus._rx_queue.get_nowait()
+    assert msg.arbitration_id == 0x714 and msg.data == b"\x02\x3e"
 
 
 def test_cli_parser_registers_canhacker() -> None:

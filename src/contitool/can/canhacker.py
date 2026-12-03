@@ -9,8 +9,9 @@ channel open, the built-in 120 Ω terminator, and raw 11/29-bit frames — on pu
 from the MIT-licensed open `carbus-lib` (github.com/controllerzz/carbus_lib), protocol version 22.
 
 Packet layout:
-  short header  cmd(1) seq(1) flags(1)    dsize(1)    + payload
-  extended      cmd(1) seq(1) flags(2LE)  dsize(2LE)  + payload   (only 0x40 message / 0x48 bus-error)
+  short header  cmd(1) seq(1) flags(1)    dsize(1)    + payload   (everything except the message stream)
+  extended      cmd(1) seq(1) flags(2LE)  dsize(2LE)  + payload   (only 0x40 message frames)
+  bus errors    48 seq(1) ch_flag(1) 04(1) + 4-byte error word
   response      cmd | 0x80 = ACK, 0xFF = ERROR; matched by seq.
   SYNC          A5 00 A5 00 -> 5A 00 5A 00
 
@@ -46,11 +47,14 @@ CMD_CHANNEL_OPEN = 0x18
 CMD_MESSAGE = 0x40
 CMD_BUS_ERROR = 0x48
 CMD_ERROR = 0xFF
-EXT_HEADER_CMDS = {CMD_MESSAGE, CMD_BUS_ERROR}
+CMD_NOP = 0x00  # idle frame (`00 00 00 00`) the adapter emits between messages
+# Only MESSAGE has the 6-byte header: on hardware BUS_ERROR (0x48) is a short header with a 4-byte error word
+# (`48 seq ch flags=0x04 dsize=4 <error32>`), so parsing it as extended desyncs the whole stream.
+EXT_HEADER_CMDS = {CMD_MESSAGE}
 FLAG_CONFIG_TERMINATOR = 0x05  # CHANNEL_CONFIG header flag selecting the 120 Ω terminator
 # Requests plus their ACK (`cmd | 0x80`) responses: anything else in the stream is line noise to resync past.
 KNOWN_CMDS = frozenset(
-    {CMD_SYNC, CMD_DEVICE_INFO, CMD_DEVICE_OPEN, CMD_DEVICE_CLOSE, CMD_CHANNEL_CONFIG, CMD_CHANNEL_OPEN,
+    {CMD_NOP, CMD_SYNC, CMD_DEVICE_INFO, CMD_DEVICE_OPEN, CMD_DEVICE_CLOSE, CMD_CHANNEL_CONFIG, CMD_CHANNEL_OPEN,
      CMD_MESSAGE, CMD_BUS_ERROR, CMD_ERROR}
 ) | frozenset(c | 0x80 for c in (CMD_SYNC, CMD_DEVICE_INFO, CMD_DEVICE_OPEN, CMD_DEVICE_CLOSE, CMD_CHANNEL_CONFIG,
                                  CMD_CHANNEL_OPEN, CMD_MESSAGE, CMD_BUS_ERROR, CMD_ERROR))
@@ -223,6 +227,7 @@ class CanHackerBus(can.BusABC):
         self._rx_queue: queue.Queue[can.Message] = queue.Queue(maxsize=200_000)
         self.dropped = 0
         self.bus_errors = 0
+        self.last_bus_error = 0
         self.resyncs = 0
         self._stop = threading.Event()
         self._reader: threading.Thread | None = None
@@ -378,6 +383,8 @@ class CanHackerBus(can.BusABC):
                     self.dropped += 1
         elif cmd == CMD_BUS_ERROR:
             self.bus_errors += 1
+            if len(payload) >= 4:  # 4-byte error word: the bench bus without ACKs reports these constantly
+                self.last_bus_error = int.from_bytes(payload[:4], "little")
 
     def _unwrap_ts(self, ts: int) -> float:
         if self._ts_last is not None and ts < self._ts_last and (self._ts_last - ts) > 0x8000_0000:
@@ -499,3 +506,5 @@ class CanHackerBus(can.BusABC):
             self._reader = None
         with contextlib.suppress(OSError):
             self.ser.close()
+        with contextlib.suppress(Exception):
+            super().shutdown()  # python-can marks the bus as shut down; without it `__del__` warns
