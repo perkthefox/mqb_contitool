@@ -1,5 +1,35 @@
 # Changelog / История изменений
 
+## 2.3.0-rc16 — 2026-12-03
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc16` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc16` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc16` (поверх `2.3.0-rc15`)
+- **`13 ACC Radar` (MRR) — безопасное пассивное завершение прерванного SRAM-драйвера перед очисткой XCP ([PR #232](https://github.com/perkthefox/mqb_contitool/pull/232)):**
+  - При обрыве потоковой загрузки драйвера в SRAM (`_stream_on_ready`) блок очистки `finally:` теперь сначала пассивно дожидается выхода активного SRAM-драйвера и ответа `XCP 0xFF/0xFE` (`_quiesce_aborted_sram_stream`, до `6 с`), прежде чем отправлять `SET_MTA (0xF6)` и восстанавливать SRAM. Это исключает ситуацию, когда активный драйвер в ЭБУ принимал кадр очистки `SET_MTA` за полезные данные, сбрасывал таймер `wait_rx` и ломал восстановление SRAM.
+  - Дополнительное усиление: флаг `_stream_left_ecu_active` выставляется строго после отправки `XCP SYNCH (FC 00)`, при отвале адаптера (`bus.spent`) ожидание завершается мгновенно без 6-секундной паузы, а шаги очистки в `cleanup_steps` также защищены при отмене/прерывании (`BaseException`).
+- **`13 ACC Radar` (MRR) — захват стартового окна загрузчика `FBLv` в режиме восстановления (`recovery_mode=True`):**
+  - В `can_mrr_flash_frf(..., recovery_mode=True)` добавлен `_enter_mrr_fblv_recovery_session()`: вместо 10-секундного чтения паспорта выполняется короткая проба `F187` (`0.5 с`), после чего запускается частый опрос `0x757: 02 10 02` (интервал ~`15 мс`, до `30 с`) с корректной обработкой `7F 10 78` (`responsePending`) и очисткой дубликатов `50 02` перед `27 11/12`. Это позволяет поймать короткое стартовое окно `FBLv` при подаче питания `+12 В` и поднять штатным `.frf` даже радар, попавший в бутлуп после обрыва записи.
+- **Актуализация технической документации `docs/` (RU + EN):**
+  - Обновлена и дополнена полная инженерная документация в `docs/` (19 файлов на русском и английском): общая архитектура, адаптеры и RAM-мост `19 J533`, `17 FPK_E / Virtual Cockpit`, `17 Kombi VDD`, `09 BCM / J519`, `13 ACC Radar (MRR)` и `2B ELV / J764`.
+
+### 🇬🇧 What's New in `2.3.0-rc16` (since `2.3.0-rc15`)
+- **`13 ACC Radar` (MRR) — passively quiesce aborted SRAM stream driver before XCP cleanup ([PR #232](https://github.com/perkthefox/mqb_contitool/pull/232)):**
+  - When an SRAM stream upload (`_stream_on_ready`) aborts while the ECU driver is still executing, `finally:` cleanup now passively awaits the XCP `0xFF/0xFE` exit DTO (`_quiesce_aborted_sram_stream`, up to `6 s`) before issuing `SET_MTA (0xF6)` to restore SRAM, preventing `SET_MTA` frames from being consumed as stream payload and breaking cleanup.
+  - Follow-up hardening: `_stream_left_ecu_active` is only armed after sending `XCP SYNCH (FC 00)`, `_quiesce_aborted_sram_stream()` exits immediately on `bus.spent`, and `cleanup_steps` also quiesce active streams on `BaseException`.
+- **`13 ACC Radar` (MRR) — rapid `FBLv` boot-window `10 02` recovery (`recovery_mode=True`):**
+  - Added `_enter_mrr_fblv_recovery_session()` to `can_mrr_flash_frf(..., recovery_mode=True)`: skips multi-second passport polling after a fast `0.5 s` `F187` probe and polls `0x757: 02 10 02` rapidly (`~15 ms` cadence, up to `30 s`), properly waiting on `7F 10 78` (`responsePending`) and draining duplicate `50 02` responses before `27 11/12`. This reliably catches the brief power-on `FBLv` window on boot-looping radars so they can be recovered with a stock `.frf`.
+- **Technical documentation refresh (`docs/`, RU + EN):**
+  - Added and updated full bilingual engineering docs across `docs/` (19 files covering architecture/transports/`J533` RAM-bridge, `17 FPK_E`, `17 Kombi VDD`, `09 BCM`, `13 ACC Radar`, and `2B ELV`).
+
+### 🙏 Благодарности / Special Thanks
+- **[@HKWOORKS](https://github.com/HKWOORKS)** — за срочный PR [#232](https://github.com/perkthefox/mqb_contitool/pull/232) с фиксом пассивного завершения прерванного SRAM-драйвера `13 ACC Radar` и детальный разбор проблемы / for the urgent PR #232 fix passively quiescing aborted SRAM stream drivers on `13 ACC Radar` and thorough root-cause analysis.
+
 ## 2.3.0-rc15 — 2026-12-03
 
 > [!WARNING]
