@@ -1105,7 +1105,14 @@ def test_fpke_persistent_session_reuses_level8_and_reunlocks_after_reset(tmp_pat
         # 3. KL15 toggle, MFL button press, drive frame E2E CRC, and UDS procedures on the open link
         link.set_kl15(False)
         assert link.is_keepalive_running() is False
-        assert any(cid == 0x3C0 and data == b"\x00\x00\x00\x00" for cid, data in bus.sent_std)
+        assert any(
+            cid == 0x3C0
+            and len(data) == 4
+            and data[2] == 0x00
+            and data[3] == 0x00
+            and data[0] == fpke_e2e_crc(0x3C0, data)
+            for cid, data in bus.sent_std
+        )
 
         link.set_kl15(True)
         assert link.is_keepalive_running() is True
