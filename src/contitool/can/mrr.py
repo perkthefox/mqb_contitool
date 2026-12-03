@@ -272,6 +272,7 @@ class MrrCanLink(J533CanLink):
         self.last_wd_challenge = 0
         self.last_read_used_fast = False
         self._fast_read_failed = False
+        self._stream_left_ecu_active = False
         self._kl15_cnt = 0
         self._prefetched_dids: dict[int, bytes] = {}
         self._verified_region_hashes: set[tuple[int, bytes]] = set()
@@ -1549,6 +1550,7 @@ class MrrCanLink(J533CanLink):
         if count_in_bytes and (len(data) % MRR_FLASH_STREAM_BATCH_BYTES) != 0:
             raise ValueError("Flash stream payload length must be a multiple of 64")
         self.drain_rx(max_frames=64, quick=True)
+        self._stream_left_ecu_active = True
         self.send_frame(self.xcp_tx_id, b"\xFC\x00", pad=0x00)
         started = time.monotonic()
         total = len(data)
@@ -1614,9 +1616,11 @@ class MrrCanLink(J533CanLink):
                     break
                 if can_id == self.xcp_rx_id and fdata:
                     if fdata[0] == 0xFE:
+                        self._stream_left_ecu_active = False
                         code = fdata[1] if len(fdata) > 1 else 0
                         raise RuntimeError(f"{label} returned XCP ERR 0x{code:02X}")
                     if fdata[0] == 0xFF:
+                        self._stream_left_ecu_active = False
                         if next_offset < total:
                             suffix = f" ({last_ready_mismatch})" if last_ready_mismatch is not None else ""
                             raise RuntimeError(
@@ -1629,6 +1633,25 @@ class MrrCanLink(J533CanLink):
                 if next_offset < total:
                     raise TimeoutError(f"{label} timeout waiting for 0x77E READY at +0x{next_offset:X}")
                 raise TimeoutError(f"{label} timeout waiting for final XCP DTO")
+
+    def _quiesce_aborted_sram_stream(self, *, timeout: float = 6.0) -> None:
+        """Passively wait for an aborted SRAM stream driver to exit wait_rx and drain its final DTO before XCP cleanup."""
+        if not self._stream_left_ecu_active:
+            return
+        self._stream_left_ecu_active = False
+        if self._is_fake_bus():
+            self.drain_rx(max_frames=64, quick=True)
+            return
+        watch_ids = {self.fast_can_id, self.xcp_rx_id}
+        deadline = time.monotonic() + max(0.2, float(timeout))
+        while time.monotonic() < deadline:
+            rem = max(0.01, min(0.5, deadline - time.monotonic()))
+            msg = self._recv_matching(watch_ids, rem)
+            if msg is None:
+                continue
+            if msg.arbitration_id == self.xcp_rx_id and bytes(msg.data)[:1] in (b"\xFE", b"\xFF"):
+                break
+        self.drain_rx(max_frames=64, quick=True)
 
     def _write_fast_ram_raw(
         self,
@@ -1926,6 +1949,9 @@ class MrrCanLink(J533CanLink):
                     primary_exc = True
                     raise
                 finally:
+                    if self._stream_left_ecu_active:
+                        with contextlib.suppress(Exception):
+                            self._quiesce_aborted_sram_stream()
                     cleanup_err: Exception | None = None
                     cleanup_steps: list[tuple[str, Any]] = [
                         ("restore_synch_pre", lambda: self.xcp_write_ram(synch_slot, original_slot, ram_end=ram_end)),
@@ -1960,6 +1986,9 @@ class MrrCanLink(J533CanLink):
                         try:
                             fn()
                         except Exception as exc:  # noqa: BLE001
+                            if self._stream_left_ecu_active:
+                                with contextlib.suppress(Exception):
+                                    self._quiesce_aborted_sram_stream()
                             if cleanup_err is None:
                                 cleanup_err = exc
                             reporter.warning(
