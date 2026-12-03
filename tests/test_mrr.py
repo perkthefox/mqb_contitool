@@ -377,9 +377,20 @@ class FakeMrrBus:
         for idx, b in enumerate(data):
             self.sram[(address + idx) & 0xFFFFFFFF] = b
 
-        # Check if KS_State_AuthSuccess trigger word was written as 0x00000001
+        state_addr = int(self.profile.get("sram_ks_state_addr") or 0)
+        auth_success_fn = int(self.profile.get("sram_ks_auth_success_fn") or 0)
         trig_addr = int(self.profile.get("sram_auth_success_trigger_addr") or 0)
-        if trig_addr and address <= trig_addr + 3 < address + len(data):
+        state_or_trigger_write = (
+            address <= state_addr + 3 < address + len(data)
+            or (trig_addr and address <= trig_addr + 3 < address + len(data))
+        )
+        if state_addr and auth_success_fn and state_or_trigger_write:
+            state_fn = int.from_bytes(self._read_mem(state_addr, 4), "big")
+            trigger = int.from_bytes(self._read_mem(trig_addr, 4), "big") if trig_addr else -1
+            if state_fn == auth_success_fn and trigger == 0:
+                self.cp_counter = 0
+                self._rebuild_dflash()
+        elif not state_addr and trig_addr and address <= trig_addr + 3 < address + len(data):
             val = int.from_bytes(self._read_mem(trig_addr, 4), "big")
             if val == 1:
                 self.cp_counter = 0

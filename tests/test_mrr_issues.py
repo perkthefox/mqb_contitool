@@ -15,15 +15,19 @@ from contitool.can.mrr import (
     can_mrr_deactivate_cp,
     can_mrr_read_keys,
     can_mrr_read_memory,
+    can_mrr_reset_cp_counter,
     can_mrr_restore_cp_stock,
     can_mrr_restore_swap_stock,
     can_mrr_status,
     can_mrr_swap_status,
 )
 from contitool.core.mrr import (
+    MRR_FAST_CAN_ID,
     MRR_FLASH_STAGE_BUFFER,
     MRR_GEN2_DRIVER_ADDRESS,
     MRR_GEN2_DRIVER_CONTROL,
+    MRR_GEN2_FLASH_DRIVER_LOWER_PHYS,
+    MRR_GEN2_FLASH_DRIVER_UPPER_PHYS,
     MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
     MRR_GEN2_FLASH_STAGE_BUFFER,
     MRR_GEN2_MMU_R31_BASE,
@@ -558,10 +562,11 @@ def test_mrr_issue_116_gen2_0780_user_stack_layout_and_tlb1_flash_driver(tmp_pat
         prof = mrr_get_profile(sw)
         assert prof["user_stack_canary_addr"] == 0x4007A000
         assert prof["flash_driver_addr"] == 0x4007C000
-        assert prof["flash_driver_upper_phys"] == 0x40076000
+        assert prof["flash_driver_lower_phys"] == MRR_GEN2_FLASH_DRIVER_LOWER_PHYS == 0x40068000
+        assert prof["flash_driver_upper_phys"] == MRR_GEN2_FLASH_DRIVER_UPPER_PHYS == 0x4006A000
         assert prof["ram_safe_end"] == 0x4007E000
 
-    # Verify MPC5675K flash sector write driver uses TLB1[0x12]/TLB1[0x13] (not 0x19/0x1A) and RPN 0x40076000
+    # Verify MPC5675K flash sector write driver maps virtual 0x4007C000/0x4007E000 to free physical pages.
     drv_5675k = mrr_build_flash_sector_write_driver(
         mcu="MPC5675K",
         sbc_last_tb_addr=0x40017D00,
@@ -571,7 +576,8 @@ def test_mrr_issue_116_gen2_0780_user_stack_layout_and_tlb1_flash_driver(tmp_pat
     assert bytes.fromhex("7062e013") in drv_5675k
     assert bytes.fromhex("7062e019") not in drv_5675k
     assert bytes.fromhex("7062e01a") not in drv_5675k
-    assert bytes.fromhex("70ccc037") in drv_5675k  # MAS3 RPN = 0x40076000, perms = 0x37 during exec
+    assert bytes.fromhex("70d0c037") in drv_5675k  # MAS3 RPN = 0x40068000, perms = 0x37 during exec
+    assert bytes.fromhex("70d4c037") in drv_5675k  # MAS3 RPN = 0x4006A000, perms = 0x37 during exec
     assert bytes.fromhex("70d8c00f") in drv_5675k  # MAS3 RPN = 0x4007C000, perms = 0x0F on restore
     assert bytes.fromhex("70bcc030") in drv_5675k  # MAS2 EPN = 0x4007E000, WIMGE = 0x30 on restore
     assert bytes.fromhex("70dcc00f") in drv_5675k  # MAS3 RPN = 0x4007E000, perms = 0x0F on restore
@@ -733,12 +739,14 @@ def test_mrr_issues_174_178_209_gen2_tlb1_04_sram_layout_and_safe_r31_hook(tmp_p
         def _write_mem(self, address: int, data: bytes) -> None:
             end = address + len(data)
             # System stack canary 0x40000000..0x40000664, live OS SRAM 0x40038000..0x40039FFF,
-            # and live 40-element radar track array 0x40053410..0x4005FFFF across all 4 Gen 2 firmwares
+            # radar tracks 0x40053410..0x4005FFFF, and streamed writes to KS/NvM 0x4007C000..0x4007DFFF.
             if max(address, 0x40000000) < min(end, 0x40000664):
                 self.forbidden_writes.append((address, len(data)))
             if max(address, 0x40038000) < min(end, 0x4003A000):
                 self.forbidden_writes.append((address, len(data)))
             if max(address, 0x40053410) < min(end, 0x40060000):
+                self.forbidden_writes.append((address, len(data)))
+            if len(data) >= 64 and max(address, 0x4007C000) < min(end, 0x4007E000):
                 self.forbidden_writes.append((address, len(data)))
             super()._write_mem(address, data)
 
@@ -780,6 +788,99 @@ def test_mrr_issues_174_178_209_gen2_tlb1_04_sram_layout_and_safe_r31_hook(tmp_p
         regs = link.xcp_read_fast_regions([("dflash0", 0x00800000, 32)], profile=prof)
         assert len(regs[0][1]) == 32
         assert link.last_read_used_fast is False
+
+
+def test_mrr_stream_ignores_spurious_ready_without_cleanup_desync(tmp_path: Path) -> None:
+    """A malformed delayed READY must not abort the stream and turn cleanup XCP commands into payload."""
+
+    class SpuriousReadyBus(FakeMrrBus):
+        def __init__(self) -> None:
+            super().__init__(sw_profile="0682", xcp_gate_open=True)
+            self.ready_count = 0
+            self.injected = False
+
+        def _enqueue_frame(self, arb_id: int, data: bytes) -> None:
+            super()._enqueue_frame(arb_id, data)
+            if arb_id == MRR_FAST_CAN_ID:
+                self.ready_count += 1
+                if self.ready_count == 7:
+                    self.injected = True
+                    super()._enqueue_frame(
+                        arb_id,
+                        (0x4006022C).to_bytes(4, "big") + bytes(data[4:8]),
+                    )
+
+    bus = SpuriousReadyBus()
+    prof = mrr_get_profile("0682")
+    original_synch = bus._read_mem(int(prof["xcp_synch_slot"]), 4)
+    res = can_mrr_deactivate_cp("fake", bus=bus, session_dir=tmp_path / "cp_spurious_ready")
+    assert res["cp_patch_state"] == "cp_disabled"
+    assert bus.injected is True
+    assert bus._read_mem(int(prof["xcp_synch_slot"]), 4) == original_synch
+
+
+def test_mrr_gen2_cp_reset_uses_auth_success_state_and_rejects_failure() -> None:
+    """Gen 2 trigger=1 only waits; AuthSuccess must be selected explicitly with trigger=0."""
+    bus = FakeMrrBus(sw_profile="0682", cp_counter=0x0020, xcp_gate_open=True)
+    prof = mrr_get_profile("0682")
+    trigger_addr = int(prof["sram_auth_success_trigger_addr"])
+    state_addr = int(prof["sram_ks_state_addr"])
+    bus._write_mem(trigger_addr, (1).to_bytes(4, "big"))
+    assert bus.cp_counter == 0x0020
+
+    res = can_mrr_reset_cp_counter("fake", bus=bus, reset_after=False)
+    assert res["sram_counter_after"] == 0
+    assert res["status_after"]["cp_counter"] == 0
+    assert bus._read_mem(state_addr, 4) == b"\x00" * 4
+    assert bus._read_mem(trigger_addr, 4) == (1).to_bytes(4, "big")
+
+    class DelayedLink:
+        def __init__(self) -> None:
+            self.bus = type("FakeBus", (), {"__module__": "tests.fake"})()
+            self.counter = 0x0020
+            self.counter_reads = 0
+            self.state = 0
+            self.trigger = 0
+            self.pending = False
+            self.write_order: list[str] = []
+
+        def xcp_write_ram(self, address: int, data: bytes, **_kw) -> bytes:
+            if address == trigger_addr:
+                self.write_order.append("trigger")
+                self.trigger = int.from_bytes(data, "big")
+            elif address == state_addr:
+                self.write_order.append("state")
+                self.state = int.from_bytes(data, "big")
+            if self.state == int(prof["sram_ks_auth_success_fn"]) and self.trigger == 0:
+                self.pending = True
+            return data
+
+        def xcp_read_memory(self, address: int, size: int) -> bytes:
+            if address == int(prof["sram_cp_counter_addr"]):
+                self.counter_reads += 1
+                if self.pending and self.counter_reads >= 20:
+                    self.counter = 0
+                    self.pending = False
+                return self.counter.to_bytes(2, "big")
+            value = self.state if address == state_addr else self.trigger
+            return value.to_bytes(4, "big")
+
+    delayed = DelayedLink()
+    assert mrr_can_mod._mrr_reset_cp_counter_via_ks(delayed, prof) == 0
+    assert delayed.counter_reads >= 20
+    assert delayed.write_order[:2] == ["state", "trigger"]
+
+    class StubbornKsBus(FakeMrrBus):
+        def _rebuild_dflash(self) -> None:
+            self.cp_counter = 0x0020
+            super()._rebuild_dflash()
+
+    with pytest.raises(RuntimeError, match="03DE"):
+        can_mrr_reset_cp_counter(
+            "fake",
+            bus=StubbornKsBus(sw_profile="0682", cp_counter=0x0020, xcp_gate_open=True),
+            reset_after=False,
+        )
 
 
 # ── Issues #180 (2Q0907572M) & #183 (2Q0907572AC): Non-Bosch radar platform gate ──

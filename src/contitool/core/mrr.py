@@ -96,6 +96,9 @@ MRR_GEN2_DRIVER_CONTROL = 0x40060000
 MRR_GEN2_DRIVER_ADDRESS = 0x40060100
 MRR_GEN2_FLASH_STAGE_BUFFER = 0x40060700
 MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR = 0x40060800
+# Keep the linked 0x4007C000/0x4007E000 virtual addresses; TLB1[0x12]/[0x13] remap these physical pages.
+MRR_GEN2_FLASH_DRIVER_LOWER_PHYS = 0x40068000
+MRR_GEN2_FLASH_DRIVER_UPPER_PHYS = 0x4006A000
 MRR_GEN2_MMU_R31_BASE = 0x40000700
 
 C90FL_SECTORS_5674K: tuple[tuple[int, int], ...] = (
@@ -485,7 +488,8 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "flash_stage_buffer_addr": MRR_GEN2_FLASH_STAGE_BUFFER,
         "flash_sector_driver_addr": MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
         "flash_driver_addr": 0x4007C000,
-        "flash_driver_upper_phys": 0x40076000,
+        "flash_driver_lower_phys": MRR_GEN2_FLASH_DRIVER_LOWER_PHYS,
+        "flash_driver_upper_phys": MRR_GEN2_FLASH_DRIVER_UPPER_PHYS,
         "sram_ika_addr": 0x4007C308,
         "sram_ika_inv_addr": 0x4007C318,
         "sram_gfa_addr": 0x4007C2F8,
@@ -494,6 +498,8 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "sram_cp_active_addr": None,
         "sram_cp_counter_addr": 0x4007C258,
         "sram_auth_success_trigger_addr": 0x4007C254,
+        "sram_ks_state_addr": 0x4007C244,
+        "sram_ks_auth_success_fn": 0x00AF535C,
         "cp_affected_sectors": (
             (0x00140000, 0x00040000),
             (0x001C0000, 0x00040000),
@@ -567,7 +573,8 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "flash_stage_buffer_addr": MRR_GEN2_FLASH_STAGE_BUFFER,
         "flash_sector_driver_addr": MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
         "flash_driver_addr": 0x4007C000,
-        "flash_driver_upper_phys": 0x40076000,
+        "flash_driver_lower_phys": MRR_GEN2_FLASH_DRIVER_LOWER_PHYS,
+        "flash_driver_upper_phys": MRR_GEN2_FLASH_DRIVER_UPPER_PHYS,
         "sram_ika_addr": 0x4007C38C,
         "sram_ika_inv_addr": 0x4007C39C,
         "sram_gfa_addr": 0x4007C37C,
@@ -576,6 +583,8 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "sram_cp_active_addr": None,
         "sram_cp_counter_addr": 0x4007C2DC,
         "sram_auth_success_trigger_addr": 0x4007C2D8,
+        "sram_ks_state_addr": 0x4007C2C8,
+        "sram_ks_auth_success_fn": 0x00AF5362,
         "cp_affected_sectors": (
             (0x00180000, 0x00040000),
             (0x001C0000, 0x00040000),
@@ -649,7 +658,8 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "flash_stage_buffer_addr": MRR_GEN2_FLASH_STAGE_BUFFER,
         "flash_sector_driver_addr": MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
         "flash_driver_addr": 0x4007C000,
-        "flash_driver_upper_phys": 0x40076000,
+        "flash_driver_lower_phys": MRR_GEN2_FLASH_DRIVER_LOWER_PHYS,
+        "flash_driver_upper_phys": MRR_GEN2_FLASH_DRIVER_UPPER_PHYS,
         "sram_ika_addr": 0x4007C9A8,
         "sram_ika_inv_addr": 0x4007C9B8,
         "sram_gfa_addr": 0x4007C998,
@@ -658,6 +668,8 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "sram_cp_active_addr": 0x40019C7F,
         "sram_cp_counter_addr": 0x4007C8F8,
         "sram_auth_success_trigger_addr": 0x4007C8F4,
+        "sram_ks_state_addr": 0x4007C8E4,
+        "sram_ks_auth_success_fn": 0x00AF5368,
         "cp_affected_sectors": (
             (0x00180000, 0x00040000),
             (0x001C0000, 0x00040000),
@@ -731,7 +743,8 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "flash_stage_buffer_addr": MRR_GEN2_FLASH_STAGE_BUFFER,
         "flash_sector_driver_addr": MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
         "flash_driver_addr": 0x4007C000,
-        "flash_driver_upper_phys": 0x40076000,
+        "flash_driver_lower_phys": MRR_GEN2_FLASH_DRIVER_LOWER_PHYS,
+        "flash_driver_upper_phys": MRR_GEN2_FLASH_DRIVER_UPPER_PHYS,
         "sram_ika_addr": 0x4007C9A8,
         "sram_ika_inv_addr": 0x4007C9B8,
         "sram_gfa_addr": 0x4007C998,
@@ -740,6 +753,8 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "sram_cp_active_addr": 0x40019C7F,
         "sram_cp_counter_addr": 0x4007C8F8,
         "sram_auth_success_trigger_addr": 0x4007C8F4,
+        "sram_ks_state_addr": 0x4007C8E4,
+        "sram_ks_auth_success_fn": 0x00AF5368,
         "cp_affected_sectors": (
             (0x00180000, 0x00040000),
             (0x001C0000, 0x00040000),
@@ -3784,9 +3799,15 @@ def mrr_build_flash_sector_write_driver(
     driver_control_addr: int = MRR_DRIVER_CONTROL,
     sector_driver_addr: int = MRR_FLASH_SECTOR_DRIVER_ADDR,
     stage_buffer_addr: int = MRR_FLASH_STAGE_BUFFER,
+    flash_driver_lower_phys: int | None = None,
+    flash_driver_upper_phys: int | None = None,
 ) -> bytes:
     """Build return-safe VLE driver that erases and streams a C90FL Code Flash sector."""
     is_5674k = mcu == "MPC5674K"
+    if flash_driver_lower_phys is None:
+        flash_driver_lower_phys = MRR_FLASH_DRIVER_ADDRESS if is_5674k else MRR_GEN2_FLASH_DRIVER_LOWER_PHYS
+    if flash_driver_upper_phys is None:
+        flash_driver_upper_phys = MRR_FLASH_DRIVER_UPPER_PHYS if is_5674k else MRR_GEN2_FLASH_DRIVER_UPPER_PHYS
     if is_5674k:
         flash_init = 0x4005CD10
         flash_unlock_all = 0x4005CD8E
@@ -3904,7 +3925,6 @@ def mrr_build_flash_sector_write_driver(
     esel_hi = "7062e013"
     lis_r5_hi = "70a8e005" if is_5674k else "70a8e007"
     lis_r6_hi = "70c8e005" if is_5674k else "70c8e007"
-    or2i_r6_hi_exec = "70d4c037" if is_5674k else "70ccc037"
     or2i_r6_lo_rest = "70d8c007" if is_5674k else "70d8c00f"
     or2i_r5_hi_rest = "70bcc020" if is_5674k else "70bcc030"
 
@@ -3916,8 +3936,8 @@ def mrr_build_flash_sector_write_driver(
     b.emit(lis_r5_hi)
     b.emit("70b8c030")
     b.emit("7cb29ba6")
-    b.emit(lis_r6_hi)
-    b.emit("70d8c037")
+    b.lis(6, (flash_driver_lower_phys >> 16) & 0xFFFF)
+    b.or2i(6, (flash_driver_lower_phys & 0xFFFF) | 0x37)
     b.emit("7cd39ba6")
     b.emit("7c0007a4")
     b.emit(esel_hi)
@@ -3925,8 +3945,8 @@ def mrr_build_flash_sector_write_driver(
     b.emit(lis_r5_hi)
     b.emit("70bcc030")
     b.emit("7cb29ba6")
-    b.emit(lis_r6_hi)
-    b.emit(or2i_r6_hi_exec)
+    b.lis(6, (flash_driver_upper_phys >> 16) & 0xFFFF)
+    b.or2i(6, (flash_driver_upper_phys & 0xFFFF) | 0x37)
     b.emit("7cd39ba6")
     b.emit("7c0007a4")
     b.li32(3, 0x10000000)

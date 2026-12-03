@@ -1345,6 +1345,7 @@ class MrrCanLink(J533CanLink):
         batches = 0
         next_offset = 0
         last_sent_offset: int | None = None
+        last_ready_mismatch: str | None = None
         watch_ids = {self.fast_can_id, self.xcp_rx_id}
 
         while True:
@@ -1369,17 +1370,21 @@ class MrrCanLink(J533CanLink):
                             if count_in_bytes
                             else ((total - min(next_offset, total)) // 8)
                         )
-                        raise RuntimeError(
+                        last_ready_mismatch = (
                             f"{label} READY mismatch at +0x{next_offset:X}: "
                             f"got (0x{ready_addr:08X}, 0x{ready_rem:X}), "
                             f"expected (0x{exp_addr:08X}, 0x{exp_rem:X})"
                         )
+                        continue
                     exp_rem = (total - offset) if count_in_bytes else ((total - offset) // 8)
                     if ready_rem != exp_rem:
-                        raise RuntimeError(
+                        last_ready_mismatch = (
                             f"{label} READY remaining count mismatch at +0x{offset:X}: "
                             f"got 0x{ready_rem:X}, expected 0x{exp_rem:X}"
                         )
+                        continue
+                    # Do not abort while the RAM driver is still consuming frames: cleanup XCP commands would become stream data.
+                    last_ready_mismatch = None
                     batch = data[offset:offset + MRR_FLASH_STREAM_BATCH_BYTES]
                     for f_off in range(0, len(batch), 8):
                         self.send_frame(self.xcp_tx_id, batch[f_off:f_off + 8], pad=0x00)
@@ -1408,6 +1413,8 @@ class MrrCanLink(J533CanLink):
                             )
                         return fdata, batches, time.monotonic() - started
             if not got_event:
+                if last_ready_mismatch is not None:
+                    raise RuntimeError(last_ready_mismatch)
                 if next_offset < total:
                     raise TimeoutError(f"{label} timeout waiting for 0x77E READY at +0x{next_offset:X}")
                 raise TimeoutError(f"{label} timeout waiting for final XCP DTO")
@@ -1586,6 +1593,7 @@ class MrrCanLink(J533CanLink):
         sbc_tb = int(prof.get("sbc_last_tb_addr") or 0x40025E28)
         dto_buf = int(prof.get("xcp_dto_buffer") or 0x4003A26C)
         flash_drv_low_addr = int(prof.get("flash_driver_addr") or MRR_FLASH_DRIVER_ADDRESS)
+        flash_drv_low_phys = int(prof.get("flash_driver_lower_phys") or flash_drv_low_addr)
         flash_drv_high_addr = int(prof.get("flash_driver_upper_phys") or MRR_FLASH_DRIVER_UPPER_PHYS)
         ctrl_addr = int(prof.get("driver_control_addr") or MRR_DRIVER_CONTROL)
         drv_addr = int(prof.get("driver_address") or MRR_DRIVER_ADDRESS)
@@ -1609,6 +1617,8 @@ class MrrCanLink(J533CanLink):
                 driver_control_addr=ctrl_addr,
                 sector_driver_addr=sector_drv_addr,
                 stage_buffer_addr=stage_buf_addr,
+                flash_driver_lower_phys=flash_drv_low_phys,
+                flash_driver_upper_phys=flash_drv_high_addr,
             )
             padded_sector_drv = sector_drv_code + b"\x00" * ((-len(sector_drv_code)) % 8)
             fast_wr_drv = mrr_build_fast_write_ram_driver(
@@ -1616,10 +1626,10 @@ class MrrCanLink(J533CanLink):
                 dto_buffer_addr=dto_buf,
                 driver_control_addr=ctrl_addr,
             )
-            # Save all SRAM areas that will be overwritten (critical on MPC5675K where 0x4007C000 overlaps live KS/IKA/GFA/NvM SRAM!)
+            # The lower Gen 2 copy also preserves the MMU sentinel at 0x40068C08 until restore_drv_low completes.
             saved_flash_ram = self.xcp_read_fast_regions(
                 [
-                    ("orig_drv_low", flash_drv_low_addr, MRR_FLASH_DRIVER_HALF_SIZE),
+                    ("orig_drv_low", flash_drv_low_phys, MRR_FLASH_DRIVER_HALF_SIZE),
                     ("orig_drv_high", flash_drv_high_addr, MRR_FLASH_DRIVER_HALF_SIZE),
                     ("orig_sector_drv", sector_drv_addr, len(padded_sector_drv)),
                     ("orig_stage", stage_buf_addr, MRR_FLASH_STREAM_BATCH_BYTES),
@@ -1647,7 +1657,7 @@ class MrrCanLink(J533CanLink):
                                     flash_drv_high_addr,
                                     drv_bytes[MRR_FLASH_DRIVER_HALF_SIZE:MRR_FLASH_DRIVER_SIZE],
                                 ),
-                                ("flash_drv_low", flash_drv_low_addr, drv_bytes[:MRR_FLASH_DRIVER_HALF_SIZE]),
+                                ("flash_drv_low", flash_drv_low_phys, drv_bytes[:MRR_FLASH_DRIVER_HALF_SIZE]),
                             ],
                             profile=prof,
                             timeout_loops=timeout_loops,
@@ -1711,7 +1721,7 @@ class MrrCanLink(J533CanLink):
                             with self.suspend_rx_trace():
                                 self._write_fast_ram_raw(
                                     [
-                                        ("restore_drv_low", flash_drv_low_addr, orig_drv_low),
+                                        ("restore_drv_low", flash_drv_low_phys, orig_drv_low),
                                         ("restore_drv_high", flash_drv_high_addr, orig_drv_high),
                                         ("restore_stage", stage_buf_addr, orig_stage),
                                         ("restore_sector_drv", sector_drv_addr, orig_sector_drv),
@@ -2644,20 +2654,7 @@ def can_mrr_write_keys(
         ):
             with contextlib.suppress(Exception):
                 link.ensure_xcp_enabled(reporter=reporter)
-                link.xcp_write_ram(
-                    int(prof["sram_auth_success_trigger_addr"]),
-                    (1).to_bytes(4, "big"),
-                    verify=False,
-                    ram_end=int(prof["ram_safe_end"]),
-                )
-                fake_bus = getattr(link.bus, "__class__", None).__module__.startswith("tests")
-                cnt_addr = prof.get("sram_cp_counter_addr")
-                for _ in range(10):
-                    time.sleep(0.01 if fake_bus else 0.06)
-                    if cnt_addr:
-                        raw_c = link.xcp_read_memory(int(cnt_addr), 2)
-                        if int.from_bytes(raw_c, "big") == 0:
-                            break
+                _mrr_reset_cp_counter_via_ks(link, prof)
 
         link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
         written: dict[str, Any] = {}
@@ -2743,6 +2740,48 @@ def can_mrr_write_keys(
         }
 
 
+def _mrr_reset_cp_counter_via_ks(link: MrrCanLink, prof: dict[str, Any]) -> int | None:
+    """Run KS_State_AuthSuccess with trigger=0 and wait for its DFLASH mirror update."""
+    trigger_addr = prof.get("sram_auth_success_trigger_addr")
+    if not trigger_addr:
+        return None
+    counter_addr = prof.get("sram_cp_counter_addr")
+    state_addr = prof.get("sram_ks_state_addr")
+    auth_success_fn = prof.get("sram_ks_auth_success_fn")
+    ram_end = int(prof.get("ram_safe_end") or 0x4005E000)
+    original_state: bytes | None = None
+    original_trigger: bytes | None = None
+    if state_addr and auth_success_fn:
+        original_state = link.xcp_read_memory(int(state_addr), 4)
+        original_trigger = link.xcp_read_memory(int(trigger_addr), 4)
+
+    counter_after: int | None = None
+    try:
+        if state_addr and auth_success_fn:
+            link.xcp_write_ram(int(state_addr), int(auth_success_fn).to_bytes(4, "big"), ram_end=ram_end)
+            # The KS dispatcher may immediately turn trigger back into 1; that is a state transition, not a failed write.
+            link.xcp_write_ram(int(trigger_addr), b"\x00" * 4, verify=False, ram_end=ram_end)
+        else:
+            link.xcp_write_ram(int(trigger_addr), (1).to_bytes(4, "big"), verify=False, ram_end=ram_end)
+
+        fake_bus = getattr(link.bus, "__class__", None).__module__.startswith("tests")
+        for _ in range(60):
+            time.sleep(0.01 if fake_bus else 0.1)
+            if counter_addr:
+                raw_cnt = link.xcp_read_memory(int(counter_addr), 2)
+                counter_after = int.from_bytes(raw_cnt, "big")
+                if counter_after == 0:
+                    break
+        if counter_after == 0 and not fake_bus:
+            time.sleep(0.15)
+    finally:
+        if state_addr and original_state is not None:
+            link.xcp_write_ram(int(state_addr), original_state, verify=False, ram_end=ram_end)
+        if original_trigger is not None:
+            link.xcp_write_ram(int(trigger_addr), original_trigger, verify=False, ram_end=ram_end)
+    return counter_after
+
+
 def can_mrr_reset_cp_counter(
     port: str,
     *,
@@ -2778,8 +2817,6 @@ def can_mrr_reset_cp_counter(
         _require_matching_mrr_sw_profile(passport, sw_profile, force=force)
         prof = mrr_detect_profile(passport, sw_version=sw_profile or "")
         trigger_addr = prof.get("sram_auth_success_trigger_addr")
-        counter_addr = prof.get("sram_cp_counter_addr")
-        ram_end = int(prof.get("ram_safe_end") or 0x4005E000)
 
         if not prof.get("verified") or not trigger_addr:
             raise RuntimeError(
@@ -2798,18 +2835,7 @@ def can_mrr_reset_cp_counter(
             ),
         )
         link.ensure_xcp_enabled(reporter=reporter)
-        link.xcp_write_ram(int(trigger_addr), (1).to_bytes(4, "big"), verify=False, ram_end=ram_end)
-
-        fake_bus = getattr(link.bus, "__class__", None).__module__.startswith("tests")
-        sram_counter_after: int | None = None
-        for _ in range(12):
-            time.sleep(0.01 if fake_bus else 0.08)
-            if counter_addr:
-                with contextlib.suppress(Exception):
-                    raw_cnt = link.xcp_read_memory(int(counter_addr), 2)
-                    sram_counter_after = int.from_bytes(raw_cnt, "big")
-                    if sram_counter_after == 0:
-                        break
+        sram_counter_after = _mrr_reset_cp_counter_via_ks(link, prof)
 
         reporter.step(2, 3, tr("Очистка DTC (UDS 14 FF FF FF)…", "Clearing DTCs (UDS 14 FF FF FF)…"))
         with contextlib.suppress(Exception):
@@ -2832,6 +2858,15 @@ def can_mrr_reset_cp_counter(
                 link.request_uds(b"\x14\xFF\xFF\xFF", 0x54, timeout=2.0)
 
         status_after = link.read_status_dids()
+        if status_after.get("cp_counter") != 0:
+            raise RuntimeError(
+                tr(
+                    f"KS_State_AuthSuccess не сбросил DID 0x03DE: SRAM={sram_counter_after}, "
+                    f"UDS={status_after.get('cp_counter')}. Проверьте состояние KS и повторите операцию.",
+                    f"KS_State_AuthSuccess did not reset DID 0x03DE: SRAM={sram_counter_after}, "
+                    f"UDS={status_after.get('cp_counter')}. Check KS state and retry.",
+                )
+            )
         dtcs_after: list[dict[str, Any]] | None = None
         with contextlib.suppress(Exception):
             dtcs_after = link.read_dtcs()
@@ -3167,20 +3202,7 @@ def _flash_mrr_cp_mode(
             ),
         )
         trigger_addr = prof.get("sram_auth_success_trigger_addr")
-        counter_addr = prof.get("sram_cp_counter_addr")
-        ram_end = int(prof.get("ram_safe_end") or 0x4005E000)
-        if trigger_addr:
-            with contextlib.suppress(Exception):
-                link.xcp_write_ram(int(trigger_addr), (1).to_bytes(4, "big"), verify=False, ram_end=ram_end)
-                fake_bus = getattr(link.bus, "__class__", None).__module__.startswith("tests")
-                if counter_addr:
-                    for _ in range(12):
-                        time.sleep(0.01 if fake_bus else 0.08)
-                        raw_cnt = link.xcp_read_memory(int(counter_addr), 2)
-                        if int.from_bytes(raw_cnt, "big") == 0:
-                            break
-                elif not fake_bus:
-                    time.sleep(0.15)
+        sram_counter_after = _mrr_reset_cp_counter_via_ks(link, prof) if trigger_addr else None
 
         with contextlib.suppress(Exception):
             link.request_uds(b"\x10\x03", 0x50, timeout=1.2)
@@ -3224,6 +3246,17 @@ def _flash_mrr_cp_mode(
             ],
         }
         status_after = link.read_status_dids()
+        if trigger_addr and status_after.get("cp_counter") != 0:
+            raise RuntimeError(
+                tr(
+                    f"Code Flash записан и проверен, но DID 0x03DE не сброшен "
+                    f"(SRAM={sram_counter_after}, UDS={status_after.get('cp_counter')}). "
+                    "Не повторяйте прошивку секторов: используйте отдельный сброс счётчика CP.",
+                    f"Code Flash was programmed and verified, but DID 0x03DE was not reset "
+                    f"(SRAM={sram_counter_after}, UDS={status_after.get('cp_counter')}). "
+                    "Do not reflash the sectors: use the standalone CP counter reset.",
+                )
+            )
         dtcs_after: list[dict[str, Any]] | None = None
         with contextlib.suppress(Exception):
             dtcs_after = link.read_dtcs()
@@ -3236,6 +3269,7 @@ def _flash_mrr_cp_mode(
             "gateway_bridged": bridged,
             "reset_confirmed": reset_ok,
             "cp_patch_state": target_state,
+            "sram_counter_after": sram_counter_after,
             "cflash_cp": cflash_cp_after,
             "patch_manifest": patch_manifest,
             "flash_result": flash_result,
