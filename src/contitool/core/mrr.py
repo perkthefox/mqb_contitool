@@ -516,6 +516,14 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
             "default_groups": (8, 3, 4, 7),
             "uds_3c00": {
                 "cond_pa": 0x0012C4DE,
+                "len_pa": 0x0012C4B0,
+                "data_pa": 0x0012C450,
+                "data_stock": (
+                    "0080182106e0d4c1013cd6e1d5d1d7f1d90173e8e0081c7fd5dc789d0dcf73a8"
+                    "e0081c7dd5e0789d0d9d581fd5dc7160001423307cab005e"
+                ),
+            },
+            "legacy_uds_3c00": {
                 "len_pa": 0x0012C57E,
                 "data_pa": 0x0012C51C,
                 "data_stock": (
@@ -601,6 +609,14 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
             "default_groups": (8, 3, 4, 7),
             "uds_3c00": {
                 "cond_pa": 0x0013C682,
+                "len_pa": 0x0013C654,
+                "data_pa": 0x0013C5F4,
+                "data_stock": (
+                    "0080182106e0d4c1013cd6e1d5d1d7f1d90173e8e0081c7fd8c4789c0c3373a8"
+                    "e0081c7dd8c8789c0c01581fd8c47160001423307cab005e"
+                ),
+            },
+            "legacy_uds_3c00": {
                 "len_pa": 0x0013C722,
                 "data_pa": 0x0013C6C0,
                 "data_stock": (
@@ -686,6 +702,14 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
             "default_groups": (8, 3, 4, 7),
             "uds_3c00": {
                 "cond_pa": 0x001411B2,
+                "len_pa": 0x00141184,
+                "data_pa": 0x00141124,
+                "data_stock": (
+                    "0080182106e0d4c1013cd6e1d5d1d7f1d90173e8e0081c7fdbc4789bc10773a8"
+                    "e0081c7ddbc8789bc0d5581fdbc47160001423307cab005e"
+                ),
+            },
+            "legacy_uds_3c00": {
                 "len_pa": 0x00141252,
                 "data_pa": 0x001411F0,
                 "data_stock": (
@@ -2902,6 +2926,20 @@ def mrr_apply_swap_sites(
             target_stub,
         )
     )
+
+    legacy_uds_3c00 = swap_cfg.get("legacy_uds_3c00") or {}
+    if legacy_uds_3c00:
+        legacy_data_addr = int(legacy_uds_3c00["data_pa"])
+        legacy_data_stock = bytes.fromhex(str(legacy_uds_3c00["data_stock"]))
+        legacy_data_actual = read_fn(legacy_data_addr, len(legacy_data_stock))
+        if mrr_decode_gen2_3c00_read_stub(legacy_data_actual) is not None:
+            write_fn(legacy_data_addr, legacy_data_stock)
+            records.append(_record("Legacy DID 0x3C00 ReadData restored to stock", legacy_data_addr, legacy_data_actual, legacy_data_stock))
+        legacy_len_addr = int(legacy_uds_3c00["len_pa"])
+        legacy_len_actual = read_fn(legacy_len_addr, len(MRR_GEN2_3C00_LEN_STOCK))
+        if mrr_decode_gen2_3c00_len_stub(legacy_len_actual) is not None:
+            write_fn(legacy_len_addr, MRR_GEN2_3C00_LEN_STOCK)
+            records.append(_record("Legacy DID 0x3C00 ReadDataLength restored to stock", legacy_len_addr, legacy_len_actual, MRR_GEN2_3C00_LEN_STOCK))
 
     if uds_3c00:
         # Site 20: DID 0x3C00 ConditionCheckRead (8 B)

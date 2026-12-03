@@ -24,6 +24,7 @@ from contitool.can.mrr import (
 from contitool.core.mrr import (
     MRR_FAST_CAN_ID,
     MRR_FLASH_STAGE_BUFFER,
+    MRR_GEN2_3C00_LEN_STOCK,
     MRR_GEN2_DRIVER_ADDRESS,
     MRR_GEN2_DRIVER_CONTROL,
     MRR_GEN2_FLASH_DRIVER_LOWER_PHYS,
@@ -38,6 +39,8 @@ from contitool.core.mrr import (
     mrr_build_fast_read_ram_driver,
     mrr_build_fast_write_ram_driver,
     mrr_build_flash_sector_write_driver,
+    mrr_build_gen2_3c00_len_stub,
+    mrr_build_gen2_3c00_read_stub,
     mrr_build_tlb1_0b_descriptor,
     mrr_get_profile,
     mrr_support_info,
@@ -817,6 +820,34 @@ def test_mrr_stream_ignores_spurious_ready_without_cleanup_desync(tmp_path: Path
     assert res["cp_patch_state"] == "cp_disabled"
     assert bus.injected is True
     assert bus._read_mem(int(prof["xcp_synch_slot"]), 4) == original_synch
+
+
+def test_mrr_gen2_uds3c00_callback_layout_and_legacy_migration(tmp_path: Path) -> None:
+    """0682/X720/0771 use the 0x14-capped 3C00 callbacks; older bad stubs are reverted during migration."""
+    expected = {
+        "0682": (0x12C450, 0x12C4B0, 0x12C4DE),
+        "X720": (0x13C5F4, 0x13C654, 0x13C682),
+        "0771": (0x141124, 0x141184, 0x1411B2),
+        "0780": (0x141470, 0x1414D0, 0x141434),
+    }
+    for sw, (data_pa, len_pa, cond_pa) in expected.items():
+        uds = mrr_get_profile(sw)["swap_config"]["uds_3c00"]
+        assert (int(uds["data_pa"]), int(uds["len_pa"]), int(uds["cond_pa"])) == (data_pa, len_pa, cond_pa)
+        bus = FakeMrrBus(sw_profile=sw, xcp_gate_open=True)
+        res = can_mrr_activate_swap("fake", bus=bus, groups=(6, 0, 3, 0), session_dir=tmp_path / f"swap_{sw}")
+        assert res["cflash_swap"]["active_fsids"] == ["10009006", "10009203"]
+        assert res["swap_uds"]["active_fsids"] == ["10009006", "10009203"]
+
+    bus = FakeMrrBus(sw_profile="0682", xcp_gate_open=True)
+    prof = mrr_get_profile("0682")
+    legacy = prof["swap_config"]["legacy_uds_3c00"]
+    bus._write_mem(int(legacy["data_pa"]), mrr_build_gen2_3c00_read_stub(6, 0, 3, 0))
+    bus._write_mem(int(legacy["len_pa"]), mrr_build_gen2_3c00_len_stub(6, 0, 3, 0))
+    res = can_mrr_activate_swap("fake", bus=bus, groups=(6, 0, 3, 0), session_dir=tmp_path / "swap_legacy")
+    assert res["cflash_swap"]["total_points"] == 24
+    assert res["swap_uds"]["active_fsids"] == ["10009006", "10009203"]
+    assert bus._read_mem(int(legacy["data_pa"]), 56) == bytes.fromhex(str(legacy["data_stock"]))
+    assert bus._read_mem(int(legacy["len_pa"]), 10) == MRR_GEN2_3C00_LEN_STOCK
 
 
 def test_mrr_gen2_cp_reset_uses_auth_success_state_and_rejects_failure() -> None:
