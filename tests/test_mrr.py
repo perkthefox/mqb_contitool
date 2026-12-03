@@ -847,22 +847,18 @@ class FakeMrrBus:
         mmu_wrapper = int(self.profile.get("mmu_dispatch_wrapper") or 0)
         ctrl_addr = int(self.profile.get("driver_control_addr") or MRR_DRIVER_CONTROL)
         drv_addr = int(self.profile.get("driver_address") or MRR_DRIVER_ADDRESS)
+        fast_read_drv_addr = int(self.profile.get("fast_read_driver_addr") or MRR_FLASH_SECTOR_DRIVER_ADDR)
         sector_drv_addr = int(self.profile.get("flash_sector_driver_addr") or MRR_FLASH_SECTOR_DRIVER_ADDR)
 
         if target_fn == mmu_wrapper:
             self._enqueue_frame(MRR_XCP_RX_ID, b"\xff\x00\x00\x00\x00\x00\x00\x00")
             return
 
-        if target_fn == drv_addr:
-            drv_head = self._read_mem(drv_addr, 64)
-            dto_buf = int(self.profile.get("xcp_dto_buffer") or 0x4003A26C)
-            sbc_tb = int(self.profile.get("sbc_last_tb_addr") or 0x40025E28)
+        dto_buf = int(self.profile.get("xcp_dto_buffer") or 0x4003A26C)
+        sbc_tb = int(self.profile.get("sbc_last_tb_addr") or 0x40025E28)
+        if target_fn == fast_read_drv_addr:
+            drv_head = self._read_mem(fast_read_drv_addr, 64)
             exp_fast_read = mrr_build_fast_read_ram_driver(
-                dto_buffer_addr=dto_buf,
-                driver_control_addr=ctrl_addr,
-            )
-            exp_fast_write = mrr_build_fast_write_ram_driver(
-                sbc_last_tb_addr=sbc_tb,
                 dto_buffer_addr=dto_buf,
                 driver_control_addr=ctrl_addr,
             )
@@ -878,6 +874,13 @@ class FakeMrrBus:
                 self._enqueue_frame(MRR_XCP_RX_ID, b"\xff\x00\x00\x00\x00\x00\x00\x00")
                 return
 
+        if target_fn == drv_addr:
+            drv_head = self._read_mem(drv_addr, 64)
+            exp_fast_write = mrr_build_fast_write_ram_driver(
+                sbc_last_tb_addr=sbc_tb,
+                dto_buffer_addr=dto_buf,
+                driver_control_addr=ctrl_addr,
+            )
             if drv_head == exp_fast_write[:64]:
                 ctrl = self._read_mem(ctrl_addr, 8)
                 dst_addr = int.from_bytes(ctrl[0:4], "big")
@@ -1081,7 +1084,7 @@ def test_mrr_swap_patch_roundtrip_across_all_profiles(profile_code: str) -> None
 
 def test_mrr_embedded_drivers_and_dtc_descriptions() -> None:
     assert len(MRR_FAST_READ_RAM_DRIVER) == 224
-    assert len(MRR_FAST_WRITE_RAM_DRIVER) == 1264
+    assert len(MRR_FAST_WRITE_RAM_DRIVER) == 1268
     assert len(MRR_FLASH_SECTOR_WRITE_DRIVER) == 2188
 
     er_0192 = mrr_get_eraserouti_driver("0192")
@@ -3191,8 +3194,8 @@ def test_mrr_read_passport_via_bridge_timeout_mentions_extended_can_ch2_pins() -
 
 
 def test_mrr_xcp_sram_exec_minimizes_hook_window_and_disables_fast_read_on_dpdu() -> None:
-    """Issues #76 & #105: xcp_read_fast_regions disables the custom 0x77E fast reader on D-PDU (VAS 6154)
-    and on Gen 2 (MPC5675K, tlb1_sram_entry != 0x0B) so 0x40000048 is never redirected over SLCAN/D-PDU."""
+    """D-PDU (VAS 6154) always disables the 0x77E burst fast reader on both Gen 1 and Gen 2,
+    while native SLCAN uses fast 0x77E burst on Gen 2 via safe TLB1[0x04] (0x40060000) & r31_base 0x40000700."""
     from contitool.can.mrr import MrrCanLink
 
     bus = FakeMrrBus(xcp_gate_open=True)
@@ -3202,14 +3205,23 @@ def test_mrr_xcp_sram_exec_minimizes_hook_window_and_disables_fast_read_on_dpdu(
         assert len(regions[0][1]) == 16
         assert link.last_read_used_fast is False
 
-    # Gen 2 (0682 / X720) over SLCAN must also use safe standard XCP UPLOAD (no 0x40000048 MMU hook)
+    # Gen 2 (0682 / X720): D-PDU stays on SHORT_UPLOAD; native SLCAN uses fast 0x77E burst without touching 0x40000048
     for sw_gen2 in ("0682", "X720"):
+        bus_g2_dpdu = FakeMrrBus(sw_profile=sw_gen2, xcp_gate_open=True)
+        with MrrCanLink("fake", interface="dpdu", bus=bus_g2_dpdu, sw_profile=sw_gen2) as link_dpdu:
+            link_dpdu.xcp_connect_and_unlock()
+            regs_dpdu = link_dpdu.xcp_read_fast_regions([("dflash0", 0x00800000, 64)], profile=MRR_PROFILES[sw_gen2])
+            assert len(regs_dpdu[0][1]) == 64
+            assert link_dpdu.last_read_used_fast is False
+
         bus_g2 = FakeMrrBus(sw_profile=sw_gen2, xcp_gate_open=True)
+        orig_48 = bus_g2._read_mem(0x40000048, 4)
         with MrrCanLink("fake", interface="slcan", bus=bus_g2, sw_profile=sw_gen2) as link_g2:
             link_g2.xcp_connect_and_unlock()
             regs_g2 = link_g2.xcp_read_fast_regions([("dflash0", 0x00800000, 64)], profile=MRR_PROFILES[sw_gen2])
-            assert len(regs_g2[0][1]) == 64
-            assert link_g2.last_read_used_fast is False
+            assert regs_g2[0][1] == bytes(bus_g2.dflash[:64])
+            assert link_g2.last_read_used_fast is True
+        assert bus_g2._read_mem(0x40000048, 4) == orig_48
 
 
 

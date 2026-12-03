@@ -1,4 +1,4 @@
-"""Regression tests for FPK_E (17) cluster profiles, classification, and EC arming rejections (#121, #130, #134, #149, #154, #196)."""
+"""Regression tests for FPK_E (17) cluster profiles, classification, EC arming rejections, and bench NM wake (#121, #130, #134, #149, #154, #191, #196, #222)."""
 
 from __future__ import annotations
 
@@ -18,12 +18,16 @@ from contitool.can.fpke import (
     FPKE_1703_TEMPLATE_SHA256,
     FPKE_ARM_ID,
     FPKE_ARM_RESPONSE_ID,
+    FPKE_NM_WAKE_DATA,
+    FPKE_NM_WAKE_ID,
     FPKE_PROFILES,
+    FPKE_UDS_TX_ID,
     FpkeCanLink,
     _applet_ram_guard,
     _refine_link_profile_from_stack,
     _resolve_link_profile,
     _scan_live_saved_return,
+    build_fpke_drive_frame,
     can_fpke_full_read,
     can_fpke_write_dflash,
     close_active_fpke_link,
@@ -653,5 +657,76 @@ def test_issue_196_fpke_5400_and_4320_target_labels() -> None:
     """#196: 83A920800B ships with SW 4320 (not 5400); verify corrected target_label strings on both profiles."""
     assert FPKE_PROFILES["5400"]["target_label"] == "Audi FPK_E SW 5400 (83A920700D)"
     assert FPKE_PROFILES["4320"]["target_label"] == "Audi FPK_E SW 4320 (83A920700B / 83A920800B)"
+
+
+def test_issues_191_222_fpke_keepalive_sends_nm_wake_valid_crc_3c0_and_retries_1003(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#191/#222: solo bench FPK_E clusters require MQB AUTOSAR NM (0x1B000010) + valid-CRC rolling 0x3C0
+    to wake from CAN sleep after a J533 bridge switch, and fpke_establish_level8 retries 10 03 once after an extra wake burst."""
+    from contitool.can import fpke as fpke_mod
+    from contitool.can import transport as transport_mod
+
+    class BenchSleepingFpkeBus(FakeFpkeBus):
+        def __init__(self) -> None:
+            super().__init__(sw_profile="83a")
+            self.nm_frames: list[tuple[bool, bytes]] = []
+            self.kl15_frames: list[bytes] = []
+            self.uds_1003_count = 0
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            if msg.arbitration_id == FPKE_NM_WAKE_ID:
+                self.nm_frames.append((bool(msg.is_extended_id), bytes(msg.data)))
+                return
+            if msg.arbitration_id == 0x3C0:
+                self.kl15_frames.append(bytes(msg.data))
+                return
+            if msg.arbitration_id == FPKE_UDS_TX_ID and bytes(msg.data)[:3] == b"\x02\x10\x03":
+                self.uds_1003_count += 1
+                if self.uds_1003_count == 1:
+                    # Simulate bench cluster still waking up on first 10 03 (drop reply -> TimeoutError)
+                    return
+            super().send(msg, timeout=timeout)
+
+    # Speed up UDS timeout on the dropped first 10 03 so test runs in milliseconds
+    orig_recv = fpke_mod.FpkeCanLink.receive_frame
+
+    def _fast_recv(self, identifier: int | None = None, *, extended: bool | None = None, timeout: float = 2.0):
+        return orig_recv(self, identifier, extended=extended, timeout=min(timeout, 0.03))
+
+    monkeypatch.setattr(fpke_mod.FpkeCanLink, "receive_frame", _fast_recv)
+    monkeypatch.setattr(fpke_mod.time, "sleep", lambda _s: None)
+
+    bus = BenchSleepingFpkeBus()
+    with FpkeCanLink("fake", bus=bus, sw_profile="83a") as link:
+        link.set_kl15(True)
+        assert (True, FPKE_NM_WAKE_DATA) in bus.nm_frames
+        assert bus.kl15_frames
+        valid_3c0_set = {build_fpke_drive_frame(0x3C0, c, kl15=True) for c in range(16)}
+        assert all(frame in valid_3c0_set for frame in bus.kl15_frames)
+
+        # Now establish Level 8 with wake_seconds > 0: first 10 03 drops, extra NM+KL15 burst fires, second 10 03 succeeds!
+        bus.nm_frames.clear()
+        bus.kl15_frames.clear()
+        res = fpke_establish_level8(link, frame_delay=0.0, wake_seconds=0.05)
+        assert res["vendor_level"] == 8
+        assert bus.uds_1003_count >= 2
+        assert (True, FPKE_NM_WAKE_DATA) in bus.nm_frames
+        assert any(frame in valid_3c0_set for frame in bus.kl15_frames)
+
+        # set_kl15(False) must also emit valid CRC8H2F 0x3C0 frames (kl15=False), never 00 00 00 00
+        bus.kl15_frames.clear()
+        link.set_kl15(False)
+        valid_off_set = {build_fpke_drive_frame(0x3C0, c, kl15=False) for c in range(16)}
+        assert len(bus.kl15_frames) == 3
+        assert all(frame in valid_off_set for frame in bus.kl15_frames)
+        assert b"\x00\x00\x00\x00" not in bus.kl15_frames
+
+    # via_gateway=True must NEVER inject Komfort NM / 0x3C0 frames even when 10 03 times out with wake_seconds > 0
+    bus_gw = BenchSleepingFpkeBus()
+    with FpkeCanLink("fake", bus=bus_gw, via_gateway=True, sw_profile="83a") as link_gw:
+        with pytest.raises(TimeoutError):
+            fpke_establish_level8(link_gw, frame_delay=0.0, wake_seconds=0.05)
+        assert bus_gw.nm_frames == []
+        assert bus_gw.kl15_frames == []
+
 
 

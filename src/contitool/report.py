@@ -40,7 +40,9 @@ _SECRET_JSON_KEYS = (
     "k_ffb_hex",
     "ika_cp3",
     "ika_hex",
+    "active_ika_hex",
     "gfa_hex",
+    "new_gfa_hex",
     "gfa_working_hex",
     "gfa_raw_hex",
     "cp1_gfa",
@@ -55,18 +57,20 @@ _SECRET_JSON_KEYS = (
     "last_round_key_hex",
     "job3_output_hex",
     "encrypted_ika_final_hex",
+    "pdu_80_01_hex",
+    "pdu_80_02_hex",
 )
 _JSON_SECRET_KV = re.compile(
-    r'("(?:' + "|".join(_SECRET_JSON_KEYS) + r')"\s*:\s*")((?:0x)?[0-9a-fA-F][0-9a-fA-F :\-]{7,})(")',
+    r'(["\'](?:' + "|".join(_SECRET_JSON_KEYS) + r')["\']\s*:\s*["\'])((?:0x)?[0-9a-fA-F][0-9a-fA-F :\-]{7,})(["\'])',
     re.IGNORECASE,
 )
 _JSON_HEX_SECRET = re.compile(
-    r'("hex"\s*:\s*")((?:0x)?[0-9a-fA-F][0-9a-fA-F :\-]{15,})(")',
+    r'(["\']hex["\']\s*:\s*["\'])((?:0x)?[0-9a-fA-F][0-9a-fA-F :\-]{15,})(["\'])',
     re.IGNORECASE,
 )
 _LABELED_SECRET = re.compile(
-    r"(?<![A-Za-z0-9_])((?:IKA|GFA|K_ffb|K_c|K_5|S0|S1|IDCODE)"
-    r"(?:[ \t]*\([^)\n]{1,24}\))?[ \t]*(?:[:=][ \t]*|[ \t]+)(?:0x)?)"
+    r"(?<![A-Za-z0-9_])((?:(?:active_|new_)?IKA|(?:new_)?GFA(?:_working|_raw)?|K_ffb|K_c|K_5|S0|S1|IDCODE)(?:_hex)?"
+    r"(?:[ \t]*\([^)\n]{1,24}\))?[ \t]*(?:[:=][ \t]*[\"']?|[ \t]+\(?|\()[ \t]*(?:0x)?)"
     r"([0-9a-fA-F]{32}|(?:[0-9a-fA-F]{2}[ :\-]){15}[0-9a-fA-F]{2})(?![0-9a-fA-F])",
     re.IGNORECASE,
 )
@@ -77,6 +81,8 @@ _SECRET_SESSION_FILENAMES = frozenset({
     "mrr_keys.json",
     "bcm_keys.json",
     "bcm_ffb_backup.json",
+    "bcm_report.json",
+    "bcm_report.txt",
     "elv_backup_report.json",
 })
 

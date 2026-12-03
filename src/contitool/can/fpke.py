@@ -157,6 +157,10 @@ FPKE_1703_RAM_EEL69_ADDR = 0xFEDF4A58      # 32 B: RAM mirror of EEL 0x69 (S0 ||
 
 FPKE_STREAM_CHUNK_BYTES = 1024  # 128 x 8-byte CAN frames (~32 ms paced burst: ~26 KB/s, 3.6x watchdog margin & SLCAN-safe)
 
+# MQB AUTOSAR NM wakeup frame (29-bit) to wake solo bench clusters after silent J533 FBL upload (#191, #222)
+FPKE_NM_WAKE_ID = 0x1B000010
+FPKE_NM_WAKE_DATA = bytes.fromhex("1040000000000000")
+
 # Keepalive frames (2 ms apart, ~200 ms cycle; 0x3C0 KL_S+KL15=0x03, 0x663 group 5 master for MFL 0x5BF)
 FPKE_KEEPALIVE_PATTERN: tuple[tuple[int, bytes], ...] = (
     (0x3C0, bytes.fromhex("00000300")),
@@ -1318,6 +1322,8 @@ class FpkeCanLink:
         self.rx_frames = 0
         self._t0 = time.monotonic()
         self._tx_lock = threading.Lock()
+        self._kl15_lock = threading.Lock()
+        self._kl15_cnt = 0
         self._history_lock = threading.Lock()
         self._log_lock = threading.Lock()
         self._history: list[tuple[float, str, int, bool, bytes]] = []
@@ -1503,6 +1509,13 @@ class FpkeCanLink:
     def is_keepalive_running(self) -> bool:
         return self._keepalive_thread is not None and self._keepalive_thread.is_alive()
 
+    def send_kl15_frame(self, *, kl15: bool = True) -> None:
+        """Send one `0x3C0 Klemmen_Status_01` frame with valid `CRC8H2F` and a shared rolling counter."""
+        with self._kl15_lock:
+            cnt = self._kl15_cnt
+            self._kl15_cnt = (cnt + 1) & 0x0F
+        self.send_frame(0x3C0, build_fpke_drive_frame(0x3C0, cnt, kl15=kl15), extended=False)
+
     def start_keepalive(self) -> None:
         if self.via_gateway or self.is_keepalive_running():
             return
@@ -1512,16 +1525,28 @@ class FpkeCanLink:
             self._keepalive_started_at = time.monotonic()
 
         def _loop() -> None:
+            tick = 0
             while not stop.is_set():
+                if getattr(self.bus, "spent", False):
+                    break
+                if tick % 2 == 0:
+                    with contextlib.suppress(Exception):
+                        self.send_frame(FPKE_NM_WAKE_ID, FPKE_NM_WAKE_DATA, extended=True)
+                    if stop.wait(0.002):
+                        break
                 for can_id, payload in FPKE_KEEPALIVE_PATTERN:
-                    if stop.is_set():
+                    if stop.is_set() or getattr(self.bus, "spent", False):
                         break
                     if self.is_drive_simulation_running() and can_id in (0x3C0, 0x3BE):
                         continue
                     with contextlib.suppress(Exception):
-                        self.send_frame(can_id, payload, extended=False)
+                        if can_id == 0x3C0:
+                            self.send_kl15_frame(kl15=True)
+                        else:
+                            self.send_frame(can_id, payload, extended=False)
                     if stop.wait(0.002):
                         break
+                tick += 1
                 stop.wait(0.19)
 
         t = threading.Thread(target=_loop, name="fpke-keepalive", daemon=True)
@@ -1549,14 +1574,15 @@ class FpkeCanLink:
         if enabled:
             self.start_keepalive()
             with contextlib.suppress(Exception):
-                self.send_frame(0x3C0, bytes.fromhex("00000300"), extended=False)
+                self.send_frame(FPKE_NM_WAKE_ID, FPKE_NM_WAKE_DATA, extended=True)
+                self.send_kl15_frame(kl15=True)
                 self.send_frame(0x663, bytes.fromhex("0000000e00000000"), extended=False)
         else:
             self.stop_drive_simulation()
             self.stop_keepalive()
             for _ in range(3):
                 with contextlib.suppress(Exception):
-                    self.send_frame(0x3C0, bytes.fromhex("00000000"), extended=False)
+                    self.send_kl15_frame(kl15=False)
                 time.sleep(0.02)
 
     def send_mfl_button(self, code: int, event: int = 1, hold_s: float = 0.2) -> None:
@@ -2558,8 +2584,8 @@ def fpke_establish_level8(
     if wake_seconds > 0:
         reporter.can_log(
             tr(
-                f"Имитация сети CAN (3C0/663/585/3BE) и пробуждение панели приборов ({wake_seconds:.1f} с)…",
-                f"Starting CAN network keepalive (3C0/663/585/3BE) and waking cluster ({wake_seconds:.1f} s)…",
+                f"Имитация сети CAN (NM 1B000010 + 3C0/663/585/3BE) и пробуждение панели приборов ({wake_seconds:.1f} с)…",
+                f"Starting CAN network keepalive (NM 1B000010 + 3C0/663/585/3BE) and waking cluster ({wake_seconds:.1f} s)…",
             )
         )
         end_wake = time.monotonic() + wake_seconds
@@ -2568,7 +2594,19 @@ def fpke_establish_level8(
             time.sleep(min(0.1, max(0.01, end_wake - time.monotonic())))
 
     reporter.can_log(tr("UDS 10 03 + SecurityAccess 27 03/04 (+0xB80B) + DID 0514 arming", "UDS 10 03 + SecurityAccess 27 03/04 (+0xB80B) + DID 0514 arming"))
-    link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+    try:
+        link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+    except TimeoutError:
+        if wake_seconds <= 0 or link.via_gateway:
+            raise
+        # Solo bench clusters can still be waking from CAN sleep after a slow J533 bridge upload (#191, #222).
+        for _ in range(3):
+            with contextlib.suppress(Exception):
+                link.send_frame(FPKE_NM_WAKE_ID, FPKE_NM_WAKE_DATA, extended=True)
+                link.send_kl15_frame(kl15=True)
+            time.sleep(0.05)
+        time.sleep(0.5)
+        link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
     link._stack_profile_verified = False
     if link.gateway_burst is not None:
         # The gateway holds the stream for one profile: the cluster answering now must report that same one
@@ -3031,7 +3069,7 @@ def fpke_read_region_in_session(
                         now_t = time.monotonic()
                         if was_ka and now_t - last_ka >= 0.18:
                             with contextlib.suppress(Exception):
-                                link.send_frame(0x3C0, b"\x00\x00\x03\x00", extended=False)
+                                link.send_kl15_frame(kl15=True)
                                 link.send_frame(0x663, b"\x00\x00\x00\x0e\x00\x00\x00\x00", extended=False)
                             last_ka = now_t
                         step = min(FPKE_STREAM_CHUNK_BYTES, length - offset)
@@ -3427,7 +3465,7 @@ def can_fpke_full_read(
         reporter=reporter,
     ) as (link, bridged):
         eff_stream = use_stream and (not via_gateway or bridged)
-        eff_wake = min(wake_seconds, 1.5) if bridged else wake_seconds
+        eff_wake = min(wake_seconds, 2.0) if bridged else wake_seconds
         try:
             if ident and getattr(link, "sw_profile", None) is None:
                 link.sw_profile = fpke_detect_sw_profile(ident)
@@ -3791,7 +3829,7 @@ def can_fpke_read_region(
         reporter=reporter,
     ) as (link, bridged):
         eff_stream = use_stream and mode != "known-key" and (not via_gateway or bridged)
-        eff_wake = min(wake_seconds, 1.5) if bridged else wake_seconds
+        eff_wake = min(wake_seconds, 2.0) if bridged else wake_seconds
         try:
             if mode == "known-key":
                 if not fd11_key_hex:
@@ -5345,7 +5383,7 @@ def can_fpke_write_dflash(
         needs_level8=True,
         reporter=reporter,
     ) as (link, bridged):
-        eff_wake = min(wake_seconds, 1.5) if bridged else wake_seconds
+        eff_wake = min(wake_seconds, 2.0) if bridged else wake_seconds
         idauth_unlocked = False
         try:
             # Step 1: Level 8 access

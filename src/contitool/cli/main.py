@@ -1906,10 +1906,15 @@ def cmd_bcm(args: argparse.Namespace) -> int:
             )
 
     _apply_allow_dpdu_driver(args)
+    from contitool.storage import runs_root
+
     port = args.port or ""
     via_gw = bool(getattr(args, "via_gateway", False))
     gw_ch = int(getattr(args, "gateway_channel", 0) or 0)
     sw_prof = getattr(args, "profile", None)
+    base_out = clean_user_path(args.output_dir) if getattr(args, "output_dir", None) else None
+    out_file_arg = clean_user_path(args.output) if getattr(args, "output", None) else None
+    bcm_out_root = base_out if base_out is not None else (out_file_arg.parent if out_file_arg is not None else runs_root())
     disp = _make_cli_display(args)
     rep = disp.create_reporter()
     try:
@@ -1922,6 +1927,7 @@ def cmd_bcm(args: argparse.Namespace) -> int:
                 gateway_channel=gw_ch,
                 sw_profile=sw_prof,
                 include_nvm_slots=True,
+                out_root=bcm_out_root,
                 reporter=rep,
             )
         elif action == "read-gfa":
@@ -1932,6 +1938,7 @@ def cmd_bcm(args: argparse.Namespace) -> int:
                 gateway_bridge=via_gw,
                 gateway_channel=gw_ch,
                 sw_profile=sw_prof,
+                out_root=bcm_out_root,
                 reporter=rep,
             )
         elif action == "read-keys":
@@ -1942,6 +1949,7 @@ def cmd_bcm(args: argparse.Namespace) -> int:
                 gateway_bridge=via_gw,
                 gateway_channel=gw_ch,
                 sw_profile=sw_prof,
+                out_root=bcm_out_root,
                 reporter=rep,
             )
         elif action == "write-keys":
@@ -1956,6 +1964,7 @@ def cmd_bcm(args: argparse.Namespace) -> int:
                 gateway_bridge=via_gw,
                 gateway_channel=gw_ch,
                 sw_profile=sw_prof,
+                out_root=bcm_out_root,
                 reporter=rep,
             )
         elif action == "adapt-ffb":
@@ -1991,6 +2000,7 @@ def cmd_bcm(args: argparse.Namespace) -> int:
                     gateway_bridge=via_gw,
                     gateway_channel=gw_ch,
                     sw_profile=sw_prof,
+                    out_root=bcm_out_root,
                     reporter=rep,
                     **extra_cluster_kw,
                 )
@@ -2008,6 +2018,7 @@ def cmd_bcm(args: argparse.Namespace) -> int:
                     gateway_bridge=via_gw,
                     gateway_channel=gw_ch,
                     sw_profile=sw_prof,
+                    out_root=bcm_out_root,
                     reporter=rep,
                 )
         else:
@@ -3143,6 +3154,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_bcm.add_argument("--clear-all", action="store_true", help=tr("Очистить все слоты радиоключей FFB (80 02 00)", "Clear all FFB remote key slots (80 02 00)"))
     p_bcm.add_argument("-y", "--yes", action="store_true", help=tr("Подтвердить запись в NvM блока 09 BCM (write-keys / adapt-ffb)", "Confirm live 09 BCM NvM write (write-keys / adapt-ffb)"))
     p_bcm.add_argument("-o", "--output", help=tr("Путь к выходному JSON-файлу", "Output JSON file path"))
+    p_bcm.add_argument("--output-dir", help=tr("Корневая папка для сохранения отчётов сессии 09 BCM (bcm_report.txt / .json)", "Root folder for automatic 09 BCM session reports (bcm_report.txt / .json)"))
     p_bcm.add_argument(
         "--allow-dpdu-driver",
         action="store_true",

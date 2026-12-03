@@ -1,4 +1,4 @@
-"""Regression tests for 13 ACC Radar (MRR) issues #116, #124, #140, #141, #142, #143, #144, #145, #174, #178, #180, #183, #201, #202, #209, #211."""
+"""Regression tests for 13 ACC Radar (MRR) issues #116, #124, #140, #141, #142, #143, #144, #145, #174, #178, #180, #183, #201, #202, #209, #211, #216, #218, #220."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ import pytest
 
 from contitool.can import mrr as mrr_can_mod
 from contitool.can.mrr import (
+    MRR_NM_WAKE_DATA,
+    MRR_NM_WAKE_ID,
     MrrCanLink,
     can_mrr_activate_swap,
     can_mrr_deactivate_cp,
@@ -24,6 +26,9 @@ from contitool.can.mrr import (
 from contitool.core.mrr import (
     MRR_FAST_CAN_ID,
     MRR_FLASH_STAGE_BUFFER,
+    MRR_GEN2_3C00_COND_PATCHED,
+    MRR_GEN2_3C00_COND_STOCK,
+    MRR_GEN2_3C00_LEN_STOCK,
     MRR_GEN2_DRIVER_ADDRESS,
     MRR_GEN2_DRIVER_CONTROL,
     MRR_GEN2_FLASH_DRIVER_LOWER_PHYS,
@@ -31,6 +36,8 @@ from contitool.core.mrr import (
     MRR_GEN2_FLASH_SECTOR_DRIVER_ADDR,
     MRR_GEN2_FLASH_STAGE_BUFFER,
     MRR_GEN2_MMU_R31_BASE,
+    MRR_LOGIN_XCP_GATE,
+    MRR_LOGIN_XCP_GATE_VW372,
     MRR_PROFILES,
     MRR_UDS_RX_ID,
     MRR_XCP_RX_ID,
@@ -38,6 +45,8 @@ from contitool.core.mrr import (
     mrr_build_fast_read_ram_driver,
     mrr_build_fast_write_ram_driver,
     mrr_build_flash_sector_write_driver,
+    mrr_build_gen2_3c00_len_stub,
+    mrr_build_gen2_3c00_read_stub,
     mrr_build_tlb1_0b_descriptor,
     mrr_get_profile,
     mrr_support_info,
@@ -772,8 +781,9 @@ def test_mrr_issues_174_178_209_gen2_tlb1_04_sram_layout_and_safe_r31_hook(tmp_p
     assert bus._read_mem(0x40039800, 8) == orig_os_39800
     for track_addr in (0x40057430, 0x400574A8, 0x400574C8, 0x40058000):
         assert bus._read_mem(track_addr, 4) == orig_track_sentinel
-    # Hook locations MUST have been actively written during both MMU enable & disable dispatches, then restored!
-    assert len(bus.mmu_dispatch_snapshots) == 2
+    # Hook locations MUST have been actively written during every MMU enable & disable dispatch
+    # (sec_* fast-read + orig_drv_* fast-read + flash write + post_* fast-read = 8 dispatches), then restored!
+    assert len(bus.mmu_dispatch_snapshots) == 8
     for ptr_snap, sent_snap, desc_snap in bus.mmu_dispatch_snapshots:
         assert int.from_bytes(ptr_snap, "big") == MRR_GEN2_DRIVER_CONTROL + 0x14 == 0x40060014
         assert sent_snap == b"\xff\x00\x00\x00"
@@ -781,13 +791,24 @@ def test_mrr_issues_174_178_209_gen2_tlb1_04_sram_layout_and_safe_r31_hook(tmp_p
         assert int.from_bytes(desc_snap[0x18:0x1C], "big") == 0x40060000
     assert bus._read_mem(0x40000748, 4) == orig_ptr_748
     assert bus._read_mem(0x40068C08, 4) == orig_sentinel_68c08
+    assert all(sec["verify_mode"] == "full_readback" for sec in res["flash_result"]["sectors"])
 
-    # Gen 2 fast-read remains disabled on xcp_read_fast_regions
+    # Gen 2 fast-read now uses 0x77E burst over native SLCAN without touching forbidden SRAM,
+    # while D-PDU & native-gateway links remain on standard SHORT_UPLOAD.
     with MrrCanLink("fake", interface="slcan", bus=bus, sw_profile=sw) as link:
         link.xcp_connect_and_unlock()
         regs = link.xcp_read_fast_regions([("dflash0", 0x00800000, 32)], profile=prof)
-        assert len(regs[0][1]) == 32
-        assert link.last_read_used_fast is False
+        assert regs[0][1] == bytes(bus.dflash[:32])
+        assert link.last_read_used_fast is True
+    assert bus.forbidden_writes == []
+    assert bus._read_mem(0x40000748, 4) == orig_ptr_748
+    assert bus._read_mem(0x40068C08, 4) == orig_sentinel_68c08
+
+    with MrrCanLink("fake", interface="dpdu", bus=bus, sw_profile=sw) as link_dpdu:
+        link_dpdu.xcp_connect_and_unlock()
+        regs_d = link_dpdu.xcp_read_fast_regions([("dflash0", 0x00800000, 32)], profile=prof)
+        assert regs_d[0][1] == bytes(bus.dflash[:32])
+        assert link_dpdu.last_read_used_fast is False
 
 
 def test_mrr_stream_ignores_spurious_ready_without_cleanup_desync(tmp_path: Path) -> None:
@@ -1072,8 +1093,8 @@ def test_mrr_issue_202_xcp_write_ram_retries_with_mta_resync_and_restores_r3_arg
         dto_buffer_addr=int(prof["xcp_dto_buffer"]),
         driver_control_addr=int(prof["driver_control_addr"]),
     )
-    # Confirm exact #202 offset inside fast_wr_drv (+0x3B4) carries `780000c57f03`
-    assert fast_wr_drv[0x3B4 : 0x3BA] == bytes.fromhex("780000c57f03")
+    # Confirm exact #202 sequence (`780000c57f03`) is present inside fast_wr_drv (shifted +4 B by 0x40 stack frame fix)
+    assert fast_wr_drv[0x3B8 : 0x3BE] == bytes.fromhex("780000c57f03")
 
     # 1. Verify Gen 2 0771 descriptor layout (`0x68` bytes, 0x000599DC at +0x64, leaves ctrl+0x70 untouched)
     desc = mrr_build_tlb1_0b_descriptor(
@@ -1161,6 +1182,536 @@ def test_mrr_issue_202_xcp_write_ram_retries_with_mta_resync_and_restores_r3_arg
         bus.drop_tx_before_write[fail_addr] = 5
         with pytest.raises(TimeoutError, match="f006780000c57f03"):
             link.xcp_write_ram_unchecked(fail_addr, bytes.fromhex("780000c57f03"), ram_end=ram_end, timeout=0.03, retries=2)
+
+
+def test_mrr_issue_218_vw372_xcp_gate_login_20976_and_nm_wake_pulse() -> None:
+    """#218: EV_ACCMRRBoschVW372 (5Q0907572K SW 0402) uses UDS 27 03/04 Login 20976 (0x51F0) for XcpGate,
+    while VW416/VW48X continues using 24085 (0x5E15); send_wake_pulse emits 0x1B000010 NM + 0x3C0."""
+    assert MRR_LOGIN_XCP_GATE_VW372 == 20976 == 0x51F0
+    assert MRR_LOGIN_XCP_GATE == 24085 == 0x5E15
+
+    class Vw372LoginBus(FakeMrrBus):
+        def __init__(self, *, asam_odx: bytes, expected_login: int) -> None:
+            super().__init__(sw_profile="0771", xcp_gate_open=False)
+            self.expected_login = expected_login
+            self._custom_dids = {
+                0xF187: b"5Q0907572K " if expected_login == 20976 else b"5Q0907572R ",
+                0xF189: b"0402" if expected_login == 20976 else b"0771",
+                0xF19E: asam_odx,
+            }
+            self.seen_sa_keys: list[int] = []
+            self.wake_frames: list[tuple[int, bool, bytes]] = []
+            self._seed = 0x11223344
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            if msg.arbitration_id in (MRR_NM_WAKE_ID, 0x3C0):
+                self.wake_frames.append((msg.arbitration_id, bool(msg.is_extended_id), bytes(msg.data)))
+                return
+            super().send(msg, timeout=timeout)
+
+        def _handle_uds(self, pdu: bytes) -> None:
+            if len(pdu) == 3 and pdu[0] == 0x22:
+                did = (pdu[1] << 8) | pdu[2]
+                if did in self._custom_dids:
+                    self._enqueue_isotp(MRR_UDS_RX_ID, bytes([0x62, pdu[1], pdu[2]]) + self._custom_dids[did])
+                    return
+            if pdu == b"\x27\x03":
+                self._enqueue_isotp(MRR_UDS_RX_ID, b"\x67\x03" + self._seed.to_bytes(4, "big"))
+                return
+            if len(pdu) == 6 and pdu[:2] == b"\x27\x04":
+                got_key = int.from_bytes(pdu[2:6], "big")
+                self.seen_sa_keys.append(got_key)
+                if got_key == ((self._seed + self.expected_login) & 0xFFFFFFFF):
+                    self.sa_unlocked = True
+                    self._enqueue_isotp(MRR_UDS_RX_ID, b"\x67\x04")
+                else:
+                    self._enqueue_isotp(MRR_UDS_RX_ID, b"\x7f\x27\x35")
+                return
+            super()._handle_uds(pdu)
+
+    # 1. VW372 (5Q0907572K SW 0402): unlocks on FIRST attempt with Login 20976 (never sends 24085!)
+    bus_372 = Vw372LoginBus(asam_odx=b"EV_ACCMRRBoschVW372", expected_login=20976)
+    with MrrCanLink("fake", bus=bus_372) as link:
+        pp = link.read_passport()
+        assert pp["asam_odx"] == "EV_ACCMRRBoschVW372"
+        gate = link.enable_xcp_gate_uds()
+        assert gate["unlocked"] is True
+        assert gate["addend"] == "0x51F0"
+        assert gate["xcp_gate_enabled"] is True
+        link.xcp_connect_and_unlock()
+        link.send_wake_pulse()
+    assert bus_372.seen_sa_keys == [(0x11223344 + 20976) & 0xFFFFFFFF]
+    assert (MRR_NM_WAKE_ID, True, MRR_NM_WAKE_DATA) in bus_372.wake_frames
+    assert any(arb == 0x3C0 and not ext for arb, ext, _ in bus_372.wake_frames)
+
+    # 2. VW416 (5Q0907572R SW 0771): still uses Login 24085 on first attempt
+    bus_416 = Vw372LoginBus(asam_odx=b"EV_ACCBOSCHVW416", expected_login=24085)
+    with MrrCanLink("fake", bus=bus_416) as link:
+        link.read_passport()
+        gate_416 = link.enable_xcp_gate_uds()
+        assert gate_416["unlocked"] is True
+        assert gate_416["addend"] == "0x5E15"
+    assert bus_416.seen_sa_keys == [(0x11223344 + 24085) & 0xFFFFFFFF]
+
+
+@pytest.mark.parametrize("sw", ["0682", "X720", "0771", "0780"])
+def test_mrr_gen2_swap_uds_3c00_addresses_and_legacy_3c01_cleanup(tmp_path: Path, sw: str) -> None:
+    """Gen 2 SWaP uds_3c00 must target real DID 0x3C00 (max 0x14 bytes, NOT DID 0x3C01 max 0x180)
+    and automatically heal radars whose DID 0x3C01 callbacks were patched by v2.3.0-rc14."""
+    prof = mrr_get_profile(sw)
+    uds_3c00 = prof["swap_config"]["uds_3c00"]
+    # Real DID 0x3C00 ReadData ends with `e_li r11, 0x14; se_cmpli r0, 0x14; isel` (never `0x180` from DID 0x3C01)
+    assert uds_3c00["data_stock"].endswith("7160001423307cab005e")
+    assert "71600180" not in uds_3c00["data_stock"]
+
+    bus = FakeMrrBus(sw_profile=sw, xcp_gate_open=True)
+    legacy_3c01 = uds_3c00.get("legacy_3c01")
+    if legacy_3c01:
+        # Simulate a radar previously flashed with v2.3.0-rc14 where DID 0x3C01 got the old stubs
+        c_pa = int(legacy_3c01["cond_pa"])
+        l_pa = int(legacy_3c01["len_pa"])
+        d_pa = int(legacy_3c01["data_pa"])
+        bus.cflash[c_pa : c_pa + 8] = MRR_GEN2_3C00_COND_PATCHED
+        bus.cflash[l_pa : l_pa + 10] = mrr_build_gen2_3c00_len_stub(8, 3, 4, 7)
+        bus.cflash[d_pa : d_pa + 56] = mrr_build_gen2_3c00_read_stub(8, 3, 4, 7)
+
+    res = can_mrr_activate_swap("fake", groups=(8, 3, 4, 7), bus=bus, session_dir=tmp_path / f"swap_{sw}")
+    assert res["swap_patch_state"] == "swap_activated"
+    assert res["swap_uds"]["active_fsids"] == ["10009008", "10009103", "10009204", "10009307"]
+
+    if legacy_3c01:
+        # DID 0x3C01 must be healed cleanly back to factory stock!
+        c_pa = int(legacy_3c01["cond_pa"])
+        l_pa = int(legacy_3c01["len_pa"])
+        d_pa = int(legacy_3c01["data_pa"])
+        assert bytes(bus.cflash[c_pa : c_pa + 8]) == MRR_GEN2_3C00_COND_STOCK
+        assert bytes(bus.cflash[l_pa : l_pa + 10]) == MRR_GEN2_3C00_LEN_STOCK
+        assert bytes(bus.cflash[d_pa : d_pa + 56]) == bytes.fromhex(str(legacy_3c01["data_stock"]))
+
+
+def test_mrr_gen2_fast_read_first_chunk_fallback_and_cleanup_error_propagation(monkeypatch) -> None:
+    """If 0x77E burst fails on chunk 0 while XCP stays alive, xcp_read_fast_regions cleanly restores SRAM,
+    sets _fast_read_failed, warns, and completes via SHORT_UPLOAD; if cleanup fails too, it re-raises."""
+    from contitool.progress import OperationReporter
+
+    set_lang("en")
+    prof = mrr_get_profile("0682")
+    bus = FakeMrrBus(sw_profile="0682", xcp_gate_open=True)
+    orig_synch = bus._read_mem(int(prof["xcp_synch_slot"]), 4)
+    orig_ptr = bytes.fromhex("11223344")
+    orig_sentinel = bytes.fromhex("55667788")
+    bus._write_mem(0x40000748, orig_ptr)
+    bus._write_mem(0x40068C08, orig_sentinel)
+
+    warnings: list[str] = []
+
+    class CaptureReporter(OperationReporter):
+        def warning(self, message: str) -> None:
+            warnings.append(message)
+
+    def _fail_burst(self: MrrCanLink, payload: bytes, **kw: Any):
+        raise TimeoutError("simulated 0x77E burst drop")
+
+    monkeypatch.setattr(MrrCanLink, "xcp_request_with_burst", _fail_burst)
+    with MrrCanLink("fake", interface="slcan", bus=bus, sw_profile="0682") as link:
+        link.xcp_connect_and_unlock()
+        regs = link.xcp_read_fast_regions(
+            [("dflash0", 0x00800000, 64)],
+            profile=prof,
+            reporter=CaptureReporter(),
+        )
+        assert regs[0][1] == bytes(bus.dflash[:64])
+        assert link.last_read_used_fast is False
+        assert link._fast_read_failed is True
+        assert any("SHORT_UPLOAD" in w for w in warnings)
+        assert bus._read_mem(int(prof["xcp_synch_slot"]), 4) == orig_synch
+        assert bus._read_mem(0x40000748, 4) == orig_ptr
+        assert bus._read_mem(0x40068C08, 4) == orig_sentinel
+
+        # Subsequent call on the same link skips burst immediately without re-warning
+        warnings.clear()
+        regs2 = link.xcp_read_fast_regions(
+            [("dflash0", 0x00800000, 32)],
+            profile=prof,
+            reporter=CaptureReporter(),
+        )
+        assert regs2[0][1] == bytes(bus.dflash[:32])
+        assert link.last_read_used_fast is False
+        assert warnings == []
+
+    # If SRAM cleanup ALSO fails (ECU died), must propagate error instead of masking with fallback
+    bus_dead = FakeMrrBus(sw_profile="0682", xcp_gate_open=True)
+    with MrrCanLink("fake", interface="slcan", bus=bus_dead, sw_profile="0682") as link_dead:
+        link_dead.xcp_connect_and_unlock()
+        real_write_ram = link_dead.xcp_write_ram
+        fail_cleanup = {"armed": False}
+
+        def _fail_burst_then_cleanup(payload: bytes, **kw: Any):
+            fail_cleanup["armed"] = True
+            raise TimeoutError("burst dead")
+
+        def _guarded_write_ram(addr: int, data: bytes, **kw: Any):
+            if fail_cleanup["armed"]:
+                raise TimeoutError("ecu reset during cleanup")
+            return real_write_ram(addr, data, **kw)
+
+        link_dead.xcp_request_with_burst = _fail_burst_then_cleanup  # type: ignore[method-assign]
+        link_dead.xcp_write_ram = _guarded_write_ram  # type: ignore[method-assign]
+        with pytest.raises(TimeoutError, match="burst dead"):
+            link_dead.xcp_read_fast_regions([("dflash0", 0x00800000, 64)], profile=prof)
+
+
+def test_mrr_post_flash_checksum_verify_avoids_slow_readback_and_catches_corruption(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """When fast-read is unavailable (D-PDU / fallback), post-flash verification uses XCP BUILD_CHECKSUM +
+    changed-byte SHORT_UPLOAD spot-readback (~seconds instead of ~12–40 min) and catches both checksum
+    mismatches and ADD_44-colliding byte mutations."""
+    from contitool.can.mrr import _mrr_changed_spot_spans
+
+    set_lang("en")
+    # 1. Unit-test _mrr_changed_spot_spans on unchanged, small patch diff, and full-sector diff
+    base = bytes(range(256)) * 1024  # 256 KiB
+    assert _mrr_changed_spot_spans(base, base) == [(0, 16), (len(base) - 16, len(base))]
+    mut_small = bytearray(base)
+    mut_small[0x12340:0x12344] = b"\xDE\xAD\xBE\xEF"
+    mut_small[0x25000:0x2501E] = b"\x5A" * 30
+    spans_small = _mrr_changed_spot_spans(base, bytes(mut_small))
+    assert (0x12340, 0x12344) in spans_small
+    assert (0x25000, 0x2501E) in spans_small
+    assert sum(e - s for s, e in spans_small) < 128
+
+    mut_full = bytes(b ^ 0xFF for b in base)
+    spans_full = _mrr_changed_spot_spans(base, mut_full, max_bytes=2048)
+    assert sum(e - s for s, e in spans_full) <= 2048
+    assert spans_full[0][0] == 0
+    assert spans_full[-1][1] == len(base)
+    assert any(0x18000 <= s <= 0x28000 for s, _ in spans_full)  # evenly covers middle too
+
+    # 2. Live D-PDU flash of a 32 KiB sector skips full `post_*` SHORT_UPLOAD readback and verifies via BUILD_CHECKSUM + spots
+    prof = mrr_get_profile("0192")
+    sec_addr, sec_size = prof["cp_affected_sectors"][0]  # 0x00048000, 32 KiB
+    bus = FakeMrrBus(sw_profile="0192", xcp_gate_open=True)
+    orig_sec = bytes(bus.cflash[sec_addr : sec_addr + sec_size])
+    target_sec = bytearray(orig_sec)
+    target_sec[0xE64 : 0xE64 + 30] = b"\x00" * 30
+
+    short_upload_bytes_after_write = 0
+    counting = {"on": False}
+    real_read_mem = MrrCanLink.xcp_read_memory
+    real_fast = MrrCanLink.xcp_read_fast_regions
+    fast_batches: list[list[str]] = []
+
+    def _spy_read_mem(self: MrrCanLink, address: int, length: int, **kw: Any) -> bytes:
+        nonlocal short_upload_bytes_after_write
+        if counting["on"] and sec_addr <= address < sec_addr + sec_size:
+            short_upload_bytes_after_write += length
+        return real_read_mem(self, address, length, **kw)
+
+    def _spy_fast(self: MrrCanLink, regions: list[tuple[str, int, int]], **kw: Any):
+        fast_batches.append([n for n, _, _ in regions])
+        return real_fast(self, regions, **kw)
+
+    monkeypatch.setattr(MrrCanLink, "xcp_read_memory", _spy_read_mem)
+    monkeypatch.setattr(MrrCanLink, "xcp_read_fast_regions", _spy_fast)
+
+    with MrrCanLink("fake", interface="dpdu", bus=bus) as link:
+        link.xcp_connect_and_unlock()
+        link.verify_region_checksum(sec_addr, orig_sec)
+        counting["on"] = True
+        res = link.xcp_flash_write_sectors(
+            [(sec_addr, bytes(target_sec))],
+            profile=prof,
+            pre_read_sectors={sec_addr: orig_sec},
+        )
+    sec_rep = res["sectors"][0]
+    assert sec_rep["erased_and_written"] is True
+    assert sec_rep["verified"] is True
+    assert sec_rep["verify_mode"] == "xcp_build_checksum"
+    assert sec_rep["post_sha256"] is None
+    assert sec_rep["spot_verified_bytes"] == 60  # 16 head + 28 non-zero FiM bytes + 16 tail
+    assert short_upload_bytes_after_write == 60  # NEVER re-read 32,768 bytes!
+    assert not any(n.startswith("post_") for batch in fast_batches for n in batch)
+    monkeypatch.undo()
+
+    # 3. Post-write BUILD_CHECKSUM mismatch reports post-write error (not "Code Flash erase aborted")
+    class CorruptAfterFlashBus(FakeMrrBus):
+        def __init__(self, mode: str) -> None:
+            super().__init__(sw_profile="0192", xcp_gate_open=True)
+            self._corrupt_mode = mode
+
+        def _on_xcp_frame(self, data: bytes) -> None:
+            super()._on_xcp_frame(data)
+            if self._stream_state is None and self._corrupt_mode == "checksum":
+                # After flash write completes, flip one byte in flashed sector before verification runs
+                if bytes(self.cflash[sec_addr + 0xE64 : sec_addr + 0xE64 + 30]) == b"\x00" * 30:
+                    self.cflash[sec_addr + 0x2000] ^= 0x01
+                    self._corrupt_mode = "done"
+            elif self._stream_state is None and self._corrupt_mode == "add44_collision":
+                # Mutate two 32-bit words inside the patched range by (+1, -1) so ADD_44 BUILD_CHECKSUM collides!
+                if bytes(self.cflash[sec_addr + 0xE64 : sec_addr + 0xE64 + 30]) == b"\x00" * 30:
+                    w0 = int.from_bytes(self.cflash[sec_addr + 0xE64 : sec_addr + 0xE68], "big")
+                    w1 = int.from_bytes(self.cflash[sec_addr + 0xE68 : sec_addr + 0xE6C], "big")
+                    self.cflash[sec_addr + 0xE64 : sec_addr + 0xE68] = ((w0 + 1) & 0xFFFFFFFF).to_bytes(4, "big")
+                    self.cflash[sec_addr + 0xE68 : sec_addr + 0xE6C] = ((w1 - 1) & 0xFFFFFFFF).to_bytes(4, "big")
+                    self._corrupt_mode = "done"
+
+    bus_bad_cs = CorruptAfterFlashBus("checksum")
+    with MrrCanLink("fake", interface="dpdu", bus=bus_bad_cs) as link:
+        link.xcp_connect_and_unlock()
+        link.verify_region_checksum(sec_addr, orig_sec)
+        with pytest.raises(RuntimeError, match="Post-write XCP BUILD_CHECKSUM mismatch") as exc_info:
+            link.xcp_flash_write_sectors(
+                [(sec_addr, bytes(target_sec))],
+                profile=prof,
+                pre_read_sectors={sec_addr: orig_sec},
+            )
+        assert "erase aborted" not in str(exc_info.value).lower()
+
+    # 4. Even an engineered 32-bit ADD_44 checksum collision on patched bytes is caught by spot-readback!
+    bus_collide = CorruptAfterFlashBus("add44_collision")
+    with MrrCanLink("fake", interface="dpdu", bus=bus_collide) as link:
+        link.xcp_connect_and_unlock()
+        link.verify_region_checksum(sec_addr, orig_sec)
+        with pytest.raises(RuntimeError, match="Flash readback verification failed"):
+            link.xcp_flash_write_sectors(
+                [(sec_addr, bytes(target_sec))],
+                profile=prof,
+                pre_read_sectors={sec_addr: orig_sec},
+            )
+
+
+def test_mrr_post_verify_switches_to_checksum_if_post_fast_read_fails_first_chunk(monkeypatch) -> None:
+    """If 0x77E burst drops on chunk 0 specifically during post_* readback, xcp_flash_write_sectors catches
+    _MrrFastReadUnavailable and finishes verification via BUILD_CHECKSUM + spot-readback instead of SHORT_UPLOAD."""
+    set_lang("en")
+    prof = mrr_get_profile("0192")
+    sec_addr, sec_size = prof["cp_affected_sectors"][0]
+    bus = FakeMrrBus(sw_profile="0192", xcp_gate_open=True)
+    orig_sec = bytes(bus.cflash[sec_addr : sec_addr + sec_size])
+    target_sec = bytearray(orig_sec)
+    target_sec[0xE64 : 0xE64 + 30] = b"\x00" * 30
+
+    real_fast = MrrCanLink.xcp_read_fast_regions
+    real_burst = MrrCanLink.xcp_request_with_burst
+    in_post = {"flag": False}
+
+    def _spy_fast(self: MrrCanLink, regions: list[tuple[str, int, int]], **kw: Any):
+        in_post["flag"] = any(name.startswith("post_") for name, _, _ in regions)
+        try:
+            return real_fast(self, regions, **kw)
+        finally:
+            in_post["flag"] = False
+
+    def _fail_post_burst(self: MrrCanLink, payload: bytes, **kw: Any):
+        if in_post["flag"]:
+            raise TimeoutError("post burst dropped")
+        return real_burst(self, payload, **kw)
+
+    monkeypatch.setattr(MrrCanLink, "xcp_read_fast_regions", _spy_fast)
+    monkeypatch.setattr(MrrCanLink, "xcp_request_with_burst", _fail_post_burst)
+
+    with MrrCanLink("fake", interface="slcan", bus=bus) as link:
+        link.xcp_connect_and_unlock()
+        link.verify_region_checksum(sec_addr, orig_sec)
+        res = link.xcp_flash_write_sectors(
+            [(sec_addr, bytes(target_sec))],
+            profile=prof,
+            pre_read_sectors={sec_addr: orig_sec},
+        )
+        assert link._fast_read_failed is True
+    assert res["sectors"][0]["verified"] is True
+    assert res["sectors"][0]["verify_mode"] == "xcp_build_checksum"
+    assert res["sectors"][0]["spot_verified_bytes"] == 60
+
+
+def test_mrr_issue_225_fast_write_stack_frame_and_icache_disjoint_fast_read(tmp_path: Path) -> None:
+    """#225 + RC15 review:
+    1. mrr_build_fast_write_ram_driver uses a 0x40-byte stack frame and stores saved r6 at [r1+0x10],
+       never [r1+0x04] (callee LR slot clobbered by bl sbc_wd_poll -> 0x4006022C on batch_retry!).
+    2. fast_read_ram_driver runs at a disjoint address from fast_write_ram_driver (no L1 I-cache collision),
+       and SRAM reads splice original pre-hook bytes back so SRAM dumps are never contaminated.
+    3. _mrr_changed_spot_spans stays strictly <= max_bytes even for 2049..3780 B diffs.
+    """
+    from contitool.can.mrr import _mrr_changed_spot_spans
+    from contitool.core.mrr import MRR_FAST_READ_DRIVER_ADDRESS, MRR_GEN2_FAST_READ_DRIVER_ADDR
+
+    # 1. Verify fast_write_ram_driver stack frame & no [r1+0x04] clobber on both Gen 1 and Gen 2
+    for sw in ("0192", "0682", "0780"):
+        prof = mrr_get_profile(sw)
+        ctrl = int(prof.get("driver_control_addr") or 0x40039800)
+        fw = mrr_build_fast_write_ram_driver(
+            sbc_last_tb_addr=int(prof["sbc_last_tb_addr"]),
+            dto_buffer_addr=int(prof["xcp_dto_buffer"]),
+            driver_control_addr=ctrl,
+        )
+        assert fw[:14] == bytes.fromhex("182106c000801b01092054010044")[:14]
+        assert bytes.fromhex("54c10004") not in fw  # NEVER stw r6, 0x04(r1)!
+        assert bytes.fromhex("50c10004") not in fw  # NEVER lwz r6, 0x04(r1)!
+        assert bytes.fromhex("54c10010") in fw      # stw r6, 0x10(r1)
+        assert bytes.fromhex("50c10010") in fw      # lwz r6, 0x10(r1)
+        assert bytes.fromhex("500100441b0108200090182180400004") in fw
+
+        # 2. Disjoint fast_read_driver_addr vs fast_write driver_address
+        fr_addr = int(prof.get("fast_read_driver_addr") or MRR_FAST_READ_DRIVER_ADDRESS)
+        fw_addr = int(prof.get("driver_address") or 0x40039900)
+        fr = mrr_build_fast_read_ram_driver(dto_buffer_addr=int(prof["xcp_dto_buffer"]), driver_control_addr=ctrl)
+        assert max(fr_addr, fw_addr) >= min(fr_addr + len(fr), fw_addr + len(fw))
+        if prof["mcu"] == "MPC5675K":
+            assert fr_addr == MRR_GEN2_FAST_READ_DRIVER_ADDR == 0x40061800
+            assert fr_addr + len(fr) <= 0x40062000
+
+    # 3. SRAM dump via xcp_read_fast_regions splices original pre-hook bytes (no driver/synch contamination)
+    bus_g2 = FakeMrrBus(sw_profile="0682", xcp_gate_open=True)
+    prof_0682 = mrr_get_profile("0682")
+    orig_synch = bytes(bus_g2._read_mem(int(prof_0682["xcp_synch_slot"]), 4))
+    orig_ctrl_head = b"\xAA\xBB\xCC\xDD" * 4
+    orig_fr_head = b"\x11\x22\x33\x44" * 4
+    bus_g2._write_mem(MRR_GEN2_DRIVER_CONTROL, orig_ctrl_head)
+    bus_g2._write_mem(MRR_GEN2_FAST_READ_DRIVER_ADDR, orig_fr_head)
+    with MrrCanLink("fake", interface="slcan", bus=bus_g2, sw_profile="0682") as link:
+        link.xcp_connect_and_unlock()
+        regs = link.xcp_read_fast_regions(
+            [
+                ("ctrl_slice", MRR_GEN2_DRIVER_CONTROL, 64),
+                ("fr_slice", MRR_GEN2_FAST_READ_DRIVER_ADDR, 64),
+                ("synch_slice", int(prof_0682["xcp_synch_slot"]) & ~3, 16),
+            ],
+            profile=prof_0682,
+        )
+        assert link.last_read_used_fast is True
+    assert regs[0][1][:16] == orig_ctrl_head
+    assert regs[1][1][:16] == orig_fr_head
+    assert regs[2][1][:4] == orig_synch
+
+    # 4. _mrr_changed_spot_spans never exceeds max_bytes on intermediate diffs (e.g. 3000 B)
+    base = bytes(range(256)) * 64  # 16 KiB
+    mut = bytearray(base)
+    for i in range(0x1000, 0x1000 + 3000):
+        mut[i] ^= 0xFF
+    spans = _mrr_changed_spot_spans(base, bytes(mut), max_bytes=2048)
+    assert sum(e - s for s, e in spans) <= 2048
+
+
+def test_mrr_review_fixes_wake_crc_legacy_3c01_inspect_restore_stock_and_vw372(tmp_path: Path) -> None:
+    """Verify RC15 review fixes:
+    1. MrrCanLink.send_wake_pulse() sends valid CRC8H2F rolling 0x3C0 frames (74000300, c1010300, ...),
+       and _probe_mrr_link_alive() re-raises immediately when bus.spent is True.
+    2. Gen 2 mrr_inspect_swap_sites detects legacy_3c01 stubs (`partial`, `legacy_3c01_detected=True`),
+       and both activate/restore heal legacy_3c01 while keeping canonical `total_points == 22`.
+    3. can_mrr_restore_cp_stock succeeds on a bench radar even when DID 0x03DE > 0 after reboot.
+    4. VW372 EV_ACCBoschVW372 uses Login 20976 via lazy 0xF19E fetch and never burns 10 4F on NRC 0x35.
+    """
+    import can as pycan
+    from contitool.can.fpke import build_fpke_drive_frame
+    from contitool.can.mrr import (
+        _probe_mrr_link_alive,
+        can_mrr_restore_cp_stock,
+        can_mrr_restore_swap_stock,
+    )
+    from contitool.core.mrr import mrr_inspect_swap_sites
+
+    # 1. Valid CRC8H2F rolling 0x3C0 on send_wake_pulse + bus.spent fast-fail on _probe_mrr_link_alive
+    sent_3c0: list[bytes] = []
+
+    class WakeCheckBus(FakeMrrBus):
+        def send(self, msg: pycan.Message, timeout: float | None = None) -> None:
+            if msg.arbitration_id == 0x3C0:
+                sent_3c0.append(bytes(msg.data))
+                return
+            super().send(msg, timeout=timeout)
+
+    wbus = WakeCheckBus(sw_profile="0682")
+    with MrrCanLink("fake", bus=wbus) as link:
+        link.send_wake_pulse()
+        link.send_wake_pulse()
+    assert sent_3c0 == [build_fpke_drive_frame(0x3C0, i, kl15=True) for i in range(4)]
+
+    class SpentBus(FakeMrrBus):
+        spent = True
+
+        def send(self, msg: pycan.Message, timeout: float | None = None) -> None:
+            raise pycan.CanOperationError("dead link")
+
+    with MrrCanLink("fake", bus=SpentBus(sw_profile="0682")) as link_spent:
+        with pytest.raises(pycan.CanOperationError):
+            _probe_mrr_link_alive(link_spent)
+
+    # 2. Gen 2 legacy_3c01 detection in mrr_inspect_swap_sites + canonical total_points == 22 on activate & restore
+    prof = mrr_get_profile("0682")
+    leg = prof["swap_config"]["uds_3c00"]["legacy_3c01"]
+    bus_leg = FakeMrrBus(sw_profile="0682", xcp_gate_open=True)
+    bus_leg.cflash[int(leg["cond_pa"]) : int(leg["cond_pa"]) + 8] = MRR_GEN2_3C00_COND_PATCHED
+    bus_leg.cflash[int(leg["len_pa"]) : int(leg["len_pa"]) + 10] = mrr_build_gen2_3c00_len_stub(8, 3, 4, 7)
+    bus_leg.cflash[int(leg["data_pa"]) : int(leg["data_pa"]) + 56] = mrr_build_gen2_3c00_read_stub(8, 3, 4, 7)
+    insp = mrr_inspect_swap_sites(prof, lambda a, n: bytes(bus_leg.cflash[a : a + n]))
+    assert insp["legacy_3c01_detected"] is True
+    assert insp["swap_patch_state"] == "partial"
+
+    res_act = can_mrr_activate_swap("fake", groups=(8, 3, 4, 7), bus=bus_leg, session_dir=tmp_path / "act_0682")
+    assert res_act["cflash_swap"]["total_points"] == 22
+    assert res_act["cflash_swap"]["patched_points"] == 22
+    assert len(res_act["patch_manifest"]["legacy_healed"]) == 3
+
+    # Also verify restore_swap_stock heals dirty legacy_3c01 back to stock
+    bus_leg.cflash[int(leg["cond_pa"]) : int(leg["cond_pa"]) + 8] = MRR_GEN2_3C00_COND_PATCHED
+    res_rst = can_mrr_restore_swap_stock("fake", bus=bus_leg, session_dir=tmp_path / "rst_0682")
+    assert res_rst["swap_patch_state"] == "stock"
+    assert res_rst["cflash_swap"]["total_points"] == 22
+    assert bytes(bus_leg.cflash[int(leg["cond_pa"]) : int(leg["cond_pa"]) + 8]) == MRR_GEN2_3C00_COND_STOCK
+
+    # 3. can_mrr_restore_cp_stock must NOT raise on a bench radar where CP counter increments on reboot
+    class BenchStockCpBus(FakeMrrBus):
+        def __init__(self) -> None:
+            super().__init__(sw_profile="0682", xcp_gate_open=True)
+            self.stock_cp_on_boot = False
+
+        def _handle_uds(self, pdu: bytes) -> None:
+            if pdu == b"\x11\x02" and self.stock_cp_on_boot:
+                self.cp_counter = 0x001F  # simulates bench radar re-triggering stock CP on boot
+            super()._handle_uds(pdu)
+
+    bus_cp = BenchStockCpBus()
+    res_deact = can_mrr_deactivate_cp("fake", bus=bus_cp, session_dir=tmp_path / "cp_off")
+    assert res_deact["cp_patch_state"] == "cp_disabled"
+    bus_cp.stock_cp_on_boot = True
+    res_stock = can_mrr_restore_cp_stock("fake", bus=bus_cp, session_dir=tmp_path / "cp_stock")
+    assert res_stock["cp_patch_state"] == "stock"
+    assert res_stock["status_after"]["cp_counter"] == 0x001F
+
+    # 4. EV_ACCBoschVW372 (lazy 0xF19E) uses Login 20976 and never falls through to 10 4F even with sw_profile="0192"
+    class Vw372ShortPrefixBus(FakeMrrBus):
+        def __init__(self) -> None:
+            super().__init__(sw_profile="0192", xcp_gate_open=False)
+            self.sessions: list[int] = []
+            self.keys_tried: list[int] = []
+
+        def _handle_uds(self, pdu: bytes) -> None:
+            if pdu == b"\x22\xf1\x9e":
+                self._enqueue_isotp(0x7C1, b"\x62\xf1\x9e" + b"EV_ACCBoschVW372")
+                return
+            if pdu[:1] == b"\x10" and len(pdu) == 2:
+                self.sessions.append(pdu[1])
+                self._enqueue_isotp(0x7C1, bytes([0x50, pdu[1], 0x00, 0x32, 0x01, 0xF4]))
+                return
+            if pdu == b"\x27\x03":
+                self._enqueue_isotp(0x7C1, b"\x67\x03\x01\x02\x03\x04")
+                return
+            if pdu[:2] == b"\x27\x04":
+                self.keys_tried.append(int.from_bytes(pdu[2:6], "big"))
+                self._enqueue_isotp(0x7C1, b"\x7f\x27\x35")
+                return
+            super()._handle_uds(pdu)
+
+    bus_372 = Vw372ShortPrefixBus()
+    with MrrCanLink("fake", bus=bus_372, sw_profile="0192") as link_372:
+        with pytest.raises(RuntimeError, match="NRC 0x35"):
+            link_372.enable_xcp_gate_uds()
+    assert bus_372.keys_tried == [(0x01020304 + 20976) & 0xFFFFFFFF]
+    assert 0x4F not in bus_372.sessions
+
+
+
 
 
 

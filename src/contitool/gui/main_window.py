@@ -1377,6 +1377,7 @@ class MainWindow(QMainWindow):
     def _read_bcm_over_can(self, ident: dict[str, Any]) -> None:
         """Read 09 BCM passport, CP/RF status, FFB slots, and DTCs over UDS (without IKA/GFA), then open BcmScreen."""
         port, iface = self.conn.port, self.conn.interface
+        out_root = self.conn.out_dir
         via_gw = bool(ident.get("via_gateway", False))
         gw_br = bool(ident.get("gateway_bridge", ident.get("bridge_available", False)))
         gw_ch = int(ident.get("gateway_channel") or 0)
@@ -1389,6 +1390,7 @@ class MainWindow(QMainWindow):
                 gateway_bridge=gw_br,
                 gateway_channel=gw_ch,
                 include_keys=False,
+                out_root=out_root,
                 reporter=rep,
             )
 

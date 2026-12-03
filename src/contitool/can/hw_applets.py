@@ -1570,6 +1570,15 @@ def build_j533_can_bridge_applet(
     _mod_port16(b, _PMC18, ~0x0008 & 0xFFFF, 0)
     _mod_port16(b, _P18, ~0x0008 & 0xFFFF, 0x0008)
     _mod_port16(b, _PM18, ~0x0008 & 0xFFFF, 0)
+
+    # Allow 5 V transceiver rail (P18_3) and newly awakened active-low STB pins (~4-5 ms at 80 MHz)
+    # to stabilize before entering RSCAN0 Communication Mode and emitting J533BRDG.
+    b.mov_imm(10_000, 10)
+    b.label("WAIT_TRCV_SETTLE")
+    b.jarl("SUB_WDT")
+    b.add_imm5(-1, 10)
+    b.cmp_imm5(0, 10)
+    b.bne("WAIT_TRCV_SETTLE")
     b.align(4)
 
     # 2. Save live FBL 500 kbit/s bit-timing from C3CFG (0xFFD00030) before entering RSCAN0 Global Reset

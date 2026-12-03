@@ -164,6 +164,7 @@ from contitool.can.bcm import (
     BCM_PASSPORT_DIDS,
     BCM_STATUS_DIDS,
     BcmCanLink,
+    bcm_unit_folder_name,
     can_bcm_adapt_ffb,
     can_bcm_adapt_ffb_from_cluster,
     can_bcm_read_all,
@@ -171,6 +172,8 @@ from contitool.can.bcm import (
     can_bcm_read_keys,
     can_bcm_status,
     can_bcm_write_keys,
+    format_bcm_report_text,
+    save_bcm_session_report,
 )
 from contitool.can.mrr import (
     MRR_BRIDGE_RX_FILTER,
@@ -521,6 +524,7 @@ __all__ = [
     "BCM_PASSPORT_DIDS",
     "BCM_STATUS_DIDS",
     "BcmCanLink",
+    "bcm_unit_folder_name",
     "can_bcm_adapt_ffb",
     "can_bcm_adapt_ffb_from_cluster",
     "can_bcm_read_all",
@@ -528,6 +532,8 @@ __all__ = [
     "can_bcm_read_keys",
     "can_bcm_status",
     "can_bcm_write_keys",
+    "format_bcm_report_text",
+    "save_bcm_session_report",
     "MRR_BRIDGE_RX_FILTER",
     "MRR_PASSPORT_DIDS",
     "MRR_STATUS_DIDS",

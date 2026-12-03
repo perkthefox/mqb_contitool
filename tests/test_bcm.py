@@ -939,7 +939,7 @@ def test_bcm_ffb_zero_counter_and_serial_nvm_mapping() -> None:
     assert bus._read_ram(0x40005D50, 8) == bytes(8)
 
 
-def test_gui_direct_bcm_flow_skips_topology_and_confirms_before_ika_gfa_read(monkeypatch) -> None:
+def test_gui_direct_bcm_flow_skips_topology_and_confirms_before_ika_gfa_read(tmp_path: Path, monkeypatch) -> None:
     from PySide6.QtCore import QEventLoop, QTimer
     from PySide6.QtWidgets import QLabel
 
@@ -951,6 +951,7 @@ def test_gui_direct_bcm_flow_skips_topology_and_confirms_before_ika_gfa_read(mon
 
     set_lang("ru")
     app, win = create_window()
+    win.conn.out_dir = tmp_path
     win.show()
 
     bus = FakeBcmBus(profile_id="ea_0511", freq_code=0x03)

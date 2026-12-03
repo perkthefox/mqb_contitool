@@ -1,4 +1,4 @@
-"""Regression tests for 09 BCM (#112, #118, #123, #126, #131, #152, #70) and 2B ELV (#127, #129, #195) GitHub issues."""
+"""Regression tests for 09 BCM (#112, #118, #123, #126, #131, #152, #70, #215) and 2B ELV (#127, #129, #195) GitHub issues."""
 
 from __future__ import annotations
 
@@ -13,7 +13,9 @@ from contitool.can.bcm import (
     BcmCanLink,
     _enter_bcm_diagnostic_session,
     _request_bcm_cp_challenge,
+    bcm_unit_folder_name,
     can_bcm_adapt_ffb,
+    can_bcm_read_all,
     can_bcm_read_gfa,
     can_bcm_read_keys,
     can_bcm_status,
@@ -1118,6 +1120,210 @@ def test_gui_bcm_screen_skips_cluster_gfa_prefill_when_cp_active() -> None:
         assert win.bcm_screen.ed_ffb_gfa.text() == ""
     finally:
         win.close()
+
+
+def test_issue_215_bcm_automatic_session_report_logging_with_full_k_ffb_and_key_ids(tmp_path: Path) -> None:
+    """#215: BCM readouts automatically create `bcm_report.txt` + `bcm_report.json` under `<out_root>/<PN>_<FAZIT>/dumps/...`
+    containing full unmasked IKA, GFA, whole-length K_ffb (32 hex), and all FFB KeyIDs + counters while console logs remain masked."""
+    import json
+
+    from contitool.gui.app import create_window
+    from contitool.progress import OperationReporter
+
+    set_lang("en")
+    orig_ika = bytes.fromhex("112233445566778899aabbccddeeff01")
+    orig_gfa = bytes.fromhex("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf")
+    orig_k_ffb = bytes.fromhex("cafebabefeedface0123456789abcdef")
+
+    class FazitBcmBus(FakeBcmBus):
+        def _handle_uds(self, pdu: bytes) -> None:
+            if pdu == b"\x22\xf1\x7c":
+                self._enqueue_isotp(BCM_UDS_RX_ID, b"\x62\xf1\x7cTST-BCM01.02.2600000001")
+                return
+            super()._handle_uds(pdu)
+
+    bus = FazitBcmBus(profile_id="ea_0511", ika=orig_ika, gfa=orig_gfa, freq_code=0x03)
+    bus.k_ffb = orig_k_ffb
+    bus.ffb_serials[1] = bytes.fromhex("532B3512")
+    bus.ffb_counters[1] = (1428).to_bytes(4, "big")
+    bus.ffb_serials[2] = bytes.fromhex("A1B2C3D4")
+    bus.ffb_counters[2] = (77).to_bytes(4, "big")
+    bus.ffb_learned_mask = (1 << 1) | (1 << 2)
+    bus.ffb_synced_mask = (1 << 1) | (1 << 2)
+    bus._sync_ffb_ram_mirror()
+
+    expected_unit = bcm_unit_folder_name(
+        {"part_number": "5Q0937084EA", "fazit": "TST-BCM01.02.2600000001"}
+    )
+    assert expected_unit == "5Q0937084EA_TST-BCM01.02.2600000001"
+
+    # 1. can_bcm_read_all writes bcm_report.txt + bcm_report.json under <PN>_<FAZIT>/dumps/
+    res_all = can_bcm_read_all("fake", interface="slcan", bus=bus, out_root=tmp_path)
+    all_txt = Path(res_all["report_txt_path"])
+    all_json = Path(res_all["report_json_path"])
+    assert all_txt.is_file() and all_json.is_file()
+    assert expected_unit in all_txt.parts and "dumps" in all_txt.parts
+    txt_all_body = all_txt.read_text(encoding="utf-8")
+    assert "5Q0937084EA" in txt_all_body
+    assert "TST-BCM01.02.2600000001" in txt_all_body
+    assert "532B3512" in txt_all_body and "1428" in txt_all_body
+    assert "A1B2C3D4" in txt_all_body and "77" in txt_all_body
+
+    # 2. can_bcm_read_gfa writes full unmasked GFA + K_ffb + KeyIDs + pre-wipe bcm_ffb_backup.json
+    gfa_logs: list[str] = []
+    rep_gfa = OperationReporter(on_log=lambda ev: gfa_logs.append(ev.message))
+    res_gfa = can_bcm_read_gfa("fake", interface="slcan", bus=bus, out_root=tmp_path, reporter=rep_gfa)
+    gfa_txt = Path(res_gfa["report_txt_path"])
+    gfa_dir = Path(res_gfa["session_dir"])
+    assert gfa_txt.is_file()
+    assert (gfa_dir / "bcm_ffb_backup.json").is_file()
+    gfa_txt_body = gfa_txt.read_text(encoding="utf-8")
+    assert orig_gfa.hex().upper() in gfa_txt_body
+    assert orig_k_ffb.hex().upper() in gfa_txt_body
+    assert "532B3512" in gfa_txt_body
+    # Console logs remain masked
+    assert all(orig_k_ffb.hex().upper() not in line.upper() for line in gfa_logs)
+
+    # 3. can_bcm_read_keys writes full unmasked IKA + GFA + K_ffb (32 hex) + KeyIDs + bcm_keys.json + bcm_ffb_backup.json
+    key_logs: list[str] = []
+    rep_keys = OperationReporter(on_log=lambda ev: key_logs.append(ev.message))
+    res_keys = can_bcm_read_keys("fake", interface="slcan", bus=bus, out_root=tmp_path, reporter=rep_keys)
+    keys_dir = Path(res_keys["session_dir"])
+    keys_txt = Path(res_keys["report_txt_path"])
+    keys_json = Path(res_keys["report_json_path"])
+    assert keys_txt.is_file() and keys_json.is_file()
+    assert (keys_dir / "bcm_keys.json").is_file()
+    assert (keys_dir / "bcm_ffb_backup.json").is_file()
+    assert expected_unit in keys_dir.parts and "dumps" in keys_dir.parts
+    keys_txt_body = keys_txt.read_text(encoding="utf-8")
+    assert orig_ika.hex().upper() in keys_txt_body
+    assert orig_gfa.hex().upper() in keys_txt_body
+    assert orig_k_ffb.hex().upper() in keys_txt_body
+    assert "532B3512" in keys_txt_body and "A1B2C3D4" in keys_txt_body
+    parsed_json = json.loads(keys_json.read_text(encoding="utf-8"))
+    assert parsed_json["ika_hex"] == orig_ika.hex()
+    assert parsed_json["gfa_working_hex"] == orig_gfa.hex()
+    assert parsed_json["k_ffb_hex"] == orig_k_ffb.hex()
+    assert all(orig_ika.hex().upper() not in line.upper() for line in key_logs)
+    assert all(orig_k_ffb.hex().upper() not in line.upper() for line in key_logs)
+
+    # 4. GUI BcmScreen shows full-length K_ffb on CP keys page and emits report note
+    app, win = create_window()
+    try:
+        notes: list[str] = []
+        win.bcm_screen.note.connect(notes.append)
+        win.bcm_screen.open_from_discovered(None, auto_read=False)
+        win.bcm_screen._on_keys_read(res_keys)
+        win.bcm_screen.select("cp_keys")
+        app.processEvents()
+        assert win.bcm_screen._k_ffb_hex == orig_k_ffb.hex()
+        assert win.bcm_screen.ed_read_kffb.text().upper() == orig_k_ffb.hex().upper()
+        assert any("bcm_report.txt" in n for n in notes)
+    finally:
+        win.close()
+
+    # 5. RC15 review checks: real CP Status / 0x0440 / LE / Sync / Status lines in bcm_report.txt
+    assert "CP Status       : OK (inactive)" in keys_txt_body
+    from contitool.can.bcm import format_bcm_report_text
+
+    assert "CP Status       : ACTIVE (SAFE CP) (0x03DE=31)" in format_bcm_report_text(
+        {"status": {"cp_active_fault": True, "cp_mismatch_counter": 31}}
+    )
+    assert "0x0440=" in keys_txt_body
+    assert "KeyID=532B3512 (LE=12352B53)" in keys_txt_body
+    assert "Sync=0x00" in keys_txt_body
+    assert "Status=learned,synced" in keys_txt_body
+
+    # 6. CRITICAL privacy check: Problem Report ZIP (dumps=None) must NEVER sweep bcm_report.*
+    #    and mask_ids() must redact active_ika_hex / new_gfa_hex / pdu_80_01_hex / parenthesized IKA!
+    import zipfile
+    from contitool import report as report_mod
+
+    zpath = report_mod.build_report_zip(
+        tmp_path / "problem_report.zip",
+        report_mod.Failure(
+            title="bcm_keys",
+            message=f"WARNING: new IKA ({orig_ika.hex().upper()}) failed",
+            started=0.0,
+        ),
+        {"os": "test"},
+        f'active_ika_hex: "{orig_ika.hex()}"\nK_ffb={orig_k_ffb.hex().upper()}\n',
+        tmp_path,
+        driver_dirs=[],
+        dumps=None,
+    )
+    with zipfile.ZipFile(zpath) as zf:
+        names = [Path(n).name for n in zf.namelist()]
+        assert "bcm_report.txt" not in names
+        assert "bcm_report.json" not in names
+        assert "bcm_keys.json" not in names
+        assert "bcm_ffb_backup.json" not in names
+        all_zip_text = "\n".join(zf.read(n).decode("utf-8", errors="ignore") for n in zf.namelist())
+        assert orig_ika.hex().lower() not in all_zip_text.lower()
+        assert orig_gfa.hex().lower() not in all_zip_text.lower()
+        assert orig_k_ffb.hex().lower() not in all_zip_text.lower()
+
+    masked_json = report_mod.mask_ids(
+        json.dumps({
+            "active_ika_hex": orig_ika.hex(),
+            "new_gfa_hex": orig_gfa.hex(),
+            "pdu_80_01_hex": "8001" + orig_k_ffb.hex(),
+            "pdu_80_02_hex": "8002" + orig_gfa.hex(),
+        })
+    )
+    assert orig_ika.hex() not in masked_json
+    assert orig_gfa.hex() not in masked_json
+    assert orig_k_ffb.hex() not in masked_json
+
+    # 7. Path sanitization (../ and Win32 reserved device names like CON.1)
+    assert ".." not in bcm_unit_folder_name({}, {"id": "../../etc/passwd"})
+    assert bcm_unit_folder_name({"part_number": "CON.1", "fazit": ""}).startswith("bcm_")
+
+    # 8. OSError resilience: can_bcm_read_keys must NOT lose extracted keys if disk save fails,
+    #    and save_bcm_session_report must not attach phantom report paths on write failure.
+    from contitool.can import bcm as bcm_can_mod
+
+    read_only_file = tmp_path / "not_a_dir"
+    read_only_file.write_text("blocker", encoding="utf-8")
+    warn_msgs: list[str] = []
+    rep_err = OperationReporter(on_log=lambda ev: warn_msgs.append(ev.message) if ev.level == "warning" else None)
+    res_io = can_bcm_read_keys("fake", interface="slcan", bus=bus, session_dir=read_only_file, reporter=rep_err)
+    assert res_io["ika_hex"] == orig_ika.hex()
+    assert res_io["k_ffb_hex"] == orig_k_ffb.hex()
+    assert "report_txt_path" not in res_io
+    assert "output_path" not in res_io
+    assert warn_msgs
+
+    # 9. Partial can_bcm_write_keys failure after 2E 00BE commits new_ika saves bcm_write_keys_partial report
+    new_ika = bytes.fromhex("fedcba98765432100123456789abcdef")
+    new_gfa = bytes.fromhex("5566778899aabbccddeeff0011223344")
+
+    class FailGfaAfterIkaBus(FazitBcmBus):
+        def _handle_uds(self, pdu: bytes) -> None:
+            if pdu[:3] == b"\x2e\x00\xbd":
+                self._enqueue_isotp(BCM_UDS_RX_ID, b"\x7f\x2e\x22")
+                return
+            super()._handle_uds(pdu)
+
+    bus_partial = FailGfaAfterIkaBus(profile_id="ea_0511", ika=orig_ika, gfa=orig_gfa, freq_code=0x03)
+    partial_root = tmp_path / "partial_write"
+    with pytest.raises(RuntimeError, match=new_ika.hex().upper()):
+        bcm_can_mod.can_bcm_write_keys(
+            "fake",
+            current_ika=orig_ika,
+            new_ika=new_ika,
+            new_gfa=new_gfa,
+            interface="slcan",
+            bus=bus_partial,
+            out_root=partial_root,
+        )
+    partial_reports = list(partial_root.rglob("bcm_report.txt"))
+    assert len(partial_reports) == 1
+    partial_txt = partial_reports[0].read_text(encoding="utf-8")
+    assert "write_keys_partial" in partial_txt
+    assert new_ika.hex().upper() in partial_txt
+
+
 
 
 

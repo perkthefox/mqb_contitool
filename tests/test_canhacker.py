@@ -211,19 +211,88 @@ def test_discover_adapters_offers_both_protocols_for_generic_stm32_vcp(monkeypat
 
 def test_bus_error_frames_are_short_headers() -> None:
     """Hardware: `48 seq ch 04 <error32>` — 8 bytes, not an extended header. Parsing it as extended desyncs the stream."""
+    import threading
+    from contitool.can.canhacker import CMD_CHANNEL_CONFIG
+
     bus = _bare_bus()
+    bus._pending = {}
+    bus._lock = threading.Lock()
+    ev = threading.Event()
+    bus._pending[7] = (ev, 0, 0, b"")
+
     stream = (
         bytes.fromhex("48 01 20 04 01 00 00 00")  # bus error, ACK error on channel 1
-        + bytes.fromhex("00 00 00 00")  # idle frame
+        + bytes.fromhex("00 00 00 00")  # exact 4-byte idle frame
         + bytes.fromhex("48 02 20 04 80 01 00 00")  # bus error 0x180
+        + bytes((CMD_CHANNEL_CONFIG | 0x80, 7, 0x25, 0x00))  # pending ACK right after BUS_ERROR
         + bytes((CMD_MESSAGE, 3)) + struct.pack("<HH", 0x2000, 20 + 2) + struct.pack("<IIIII", 0, 0, 0, 0x714, 2)
         + b"\x02\x3e"
     )
     bus._parse_packets(bytearray(stream))
     assert bus.resyncs == 0
     assert bus.bus_errors == 2 and bus.last_bus_error == 0x180
+    assert ev.is_set()
     msg = bus._rx_queue.get_nowait()
     assert msg.arbitration_id == 0x714 and msg.data == b"\x02\x3e"
+
+
+def test_stray_zeros_and_invalid_dsize_resync_without_stalling_acks() -> None:
+    """Stray 1..3 `0x00` bytes, `CMD_BUS_ERROR` with `dsize != 4`, and out-of-range `CMD_MESSAGE` dsize resync cleanly."""
+    import threading
+    from contitool.can.canhacker import CMD_DEVICE_OPEN
+
+    bus = _bare_bus()
+    bus._pending = {}
+    bus._lock = threading.Lock()
+
+    # 1. Two stray 0x00 bytes before CMD_DEVICE_OPEN ACK must resync, NOT consume ACK as NOP payload
+    ev1 = threading.Event()
+    bus._pending[1] = (ev1, 0, 0, b"")
+    bus._parse_packets(bytearray(b"\x00\x00" + bytes((CMD_DEVICE_OPEN | 0x80, 1, 0, 0))))
+    assert ev1.is_set()
+    assert bus.resyncs == 2
+
+    # 2. Three stray 0x00 bytes before valid CMD_MESSAGE must NOT treat 0x40 as dsize=64 and stall
+    bus.resyncs = 0
+    pkt = (
+        bytes((CMD_MESSAGE, 2))
+        + struct.pack("<HH", 0x2000, 20 + 2)
+        + struct.pack("<IIIII", 0, 0, 0, 0x757, 2)
+        + b"\x10\x03"
+    )
+    bus._parse_packets(bytearray(b"\x00\x00\x00" + pkt))
+    assert bus.resyncs == 3
+    m = bus._rx_queue.get_nowait()
+    assert m.arbitration_id == 0x757 and m.data == b"\x10\x03"
+
+    # 3. Stray 0x48 with invalid dsize (0x99) and stray 0x40 with invalid dsize (3000) resync cleanly
+    bus.resyncs = 0
+    ev2 = threading.Event()
+    bus._pending[4] = (ev2, 0, 0, b"")
+    garbage = bytes((0x48, 0x01, 0x02, 0x99)) + bytes((0x40, 0x01)) + struct.pack("<HH", 0, 3000)
+    bus._parse_packets(bytearray(garbage + bytes((CMD_DEVICE_OPEN | 0x80, 4, 0, 0))))
+    assert ev2.is_set()
+    assert bus.resyncs == len(garbage)
+
+
+def test_terminator_retries_a_lost_ack(monkeypatch) -> None:
+    """An idempotent CHANNEL_CONFIG write is retried up to 3 times after a transient ACK timeout (PR #226)."""
+    from contitool.can.canhacker import CMD_CHANNEL_CONFIG, CarBusError
+
+    bus = _bare_bus()
+    calls = 0
+
+    def flaky_request(cmd, **_kw):
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            raise CarBusError("timeout")
+        return CMD_CHANNEL_CONFIG | 0x80, 0, b""
+
+    monkeypatch.setattr(bus, "request", flaky_request)
+    bus.set_terminator(1, True)
+    assert calls == 3
+    assert bus._terminator is True
 
 
 def test_cli_parser_registers_canhacker() -> None:

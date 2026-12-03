@@ -1094,9 +1094,12 @@ def bcm_decode_status_dids(
                 }
             )
 
+    cp_active_flag = bool(cp_mismatch is not None and cp_mismatch >= 0x1F)
     return {
         "cp_mismatch_counter": cp_mismatch,
-        "cp_active_fault": bool(cp_mismatch is not None and cp_mismatch >= 0x1F),
+        "cp_active_fault": cp_active_flag,
+        "cp_active": cp_active_flag,
+        "cp_0440_hex": raw_dids.get(0x0440, b"").hex().upper(),
         "ika_virgin": ika_virgin,
         "ks_subfunc_flags": ks_subfunc_flags,
         "challenge_02e0": challenge_02e0,

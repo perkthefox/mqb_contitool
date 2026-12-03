@@ -48,17 +48,19 @@ CMD_MESSAGE = 0x40
 CMD_BUS_ERROR = 0x48
 CMD_ERROR = 0xFF
 CMD_NOP = 0x00  # idle frame (`00 00 00 00`) the adapter emits between messages
-# Only MESSAGE has the 6-byte header: on hardware BUS_ERROR (0x48) is a short header with a 4-byte error word
-# (`48 seq ch flags=0x04 dsize=4 <error32>`), so parsing it as extended desyncs the whole stream.
+# Only MESSAGE has the 6-byte header: on hardware BUS_ERROR (0x48) is a 4-byte short header with a 4-byte error word
+# (`48 seq ch_flag 04 <error32>`), so parsing it as extended desyncs the whole stream.
 EXT_HEADER_CMDS = {CMD_MESSAGE}
 FLAG_CONFIG_TERMINATOR = 0x05  # CHANNEL_CONFIG header flag selecting the 120 Ω terminator
-# Requests plus their ACK (`cmd | 0x80`) responses: anything else in the stream is line noise to resync past.
+# Requests plus their ACK (`cmd | 0x80`) responses (CMD_NOP is matched strictly as `00 00 00 00` before this check).
 KNOWN_CMDS = frozenset(
-    {CMD_NOP, CMD_SYNC, CMD_DEVICE_INFO, CMD_DEVICE_OPEN, CMD_DEVICE_CLOSE, CMD_CHANNEL_CONFIG, CMD_CHANNEL_OPEN,
+    {CMD_SYNC, CMD_DEVICE_INFO, CMD_DEVICE_OPEN, CMD_DEVICE_CLOSE, CMD_CHANNEL_CONFIG, CMD_CHANNEL_OPEN,
      CMD_MESSAGE, CMD_BUS_ERROR, CMD_ERROR}
 ) | frozenset(c | 0x80 for c in (CMD_SYNC, CMD_DEVICE_INFO, CMD_DEVICE_OPEN, CMD_DEVICE_CLOSE, CMD_CHANNEL_CONFIG,
                                  CMD_CHANNEL_OPEN, CMD_MESSAGE, CMD_BUS_ERROR, CMD_ERROR))
-MAX_EXT_PAYLOAD = 4096  # a longer extended packet is garbage, not CAN FD data
+MIN_MSG_PAYLOAD = 20  # 5 x uint32 CAN/CAN-FD message header
+MAX_MSG_PAYLOAD = 84  # 20-byte header + max 64-byte CAN-FD DLC
+MAX_EXT_PAYLOAD = 4096  # upper bound for any future extended command payload
 
 MF_EXTID = 0x00000001
 MF_RTR = 0x00000002
@@ -238,8 +240,12 @@ class CanHackerBus(can.BusABC):
         try:
             self.ser = serial.Serial(str(channel), baudrate, timeout=0.05)
         except serial.SerialException:
+            with contextlib.suppress(Exception):
+                super().shutdown()
             raise
         except (OSError, ValueError) as exc:
+            with contextlib.suppress(Exception):
+                super().shutdown()
             raise can.CanInitializationError(tr(
                 f"Не удалось открыть порт CAN Hacker «{channel}»: {exc}",
                 f"Could not open CAN Hacker port “{channel}”: {exc}",
@@ -341,6 +347,14 @@ class CanHackerBus(can.BusABC):
     def _parse_packets(self, buf: bytearray) -> None:
         while len(buf) >= 4:
             cmd = buf[0]
+            if cmd == CMD_NOP:
+                # Idle NOP frames are strictly `00 00 00 00`; stray 0x00 bytes before a real packet must resync.
+                if buf[1] == 0 and buf[2] == 0 and buf[3] == 0:
+                    del buf[:4]
+                    continue
+                del buf[:1]
+                self.resyncs += 1
+                continue
             if cmd not in KNOWN_CMDS:  # line noise or half a packet: drop one byte and resync on the next header
                 del buf[:1]
                 self.resyncs += 1
@@ -351,6 +365,10 @@ class CanHackerBus(can.BusABC):
                 seq = buf[1]
                 flags, dsize = struct.unpack_from("<HH", buf, 2)
                 hdr_len = 6
+                if cmd == CMD_MESSAGE and not (MIN_MSG_PAYLOAD <= dsize <= MAX_MSG_PAYLOAD):
+                    del buf[:1]
+                    self.resyncs += 1
+                    continue
                 if dsize > MAX_EXT_PAYLOAD:
                     del buf[:1]
                     self.resyncs += 1
@@ -358,6 +376,10 @@ class CanHackerBus(can.BusABC):
             else:
                 seq, flags, dsize = buf[1], buf[2], buf[3]
                 hdr_len = 4
+                if cmd == CMD_BUS_ERROR and dsize != 4:
+                    del buf[:1]
+                    self.resyncs += 1
+                    continue
             total = hdr_len + dsize
             if len(buf) < total:
                 return
@@ -453,13 +475,20 @@ class CanHackerBus(can.BusABC):
         ch = self.channel_no if channel_no is None else channel_no
         state = 0x01 if enabled else 0x00
         hflags = ((ch & 0x0F) * 0x20) | FLAG_CONFIG_TERMINATOR
-        cmd, _fl, _payload = self.request(CMD_CHANNEL_CONFIG, flags=hflags, payload=bytes((state,)))
-        if cmd != (CMD_CHANNEL_CONFIG | 0x80):
-            raise CarBusError(tr(
-                f"Неожиданный ответ на TERMINATOR: 0x{cmd:02X}",
-                f"Unexpected TERMINATOR response: 0x{cmd:02X}",
-            ))
-        self._terminator = enabled
+        for attempt in range(3):
+            try:
+                cmd, _fl, _payload = self.request(CMD_CHANNEL_CONFIG, flags=hflags, payload=bytes((state,)))
+            except CarBusError:
+                if attempt == 2:
+                    raise
+            else:
+                if cmd != (CMD_CHANNEL_CONFIG | 0x80):
+                    raise CarBusError(tr(
+                        f"Неожиданный ответ на TERMINATOR: 0x{cmd:02X}",
+                        f"Unexpected TERMINATOR response: 0x{cmd:02X}",
+                    ))
+                self._terminator = enabled
+                return
 
     # ---------------------------------------------------------------- BusABC
     def send(self, msg: can.Message, timeout: float | None = None) -> None:  # noqa: ARG002 - python-can API
