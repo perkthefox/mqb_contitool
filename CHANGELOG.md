@@ -1,5 +1,26 @@
 # Changelog / История изменений
 
+## 2.3.0-rc19 — 2026-12-05
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc19` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc19` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc19` (поверх `2.3.0-rc18`)
+- **`19 Gateway J533` — настоящее длинное удержание кнопки руля (`MFL`) и настройка времени удержания (`200–2500 мс`):**
+  - Дизассемблирование автомата кнопок прошивок J533 `SW 5366..5504` (`FUN_bb6f2` → `FUN_c0864` → `FUN_c046a`) показало, что `S036 = 0xFD / 0xFE / 0xFB` — это индексы слотов `S057[0..2]` (на сенсорном руле `R` двухступенчатая кнопка шлёт два разных кода `0x70` и `0x71`), а режим удержания задаётся битом `0x02` в `S038` (`Action`, `0x07C7..0x07CB`) совместно с таймерами `S018` (`0x0015`, шаг `10 мс` от базы `0x0006` = `0x000A`, квантование по `20 мс`) и `S019` (`0x0016`).
+  - При выборе режима **«По длинному удержанию кнопки»** теперь записываются `S036 = 0xFD`, `S038 = 0x03`, `S018 = hold_ms / 10` (по умолчанию `800 мс`) и `S019 = 255`: короткое нажатие короче порога полностью игнорируется координатором `FPA` и остаётся за штатной функцией кнопки, а удержание дольше порога переключает профиль один раз. При переключении обратно на короткое нажатие восстанавливаются `S038 = 0x01`, `S018 = 0x01`, `S019 = 0x14`.
+  - В окне редактора `FPA` (вкладка «Кнопки MODE и руль») и в CLI (`parameterize ... --mfl-long-press --mfl-hold-ms <200..2500>`) добавлена настройка времени удержания в миллисекундах. Дампы от `rc18` с одиночной кнопкой `0xFE` + `S038 = 0x01` автоматически обновляются при сохранении.
+
+### 🇬🇧 What's New in `2.3.0-rc19` (since `2.3.0-rc18`)
+- **`19 Gateway J533` — true timed `MFL` long-press mode & customizable hold duration (`200–2500 ms`):**
+  - Full disassembly of the J533 button state machine across `SW 5366..5504` (`FUN_bb6f2` → `FUN_c0864` → `FUN_c046a`) established that `S036 = 0xFD / 0xFE / 0xFB` select `S057[0..2]` keycode slots (used by dual-keycode `0x70`/`0x71` capacitive `R` wheels), whereas timed long-press detection is controlled by bit `0x02` of `S038` (`Action` at `0x07C7..0x07CB`) together with header timers `S018` (`0x0015`, `10 ms` units scaled by `u16_be@0x0006 = 10` into `20 ms` ticks) and `S019` (`0x0016`).
+  - Selecting **“On long press / hold”** now writes `S036 = 0xFD`, `S038 = 0x03`, `S018 = hold_ms / 10` (default `800 ms`), and `S019 = 255`: short taps released before the threshold are ignored by `FPA` (preserving the button's short-press cluster action), while holding past the threshold cycles the driving profile once. Switching back to short press restores `S038 = 0x01`, `S018 = 0x01`, `S019 = 0x14`.
+  - Added customizable hold duration (`200–2500 ms`) in both the `FPA` GUI editor (“MODE & wheel buttons” tab) and CLI (`parameterize ... --mfl-long-press --mfl-hold-ms <200..2500>`). Single-button `rc18` dumps (`0xFE` + `S038 = 0x01`) are automatically upgraded on save.
+
 ## 2.3.0-rc18 — 2026-12-04
 
 > [!WARNING]
