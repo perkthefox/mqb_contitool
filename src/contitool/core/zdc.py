@@ -824,11 +824,16 @@ class FpaSlotState:
         return self.kl15_next_slot == self.slot
 
 
+FPA_MFL_HOLD_DEFAULT_MS = 800
+FPA_MFL_HOLD_MIN_MS = 200
+FPA_MFL_HOLD_MAX_MS = 2500
+
+
 @dataclasses.dataclass
 class FpaButtonConfig:
     mode: str                    # "none" | "console" | "mfl" | "both"
-    mfl_keycode: int             # S057[0] (0xFD short) or S057[1] (0xFE long), e.g. 0x19 Voice, 0x23 VIEW
-    mfl_long_press: bool         # True if S036[mfl_inp] == 0xFE (slot 1), False if 0xFD (slot 0)
+    mfl_keycode: int             # S057[slot] LIN keycode (e.g. 0x19 Voice, 0x23 VIEW, 0x0C Assistance)
+    mfl_long_press: bool         # True if S038[mfl_inp] has bit 0x02 (timed hold via S018/S019), False if 0x01 (short)
     console_ring: list[int]      # Active slots in Switch 0 column of S041
     mfl_ring: list[int]          # Active slots in MFL switch column of S041
     normal_led_off: bool         # S037[0] == 0x01 (off in Normal) vs 0x02 (always lit)
@@ -839,10 +844,12 @@ class FpaButtonConfig:
     personalization_pso: bool    # (S013 & 0x04) != 0
     has_4motion_rotary: bool     # a 4Motion input of the car's own (source 4 or 5), kept as it is
     vehicle_mode_button: bool = False  # S036 0x05: the car's own MODE button (4Motion: on-road and off-road rings)
+    mfl_hold_ms: int = FPA_MFL_HOLD_DEFAULT_MS  # Hold duration in ms (S018 * timebase_ms, 200..2500 ms)
 
 
 # Input types (S036) ContiTool writes itself; every other input is the car's own and is never touched.
-# Firmware 5366..5504 (FUN_bb6f2): 0xFD = MFL slot 0 (short), 0xFE = MFL slot 1 (long), 0xFB = MFL slot 2; 0xFC kept for legacy dumps.
+# Firmware 5366..5504 (FUN_bb6f2): 0xFD / 0xFE / 0xFB are MFL keycode slots 0 / 1 / 2 (S057[0..2]); 0xFC kept for legacy dumps.
+# Short vs timed long press is governed by S038 bit 0x02 + S018/S019 (FUN_c0864 -> FUN_c046a).
 _OWN_CONSOLE, _OWN_MFL = 0x01, (0xFD, 0xFE, 0xFB, 0xFC)
 _VEHICLE_MODE_BUTTON = 0x05  # e.g. T-Roc 4Motion: switch 0 = off-road ring, switch 1 = on-road ring (S042 01 / 02)
 
@@ -1496,6 +1503,11 @@ class FpaDataset:
             s041[step * 4 + sw_idx] = vals[step] if step < len(vals) else 0
         self.set_sec_bytes(41, s041)
 
+    def _timebase_ms(self) -> int:
+        """Dataset header timer base at `0x0006..0x0007` (`u16_be`, stock `0x000A` = 10 ms per `S018`/`S019` unit)."""
+        tb = int.from_bytes(self.buf[6:8], "big")
+        return tb if 1 <= tb <= 1000 else 10
+
     def button_config(self) -> FpaButtonConfig:
         """Inspect current Console `MODE` + Steering-Wheel `MFL` button & comfort settings."""
         if self.empty:
@@ -1512,9 +1524,11 @@ class FpaDataset:
                 decouple_dsg_lever=False,
                 personalization_pso=False,
                 has_4motion_rotary=False,
+                mfl_hold_ms=FPA_MFL_HOLD_DEFAULT_MS,
             )
         s036 = self.sec_bytes(36)
         s037 = self.sec_bytes(37)
+        s038 = self.sec_bytes(38)
         s039 = self.sec_bytes(39)
         s040 = self.sec_bytes(40)
         s057 = self.sec_bytes(57)
@@ -1540,7 +1554,22 @@ class FpaDataset:
         mfl_sw = s040[mfl_inp] if mfl_inp >= 0 else (1 if mode == "both" else 0)
         mfl_slot = {0xFD: 0, 0xFE: 1, 0xFB: 2, 0xFC: 2}.get(s036[mfl_inp], 0) if mfl_inp >= 0 else 0
         keycode = (s057[mfl_slot] or s057[0] or 0x19) if mfl_inp >= 0 else (s057[0] or s057[1] or 0x19)
-        long_press = (s036[mfl_inp] == 0xFE or s039[mfl_inp] == 0x04) if mfl_inp >= 0 else False
+        long_press = (
+            bool(
+                (s038[mfl_inp] & 0x02)
+                or (len(mfl_inps) == 1 and s036[mfl_inp] == 0xFE)
+                or s039[mfl_inp] == 0x04
+            )
+            if mfl_inp >= 0
+            else False
+        )
+        tb_ms = self._timebase_ms()
+        raw_s018 = self.sec_bytes(18)[0]
+        hold_ms = (
+            max(FPA_MFL_HOLD_MIN_MS, min(FPA_MFL_HOLD_MAX_MS, raw_s018 * tb_ms))
+            if (mfl_inp >= 0 and (s038[mfl_inp] & 0x02) and raw_s018 >= 2)
+            else FPA_MFL_HOLD_DEFAULT_MS
+        )
         normal_led_off = (s037[console_inps[0]] != 0x02) if console_inps else True
 
         return FpaButtonConfig(
@@ -1557,6 +1586,7 @@ class FpaDataset:
             personalization_pso=bool(self.buf[FPA_SEC_OFFS[13]] & 0x04),
             has_4motion_rotary=(0x04 in s036 or _VEHICLE_MODE_BUTTON in s036),
             vehicle_mode_button=_VEHICLE_MODE_BUTTON in s036,
+            mfl_hold_ms=hold_ms,
         )
 
     def configure_buttons(
@@ -1565,6 +1595,7 @@ class FpaDataset:
         mode: str,
         mfl_keycode: int = 0x19,
         mfl_long_press: bool = False,
+        mfl_hold_ms: int = FPA_MFL_HOLD_DEFAULT_MS,
         console_ring: list[int] | None = None,
         mfl_ring: list[int] | None = None,
         normal_led_off: bool = True,
@@ -1657,13 +1688,15 @@ class FpaDataset:
         if mode in ("mfl", "both"):
             mfl_inp = free_inputs.pop(0)
             mfl_sw = free_switches.pop(0)
-            mfl_slot = 1 if mfl_long_press else 0
-            # Firmware 5366..5504: 0xFD = short press (S057[0]), 0xFE = long press (S057[1]).
-            # S039 is Loop mode (0..3; >3 is rejected by cmp 3; bh in FUN_b2eca/FUN_b4d62), always 0x03.
-            # S058 is MMI programmable-button gate (0x00 = unconditionally enabled).
-            s036[mfl_inp] = 0xFE if mfl_long_press else 0xFD
+            # Firmware 5366..5504 (FUN_bb6f2 -> FUN_c0864 -> FUN_c046a):
+            # - 0xFD selects MFL keycode slot 0 (S057[0]).
+            # - S038 = 0x01 fires on the immediate rising edge; S038 = 0x03 enables continuous-hold timing
+            #   against S018 (0x0015, units of timebase_ms = 10 ms, quantized to 20 ms OS ticks) with S019 > S018.
+            # - S039 is Loop mode (0..3; >3 rejected by cmp 3; bh), always 0x03.
+            # - S058 is MMI programmable-button gate (0x00 = unconditionally enabled).
+            s036[mfl_inp] = 0xFD
             s037[mfl_inp] = 0x01
-            s038[mfl_inp] = 0x01
+            s038[mfl_inp] = 0x03 if mfl_long_press else 0x01
             s039[mfl_inp] = 0x03
             s040[mfl_inp] = mfl_sw
             s042[mfl_sw] = 0x00
@@ -1672,9 +1705,25 @@ class FpaDataset:
             # Advertise 0xFA cyclic switch only when no other switch already carries 0xFA
             has_fa_switch = (mode == "both") or vehicle_mode_button or any(s045[sw] == 0xFA for sw in rotary_switches)
             s045[mfl_sw] = 0x00 if has_fa_switch else 0xFA
-            s057[mfl_slot] = mfl_keycode & 0xFF
-            s058[mfl_slot] = 0x00
+            s057[0] = mfl_keycode & 0xFF
+            s058[0] = 0x00
             self._write_switch_ring(mfl_sw, m_ring)
+
+        s018 = self.sec_bytes(18)
+        s019 = self.sec_bytes(19)
+        if mode in ("mfl", "both") and mfl_long_press:
+            tb_ms = self._timebase_ms()
+            clamped_ms = max(FPA_MFL_HOLD_MIN_MS, min(FPA_MFL_HOLD_MAX_MS, int(mfl_hold_ms)))
+            s018_val = max(2, min(250, int(round(clamped_ms / tb_ms))))
+            s018[0] = s018_val
+            s019[0] = max(s018_val + 5, 255)
+            self.set_sec_bytes(18, s018)
+            self.set_sec_bytes(19, s019)
+        elif not any(s036[i] and (s038[i] & 0x02) for i in range(5)) and (s018[0] > 2 or s019[0] > 20):
+            s018[0] = 0x01
+            s019[0] = 0x14
+            self.set_sec_bytes(18, s018)
+            self.set_sec_bytes(19, s019)
 
         self.set_sec_bytes(36, s036)
         self.set_sec_bytes(37, s037)
@@ -2200,6 +2249,7 @@ class ZdcAutoParamConfig:
     button_mode: str = "keep"            # "keep" | "console" | "both" | "mfl"
     mfl_keycode: int = 0x19
     mfl_long_press: bool = False
+    mfl_hold_ms: int = FPA_MFL_HOLD_DEFAULT_MS
     kl15_persist_profiles: bool = False
     kl15_persist_powertrain: bool = False
 
@@ -2275,6 +2325,7 @@ def parameterize_dflash_for_fecs(
                         mode=btn_cur.mode,
                         mfl_keycode=btn_cur.mfl_keycode,
                         mfl_long_press=btn_cur.mfl_long_press,
+                        mfl_hold_ms=btn_cur.mfl_hold_ms,
                         console_ring=new_ring,
                         mfl_ring=new_ring,
                         normal_led_off=btn_cur.normal_led_off,
@@ -2285,6 +2336,7 @@ def parameterize_dflash_for_fecs(
                     mode=eff_btn_mode,
                     mfl_keycode=cfg.mfl_keycode,
                     mfl_long_press=cfg.mfl_long_press,
+                    mfl_hold_ms=cfg.mfl_hold_ms,
                     console_ring=ring,
                     mfl_ring=ring,
                 )
@@ -2326,6 +2378,9 @@ __all__ = [
     "BEM_SUPPLIER_NAMES",
     "BemDataset",
     "BemSlotInfo",
+    "FPA_MFL_HOLD_DEFAULT_MS",
+    "FPA_MFL_HOLD_MAX_MS",
+    "FPA_MFL_HOLD_MIN_MS",
     "FPA_PRESET_CATALOG",
     "FPA_PROFILE_NAMES",
     "FPA_SG_CATALOG",

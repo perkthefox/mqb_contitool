@@ -704,7 +704,18 @@ def cmd_parameterize(args: argparse.Namespace) -> int:
     if not args.button_mode:
         _only_with("--button-mode", [o for o, v in (
             ("--mfl-key", args.mfl_key), ("--mfl-long-press", args.mfl_long_press or None),
+            ("--mfl-hold-ms", args.mfl_hold_ms),
             ("--console-ring", args.console_ring), ("--mfl-ring", args.mfl_ring)) if v is not None])
+    if args.mfl_hold_ms is not None:
+        if not args.mfl_long_press:
+            _only_with("--mfl-long-press", ["--mfl-hold-ms"])
+        if not 200 <= args.mfl_hold_ms <= 2500:
+            raise ValueError(
+                tr(
+                    f"--mfl-hold-ms: допустимо 200..2500 мс, указано {args.mfl_hold_ms}",
+                    f"--mfl-hold-ms: allowed 200..2500 ms, given {args.mfl_hold_ms}",
+                )
+            )
     for opt, kmh in (("--mke-speed-on", args.mke_speed_on), ("--mke-speed-off-high", args.mke_speed_off_high)):
         if kmh is not None and not 0 <= kmh <= 255:
             raise ValueError(tr(f"{opt}: допустимо 0..255 км/ч, указано {kmh}", f"{opt}: allowed 0..255 km/h, given {kmh}"))
@@ -819,6 +830,7 @@ def cmd_parameterize(args: argparse.Namespace) -> int:
                     mode=args.button_mode,
                     mfl_keycode=0x19 if args.mfl_key is None else args.mfl_key,
                     mfl_long_press=args.mfl_long_press,
+                    mfl_hold_ms=800 if args.mfl_hold_ms is None else args.mfl_hold_ms,
                     console_ring=c_ring,
                     mfl_ring=m_ring,
                 )
@@ -2895,6 +2907,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_par.add_argument("--button-mode", choices=("none", "console", "mfl", "both"))
     p_par.add_argument("--mfl-key", type=lambda x: int(x, 0))
     p_par.add_argument("--mfl-long-press", action="store_true")
+    p_par.add_argument("--mfl-hold-ms", type=int, default=None)
     p_par.add_argument("--console-ring")
     p_par.add_argument("--mfl-ring")
     p_par.add_argument("--kl15-profiles", choices=("keep", "reset"))

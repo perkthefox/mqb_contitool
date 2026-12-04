@@ -1232,24 +1232,42 @@ def test_fpa_mfl_button_firmware_and_factory_validation(synth_dflash: bytes) -> 
     assert {0x19, 0x23, 0x0C, 0x25, 0x70, 0x71, 0x21} <= preset_codes
     assert not ({0x2A, 0x2B, 0x74} & preset_codes)
 
-    # 1. Short press (0xFD -> S057[0]) vs Long press (0xFE -> S057[1]), S039=0x03, S058=0x00, reserve untouched
+    # 1. Short press (S038=0x01) vs Timed Long press (S038=0x03 + S018/S019), S039=0x03, S058=0x00, reserve untouched
     fpa = build_fpa_preset_block("fwd_dcc")
     reserve_before = bytes(fpa.buf[0x0EF7:0x10FC])
     fpa.configure_buttons(mode="both", mfl_keycode=0x25, mfl_long_press=False, mfl_ring=[5, 1, 2, 3, 7])
     assert fpa.sec_bytes(36)[:2] == bytes([0x01, 0xFD])
+    assert fpa.sec_bytes(38)[:2] == bytes([0x01, 0x01])
     assert fpa.sec_bytes(39)[:2] == bytes([0x03, 0x03])
     assert fpa.sec_bytes(57) == bytes([0x25, 0x00, 0x00])
     assert fpa.sec_bytes(58) == bytes([0x00, 0x00, 0x00])
     assert fpa.button_config().mfl_long_press is False and fpa.button_config().mfl_keycode == 0x25
 
-    fpa.configure_buttons(mode="both", mfl_keycode=0x0C, mfl_long_press=True, mfl_ring=[3, 7])
-    assert fpa.sec_bytes(36)[:2] == bytes([0x01, 0xFE])
+    fpa.configure_buttons(
+        mode="both",
+        mfl_keycode=0x0C,
+        mfl_long_press=True,
+        mfl_hold_ms=1200,
+        mfl_ring=[3, 7],
+    )
+    assert fpa.sec_bytes(36)[:2] == bytes([0x01, 0xFD])
+    assert fpa.sec_bytes(38)[:2] == bytes([0x01, 0x03])
     assert fpa.sec_bytes(39)[:2] == bytes([0x03, 0x03])
-    assert fpa.sec_bytes(57) == bytes([0x00, 0x0C, 0x00])
+    assert fpa.sec_bytes(18) == bytes([120])  # 1200 ms / 10 ms timebase = 120 (60 ticks @ 20 ms)
+    assert fpa.sec_bytes(19) == bytes([255])  # > S018 so (S019 - S018) never underflows in FUN_c046a
+    assert fpa.sec_bytes(57) == bytes([0x0C, 0x00, 0x00])
     assert fpa.sec_bytes(58) == bytes([0x00, 0x00, 0x00])
     assert fpa.sec_bytes(43)[1] == 0x03  # Sport (3) default profile when Normal (2) is not in [3, 7]
     assert bytes(fpa.buf[0x0EF7:0x10FC]) == reserve_before
-    assert fpa.button_config().mfl_long_press is True and fpa.button_config().mfl_keycode == 0x0C
+    bcfg_lp = fpa.button_config()
+    assert bcfg_lp.mfl_long_press is True and bcfg_lp.mfl_keycode == 0x0C and bcfg_lp.mfl_hold_ms == 1200
+
+    # Switching back to short press restores factory S018=0x01, S019=0x14
+    fpa.configure_buttons(mode="mfl", mfl_keycode=0x23, mfl_long_press=False, mfl_ring=[2, 3])
+    assert fpa.sec_bytes(38)[:1] == bytes([0x01])
+    assert fpa.sec_bytes(18) == bytes([0x01])
+    assert fpa.sec_bytes(19) == bytes([0x14])
+    assert fpa.button_config().mfl_long_press is False
 
     # 2. Factory Tiguan 4Motion knob (OZ00): default_cycle_ring & button_config resolve on-road [5, 1, 2, 3, 7]
     oz = FpaDataset(get_zdc_template_bytes("FPA_OZ00_4MOTION_AC"))
@@ -1281,13 +1299,43 @@ def test_fpa_mfl_button_firmware_and_factory_validation(synth_dflash: bytes) -> 
     legacy.set_sec_bytes(58, bytes([0x02, 0x00, 0x00]))  # legacy gating bug S058=0x02
     df_leg = apply_zdc_passport(apply_fpa_dataset(synth_dflash, legacy))
     dlg_leg = FpaEditorDialog(df_leg)
+    assert dlg_leg.spn_mfl_hold.value() == 800
+    assert not dlg_leg.row_mfl_hold.isHidden()
+    dlg_leg.spn_mfl_hold.setValue(900)
     dlg_leg._on_accept()
     healed = FpaDataset.from_dflash(dlg_leg.result_dflash())
     dlg_leg.close()
-    assert healed.sec_bytes(36)[:2] == bytes([0x01, 0xFE])
+    assert healed.sec_bytes(36)[:2] == bytes([0x01, 0xFD])
+    assert healed.sec_bytes(38)[:2] == bytes([0x01, 0x03])
     assert healed.sec_bytes(39)[:2] == bytes([0x03, 0x03])
-    assert healed.sec_bytes(57) == bytes([0x00, 0x19, 0x00])
+    assert healed.sec_bytes(18) == bytes([90])
+    assert healed.sec_bytes(19) == bytes([255])
+    assert healed.sec_bytes(57) == bytes([0x19, 0x00, 0x00])
     assert healed.sec_bytes(58) == bytes([0x00, 0x00, 0x00])
+
+    # Also heal rc18 single-MFL 0xFE+S038=0x01 dump on save into timed S038=0x03 + default 800 ms
+    rc18_dump = build_fpa_preset_block("fwd_dcc")
+    rc18_dump.set_sec_bytes(36, bytes([0x01, 0xFE, 0, 0, 0]))
+    rc18_dump.set_sec_bytes(37, bytes([0x01, 0x01, 0, 0, 0]))
+    rc18_dump.set_sec_bytes(38, bytes([0x01, 0x01, 0, 0, 0]))
+    rc18_dump.set_sec_bytes(39, bytes([0x03, 0x03, 0, 0, 0]))
+    rc18_dump.set_sec_bytes(40, bytes([0x00, 0x01, 0xFF, 0xFF, 0xFF]))
+    rc18_dump._write_switch_ring(1, [2, 3])
+    rc18_dump.set_sec_bytes(43, bytes([0x02, 0x02, 0xFF, 0xFF]))
+    rc18_dump.set_sec_u16_be(44, [0x0002, 0x0002, 0, 0])
+    rc18_dump.set_sec_bytes(57, bytes([0x00, 0x0C, 0x00]))
+    rc18_dump.set_sec_bytes(58, bytes([0x00, 0x00, 0x00]))
+    dlg_rc18 = FpaEditorDialog(apply_zdc_passport(apply_fpa_dataset(synth_dflash, rc18_dump)))
+    assert bool(dlg_rc18.cmb_mfl_press.currentData()) is True
+    assert dlg_rc18.spn_mfl_hold.value() == 800
+    dlg_rc18._on_accept()
+    upgraded = FpaDataset.from_dflash(dlg_rc18.result_dflash())
+    dlg_rc18.close()
+    assert upgraded.sec_bytes(36)[:2] == bytes([0x01, 0xFD])
+    assert upgraded.sec_bytes(38)[:2] == bytes([0x01, 0x03])
+    assert upgraded.sec_bytes(18) == bytes([80])
+    assert upgraded.sec_bytes(19) == bytes([255])
+    assert upgraded.sec_bytes(57) == bytes([0x0C, 0x00, 0x00])
 
     # Dual-MFL Golf R / Tiguan R style layout (0xFD=0x70 + 0xFE=0x71): non-button edit keeps both MFL inputs
     golf_r = build_fpa_preset_block("fwd_dcc")
@@ -1313,3 +1361,79 @@ def test_fpa_mfl_button_firmware_and_factory_validation(synth_dflash: bytes) -> 
     assert saved_r.sec_bytes(36) == bytes([0x01, 0xFD, 0xFE, 0, 0])
     assert saved_r.sec_bytes(57) == bytes([0x70, 0x71, 0x00])
     assert saved_r.all_active_profiles_persist_kl15 is True
+
+
+def test_cli_parameterize_mfl_long_press_hold_ms(synth_dflash: bytes, tmp_path) -> None:
+    """CLI `parameterize --mfl-long-press --mfl-hold-ms` sets S038=0x03 + S018/S019 and rejects invalid combinations."""
+    from contitool.cli.main import main as cli_main
+    from contitool.core.zdc import FpaDataset
+
+    in_df = tmp_path / "in.bin"
+    out_df = tmp_path / "out.bin"
+    in_df.write_bytes(synth_dflash)
+
+    # --mfl-hold-ms without --mfl-long-press is rejected
+    assert (
+        cli_main(
+            [
+                "parameterize",
+                "-i",
+                str(in_df),
+                "-o",
+                str(out_df),
+                "--button-mode",
+                "mfl",
+                "--mfl-hold-ms",
+                "900",
+            ]
+        )
+        != 0
+    )
+
+    # Out-of-range --mfl-hold-ms is rejected
+    assert (
+        cli_main(
+            [
+                "parameterize",
+                "-i",
+                str(in_df),
+                "-o",
+                str(out_df),
+                "--button-mode",
+                "mfl",
+                "--mfl-long-press",
+                "--mfl-hold-ms",
+                "100",
+            ]
+        )
+        != 0
+    )
+
+    # Valid --mfl-long-press --mfl-hold-ms 1100 writes S038=0x03, S018=110, S019=255
+    rc = cli_main(
+        [
+            "parameterize",
+            "-i",
+            str(in_df),
+            "-o",
+            str(out_df),
+            "--fpa-preset",
+            "fwd_dcc",
+            "--button-mode",
+            "mfl",
+            "--mfl-key",
+            "0x23",
+            "--mfl-long-press",
+            "--mfl-hold-ms",
+            "1100",
+        ]
+    )
+    assert rc == 0
+    ds = FpaDataset.from_dflash(out_df.read_bytes())
+    assert ds.sec_bytes(36)[:1] == bytes([0xFD])
+    assert ds.sec_bytes(38)[:1] == bytes([0x03])
+    assert ds.sec_bytes(18) == bytes([110])
+    assert ds.sec_bytes(19) == bytes([255])
+    assert ds.button_config().mfl_long_press is True
+    assert ds.button_config().mfl_hold_ms == 1100
+    assert ds.button_config().mfl_keycode == 0x23

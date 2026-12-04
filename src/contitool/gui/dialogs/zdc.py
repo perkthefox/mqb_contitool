@@ -35,6 +35,9 @@ from contitool.core.analyzer import analyze_dflash_swap
 from contitool.core.zdc_templates import FPA_SLOT_DEFAULTS
 from contitool.core import (
     BEM_SUPPLIER_NAMES,
+    FPA_MFL_HOLD_DEFAULT_MS,
+    FPA_MFL_HOLD_MAX_MS,
+    FPA_MFL_HOLD_MIN_MS,
     FPA_PRESET_CATALOG,
     FPA_TARGET_MODE_NAMES,
     MFL_KEYCODE_PRESETS,
@@ -430,13 +433,37 @@ class FpaEditorDialog(Dialog):
 
         self.cmb_mfl_press = QComboBox()
         self.cmb_mfl_press.addItem(
-            tr("По короткому одиночному нажатию (0xFD)", "Short single press (0xFD)"),
+            tr("По короткому одиночному нажатию", "On short single press"),
             False,
         )
         self.cmb_mfl_press.addItem(
-            tr("По длинному удержанию (0xFE)", "Long press / hold (0xFE)"),
+            tr("По длинному удержанию кнопки", "On long press / hold"),
             True,
         )
+        self.cmb_mfl_press.currentIndexChanged.connect(lambda _i: self._sync_mfl_hold_visibility())
+
+        self.lbl_mfl_hold = QLabel(tr("Время удержания:", "Hold duration:"))
+        self.row_mfl_hold = QWidget()
+        hold_lay = QHBoxLayout(self.row_mfl_hold)
+        hold_lay.setContentsMargins(0, 0, 0, 0)
+        hold_lay.setSpacing(8)
+        self.spn_mfl_hold = QSpinBox()
+        self.spn_mfl_hold.setRange(FPA_MFL_HOLD_MIN_MS, FPA_MFL_HOLD_MAX_MS)
+        self.spn_mfl_hold.setSingleStep(100)
+        self.spn_mfl_hold.setSuffix(tr(" мс", " ms"))
+        self.spn_mfl_hold.setValue(FPA_MFL_HOLD_DEFAULT_MS)
+        hold_lay.addWidget(self.spn_mfl_hold)
+        hold_lay.addWidget(
+            hint(
+                tr(
+                    "рекомендуется 700–1000 мс (короткое нажатие останется за штатной функцией кнопки)",
+                    "recommended 700–1000 ms (short press keeps the button's original function)",
+                )
+            ),
+            1,
+        )
+        self.lbl_mfl_hold.setVisible(False)
+        self.row_mfl_hold.setVisible(False)
 
         grid_mfl.addWidget(QLabel(tr("Кнопка на руле:", "Wheel button:")), 0, 0)
         grid_mfl.addWidget(self.cmb_mfl_preset, 0, 1)
@@ -444,6 +471,8 @@ class FpaEditorDialog(Dialog):
         grid_mfl.addWidget(self.row_custom_hex, 1, 1, 1, 2)
         grid_mfl.addWidget(QLabel(tr("Как срабатывает:", "Trigger:")), 2, 0)
         grid_mfl.addWidget(self.cmb_mfl_press, 2, 1, 1, 2)
+        grid_mfl.addWidget(self.lbl_mfl_hold, 3, 0)
+        grid_mfl.addWidget(self.row_mfl_hold, 3, 1, 1, 2)
         grid_mfl.setColumnStretch(1, 1)
         self.sec_wheel.body.addLayout(grid_mfl)
         self.sec_wheel.body.addWidget(
@@ -1011,6 +1040,8 @@ class FpaEditorDialog(Dialog):
         self.row_custom_hex.setVisible(p_idx < 0)
 
         self.cmb_mfl_press.setCurrentIndex(max(0, self.cmb_mfl_press.findData(cfg.mfl_long_press)))
+        self.spn_mfl_hold.setValue(cfg.mfl_hold_ms)
+        self._sync_mfl_hold_visibility()
 
         c_ring = cfg.console_ring or def_ring
         m_ring = cfg.mfl_ring or c_ring
@@ -1041,10 +1072,12 @@ class FpaEditorDialog(Dialog):
         return kc or 0x19
 
     def _current_buttons_ui_state(self) -> tuple[Any, ...]:
+        is_long = bool(self.cmb_mfl_press.currentData())
         return (
             str(self.cmb_btn_mode.currentData() or "none"),
             self._selected_mfl_keycode(),
-            bool(self.cmb_mfl_press.currentData()),
+            is_long,
+            self.spn_mfl_hold.value() if is_long else FPA_MFL_HOLD_DEFAULT_MS,
             self._current_console_ring(),
             self._current_mfl_ring(),
             self.chk_led_off_normal.isChecked(),
@@ -1053,6 +1086,11 @@ class FpaEditorDialog(Dialog):
             self.chk_decouple_dsg.isChecked(),
             self.chk_pso.isChecked(),
         )
+
+    def _sync_mfl_hold_visibility(self) -> None:
+        is_long = bool(self.cmb_mfl_press.currentData())
+        self.lbl_mfl_hold.setVisible(is_long)
+        self.row_mfl_hold.setVisible(is_long)
 
     def _has_multi_factory_mfl(self) -> bool:
         s036, s039 = self.fpa.sec_bytes(36), self.fpa.sec_bytes(39)
@@ -1143,6 +1181,7 @@ class FpaEditorDialog(Dialog):
             mode=mode,
             mfl_keycode=kc,
             mfl_long_press=bool(self.cmb_mfl_press.currentData()),
+            mfl_hold_ms=self.spn_mfl_hold.value(),
             console_ring=c_ring,
             mfl_ring=m_ring,
             normal_led_off=self.chk_led_off_normal.isChecked(),
