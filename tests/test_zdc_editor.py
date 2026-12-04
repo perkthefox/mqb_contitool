@@ -1212,3 +1212,104 @@ def test_zdc_bom_neg_addr_empty_donor_knob_s030_console_ring_gra_and_all(synth_d
     repaired_df, actions = parameterize_dflash_for_fecs(bytes(corrupt_df), [0x10000100])
     assert check_fec_dataset_support(repaired_df, 0x10000100).supported
     assert any("JC00" in a for a in actions)
+
+
+def test_fpa_mfl_button_firmware_and_factory_validation(synth_dflash: bytes) -> None:
+    """Validate MFL steering-wheel button generation against J533 firmware 5366..5504 and factory datasets:
+    - Short press uses S036=0xFD + S057[0]=keycode; long press uses S036=0xFE + S057[1]=keycode.
+    - S039 (Loop) is always 0x03 (firmware FUN_b2eca/FUN_b4d62 rejects >3 via `cmp 3; bh`).
+    - S058 (MMI programmable-button gate) is 0x00 (unconditionally enabled; 0x02 blocked non-Audi wheels).
+    - 4Motion Active Control knob datasets (OZ00/J600) resolve the 0xE8 on-road menu ring [5, 1, 2, 3, 7] instead of [2].
+    - S206..S216 (0x0EF7..0x10FB) remain untouched for SW 5366/5388 zero-reserve compatibility.
+    - Legacy dumps with S039=0x04 / S058=0x02 are recognized and healed on save; dual-MFL R datasets stay intact.
+    """
+    from PySide6.QtWidgets import QApplication
+    from contitool.core.zdc import FpaDataset, apply_fpa_dataset, apply_zdc_passport, build_fpa_preset_block
+    from contitool.core.zdc_templates import MFL_KEYCODE_PRESETS, get_zdc_template_bytes
+    from contitool.gui.dialogs.zdc import FpaEditorDialog
+
+    preset_codes = {code for code, _ru, _en in MFL_KEYCODE_PRESETS}
+    assert {0x19, 0x23, 0x0C, 0x25, 0x70, 0x71, 0x21} <= preset_codes
+    assert not ({0x2A, 0x2B, 0x74} & preset_codes)
+
+    # 1. Short press (0xFD -> S057[0]) vs Long press (0xFE -> S057[1]), S039=0x03, S058=0x00, reserve untouched
+    fpa = build_fpa_preset_block("fwd_dcc")
+    reserve_before = bytes(fpa.buf[0x0EF7:0x10FC])
+    fpa.configure_buttons(mode="both", mfl_keycode=0x25, mfl_long_press=False, mfl_ring=[5, 1, 2, 3, 7])
+    assert fpa.sec_bytes(36)[:2] == bytes([0x01, 0xFD])
+    assert fpa.sec_bytes(39)[:2] == bytes([0x03, 0x03])
+    assert fpa.sec_bytes(57) == bytes([0x25, 0x00, 0x00])
+    assert fpa.sec_bytes(58) == bytes([0x00, 0x00, 0x00])
+    assert fpa.button_config().mfl_long_press is False and fpa.button_config().mfl_keycode == 0x25
+
+    fpa.configure_buttons(mode="both", mfl_keycode=0x0C, mfl_long_press=True, mfl_ring=[3, 7])
+    assert fpa.sec_bytes(36)[:2] == bytes([0x01, 0xFE])
+    assert fpa.sec_bytes(39)[:2] == bytes([0x03, 0x03])
+    assert fpa.sec_bytes(57) == bytes([0x00, 0x0C, 0x00])
+    assert fpa.sec_bytes(58) == bytes([0x00, 0x00, 0x00])
+    assert fpa.sec_bytes(43)[1] == 0x03  # Sport (3) default profile when Normal (2) is not in [3, 7]
+    assert bytes(fpa.buf[0x0EF7:0x10FC]) == reserve_before
+    assert fpa.button_config().mfl_long_press is True and fpa.button_config().mfl_keycode == 0x0C
+
+    # 2. Factory Tiguan 4Motion knob (OZ00): default_cycle_ring & button_config resolve on-road [5, 1, 2, 3, 7]
+    oz = FpaDataset(get_zdc_template_bytes("FPA_OZ00_4MOTION_AC"))
+    assert oz.default_cycle_ring() == [5, 1, 2, 3, 7]
+    assert oz.button_config().console_ring == [5, 1, 2, 3, 7]
+    oz.configure_buttons(mode="both", mfl_keycode=0x25, mfl_long_press=False)
+    assert oz.sec_bytes(36)[:2] == bytes([0x05, 0xFD])
+    assert oz.sec_bytes(39)[:2] == bytes([0x03, 0x03])
+    assert oz.sec_bytes(40)[:2] == bytes([0x00, 0x02])
+    assert oz.sec_bytes(45)[:3] == bytes([0x06, 0xFA, 0x00])
+    assert oz.sec_bytes(57) == bytes([0x25, 0x00, 0x00])
+    assert oz.sec_bytes(58) == bytes([0x00, 0x00, 0x00])
+    assert oz._read_switch_ring(0) == [8, 0xE8, 4, 9]
+    assert oz._read_switch_ring(1) == [5, 1, 2, 3, 7]
+    assert oz._read_switch_ring(2) == [5, 1, 2, 3, 7]
+
+    # 3. GUI heals legacy broken S039=0x04 / S058=0x02 dump, while keeping dual-MFL factory R layout intact
+    _app = QApplication.instance() or QApplication([])
+    legacy = build_fpa_preset_block("fwd_dcc")
+    legacy.set_sec_bytes(36, bytes([0x01, 0xFD, 0, 0, 0]))
+    legacy.set_sec_bytes(37, bytes([0x01, 0x01, 0, 0, 0]))
+    legacy.set_sec_bytes(38, bytes([0x01, 0x01, 0, 0, 0]))
+    legacy.set_sec_bytes(39, bytes([0x03, 0x04, 0, 0, 0]))  # legacy invalid S039=0x04
+    legacy.set_sec_bytes(40, bytes([0x00, 0x01, 0xFF, 0xFF, 0xFF]))
+    legacy._write_switch_ring(1, [2, 3])
+    legacy.set_sec_bytes(43, bytes([0x02, 0x02, 0xFF, 0xFF]))
+    legacy.set_sec_u16_be(44, [0x0002, 0x0002, 0, 0])
+    legacy.set_sec_bytes(57, bytes([0x19, 0x00, 0x00]))
+    legacy.set_sec_bytes(58, bytes([0x02, 0x00, 0x00]))  # legacy gating bug S058=0x02
+    df_leg = apply_zdc_passport(apply_fpa_dataset(synth_dflash, legacy))
+    dlg_leg = FpaEditorDialog(df_leg)
+    dlg_leg._on_accept()
+    healed = FpaDataset.from_dflash(dlg_leg.result_dflash())
+    dlg_leg.close()
+    assert healed.sec_bytes(36)[:2] == bytes([0x01, 0xFE])
+    assert healed.sec_bytes(39)[:2] == bytes([0x03, 0x03])
+    assert healed.sec_bytes(57) == bytes([0x00, 0x19, 0x00])
+    assert healed.sec_bytes(58) == bytes([0x00, 0x00, 0x00])
+
+    # Dual-MFL Golf R / Tiguan R style layout (0xFD=0x70 + 0xFE=0x71): non-button edit keeps both MFL inputs
+    golf_r = build_fpa_preset_block("fwd_dcc")
+    golf_r.set_slot_enabled(6, True)
+    golf_r.set_sec_bytes(36, bytes([0x01, 0xFD, 0xFE, 0, 0]))
+    golf_r.set_sec_bytes(37, bytes([0x01, 0x01, 0x01, 0, 0]))
+    golf_r.set_sec_bytes(38, bytes([0x01, 0x01, 0x01, 0, 0]))
+    golf_r.set_sec_bytes(39, bytes([0x03, 0x03, 0x03, 0, 0]))
+    golf_r.set_sec_bytes(40, bytes([0x00, 0x00, 0x01, 0xFF, 0xFF]))
+    golf_r._write_switch_ring(0, golf_r.default_cycle_ring())
+    golf_r._write_switch_ring(1, [6])
+    golf_r.set_sec_bytes(43, bytes([0x03, 0x06, 0xFF, 0xFF]))
+    golf_r.set_sec_u16_be(44, [0x0002, 0x0042, 0, 0])
+    golf_r.set_sec_bytes(45, bytes([0xFA, 0x00, 0x00, 0x00]))
+    golf_r.set_sec_bytes(57, bytes([0x70, 0x71, 0x00]))
+    golf_r.set_sec_bytes(58, bytes([0x00, 0x00, 0x00]))
+    df_r = apply_zdc_passport(apply_fpa_dataset(synth_dflash, golf_r))
+    dlg_r = FpaEditorDialog(df_r)
+    dlg_r.chk_kl15_profiles.setChecked(True)
+    dlg_r._on_accept()
+    saved_r = FpaDataset.from_dflash(dlg_r.result_dflash())
+    dlg_r.close()
+    assert saved_r.sec_bytes(36) == bytes([0x01, 0xFD, 0xFE, 0, 0])
+    assert saved_r.sec_bytes(57) == bytes([0x70, 0x71, 0x00])
+    assert saved_r.all_active_profiles_persist_kl15 is True

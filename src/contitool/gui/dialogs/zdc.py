@@ -417,17 +417,25 @@ class FpaEditorDialog(Dialog):
         self.ed_mfl_hex.textChanged.connect(self._on_mfl_hex_changed)
         hex_lay.addWidget(QLabel(tr("Код кнопки (Hex):", "Button code (Hex):")))
         hex_lay.addWidget(self.ed_mfl_hex)
-        hex_lay.addWidget(hint(tr("Например: 19 (Голос), 23 (VIEW), 74 (Ассистенты)", "Example: 19 (Voice), 23 (VIEW), 74 (Assistants)")), 1)
+        hex_lay.addWidget(
+            hint(
+                tr(
+                    "Например: 19 (Голос), 23 (VIEW), 0C (Ассистенты), 25 (Обогрев), 70 (R)",
+                    "Example: 19 (Voice), 23 (VIEW), 0C (Assistants), 25 (Heating), 70 (R)",
+                )
+            ),
+            1,
+        )
         self.row_custom_hex.setVisible(False)
 
         self.cmb_mfl_press = QComboBox()
         self.cmb_mfl_press.addItem(
-            tr("По длинному удержанию (короткое нажатие остаётся штатным)", "Long press / hold (short press keeps normal function)"),
-            True,
+            tr("По короткому одиночному нажатию (0xFD)", "Short single press (0xFD)"),
+            False,
         )
         self.cmb_mfl_press.addItem(
-            tr("По короткому одиночному нажатию", "Short single press"),
-            False,
+            tr("По длинному удержанию (0xFE)", "Long press / hold (0xFE)"),
+            True,
         )
 
         grid_mfl.addWidget(QLabel(tr("Кнопка на руле:", "Wheel button:")), 0, 0)
@@ -1019,6 +1027,37 @@ class FpaEditorDialog(Dialog):
         self.chk_decouple_dsg.setChecked(cfg.decouple_dsg_lever)
         self.chk_pso.setChecked(cfg.personalization_pso)
         self._sync_button_controls()
+        self._buttons_loaded_state = self._current_buttons_ui_state()
+
+    def _selected_mfl_keycode(self) -> int:
+        preset_kc = int(self.cmb_mfl_preset.currentData() or -1)
+        if preset_kc > 0:
+            kc = preset_kc
+        else:
+            try:
+                kc = int(self.ed_mfl_hex.text().strip().removeprefix("0x"), 16) & 0xFF
+            except ValueError:
+                kc = 0x19
+        return kc or 0x19
+
+    def _current_buttons_ui_state(self) -> tuple[Any, ...]:
+        return (
+            str(self.cmb_btn_mode.currentData() or "none"),
+            self._selected_mfl_keycode(),
+            bool(self.cmb_mfl_press.currentData()),
+            self._current_console_ring(),
+            self._current_mfl_ring(),
+            self.chk_led_off_normal.isChecked(),
+            self.spn_led_pwm.value(),
+            self.chk_mib_popup.isChecked(),
+            self.chk_decouple_dsg.isChecked(),
+            self.chk_pso.isChecked(),
+        )
+
+    def _has_multi_factory_mfl(self) -> bool:
+        s036, s039 = self.fpa.sec_bytes(36), self.fpa.sec_bytes(39)
+        mfl_cnt = sum(1 for b in s036 if b in (0xFD, 0xFE, 0xFB))
+        return mfl_cnt > 1 and all(b <= 0x03 for b in s039)
 
     def _sync_button_controls(self) -> None:
         mode = str(self.cmb_btn_mode.currentData() or "none")
@@ -1077,19 +1116,17 @@ class FpaEditorDialog(Dialog):
         )
 
     def _commit_buttons_to_fpa(self) -> None:
-        if self.chk_knob.isChecked() and not self.fpa.has_knob:
+        adding_knob = self.chk_knob.isChecked() and not self.fpa.has_knob
+        if adding_knob:
             self.fpa.add_4motion_knob()  # first: the button setup below keeps the knob and its switches as the car's own
+        elif (
+            hasattr(self, "_buttons_loaded_state")
+            and self._has_multi_factory_mfl()
+            and self._current_buttons_ui_state() == self._buttons_loaded_state
+        ):
+            return
         mode = str(self.cmb_btn_mode.currentData() or "none")
-        preset_kc = int(self.cmb_mfl_preset.currentData() or -1)
-        if preset_kc > 0:
-            kc = preset_kc
-        else:
-            try:
-                kc = int(self.ed_mfl_hex.text().strip().removeprefix("0x"), 16) & 0xFF
-            except ValueError:
-                kc = 0x19
-        if kc == 0:
-            kc = 0x19
+        kc = self._selected_mfl_keycode()
 
         c_ring = self._current_console_ring()
         m_ring = self._current_mfl_ring()

@@ -827,8 +827,8 @@ class FpaSlotState:
 @dataclasses.dataclass
 class FpaButtonConfig:
     mode: str                    # "none" | "console" | "mfl" | "both"
-    mfl_keycode: int             # S057[0], e.g. 0x19 Voice, 0x23 VIEW
-    mfl_long_press: bool         # True if S039[mfl_inp] == 0x04, False if 0x03
+    mfl_keycode: int             # S057[0] (0xFD short) or S057[1] (0xFE long), e.g. 0x19 Voice, 0x23 VIEW
+    mfl_long_press: bool         # True if S036[mfl_inp] == 0xFE (slot 1), False if 0xFD (slot 0)
     console_ring: list[int]      # Active slots in Switch 0 column of S041
     mfl_ring: list[int]          # Active slots in MFL switch column of S041
     normal_led_off: bool         # S037[0] == 0x01 (off in Normal) vs 0x02 (always lit)
@@ -842,7 +842,8 @@ class FpaButtonConfig:
 
 
 # Input types (S036) ContiTool writes itself; every other input is the car's own and is never touched.
-_OWN_CONSOLE, _OWN_MFL = 0x01, (0xFD, 0xFE, 0xFC)
+# Firmware 5366..5504 (FUN_bb6f2): 0xFD = MFL slot 0 (short), 0xFE = MFL slot 1 (long), 0xFB = MFL slot 2; 0xFC kept for legacy dumps.
+_OWN_CONSOLE, _OWN_MFL = 0x01, (0xFD, 0xFE, 0xFB, 0xFC)
 _VEHICLE_MODE_BUTTON = 0x05  # e.g. T-Roc 4Motion: switch 0 = off-road ring, switch 1 = on-road ring (S042 01 / 02)
 
 
@@ -1347,7 +1348,8 @@ class FpaDataset:
             return [2]
         s028 = self.sec_bytes(28)
         order = (5, 1, 2, 3, 6, 7, 4, 8, 9)
-        theirs = {slot for sw in self._vehicle_switches() for slot in self._read_switch_ring(sw)}
+        offroad_sw = self._vehicle_switches() - self._onroad_menu_switches()
+        theirs = {slot for sw in offroad_sw for slot in self._read_switch_ring(sw) if 1 <= slot <= 12}
         ring = [s for s in order if 1 <= s028[s] <= 0x13 and s not in theirs]
         return ring[:8] if ring else [2]
 
@@ -1456,6 +1458,15 @@ class FpaDataset:
         """Slots reached through the car's own inputs (knob, a 0x05 MODE button, the Offroad button)."""
         return {v for sw in self._vehicle_switches() for v in self._read_switch_ring(sw) if 1 <= v <= 12}
 
+    def _onroad_menu_switches(self) -> set[int]:
+        """Switches referenced via 0xE7..0xEA (e.g. 0xE8 -> switch 1 on 4Motion knob / 0x05 cars) hold on-road profiles."""
+        return {
+            v - 0xE7
+            for sw in range(4)
+            for v in self._read_switch_ring(sw)
+            if 0xE7 <= v <= 0xEA
+        }
+
     def _own_inputs(self) -> list[int]:
         s036 = self.sec_bytes(36)
         return [i for i in range(5) if s036[i] == _OWN_CONSOLE or s036[i] in _OWN_MFL]
@@ -1509,7 +1520,7 @@ class FpaDataset:
         s057 = self.sec_bytes(57)
 
         console_inps = [i for i in range(5) if s036[i] in (_OWN_CONSOLE, _VEHICLE_MODE_BUTTON) and s040[i] < 4]
-        mfl_inps = [i for i in range(5) if s036[i] in (0xFD, 0xFE, 0xFC) and 1 <= s037[i] <= 5 and s040[i] < 4]
+        mfl_inps = [i for i in range(5) if s036[i] in _OWN_MFL and 1 <= s037[i] <= 5 and s040[i] < 4]
 
         if console_inps and mfl_inps:
             mode = "both"
@@ -1521,18 +1532,22 @@ class FpaDataset:
             mode = "none"
 
         con_sw = s040[console_inps[0]] if console_inps else 0
+        raw_con_ring = self._read_switch_ring(con_sw) if console_inps else []
+        sub_sw = next((v - 0xE7 for v in raw_con_ring if 0xE7 <= v <= 0xEA), None)
+        con_ring = self._read_switch_ring(sub_sw) if sub_sw is not None else raw_con_ring
+
         mfl_inp = mfl_inps[0] if mfl_inps else -1
         mfl_sw = s040[mfl_inp] if mfl_inp >= 0 else (1 if mode == "both" else 0)
-        mfl_slot = {0xFD: 0, 0xFE: 1, 0xFC: 2}.get(s036[mfl_inp], 0) if mfl_inp >= 0 else 0
-        keycode = s057[mfl_slot] if s057[mfl_slot] != 0 else 0x19
-        long_press = (s039[mfl_inp] == 0x04) if mfl_inp >= 0 else False
+        mfl_slot = {0xFD: 0, 0xFE: 1, 0xFB: 2, 0xFC: 2}.get(s036[mfl_inp], 0) if mfl_inp >= 0 else 0
+        keycode = (s057[mfl_slot] or s057[0] or 0x19) if mfl_inp >= 0 else (s057[0] or s057[1] or 0x19)
+        long_press = (s036[mfl_inp] == 0xFE or s039[mfl_inp] == 0x04) if mfl_inp >= 0 else False
         normal_led_off = (s037[console_inps[0]] != 0x02) if console_inps else True
 
         return FpaButtonConfig(
             mode=mode,
             mfl_keycode=keycode,
             mfl_long_press=long_press,
-            console_ring=self._read_switch_ring(con_sw) if console_inps else [],
+            console_ring=con_ring,
             mfl_ring=self._read_switch_ring(mfl_sw) if mfl_inp >= 0 else [],
             normal_led_off=normal_led_off,
             led_pwm=self.buf[FPA_SEC_OFFS[11]],
@@ -1599,6 +1614,10 @@ class FpaDataset:
 
         for i in range(5):
             if i in own_inputs:
+                old_slot = {0xFD: 0, 0xFE: 1, 0xFB: 2, 0xFC: 2}.get(s036[i])
+                if old_slot is not None:
+                    s057[old_slot] = 0x00
+                    s058[old_slot] = 0x00
                 s036[i] = 0x00
                 s037[i] = 0x00
                 s038[i] = 0x00
@@ -1611,10 +1630,10 @@ class FpaDataset:
                 s044[sw] = 0x0000
                 s045[sw] = 0x00
                 self._write_switch_ring(sw, [])
-        s057[0], s058[0] = 0x00, 0x00
         self.set_sec_bytes(36, s036)
         self.set_sec_bytes(40, s040)  # the default ring below must see the freed switches as free
 
+        s028 = self.sec_bytes(28)
         def_ring = self.default_cycle_ring()
         c_ring = console_ring if console_ring else def_ring
         m_ring = mfl_ring if mfl_ring else c_ring
@@ -1630,7 +1649,7 @@ class FpaDataset:
             s039[con_inp] = 0x03
             s040[con_inp] = con_sw
             s042[con_sw] = 0x02 if rotary_inputs else 0x00
-            s043[con_sw] = 0x02
+            s043[con_sw] = 0x02 if 2 in c_ring else (s028[c_ring[0]] if c_ring and 1 <= c_ring[0] <= 12 and s028[c_ring[0]] else 0x02)
             s044[con_sw] = 0x0002
             s045[con_sw] = 0xFA
             self._write_switch_ring(con_sw, c_ring)
@@ -1638,18 +1657,23 @@ class FpaDataset:
         if mode in ("mfl", "both"):
             mfl_inp = free_inputs.pop(0)
             mfl_sw = free_switches.pop(0)
-            s036[mfl_inp] = 0xFD
+            mfl_slot = 1 if mfl_long_press else 0
+            # Firmware 5366..5504: 0xFD = short press (S057[0]), 0xFE = long press (S057[1]).
+            # S039 is Loop mode (0..3; >3 is rejected by cmp 3; bh in FUN_b2eca/FUN_b4d62), always 0x03.
+            # S058 is MMI programmable-button gate (0x00 = unconditionally enabled).
+            s036[mfl_inp] = 0xFE if mfl_long_press else 0xFD
             s037[mfl_inp] = 0x01
             s038[mfl_inp] = 0x01
-            s039[mfl_inp] = 0x04 if mfl_long_press else 0x03
+            s039[mfl_inp] = 0x03
             s040[mfl_inp] = mfl_sw
             s042[mfl_sw] = 0x00
-            s043[mfl_sw] = 0x02
+            s043[mfl_sw] = 0x02 if 2 in m_ring else (s028[m_ring[0]] if m_ring and 1 <= m_ring[0] <= 12 and s028[m_ring[0]] else 0x02)
             s044[mfl_sw] = 0x0002
-            # Advertise 0xFA cyclic switch on sw=0 if MFL is the sole switch; keep 0x00 when Console already has 0xFA
-            s045[mfl_sw] = 0xFA if mode == "mfl" and not vehicle_mode_button else 0x00
-            s057[0] = mfl_keycode & 0xFF
-            s058[0] = 0x02
+            # Advertise 0xFA cyclic switch only when no other switch already carries 0xFA
+            has_fa_switch = (mode == "both") or vehicle_mode_button or any(s045[sw] == 0xFA for sw in rotary_switches)
+            s045[mfl_sw] = 0x00 if has_fa_switch else 0xFA
+            s057[mfl_slot] = mfl_keycode & 0xFF
+            s058[mfl_slot] = 0x00
             self._write_switch_ring(mfl_sw, m_ring)
 
         self.set_sec_bytes(36, s036)

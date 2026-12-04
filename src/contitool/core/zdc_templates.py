@@ -353,11 +353,13 @@ FPA_TARGET_MODE_NAMES: dict[int, tuple[str, str]] = {
     10: ("Snow (Снег)", "Snow"),
 }
 
-# Steering-wheel LIN MFL_Tastencode presets (DID 0x1F07 byte 1)
+# Steering-wheel LIN 0x0E MFL_Tastencode presets (UDS DID 0x1F07 byte 1)
 MFL_KEYCODE_PRESETS: tuple[tuple[int, str, str], ...] = (
-    (0x19, "Голосовое управление / Микрофон (рекомендуется)", "Voice Control / Mic (recommended)"),
-    (0x23, "Кнопка VIEW (смена вида панели приборов)", "VIEW button (cluster view)"),
-    (0x74, "Кнопка меню ассистентов на руле", "Assistants menu button on wheel"),
-    (0x2B, "Кнопка обогрева руля", "Steering-wheel heating button"),
-    (0x2A, "Кнопка R / Звёздочка (Joker)", "R / Star / Joker button"),
+    (0x19, "Голосовое управление / Микрофон (0x19)", "Voice Control / Mic (0x19)"),
+    (0x23, "Кнопка VIEW — смена вида приборки (0x23)", "VIEW button — cluster view (0x23)"),
+    (0x0C, "Кнопка меню ассистентов (0x0C)", "Assistants menu button (0x0C)"),
+    (0x25, "Кнопка обогрева руля (0x25)", "Steering-wheel heating button (0x25)"),
+    (0x70, "Кнопка R / Cupra — обычное нажатие (0x70)", "R / Cupra button — normal press (0x70)"),
+    (0x71, "Кнопка R / Cupra — сильное нажатие (0x71)", "R / Cupra button — firm press (0x71)"),
+    (0x21, "Кнопка * / Звёздочка Audi (0x21)", "* / Star Joker button Audi (0x21)"),
 )
