@@ -10,5 +10,5 @@ FREE COMMUNITY RESEARCH TOOL — STRICTLY NOT FOR SALE! (БЕСПЛАТНО • 
 
 from __future__ import annotations
 
-__version__ = "2.3.0-rc17"
+__version__ = "2.3.0-rc18"
 __author__ = "PerkTheFox"

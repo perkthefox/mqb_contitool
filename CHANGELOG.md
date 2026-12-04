@@ -1,5 +1,28 @@
 # Changelog / История изменений
 
+## 2.3.0-rc18 — 2026-12-04
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc18` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc18` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc18` (поверх `2.3.0-rc17`)
+- **`19 Gateway J533` — исправление переключения профилей движения `FPA` кнопкой на руле (`MFL` / `ZDC #4`):**
+  - В соответствии с парсером кнопок прошивок `SW 5366..5504` (`FUN_bb6f2`, `FUN_c0864`, `FUN_b2eca`, `FUN_b4d62`) короткое нажатие теперь записывает `S036 = 0xFD` + `S057[0] = keycode`, а длинное удержание — `S036 = 0xFE` + `S057[1] = keycode`.
+  - В `S039` (`Loop`, `0x07CC`) всегда записывается `0x03` (ранее при длинном удержании записывалось `0x04`, которое прошивка J533 отбрасывает проверкой `cmp 3; bh`), а в `S058` (`0x081A`) — `0x00` вместо `0x02` (ранее `0x02` блокировало нажатия на автомобилях без меню программируемой кнопки Audi MMI). Ранее сохранённые дампы со старыми `S039 = 0x04` / `S058 = 0x02` автоматически исправляются при пересохранении в редакторе.
+  - На автомобилях с шайбой / кнопкой `4Motion Active Control` (`OZ00`, `J600`, ссылка `0xE7..0xEA` на дорожный список `sw=1`) исправлено формирование кольца дорожных профилей в `default_cycle_ring()` и `button_config()` (`[5, 1, 2, 3, 7]` вместо `[2]` или сырого кольца шайбы `[8, 232, 4, 9]`). Заводские датасеты `R / Cupra / RS` с двумя одновременными входами руля (`0xFD` + `0xFE`) сохраняются без потерь при редактировании других вкладок, а резерв `S206..S216` (`0x0EF7..0x10FB`) остаётся нетронутым для совместимости с `SW 5366` / `5388`.
+  - Обновлены пресеты `MFL_KEYCODE_PRESETS` (подтверждённые коды LIN `0x0E` / `DID 0x1F07`: `0x19` Голос, `0x23` VIEW, `0x0C` Меню ассистентов, `0x25` Обогрев руля, `0x70`/`0x71` кнопка `R / Cupra`, `0x21` кнопка `*` Audi).
+
+### 🇬🇧 What's New in `2.3.0-rc18` (since `2.3.0-rc17`)
+- **`19 Gateway J533` — fix `FPA` driving-profile switching via steering-wheel (`MFL`) button (`ZDC #4`):**
+  - Aligned `FpaDataset.configure_buttons()` and `button_config()` with J533 firmware `SW 5366..5504` (`FUN_bb6f2`, `FUN_c0864`, `FUN_b2eca`, `FUN_b4d62`): short press now writes `S036 = 0xFD` + `S057[0] = keycode`, and long press writes `S036 = 0xFE` + `S057[1] = keycode`.
+  - Fixed `S039` (`Loop` at `0x07CC`) to always write `0x03` (replacing out-of-range `0x04` rejected by `cmp 3; bh` in firmware) and `S058` (`0x081A`) to write `0x00` instead of `0x02` (which gated presses behind Audi's MMI programmable-button bit). Legacy dumps containing `S039 = 0x04` / `S058 = 0x02` are automatically healed when saved in the FPA editor.
+  - Fixed `default_cycle_ring()` and `button_config()` on `4Motion Active Control` datasets (`OZ00` / `J600` with `0xE7..0xEA` sub-switch references) so the on-road profile ring resolves to `[5, 1, 2, 3, 7]` instead of collapsing to `[2]` or copying raw knob entries `[8, 232, 4, 9]`. Dual-MFL factory `R / Cupra / RS` datasets (`0xFD` + `0xFE`) stay untouched when editing other tabs, and `S206..S216` (`0x0EF7..0x10FB`) remain untouched for `SW 5366` / `5388` zero-reserve compatibility.
+  - Updated `MFL_KEYCODE_PRESETS` with verified MQB LIN `0x0E` / `DID 0x1F07` button codes (`0x19` Voice, `0x23` VIEW, `0x0C` Assistants menu, `0x25` Heated wheel, `0x70`/`0x71` `R / Cupra`, `0x21` Audi `*` Star/Joker).
+
 ## 2.3.0-rc17 — 2026-12-04
 
 > [!WARNING]
