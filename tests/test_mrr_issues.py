@@ -385,7 +385,7 @@ def test_mrr_bug_b_direct_pre_read_sectors_verifies_unverified_and_skips_verifie
     assert (good_bkp / f"backup_sector_0x{sec_addr:06X}.bin").read_bytes() == orig_sec
     assert not any(n.startswith("pre_") for n in fast_names)
     assert any(n.startswith("post_") for n in fast_names)
-    assert vrc_calls == [sec_addr]  # post-write verification ran freshly; pre-write was NOT repeated!
+    assert vrc_calls.count(sec_addr) == 1 and vrc_calls[-1] == sec_addr  # post-write verification ran freshly; pre-write was NOT repeated!
 
 
 # ── Issue #124: Bug C — Post-bridge fallback wake/settle in _managed_mrr_session ──
@@ -446,7 +446,7 @@ def test_mrr_bug_c_post_bridge_fallback_wakes_slow_gateway_routing(monkeypatch) 
         gateway_channel=2,
         bus=None,
     )
-    assert probed_channels == [2, 0, 1, 5]
+    assert probed_channels == [2, 0, 1, 4, 5]
     assert res["gateway_bridged"] is False
     assert res["passport"]["sw_version"] == "0196"
     assert res["ika_hex"] == native_bus.ika.hex()
@@ -1860,6 +1860,7 @@ def test_mrr_fblv_recovery_catches_boot_loop_1002_window_and_handles_pending() -
     """In recovery mode, FBLv polling catches a boot-looping/power-cycled radar on 0x757: 02 10 02 (incl. 7F 10 78 + dup 50 02)."""
     from contitool.can.mrr import _enter_mrr_fblv_recovery_session
     from contitool.core.mrr import MRR_UDS_TX_ID
+    from contitool.core.mrr import MRR_UDS_TX_ID
 
     class BootLoopFblvBus(FakeMrrBus):
         def __init__(self, *, use_pending: bool = False) -> None:
@@ -1897,6 +1898,308 @@ def test_mrr_fblv_recovery_catches_boot_loop_1002_window_and_handles_pending() -
             assert bus.saw_1001 is False
             # Queue must be clean (no leftover duplicate 50 02 polluting next 27 11)
             assert link.bus.recv(timeout=0.01) is None
+
+
+def test_mrr_issues_236_238_244_dpdu_acked_sram_write_duplicate_ready_coalescing_and_pre_erase_verify(
+    tmp_path: Path,
+) -> None:
+    """#236/#238/#244: D-PDU uploads SRAM flash drivers via ACKed DOWNLOAD + BUILD_CHECKSUM, _stream_on_ready
+    coalesces buffered duplicate 0x77E READY frames and ignores stale FF 00 before batch 1, and xcp_flash_write_sectors
+    verifies SRAM checksums BEFORE writing synch_slot (before any Flash sector erase)."""
+    # 1. Verify extended 0x00A00000 wait_rx counter in both SRAM stream drivers
+    b_cnt = _VleBuilder()
+    b_cnt.li32(3, 0x00A00000)
+    cnt_seq = b_cnt.finish()
+    assert cnt_seq in mrr_build_fast_write_ram_driver()
+    assert cnt_seq in mrr_build_flash_sector_write_driver()
+
+    # 2. Duplicate 0x77E READY coalescing + stale initial FF 00 DTO ignored before batch 1
+    class DupReadyAndStaleDtoBus(FakeMrrBus):
+        def __init__(self) -> None:
+            super().__init__(sw_profile="0682", xcp_gate_open=True)
+            self.arm_dup_on_next_ready = False
+            self._duplicating = False
+
+        def _on_xcp_frame(self, data: bytes) -> None:
+            if data[:2] == b"\xfc\x00" and not self.arm_dup_on_next_ready:
+                synch_slot = int(self.profile["xcp_synch_slot"])
+                fn = int.from_bytes(self._read_mem(synch_slot, 4), "big")
+                if fn == int(self.profile["driver_address"]):
+                    self.arm_dup_on_next_ready = True
+                    # Inject a stale 2-byte FF 00 ACK BEFORE the first 0x77E READY
+                    self._enqueue_frame(MRR_XCP_RX_ID, b"\xff\x00")
+            super()._on_xcp_frame(data)
+
+        def _enqueue_frame(self, arb_id: int, data: bytes) -> None:
+            super()._enqueue_frame(arb_id, data)
+            if self.arm_dup_on_next_ready and arb_id == MRR_FAST_CAN_ID and not self._duplicating:
+                self._duplicating = True
+                super()._enqueue_frame(MRR_FAST_CAN_ID, data)
+                super()._enqueue_frame(MRR_FAST_CAN_ID, data)
+                self._duplicating = False
+                self.arm_dup_on_next_ready = False
+
+    bus_dup = DupReadyAndStaleDtoBus()
+    res_dup = can_mrr_deactivate_cp("fake", bus=bus_dup, session_dir=tmp_path / "cp_dup_ready")
+    assert res_dup["cp_patch_state"] == "cp_disabled"
+
+    # 3. On interface="dpdu", _write_fast_ram_raw uses ACKed DOWNLOAD + BUILD_CHECKSUM (never calls fast_write_ram_driver FC 00)
+    class DpduGuardBus(FakeMrrBus):
+        def __init__(self) -> None:
+            super().__init__(sw_profile="0682", xcp_gate_open=True)
+            self.fast_write_synch_calls = 0
+
+        def _emulate_synch_dispatch(self) -> None:
+            synch_slot = int(self.profile["xcp_synch_slot"])
+            fn = int.from_bytes(self._read_mem(synch_slot, 4), "big")
+            if fn == int(self.profile["driver_address"]):
+                self.fast_write_synch_calls += 1
+            super()._emulate_synch_dispatch()
+
+    bus_dpdu = DpduGuardBus()
+    res_dpdu = can_mrr_activate_swap(
+        "fake",
+        interface="dpdu",
+        groups=(8, 3, 4, 7),
+        bus=bus_dpdu,
+        session_dir=tmp_path / "swap_dpdu",
+    )
+    assert res_dpdu["swap_patch_state"] == "swap_activated"
+    assert bus_dpdu.fast_write_synch_calls == 0
+
+    # 4. Pre-erase SRAM checksum mismatch aborts BEFORE synch_slot points to sector_drv_addr (zero Flash sector erase!)
+    prof = mrr_get_profile("0682")
+    sec_drv_addr = int(prof["flash_sector_driver_addr"])
+
+    class CorruptSramBus(FakeMrrBus):
+        def __init__(self) -> None:
+            super().__init__(sw_profile="0682", xcp_gate_open=True)
+            self.sector_drv_armed = False
+
+        def _write_mem(self, address: int, data: bytes) -> None:
+            if address == int(self.profile["xcp_synch_slot"]) and data == sec_drv_addr.to_bytes(4, "big"):
+                self.sector_drv_armed = True
+            super()._write_mem(address, data)
+            if address == int(self.profile["flash_driver_upper_phys"]) and len(data) >= 64:
+                # Simulate silent SRAM corruption during upload of flash_drv_high
+                self.sram[address + 16] ^= 0xFF
+
+    bus_corrupt = CorruptSramBus()
+    orig_cflash = bytes(bus_corrupt.cflash)
+    with pytest.raises(RuntimeError, match="BUILD_CHECKSUM"):
+        can_mrr_activate_swap("fake", groups=(8, 3, 4, 7), bus=bus_corrupt, session_dir=tmp_path / "corrupt_sram")
+    assert bus_corrupt.sector_drv_armed is False
+    assert bytes(bus_corrupt.cflash) == orig_cflash
+
+
+def test_mrr_issue_237_profile_0682_hashes_and_bench_dataset_mismatch_warning() -> None:
+    """#237: 0682 profile carries verified stock/cp_disable SHA-256 hashes, and active DTC 0x201000 (B201200
+    DATASET_MISMATCH) emits a bilingual diagnostic note explaining NvM 0x25 + Dem EnableCondition 0."""
+    p0682 = mrr_get_profile("0682")
+    assert p0682["stock_app_sha256"] == "bd4b03fa5e5f56951ddd92ac38f0febaf9b4c516e135f568ab3fd15bf1f39d8d"
+    assert p0682["cp_disable_app_sha256"] == "dcb09206fb032af722c18d7c80b65e05c29ffda4a12c354ea0c139ae75391954"
+
+    class Dtc201000Bus(FakeMrrBus):
+        def _handle_uds(self, pdu: bytes) -> None:
+            if pdu == b"\x19\x02\xff":
+                # Active 0x201000 (B201200 DATASET_MISMATCH, status 0x09)
+                self._enqueue_isotp(MRR_UDS_RX_ID, b"\x59\x02\xff\x20\x10\x00\x09")
+                return
+            super()._handle_uds(pdu)
+
+    class _WarnCapture:
+        def __init__(self) -> None:
+            self.warnings: list[str] = []
+
+        def info(self, _m: str) -> None:
+            pass
+
+        def warning(self, m: str) -> None:
+            self.warnings.append(m)
+
+        def step(self, *_a, **_k) -> None:
+            pass
+
+        def progress(self, *_a, **_k) -> None:
+            pass
+
+        def check_cancelled(self) -> None:
+            pass
+
+        @contextlib.contextmanager
+        def uninterruptible(self):
+            yield
+
+    from contitool.i18n import get_lang
+
+    orig_lang = get_lang()
+    try:
+        for lang, tok in (("ru", "B201200"), ("en", "B201200")):
+            set_lang(lang)
+            cap = _WarnCapture()
+            bus = Dtc201000Bus(sw_profile="0682", cp_counter=0x0020, xcp_gate_open=True)
+            res = can_mrr_reset_cp_counter("fake", bus=bus, reset_after=False, reporter=cap)  # type: ignore[arg-type]
+            assert res["status_after"]["cp_counter"] == 0
+            assert any(tok in w and "0x25" in w for w in cap.warnings)
+    finally:
+        set_lang(orig_lang)
+
+
+def test_mrr_issues_242_246_nmh_wakeup_s3_hold_ch4_scan_and_vw372_0902_diagnostic(monkeypatch) -> None:
+    """#242/#246: send_wake_pulse emits 0x17F00010 NMH_Gateway frames, precheck arms 10 03 + 3E 00, bridge scan
+    includes ch4, and early VW372 rejecting 2E 09 02 with NRC 0x31 raises a clear bilingual RuntimeError."""
+    from contitool.can.mrr import MRR_NMH_WAKE_DATA_0, MRR_NMH_WAKE_DATA_1, MRR_NMH_WAKE_ID
+
+    # 1. send_wake_pulse includes 0x17F00010 (VW NMH_Gateway) + 0x1B000010 + 0x3C0
+    class WakeCaptureBus(FakeMrrBus):
+        def __init__(self) -> None:
+            super().__init__(sw_profile="0771", xcp_gate_open=True)
+            self.wakes: list[tuple[int, bool, bytes]] = []
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            if msg.arbitration_id in (MRR_NMH_WAKE_ID, MRR_NM_WAKE_ID, 0x3C0):
+                self.wakes.append((msg.arbitration_id, bool(msg.is_extended_id), bytes(msg.data)))
+                return
+            super().send(msg, timeout=timeout)
+
+    wbus = WakeCaptureBus()
+    with MrrCanLink("fake", bus=wbus) as wlink:
+        wlink.send_wake_pulse()
+    assert (MRR_NMH_WAKE_ID, True, MRR_NMH_WAKE_DATA_0) in wbus.wakes
+    assert (MRR_NMH_WAKE_ID, True, MRR_NMH_WAKE_DATA_1) in wbus.wakes
+    assert (MRR_NM_WAKE_ID, True, MRR_NM_WAKE_DATA) in wbus.wakes
+
+    # 2. _precheck_mrr_platform_before_bridge arms 10 03 + 3E 00 and _managed_mrr_session discovers radar on ch4!
+    precheck_bus = FakeMrrBus(sw_profile="0771", xcp_gate_open=True)
+    seen_precheck_uds: list[bytes] = []
+    orig_handle = precheck_bus._handle_uds
+
+    def _track_uds(pdu: bytes) -> None:
+        seen_precheck_uds.append(bytes(pdu))
+        orig_handle(pdu)
+
+    precheck_bus._handle_uds = _track_uds  # type: ignore[method-assign]
+    scanned_channels: list[int] = []
+    orig_init = MrrCanLink.__init__
+
+    def _inject_gw_link(self: MrrCanLink, port: str, **kw):
+        if kw.get("via_gateway") and not kw.get("via_bridge") and kw.get("bus") is None:
+            kw["bus"] = precheck_bus
+        orig_init(self, port, **kw)
+
+    @contextlib.contextmanager
+    def _fake_bridge(_port: str, **kw):
+        ch = int(kw["target_channel"])
+        scanned_channels.append(ch)
+        b = FakeMrrBus(sw_profile="0771", xcp_gate_open=True)
+        yield type("B", (), {"bus": b, "target_channel": ch})()
+
+    monkeypatch.setattr(MrrCanLink, "__init__", _inject_gw_link)
+    monkeypatch.setattr(mrr_can_mod, "j533_can_bridge", _fake_bridge)
+    monkeypatch.setattr(
+        mrr_can_mod,
+        "_probe_mrr_link_alive",
+        lambda _lnk, attempts=3: scanned_channels[-1] == 4,
+    )
+    mrr_can_mod._DISCOVERED_MRR_BRIDGE_CHANNEL_BY_PORT.clear()
+    with mrr_can_mod._managed_mrr_session(
+        "port-246",
+        interface="slcan",
+        via_gateway=True,
+        gateway_bridge=True,
+        gateway_channel=2,
+        needs_raw_extended_can=True,
+    ) as (_lnk, bridged):
+        assert bridged is True
+    assert scanned_channels == [2, 0, 1, 4]
+    assert b"\x10\x03" in seen_precheck_uds
+    assert b"\x3e\x00" in seen_precheck_uds
+    monkeypatch.undo()
+
+    # 3. Early EV_ACCMRRBoschVW372 (5Q0907572D SW 0304) rejecting 2E 09 02 with NRC 0x31 tries 10 4F and gives clear error
+    class EarlyVw372No0902Bus(FakeMrrBus):
+        def __init__(self) -> None:
+            super().__init__(sw_profile="0771", xcp_gate_open=False)
+            self.saw_104f = False
+
+        def _handle_uds(self, pdu: bytes) -> None:
+            if pdu == b"\x22\xf1\x87":
+                self._enqueue_isotp(MRR_UDS_RX_ID, b"\x62\xf1\x875Q0907572D ")
+                return
+            if pdu == b"\x22\xf1\x89":
+                self._enqueue_isotp(MRR_UDS_RX_ID, b"\x62\xf1\x890304")
+                return
+            if pdu == b"\x22\xf1\x9e":
+                self._enqueue_isotp(MRR_UDS_RX_ID, b"\x62\xf1\x9eEV_ACCMRRBoschVW372")
+                return
+            if pdu == b"\x10\x4f":
+                self.saw_104f = True
+                self._enqueue_isotp(MRR_UDS_RX_ID, b"\x50\x4f\x00\x32\x01\xf4")
+                return
+            if pdu == b"\x27\x03":
+                self._enqueue_isotp(MRR_UDS_RX_ID, b"\x67\x03\x00\x00\x00\x00")
+                return
+            if pdu[:3] == b"\x2e\x09\x02":
+                self._enqueue_isotp(MRR_UDS_RX_ID, b"\x7f\x2e\x31")
+                return
+            super()._handle_uds(pdu)
+
+    from contitool.i18n import get_lang
+
+    orig_lang = get_lang()
+    try:
+        for lang, tok in (("ru", "0x0902"), ("en", "0x0902")):
+            set_lang(lang)
+            ebus = EarlyVw372No0902Bus()
+            with MrrCanLink("fake", bus=ebus) as elink:
+                elink.read_passport()
+                with pytest.raises(RuntimeError, match=tok):
+                    elink.enable_xcp_gate_uds()
+            assert ebus.saw_104f is True
+    finally:
+        set_lang(orig_lang)
+
+
+def test_mrr_issue_243_fblv_recovery_via_native_gateway_warns_and_polls_cleanly(monkeypatch) -> None:
+    """#243: FBLv recovery over native J533 gateway routing emits a gateway-latency warning on real buses."""
+    from contitool.can.mrr import _enter_mrr_fblv_recovery_session
+    from contitool.core.mrr import MRR_UDS_TX_ID
+
+    class RealGatewayFblvBus(FakeMrrBus):
+        __module__ = "can.interfaces.slcan"
+
+        def __init__(self) -> None:
+            super().__init__(sw_profile="0196", xcp_gate_open=False)
+            self.polls = 0
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            data = bytes(msg.data)
+            if msg.arbitration_id == MRR_UDS_TX_ID and len(data) >= 3 and data[1] == 0x10 and data[2] == 0x02:
+                self.polls += 1
+                if self.polls >= 2:
+                    self._enqueue_frame(MRR_UDS_RX_ID, b"\x06\x50\x02\x00\x32\x01\xf4\x55")
+                return
+            super().send(msg, timeout=timeout)
+
+    monkeypatch.setattr(mrr_can_mod.time, "sleep", lambda _s: None)
+    warns: list[str] = []
+
+    class _Rep:
+        def info(self, _m: str) -> None:
+            pass
+
+        def warning(self, m: str) -> None:
+            warns.append(m)
+
+        def check_cancelled(self) -> None:
+            pass
+
+    gbus = RealGatewayFblvBus()
+    with MrrCanLink("fake", interface="slcan", bus=gbus, via_gateway=True, via_bridge=False, sw_profile="0196") as glink:
+        pdu = _enter_mrr_fblv_recovery_session(glink, has_app_passport=False, timeout=0.5, reporter=_Rep())  # type: ignore[arg-type]
+        assert pdu[:2] == b"\x50\x02"
+    assert any("Extended CAN" in w for w in warns)
+
 
 
 

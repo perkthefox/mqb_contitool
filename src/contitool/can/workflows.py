@@ -4640,6 +4640,15 @@ def can_flash_frf(
                                    f"Flashing {frf.name} over UDS — DO NOT CUT POWER!"))
             try:
                 result["uds"] = _program_application_uds(link, frf.app, signature_128b=frf.signature, reporter=reporter)
+            except FblEraseFailedError as exc:
+                raise FblEraseFailedError(tr(
+                    f"Загрузчик FBL отклонил команду стирания памяти ({exc}). Код в блоке не стёрт — проверьте "
+                    "напряжение питания +12 В (12,5–13,8 В), соответствие версии загрузчика Uflash текущей прошивке "
+                    "или запишите прошивку через «Залить бэкап…».",
+                    f"The FBL bootloader rejected EraseMemory ({exc}). Application Flash was NOT erased — check "
+                    "+12 V supply voltage (12.5–13.8 V), verify that the Uflash bootloader matches this firmware, "
+                    "or program the image via “Write backup…”.",
+                )) from exc
             except FblRejectedAppError as exc:
                 raise FblRejectedAppError(tr(
                     f"Загрузчик не принял приложение из {frf.kind} с его подписью. Приложение стёрто, блок остался в "
@@ -4957,6 +4966,14 @@ def can_upload_zdc_datasets(
         if idx in fw_map:
             uds_addr, uds_len, enabled, df_off, _df_alloc = fw_map[idx]
             payload = bytes(dflash_bytes[df_off : df_off + uds_len])
+            if all(b == 0xFF for b in payload):
+                std_pay = export_zdc_block(dflash_bytes, idx)
+                if (
+                    len(std_pay) == uds_len
+                    and any(b != 0xFF for b in std_pay)
+                    and int.from_bytes(std_pay[-4:], "little") == zdc_crc32_le(std_pay[:-4])
+                ):
+                    payload = std_pay
             if all(b == 0xFF for b in payload):
                 continue
             if not enabled:

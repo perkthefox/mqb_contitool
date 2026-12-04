@@ -210,3 +210,110 @@ def test_frf_bom_size_limit_and_fd_0data_security_matching(synth_cflash: bytes, 
     monkeypatch.setattr(frf_mod, "ODX_MAX_UNCOMPRESSED", 1024)
     with pytest.raises(ValueError, match="too large"):
         read_frf(frf_bytes)
+
+
+def test_issue_241_can_flash_frf_handles_fbl_erase_failed_error(synth_cflash: bytes, tmp_path: Path, monkeypatch) -> None:
+    """#241: FblEraseFailedError (71 01 FF 00 01) during can_flash_frf produces a clear bilingual RuntimeError."""
+    from contitool.can import workflows
+
+    frf = read_frf(_frf(bytes(split_cflash_or_app(synth_cflash)[1])))
+    ecu = {"F187": "3Q0907530AA", "F189": "5388", "F191": "3Q0907530C", "F1A3": "521"}
+    monkeypatch.setattr(workflows, "J533CanLink", lambda *a, **k: contextlib.nullcontext())
+    monkeypatch.setattr(workflows, "_read_ident_dids", lambda _link: dict(ecu))
+    monkeypatch.setattr(workflows, "_probe_app_or_fbl", lambda *a, **k: ("5002", True))
+
+    def _raise_erase(*_a, **_k):
+        raise workflows.FblEraseFailedError("RoutineControl EraseMemory (FF00) reported failure: 7101ff0001")
+
+    monkeypatch.setattr(workflows, "_program_application_uds", _raise_erase)
+    for lang, tok in (("ru", "отклонил команду стирания"), ("en", "rejected")):
+        set_lang(lang)
+        with pytest.raises(RuntimeError, match=tok):
+            workflows.can_flash_frf("fake", frf, session_dir=tmp_path / f"erase_{lang}")
+
+
+def test_issue_245_can_upload_zdc_datasets_reordered_013023_cflash_rows_and_shifted_dfoff(
+    synth_cflash: bytes, synth_dflash: bytes, monkeypatch
+) -> None:
+    """#245: On SW 5304 (ODX 013023), reordered CFlash descriptor rows (e.g. BEM @ row 4, MAIN_GW @ row 6)
+    map by dfoff (0x1340 -> idx 4), and shifted-dfoff same-length slots fall back to canonical export_zdc_block."""
+    import struct
+
+    from contitool.can import workflows
+    from contitool.core.zdc import build_fpa_preset_block, export_zdc_block, parse_cflash_zdc_upload_map
+
+    df = bytearray(synth_dflash)
+    df[0x1340:0x2440] = build_fpa_preset_block("fwd", existing_zdc4=bytes(df[0x1340:0x2440])).to_sealed_bytes()
+    df[0x2440:0x3040] = b"\xff" * (0x3040 - 0x2440)  # empty BEM slot on non-LIN car
+    expected_fpa = export_zdc_block(bytes(df), 4)
+
+    # 1. Reordered 013023 CFlash rows: BEM (0x2440, empty) sits at row 4, SSA at 0x1380, MAIN_GW (0x1340) at row 6
+    rows_5304 = [
+        (0x00000A00, 0x0080, 1, 0x0080, 0x0080),
+        (0x00000A80, 0x0100, 1, 0x0100, 0x0100),
+        (0x00001380, 0x0800, 1, 0x0200, 0x0800),
+        (0x00001B80, 0x0400, 1, 0x0A00, 0x0400),
+        (0x00000B80, 0x0800, 1, 0x2440, 0x0C00),  # row 4 = BEM (0x2440, all 0xFF!)
+        (0x00003E00, 0x012E, 1, 0x1200, 0x0140),
+        (0x00001F80, 0x1100, 1, 0x1340, 0x1100),  # row 6 = MAIN_GW (0x1340, 0x1100 B -> UDS 0x1F80)
+    ]
+    cf_5304 = bytearray(synth_cflash)
+    tbl = b"".join(struct.pack("<IHHHH", *r) for r in rows_5304)
+    cf_5304[0x01E500 : 0x01E500 + len(tbl)] = tbl
+    fmap = parse_cflash_zdc_upload_map(bytes(cf_5304))
+    assert fmap[4] == (0x00001F80, 0x1100, True, 0x1340, 0x1100)
+    assert fmap[6] == (0x00000B80, 0x0800, True, 0x2440, 0x0C00)
+
+    seen_uploads: list[tuple[int, int, bytes]] = []
+
+    class _FakeUploadLink:
+        def __init__(self) -> None:
+            self._buf = bytearray()
+            self._addr = 0
+            self._size = 0
+
+        def request_uds(self, req: bytes, expected_sid: int | None = None, **_kw) -> bytes:  # noqa: ARG002
+            if req == b"\x10\x40":
+                return b"\x50\x40\x00\x32\x01\xf4"
+            if req[:2] == b"\x2e\xf1":
+                return b"\x6e" + req[1:3]
+            if req[0] == 0x34:
+                self._addr = int.from_bytes(req[3:7], "big")
+                self._size = int.from_bytes(req[7:11], "big")
+                self._buf = bytearray()
+                return b"\x74\x20\x00\xfc"
+            if req[0] == 0x36:
+                self._buf.extend(req[2:])
+                return bytes([0x76, req[1]])
+            if req == b"\x37":
+                seen_uploads.append((self._addr, self._size, bytes(self._buf)))
+                return b"\x77"
+            if req[:4] == b"\x31\x01\x02\xef":
+                return b"\x71\x01\x02\xef\xff\xff"
+            if req == b"\x31\x03\x02\xef":
+                return b"\x71\x03\x02\xef\x02\xff\xff"
+            if req == b"\x22\x06\x00":
+                return b"\x62\x06\x00" + bytes(30)
+            if req[:3] == b"\x2e\x06\x00":
+                return b"\x6e\x06\x00"
+            if req == b"\x11\x02":
+                return b"\x51\x02"
+            return b"\x50\x03"
+
+    monkeypatch.setattr(workflows, "J533CanLink", lambda *_a, **_k: contextlib.nullcontext(_FakeUploadLink()))
+    monkeypatch.setattr(workflows, "_uds_session", lambda _l: contextlib.nullcontext())
+    monkeypatch.setattr(workflows, "_uds_security_20103", lambda *_a, **_k: None)
+    monkeypatch.setattr(workflows.time, "sleep", lambda _s: None)
+
+    res = workflows.can_upload_zdc_datasets(
+        "fake",
+        bytes(df),
+        blocks=[4],
+        cflash_bytes=bytes(cf_5304),
+        write_passport=False,
+        reset_after=False,
+    )
+    assert res["complete"] is True
+    assert seen_uploads == [(0x00001F80, 0x1100, expected_fpa)]
+
+

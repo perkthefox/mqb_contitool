@@ -729,4 +729,96 @@ def test_issues_191_222_fpke_keepalive_sends_nm_wake_valid_crc_3c0_and_retries_1
         assert bus_gw.kl15_frames == []
 
 
+def test_issues_223_234_mqba0_analog_clusters_route_to_kombi_vdd_not_fpke() -> None:
+    """#223 (2G0920740C SW 1360) & #234 (6F0920740A SW 2511): analog VDO MQB-A0 clusters route to 17 Kombi VDD."""
+    from contitool.core.kombi import is_kombi_ident
+
+    for pn, sw in (("2G0920740C", "1360"), ("6F0920740A", "2511"), ("2G0920860A", "1360")):
+        ident = [
+            {"did": "F187", "value": pn},
+            {"did": "F189", "value": sw},
+            {"did": "F197", "value": "KOMBI"},
+            {"did": "F17C", "value": "VDD-00001.01.19********"},
+            {"did": "F19E", "value": "EV_DashBoardVDDMQBA0"},
+        ]
+        assert is_kombi_ident(ident) is True
+
+    # Digital FPK_E clusters on EV_DashBoardVDDMQBA0 / AU27X must stay on FPK_E (is_kombi_ident == False)
+    for pn, sw, odx in (
+        ("2G0920790A", "1701", "EV_DashBoardVDDMQBA0"),
+        ("6F0920790A", "4193", "EV_DashBoardVDDMQBA0"),
+        ("2GD920320", "1703", "EV_DashBoardVDDMQBA0"),
+        ("83A920700D", "5400", "EV_DashBoardVDDMQBA0"),
+    ):
+        ident_fpke = [
+            {"did": "F187", "value": pn},
+            {"did": "F189", "value": sw},
+            {"did": "F197", "value": "KOMBI"},
+            {"did": "F17C", "value": "VDD-00002.01.20********"},
+            {"did": "F19E", "value": odx},
+        ]
+        assert is_kombi_ident(ident_fpke) is False
+        assert is_fpke_ident(ident_fpke) is True
+
+
+def test_issue_233_post_stream_14ee_rejection_diagnosed_before_uds_read() -> None:
+    """#233: if 0x1BFCA2EE emits 14 ED/EE/EF during the 967-frame 0x1BFCA2ED stream, raise clear diagnostic."""
+
+    class StreamDropRejectBus(FakeFpkeBus):
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            if msg.is_extended_id and msg.arbitration_id == 0x1BFCA2ED:
+                self.ed_count += 1
+                if self.ed_count == 100:
+                    self.rx.append(
+                        can.Message(
+                            arbitration_id=FPKE_ARM_RESPONSE_ID,
+                            data=bytes.fromhex("14eeffffffffffff"),
+                            is_extended_id=True,
+                        )
+                    )
+                return
+            super().send(msg, timeout=timeout)
+
+    orig_lang = get_lang()
+    try:
+        for lang, tok in (("ru", "14 EE"), ("en", "14 EE")):
+            set_lang(lang)
+            close_active_fpke_link()
+            bus = StreamDropRejectBus(sw_profile="83a")
+            with FpkeCanLink("fake", bus=bus, sw_profile="83a") as link:
+                with pytest.raises(RuntimeError) as exc_info:
+                    fpke_establish_level8(link, frame_delay=0.0, wake_seconds=0.0, post_exploit_sleep=0.0)
+                assert tok in str(exc_info.value)
+                assert "0x1BFCA2EE" in str(exc_info.value)
+    finally:
+        set_lang(orig_lang)
+
+
+def test_issue_235_dflash_write_status4_prgerr_retries_with_erase() -> None:
+    """#235: when a non-erased 64B DFlash write returns status==4 (PRGERR FSTATR=0x9000), retry with do_erase=True."""
+    from contitool.can.fpke import fpke_write_dflash_blocks_in_session
+
+    close_active_fpke_link()
+    bus = FakeFpkeBus(sw_profile="1691")
+    bus.vendor_level = 8
+    bus.idst = b"\x00\x00\x00\x00"
+    mask_mut = bytearray(bus.faci_mask)
+    mask_mut[0x100:0x140] = b"\x01" * 64
+    bus.faci_mask = bytes(mask_mut)
+
+    blk_data = bytes(range(64))
+    with FpkeCanLink("fake", bus=bus, sw_profile="1691") as link:
+        rep = fpke_write_dflash_blocks_in_session(
+            link,
+            [{"blk_off": 0x100, "do_erase": False, "prog_mask": 0xFFFF, "data": blk_data}],
+            retry_delay=0.0,
+        )
+    assert bus.faci_erases == 1
+    assert rep["blocks_erased"] == 1
+    assert rep["blocks_written"] == 1
+    assert rep["busy_retries"] == 1
+    assert bytes(bus.dflash[0x100:0x140]) == blk_data
+
+
+
 

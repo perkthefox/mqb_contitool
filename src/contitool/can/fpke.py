@@ -2765,6 +2765,28 @@ def fpke_establish_level8(
 
     if post_exploit_sleep > 0:
         time.sleep(post_exploit_sleep)
+    while True:
+        try:
+            post_msg = link.receive_frame(FPKE_ARM_RESPONSE_ID, extended=True, timeout=0.02)
+        except TimeoutError:
+            break
+        post_raw = bytes(post_msg.data)
+        if post_raw[:2] in (b"\x14\xed", b"\x14\xee", b"\x14\xef"):
+            with contextlib.suppress(Exception):
+                link.send_frame(FPKE_ARM_ID, bytes.fromhex("0600000000000000"), extended=True)
+            pn_lbl = getattr(link, "_last_ident_pn", "") or "17"
+            sw_lbl = getattr(link, "_last_ident_sw", "") or ""
+            unit_ru = f"{pn_lbl} (ПО {sw_lbl})" if sw_lbl else pn_lbl
+            unit_en = f"{pn_lbl} (SW {sw_lbl})" if sw_lbl else pn_lbl
+            code_hex = post_raw[:2].hex(" ").upper()
+            raise RuntimeError(
+                tr(
+                    f"Приборная панель {unit_ru} отклонила поток данных на 0x1BFCA2EE ({code_hex}: {post_raw.hex(' ').upper()}). "
+                    "Возможна потеря кадров адаптером CAN или несовместимая ревизия ПО.",
+                    f"Instrument cluster {unit_en} rejected the frame stream on 0x1BFCA2EE ({code_hex}: {post_raw.hex(' ').upper()}). "
+                    "Possible CAN adapter frame loss or incompatible firmware revision.",
+                )
+            )
     link.start_keepalive()
 
     try:
@@ -5199,6 +5221,25 @@ def fpke_write_dflash_blocks_in_session(
                 status, fstatr = struct.unpack_from("<II", raw_res, 0)
                 if status == 1:
                     break
+                if status == 4 and not do_erase and attempt < attempts:
+                    busy_retries += 1
+                    do_erase = True
+                    prog_mask = (
+                        int(
+                            job.get(
+                                "target_mask16",
+                                sum(
+                                    (1 << w)
+                                    for w in range(16)
+                                    if blk_data[w * 4 : (w + 1) * 4] != b"\xff\xff\xff\xff"
+                                ),
+                            )
+                        )
+                        | prog_mask
+                    ) & 0xFFFF
+                    param = struct.pack("<HHI", blk_off, 1, prog_mask << 16) + blk_data
+                    time.sleep(retry_delay)
+                    continue
                 if status == 6 and attempt < attempts:
                     busy_retries += 1
                     time.sleep(retry_delay)

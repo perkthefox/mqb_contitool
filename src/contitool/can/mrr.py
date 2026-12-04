@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Iterator
 import contextlib
 import hashlib
@@ -105,9 +106,12 @@ MRR_BRIDGE_RX_FILTER: tuple[tuple[int, bool], ...] = (
     (MRR_XCP_RX_ID, True),
 )
 
-# MQB AUTOSAR NM wakeup frame (29-bit) used alongside KL15 0x3C0 to wake sleeping Extended CAN radars
+# MQB AUTOSAR NM wakeup frame (29-bit) + VW NMH_Gateway (`0x17F00010`) used alongside KL15 0x3C0
 MRR_NM_WAKE_ID = 0x1B000010
 MRR_NM_WAKE_DATA = bytes.fromhex("1040000000000000")
+MRR_NMH_WAKE_ID = 0x17F00010
+MRR_NMH_WAKE_DATA_0 = bytes.fromhex("2010000000000000")
+MRR_NMH_WAKE_DATA_1 = bytes.fromhex("2010000000000080")
 # Elevated bridge idle_limit during silent 256 KiB C90FL sector erase + blank check (first_ready_timeout=20s)
 MRR_BRIDGE_FLASH_IDLE_LIMIT = 160_000_000
 
@@ -304,13 +308,18 @@ class MrrCanLink(J533CanLink):
             )
 
     def send_wake_pulse(self) -> None:
-        """Send MQB AUTOSAR NM (`0x1B000010`) + valid-CRC8H2F rolling KL15 (`0x3C0`) wakeup frames on the sub-bus."""
+        """Send VW NMH_Gateway (`0x17F00010`), AUTOSAR NM (`0x1B000010`), and rolling KL15 (`0x3C0`) wakeup frames."""
         from contitool.can.fpke import build_fpke_drive_frame
 
-        with contextlib.suppress(Exception):
-            self.send_frame(MRR_NM_WAKE_ID, MRR_NM_WAKE_DATA, pad=None)
-            if not self._is_fake_bus():
-                time.sleep(0.02)
+        for nm_id, nm_payload in (
+            (MRR_NMH_WAKE_ID, MRR_NMH_WAKE_DATA_0),
+            (MRR_NMH_WAKE_ID, MRR_NMH_WAKE_DATA_1),
+            (MRR_NM_WAKE_ID, MRR_NM_WAKE_DATA),
+        ):
+            with contextlib.suppress(Exception):
+                self.send_frame(nm_id, nm_payload, pad=None)
+                if not self._is_fake_bus():
+                    time.sleep(0.015)
         for _ in range(2):
             frame = build_fpke_drive_frame(0x3C0, self._kl15_cnt, kl15=True)
             self._kl15_cnt = (self._kl15_cnt + 1) & 0x0F
@@ -384,6 +393,32 @@ class MrrCanLink(J533CanLink):
             msg = self.bus.recv(timeout=min(0.05, max(0.002, deadline - time.monotonic())))
             if msg is None:
                 continue
+            raw = bytes(msg.data)
+            self.rx_frames += 1
+            self._write_trace("rx", msg.arbitration_id, msg.dlc, raw)
+            if msg.arbitration_id in identifiers:
+                return msg
+        return None
+
+    def _recv_matching_nonblocking(self, identifiers: set[int]) -> Any:
+        slcan_port = getattr(self.bus, "serialPortOrig", None)
+        parsed = getattr(self.bus, "_queue", None)
+        raw_buf = getattr(self.bus, "_buffer", None)
+        for _ in range(32):
+            has_buf_line = isinstance(raw_buf, bytearray) and (13 in raw_buf or 7 in raw_buf)
+            if slcan_port is not None:
+                try:
+                    in_wait = int(slcan_port.in_waiting)
+                except Exception:
+                    in_wait = 0
+                if not in_wait and not (parsed and parsed.qsize()) and not has_buf_line:
+                    return None
+            try:
+                msg = self.bus.recv(timeout=0.0)
+            except Exception:
+                return None
+            if msg is None:
+                return None
             raw = bytes(msg.data)
             self.rx_frames += 1
             self._write_trace("rx", msg.arbitration_id, msg.dlc, raw)
@@ -854,7 +889,46 @@ class MrrCanLink(J533CanLink):
         with contextlib.suppress(Exception):
             self.request_uds(b"\x2E\xF1\x98" + bytes([0x01, 0x02, 0x03, 0x04, 0x05, 0x06]), 0x6E, timeout=1.2)
 
-        self.request_uds(bytes([0x2E, 0x09, 0x02, target_0902]), 0x6E, timeout=1.5)
+        try:
+            self.request_uds(bytes([0x2E, 0x09, 0x02, target_0902]), 0x6E, timeout=1.5)
+        except UdsNegativeResponse as first_write_err:
+            wrote_in_4f = False
+            if not entered_4f:
+                try:
+                    self.request_uds(b"\x10\x4F", 0x50, timeout=1.2)
+                    entered_4f = True
+                    for fb_addend in dict.fromkeys((used_addend, MRR_DEV_ADDEND_0192)):
+                        with contextlib.suppress(UdsNegativeResponse, *TRANSPORT_ERRORS, UnexpectedUdsResponse):
+                            s_resp = self.request_uds(b"\x27\x03", 0x67, timeout=1.2)
+                            if len(s_resp) >= 6:
+                                s_val = int.from_bytes(s_resp[2:6], "big")
+                                if s_val != 0:
+                                    k_val = (s_val + fb_addend) & 0xFFFFFFFF
+                                    self.request_uds(b"\x27\x04" + k_val.to_bytes(4, "big"), 0x67, timeout=1.2)
+                                break
+                    self.request_uds(bytes([0x2E, 0x09, 0x02, target_0902]), 0x6E, timeout=1.5)
+                    wrote_in_4f = True
+                except UdsNegativeResponse as second_err:
+                    first_write_err = second_err
+                except (*TRANSPORT_ERRORS, UnexpectedUdsResponse):
+                    pass
+                finally:
+                    if entered_4f:
+                        with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+                            self.request_uds(b"\x10\x03", 0x50, timeout=1.2)
+            if not wrote_in_4f:
+                if first_write_err.nrc == 0x31:
+                    raise RuntimeError(
+                        tr(
+                            "Радар 13 ACC отклонил запись канала DID 0x0902 (2E 09 02, NRC 0x31 requestOutOfRange): "
+                            "данная ранняя прошивка EV_ACCMRRBoschVW372 не поддерживает канал адаптации XcpGate по UDS. "
+                            "Для операций по XCP обновите ПО радара (FRF) до поддерживаемой версии либо используйте операции по чистому UDS.",
+                            "13 ACC Radar rejected DID 0x0902 write (2E 09 02, NRC 0x31 requestOutOfRange): "
+                            "this early EV_ACCMRRBoschVW372 firmware does not expose adaptation DID 0x0902 (XcpGate) over UDS. "
+                            "Update radar firmware (FRF) to a supported version for XCP operations or use pure-UDS workflows.",
+                        )
+                    ) from first_write_err
+                raise first_write_err
         readback = self.read_did(0x0902, timeout=1.2)
         return {
             "unlocked": unlocked,
@@ -1542,7 +1616,7 @@ class MrrCanLink(J533CanLink):
         *,
         count_in_bytes: bool = False,
         first_ready_timeout: float = 20.0,
-        batch_timeout: float = 5.0,
+        batch_timeout: float = 8.0,
         label: str = "stream",
         reporter: OperationReporter = NULL_REPORTER,
     ) -> tuple[bytes, int, float]:
@@ -1558,24 +1632,47 @@ class MrrCanLink(J533CanLink):
         batches = 0
         next_offset = 0
         last_sent_offset: int | None = None
+        last_send_time = 0.0
         last_ready_mismatch: str | None = None
         watch_ids = {self.fast_can_id, self.xcp_rx_id}
+        pending_msgs: deque[Any] = deque()
+        fake_bus = self._is_fake_bus()
+        pace_dpdu = self._is_dpdu_bus() and not fake_bus
 
         while True:
             wait_sec = first_ready_timeout if next_offset == 0 else batch_timeout
             deadline = time.monotonic() + wait_sec
             got_event = False
             while time.monotonic() < deadline:
-                rem = max(0.002, deadline - time.monotonic())
-                msg = self._recv_matching(watch_ids, rem)
+                if pending_msgs:
+                    msg = pending_msgs.popleft()
+                else:
+                    rem = max(0.002, deadline - time.monotonic())
+                    msg = self._recv_matching(watch_ids, rem)
                 if msg is None:
                     continue
                 can_id = msg.arbitration_id
                 fdata = bytes(msg.data)
                 if can_id == self.fast_can_id and len(fdata) == 8:
+                    while True:
+                        nxt = self._recv_matching_nonblocking(watch_ids)
+                        if nxt is None:
+                            break
+                        if nxt.arbitration_id == self.fast_can_id and bytes(nxt.data) == fdata:
+                            continue
+                        pending_msgs.append(nxt)
+                        break
                     ready_addr = int.from_bytes(fdata[0:4], "big")
                     ready_rem = int.from_bytes(fdata[4:8], "big")
                     offset = (ready_addr - start_addr) & 0xFFFFFFFF
+                    if (
+                        not fake_bus
+                        and last_sent_offset is not None
+                        and offset == last_sent_offset
+                        and offset != next_offset
+                        and (time.monotonic() - last_send_time) < 0.10
+                    ):
+                        continue
                     if offset not in (next_offset, last_sent_offset) or offset >= total:
                         exp_addr = (start_addr + min(next_offset, total)) & 0xFFFFFFFF
                         exp_rem = (
@@ -1601,7 +1698,10 @@ class MrrCanLink(J533CanLink):
                     batch = data[offset:offset + MRR_FLASH_STREAM_BATCH_BYTES]
                     for f_off in range(0, len(batch), 8):
                         self.send_frame(self.xcp_tx_id, batch[f_off:f_off + 8], pad=0x00)
+                        if pace_dpdu and f_off + 8 < len(batch):
+                            time.sleep(0.0015)
                     last_sent_offset = offset
+                    last_send_time = time.monotonic()
                     if offset == next_offset:
                         batches += 1
                         next_offset = offset + len(batch)
@@ -1621,6 +1721,8 @@ class MrrCanLink(J533CanLink):
                         code = fdata[1] if len(fdata) > 1 else 0
                         raise RuntimeError(f"{label} returned XCP ERR 0x{code:02X}")
                     if fdata[0] == 0xFF:
+                        if batches == 0 and next_offset < total and fdata[:2] == b"\xFF\x00":
+                            continue
                         self._stream_left_ecu_active = False
                         if next_offset < total:
                             suffix = f" ({last_ready_mismatch})" if last_ready_mismatch is not None else ""
@@ -1673,6 +1775,33 @@ class MrrCanLink(J533CanLink):
         dto_buf = int(profile.get("xcp_dto_buffer") or 0x4003A26C)
         ctrl_addr = int(profile.get("driver_control_addr") or MRR_DRIVER_CONTROL)
         drv_addr = int(profile.get("driver_address") or MRR_DRIVER_ADDRESS)
+        if self._is_dpdu_bus():
+            results: list[tuple[str, int, float]] = []
+            for name, address, data in regions:
+                if not data:
+                    results.append((name, 0, 0.0))
+                    continue
+                t0 = time.monotonic()
+                self.xcp_write_ram_unchecked(address, data, ram_end=ram_end)
+                if len(data) % 4 == 0:
+                    self.verify_region_checksum(
+                        address,
+                        data,
+                        reporter=reporter,
+                        label=name,
+                        abort_hint=False,
+                    )
+                else:
+                    readback = self.xcp_read_memory(address, len(data))
+                    if readback != data:
+                        raise RuntimeError(
+                            f"XCP RAM readback mismatch on {name} at 0x{address:08X}: "
+                            f"expected {data.hex()}, got {readback.hex()}"
+                        )
+                results.append((name, (len(data) + 5) // 6, time.monotonic() - t0))
+            self.last_wd_kick_count = 0
+            self.last_wd_challenge = 0
+            return results
         fast_wr_drv = mrr_build_fast_write_ram_driver(
             sbc_last_tb_addr=sbc_tb,
             dto_buffer_addr=dto_buf,
@@ -1682,7 +1811,7 @@ class MrrCanLink(J533CanLink):
         self.xcp_write_ram(synch_slot, drv_addr.to_bytes(4, "big"), ram_end=ram_end)
         self.xcp_write_ram(ctrl_addr + 0x0C, timeout_loops.to_bytes(4, "big"), ram_end=ram_end)
         self.xcp_write_ram(ctrl_addr + 0x60, b"\x00" * 8, ram_end=ram_end)
-        results: list[tuple[str, int, float]] = []
+        results = []
 
         for name, address, data in regions:
             if not data:
@@ -1698,16 +1827,18 @@ class MrrCanLink(J533CanLink):
                     chunk_bytes = min(MRR_FAST_WRITE_CHUNK_BYTES, aligned_len - chunk_offset)
                     n_frames = chunk_bytes // 8
                     if chunk_offset == 0:
-                        self.xcp_write_ram_unchecked(
+                        self.xcp_write_ram(
                             ctrl_addr,
                             (address + chunk_offset).to_bytes(4, "big") + n_frames.to_bytes(4, "big"),
+                            verify=True,
                             ram_end=ram_end,
                         )
                         last_n_frames = n_frames
                     elif n_frames != last_n_frames:
-                        self.xcp_write_ram_unchecked(
+                        self.xcp_write_ram(
                             ctrl_addr + 4,
                             n_frames.to_bytes(4, "big"),
+                            verify=True,
                             ram_end=ram_end,
                         )
                         last_n_frames = n_frames
@@ -1716,7 +1847,7 @@ class MrrCanLink(J533CanLink):
                         address + chunk_offset,
                         count_in_bytes=False,
                         first_ready_timeout=5.0,
-                        batch_timeout=5.0,
+                        batch_timeout=8.0,
                         label=name,
                         reporter=reporter,
                     )
@@ -1904,6 +2035,23 @@ class MrrCanLink(J533CanLink):
                             timeout_loops=timeout_loops,
                             reporter=reporter,
                         )
+                    for reg_name, reg_addr, reg_bytes in (
+                        ("flash_sector_drv", sector_drv_addr, padded_sector_drv),
+                        (
+                            "flash_drv_high",
+                            flash_drv_high_addr,
+                            drv_bytes[MRR_FLASH_DRIVER_HALF_SIZE:MRR_FLASH_DRIVER_SIZE],
+                        ),
+                        ("flash_drv_low", flash_drv_low_phys, drv_bytes[:MRR_FLASH_DRIVER_HALF_SIZE]),
+                    ):
+                        if (reg_addr, hashlib.sha256(reg_bytes).digest()) not in self._verified_region_hashes:
+                            self.verify_region_checksum(
+                                reg_addr,
+                                reg_bytes,
+                                reporter=reporter,
+                                label=reg_name,
+                                abort_hint=False,
+                            )
                     self.xcp_write_ram(synch_slot, sector_drv_addr.to_bytes(4, "big"), ram_end=ram_end)
                     for addr, data, entry in to_write:
                         reporter.info(
@@ -1927,7 +2075,7 @@ class MrrCanLink(J533CanLink):
                                 addr,
                                 count_in_bytes=True,
                                 first_ready_timeout=20.0,
-                                batch_timeout=5.0,
+                                batch_timeout=8.0,
                                 label=f"flash_0x{addr:06X}",
                                 reporter=reporter,
                             )
@@ -2180,15 +2328,16 @@ def _err_mrr_flash_requires_fast_can() -> RuntimeError:
     )
 
 
-def _probe_mrr_link_alive(link: MrrCanLink) -> bool:
-    """Wake the bridged sub-bus (`0x1B000010` NM + `0x3C0` KL15) and probe `22 F1 87` on `0x757 -> 0x7C1`, caching the reply."""
+def _probe_mrr_link_alive(link: MrrCanLink, *, attempts: int = 4) -> bool:
+    """Wake the bridged sub-bus (`0x17F00010` NMH + `0x1B000010` NM + `0x3C0` KL15) and probe `22 F1 87` on `0x757 -> 0x7C1`."""
     fake_bus = link._is_fake_bus()
     link.send_wake_pulse()
     if not fake_bus:
-        time.sleep(0.08)
-    for attempt in range(2):
+        time.sleep(0.15)
+    total_attempts = max(1, int(attempts))
+    for attempt in range(total_attempts):
         try:
-            val = link.read_did(0xF187, timeout=0.6)
+            val = link.read_did(0xF187, timeout=0.75)
             link._prefetched_dids[0xF187] = val
             return True
         except UdsNegativeResponse:
@@ -2196,10 +2345,12 @@ def _probe_mrr_link_alive(link: MrrCanLink) -> bool:
         except (*TRANSPORT_ERRORS, UnexpectedUdsResponse):
             if getattr(link.bus, "spent", False):
                 raise
-            if attempt == 0:
+            if attempt + 1 < total_attempts:
                 link.send_wake_pulse()
                 if not fake_bus:
-                    time.sleep(0.12)
+                    time.sleep(0.20)
+                with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+                    link.request_uds(b"\x10\x03", 0x50, timeout=0.6)
     return False
 
 
@@ -2263,6 +2414,12 @@ def _precheck_mrr_platform_before_bridge(
                     continue
                 if not replied and idx >= 1:
                     break
+        if replied:
+            # Arm the radar's 5.0 s S3Server timer (10 03 + 3E 00) right before J533 enters FBL / RAM bridge
+            # so ComM and DCM stay awake while J533 pauses cyclic NMH_Gateway / Gateway_72 frames (#246).
+            with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+                link.request_uds(b"\x10\x03", 0x50, timeout=0.6)
+                link.request_uds(b"\x3E\x00", 0x7E, timeout=0.5)
 
     try:
         with MrrCanLink(
@@ -2288,6 +2445,36 @@ def _precheck_mrr_platform_before_bridge(
 
     if opened_real_non_dpdu:
         time.sleep(0.15)
+
+
+def _hold_mrr_s3_via_gateway(
+    port: str,
+    *,
+    interface: str = "slcan",
+    log_path: Path | None = None,
+    sw_profile: str | None = None,
+) -> None:
+    """Re-wake 13 ACC via native J533 routing and re-arm its 5.0 s S3Server timer between bridge channel probes."""
+    try:
+        with MrrCanLink(
+            port,
+            interface=interface,
+            log_path=log_path,
+            via_gateway=True,
+            via_bridge=False,
+            sw_profile=sw_profile,
+        ) as gw_link:
+            if gw_link._should_use_hw_uds():
+                with gw_link.uds_session():
+                    _wait_mrr_gateway_routing(gw_link, attempts=2)
+                    with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+                        gw_link.request_uds(b"\x3E\x00", 0x7E, timeout=0.5)
+            else:
+                _wait_mrr_gateway_routing(gw_link, attempts=2)
+                with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+                    gw_link.request_uds(b"\x3E\x00", 0x7E, timeout=0.5)
+    except Exception:  # noqa: BLE001
+        return
 
 
 @contextlib.contextmanager
@@ -2355,9 +2542,10 @@ def _managed_mrr_session(
 
         port_key = (str(port or ""), str(interface or ""))
         first_ch = _DISCOVERED_MRR_BRIDGE_CHANNEL_BY_PORT.get(port_key, gateway_channel)
-        cand_channels = [first_ch] + [c for c in (gateway_channel, 0, 1, 5) if c != first_ch]
+        cand_channels = [first_ch] + [c for c in (gateway_channel, 0, 1, 4, 5) if c != first_ch]
         for idx, cand_ch in enumerate(cand_channels):
             reporter.check_cancelled()
+            need_next_probe = False
             with j533_can_bridge(
                 port,
                 interface=interface,
@@ -2389,6 +2577,7 @@ def _managed_mrr_session(
                         yield link, True
                         return
                     if idx + 1 < len(cand_channels):
+                        need_next_probe = True
                         next_ch = cand_channels[idx + 1]
                         reporter.warning(
                             tr(
@@ -2398,15 +2587,22 @@ def _managed_mrr_session(
                                 f"probing next J533 sub-bus ({bridge_bus_label(next_ch)})…",
                             )
                         )
+            if need_next_probe:
+                _hold_mrr_s3_via_gateway(
+                    port,
+                    interface=interface,
+                    log_path=log_path,
+                    sw_profile=sw_profile,
+                )
 
         if not allow_native_gateway_fallback:
             raise _err_mrr_flash_requires_fast_can()
 
         reporter.warning(
             tr(
-                "Радар 13 ACC не ответил через RAM-мост J533 (ch2 / ch0 / ch1 / ch5) — "
+                "Радар 13 ACC не ответил через RAM-мост J533 (ch2 / ch0 / ch1 / ch4 / ch5) — "
                 "переход на штатную маршрутизацию UDS + XCP (0x1BFEBA00/01) приложения J533.",
-                "13 ACC Radar did not answer over the J533 RAM bridge (ch2 / ch0 / ch1 / ch5) — "
+                "13 ACC Radar did not answer over the J533 RAM bridge (ch2 / ch0 / ch1 / ch4 / ch5) — "
                 "falling back to native J533 Application-mode UDS + XCP (0x1BFEBA00/01) routing.",
             )
         )
@@ -3217,6 +3413,7 @@ def can_mrr_reset_cp_counter(
         dtcs_after: list[dict[str, Any]] | None = None
         with contextlib.suppress(Exception):
             dtcs_after = link.read_dtcs()
+        _warn_if_mrr_bench_dataset_mismatch(dtcs_after, reporter)
         return {
             "ecu": "13_MRR",
             "profile": prof["sw"],
@@ -3613,6 +3810,8 @@ def _flash_mrr_cp_mode(
         dtcs_after: list[dict[str, Any]] | None = None
         with contextlib.suppress(Exception):
             dtcs_after = link.read_dtcs()
+        if not restore_stock:
+            _warn_if_mrr_bench_dataset_mismatch(dtcs_after, reporter)
         return {
             "ecu": "13_MRR",
             "profile": prof["sw"],
@@ -3923,6 +4122,8 @@ def _flash_mrr_swap_mode(
         dtcs_after: list[dict[str, Any]] | None = None
         with contextlib.suppress(Exception):
             dtcs_after = link.read_dtcs()
+        if not restore_stock:
+            _warn_if_mrr_bench_dataset_mismatch(dtcs_after, reporter)
         return {
             "ecu": "13_MRR",
             "ecu_kind": "mrr",
@@ -4096,6 +4297,33 @@ def _mrr_upload_fblv_block(
     }
 
 
+def _warn_if_mrr_bench_dataset_mismatch(
+    dtcs: list[dict[str, Any]] | None,
+    reporter: OperationReporter,
+) -> None:
+    """Explain why active DTC 0x201000 (B201200 DATASET_MISMATCH) unmasks on bench once Dem inhibition clears (#237)."""
+    if not dtcs:
+        return
+    if not any(d.get("code_int") == 0x201000 and d.get("active") for d in dtcs):
+        return
+    reporter.warning(
+        tr(
+            "Примечание по DTC B201200 / 0x201000 (Недостоверный блок данных / DATASET_MISMATCH): "
+            "в прошивке Bosch MRR этот флаг сохраняется в DFLASH0 (NvM блок 0x25), если параметрия записывалась "
+            "на столе без CAN-кадров марки/модели авто от шлюза J533 (Systeminfo_01 / Diagnose_01) либо от другой "
+            "модели автомобиля, и скрывается менеджером Dem (EnableCondition 0), пока активна блокировка CP/SWaP. "
+            "После снятия блокировки ранее сохранённый флаг становится видимым. Для очистки перезапишите совместимую "
+            "параметрию на автомобиле или со шлюзом J533 на шине.",
+            "Note on DTC B201200 / 0x201000 (Implausible Data Set / DATASET_MISMATCH): "
+            "in Bosch MRR firmware this flag is persisted in DFLASH0 (NvM block 0x25) whenever a dataset was uploaded "
+            "on a bench without J533 vehicle brand/variant CAN frames (Systeminfo_01 / Diagnose_01) or from another "
+            "vehicle variant, and is masked by AUTOSAR Dem (EnableCondition 0) while CP/SWaP inhibition is active. "
+            "Once that inhibition clears, the pre-existing flag becomes visible. Re-upload a matching dataset in the "
+            "vehicle or with a configured J533 gateway on the bus to clear it.",
+        )
+    )
+
+
 def _enter_mrr_fblv_recovery_session(
     link: MrrCanLink,
     *,
@@ -4117,6 +4345,18 @@ def _enter_mrr_fblv_recovery_session(
 
     fake_bus = link._is_fake_bus()
     eff_timeout = min(timeout, 2.0) if fake_bus else timeout
+    via_native_gw = bool(link.via_gateway and not link.via_bridge)
+    if via_native_gw and not fake_bus:
+        reporter.warning(
+            tr(
+                "Режим восстановления FBLv запущен через штатную маршрутизацию шлюза J533: задержка ретрансляции "
+                "может не поймать короткое окно загрузчика при циклическом перезапуске радара. Если UDS 10 02 не "
+                "отвечает, подключитесь напрямую к Extended CAN радара (T20 Pin 7 CAN-L / Pin 17 CAN-H).",
+                "FBLv recovery mode is running through native J533 gateway routing: gateway forwarding latency may "
+                "miss a brief cold-boot bootloader window on a boot-looping radar. If UDS 10 02 does not answer, "
+                "connect directly to the radar's Extended CAN bus (T20 Pin 7 CAN-L / Pin 17 CAN-H).",
+            )
+        )
     reporter.info(
         tr(
             "Ожидание загрузчика FBLv (повторяем UDS 10 02) — если радар не отвечает, выключите и снова включите питание +12 В…",
@@ -4150,7 +4390,7 @@ def _enter_mrr_fblv_recovery_session(
             )
         )
 
-    poll_interval = 0.005 if fake_bus else 0.015
+    poll_interval = 0.005 if fake_bus else (0.035 if via_native_gw else 0.015)
     link.drain_rx(max_frames=64, quick=True)
     while time.monotonic() < deadline:
         reporter.check_cancelled()

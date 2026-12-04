@@ -475,8 +475,8 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "sram_size": 0x00080000,
         "ram_safe_end": 0x4007E000,
         "user_stack_canary_addr": 0x4007A000,
-        "stock_app_sha256": None,
-        "cp_disable_app_sha256": None,
+        "stock_app_sha256": "bd4b03fa5e5f56951ddd92ac38f0febaf9b4c516e135f568ab3fd15bf1f39d8d",
+        "cp_disable_app_sha256": "dcb09206fb032af722c18d7c80b65e05c29ffda4a12c354ea0c139ae75391954",
         "eraserouti_sha256": "b23b82945a5cd353e73ab2f3781ddc1a2e09deae239042e7da20ba81cc1421e9",
         "fast_driver_supported": True,
         "flash_write_supported": True,
@@ -3792,7 +3792,7 @@ def mrr_build_fast_write_ram_driver(
     b.emit("4885")
 
     b.label("rx_frame_loop")
-    b.li32(3, 0x00200000)
+    b.li32(3, 0x00A00000)
     b.label("wait_rx")
     b.lwz(0, 4, 0x30)
     b.emit("6610")
@@ -4210,7 +4210,7 @@ def mrr_build_flash_sector_write_driver(
     b.li32(7, 0x04200000)
 
     b.label("rx_frame_loop")
-    b.li32(3, 0x00200000)
+    b.li32(3, 0x00A00000)
     b.label("wait_rx")
     b.lwz(0, 30, 0x30)
     b.emit("6610")

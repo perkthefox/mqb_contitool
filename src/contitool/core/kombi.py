@@ -542,7 +542,26 @@ def is_kombi_ident(ident: list[dict[str, str]] | dict[str, Any] | None) -> bool:
     if pn in KOMBI_VERIFIED_PART_NUMBERS or pn.startswith(("5NA920740", "8V0920860", "6P0920740", "5F0920750", "5F0920759", "5E0920861")):
         return True
     if "MQBA0" in odx:
-        return False
+        return bool(
+            ("VDD" in odx or vals.get("F17C", "").upper().startswith(("VDD-", "VO3-")))
+            and len(pn) >= 9
+            and pn[3:9]
+            in (
+                "920640",
+                "920650",
+                "920740",
+                "920741",
+                "920750",
+                "920760",
+                "920840",
+                "920841",
+                "920850",
+                "920860",
+                "920940",
+                "920950",
+                "920960",
+            )
+        )
     if "VDDMQBAB" in odx or "DASHBOARDVDDMQBAB" in odx:
         return True
     if len(pn) >= 9 and pn[3:6] == "920" and sw in KOMBI_VERIFIED_SW_VERSIONS:

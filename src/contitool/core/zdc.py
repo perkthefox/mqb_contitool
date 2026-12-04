@@ -285,10 +285,21 @@ def parse_cflash_zdc_upload_map(
                 for uaddr, ulen, flg, dfoff, dfalloc in rows
             )
         ):
-            return {
-                i: (uaddr, ulen, bool(flg), dfoff, dfalloc)
-                for i, (uaddr, ulen, flg, dfoff, dfalloc) in enumerate(rows)
-            }
+            dfoff_to_idx = {spec[2]: spec[0] for spec in ZDC_DATASET_SPECS}
+            mapped: dict[int, tuple[int, int, bool, int, int]] = {}
+            unmatched: list[tuple[int, tuple[int, int, bool, int, int]]] = []
+            for i, (uaddr, ulen, flg, dfoff, dfalloc) in enumerate(rows):
+                entry = (uaddr, ulen, bool(flg), dfoff, dfalloc)
+                spec_idx = dfoff_to_idx.get(dfoff)
+                if spec_idx is not None and spec_idx not in mapped:
+                    mapped[spec_idx] = entry
+                else:
+                    unmatched.append((i, entry))
+            free_idxs = [k for k in range(7) if k not in mapped]
+            for (orig_i, entry), fallback_k in zip(unmatched, free_idxs):
+                target_k = orig_i if orig_i not in mapped else fallback_k
+                mapped[target_k] = entry
+            return mapped
         pos += 2
     return {}
 
