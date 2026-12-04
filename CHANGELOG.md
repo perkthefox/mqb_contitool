@@ -1,5 +1,49 @@
 # Changelog / История изменений
 
+## 2.3.0-rc17 — 2026-12-04
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc17` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc17` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc17` (поверх `2.3.0-rc16`)
+- **`13 ACC Radar` (MRR) — надёжная работа через VNCI 6154A D-PDU RawMode и защита до стирания Flash ([issues #236](https://github.com/perkthefox/mqb_contitool/issues/236), [#238](https://github.com/perkthefox/mqb_contitool/issues/238), [#244](https://github.com/perkthefox/mqb_contitool/issues/244)):**
+  - На адаптерах D-PDU (`VNCI 6154A` / `VAS 6154`) загрузка флеш-драйверов в SRAM переведена на подтверждаемый `XCP DOWNLOAD` + проверка `BUILD_CHECKSUM` вместо неподтверждаемого 29-битного потокового режима RawMode, где USB-паузы клонов VNCI приводили к потере кадров и смещению контрольной суммы.
+  - Во всех режимах записи секторов Code Flash контрольная сумма всех трёх SRAM-областей драйвера теперь принудительно проверяется через `BUILD_CHECKSUM` **строго до переключения `synch_slot` и до стирания сектора Flash**.
+  - Увеличен счётчик ожидания кадра `wait_rx` в обоих SRAM-драйверах (`0x00200000 → 0x00A00000`, ~`1.2 с`), добавлена склейка буферизованных дубликатов `0x77E READY` (без задержки `0.1 с` на `slcan`), фильтрация устаревших in-flight повторов и запоздалых `FF 00` DTO перед первым пакетом, а также микро-пейсинг `1.5 мс` между кадрами на D-PDU.
+- **`13 ACC Radar` (MRR) — пробуждение подшины J533 (`NMH_Gateway 0x17F00010`), удержание `S3Server` и автопоиск `ch4` ([issues #242](https://github.com/perkthefox/mqb_contitool/issues/242), [#246](https://github.com/perkthefox/mqb_contitool/issues/246)):**
+  - В `send_wake_pulse()` добавлены кадры VW `NMH_Gateway` (`0x17F00010`), совпадающие с аппаратным RX-фильтром FlexCAN радаров `5Q0907572` / `3QF907561`. Перед входом шлюза `19 J533` в RAM-мост (и между перебором подшин) радар переводится в `10 03` + `3E 00` для удержания 5-секундного таймера `S3Server`, пока шлюз перезапускается. В автопоиск подшин RAM-моста добавлен канал `ch4` (`ch2 → ch0 → ch1 → ch4 → ch5`).
+  - Для ранних прошивок `EV_ACCMRRBoschVW372` (`5Q0907572D` SW `0304`, [#242](https://github.com/perkthefox/mqb_contitool/issues/242)), отклоняющих запись `DID 0x0902` с `NRC 0x31`, добавлен fallback через `10 4F` и понятная диагностика на русском и английском.
+  - В режиме восстановления `FBLv` через штатную маршрутизацию шлюза ([#243](https://github.com/perkthefox/mqb_contitool/issues/243)) скорректирован интервал опроса `10 02` (`35 мс`) и добавлено предупреждение о задержке ретрансляции J533 при бутлупе.
+- **`13 ACC Radar` (`5Q0907572P` / `3QF907561D` SW `0682`) — хэши профиля и диагностика `B201200 (DATASET_MISMATCH)` на столе ([issue #237](https://github.com/perkthefox/mqb_contitool/issues/237)):**
+  - В профиль `0682` добавлены эталонные SHA-256 стокового и пропатченного образа `DB_10FLASHDATA_0682.bin`. Статический анализ прошивки `0682` подтвердил отсутствие каких-либо проверок CRC прикладного Code Flash (`0x00042000..0x001FFFFF`) и установил точную причину появления `B201200` (`0x201000`, `Dem_EventId = 0x7C`): флаг несоответствия марки/модели сохраняется в `DFLASH0` (`NvM` блок `0x25`) при записи параметрии на столе без CAN-сигналов `Systeminfo_01` / `Diagnose_01` от шлюза и маскируется менеджером `Dem` (`EnableCondition 0`), пока активна блокировка CP/SWaP. При обнаружении активного `0x201000` после операций CP/SWaP выводится подробная подсказка.
+- **`19 Gateway J533` — сопоставление таблицы ZDC по смещению `DataFlash` на `SW 5304` (`ODX 013023`) и диагностика `FBL EraseMemory` ([issues #241](https://github.com/perkthefox/mqb_contitool/issues/241), [#245](https://github.com/perkthefox/mqb_contitool/issues/245)):**
+  - Исправлен разбор таблицы дескрипторов ZDC в `parse_cflash_zdc_upload_map()`: строки таблицы в `Cflash.bin` теперь сопоставляются с логическими индексами `ZDC #0..#6` по смещению блока в `DataFlash` (`0x1340 → ZDC #4 MAIN_GW`), что устраняет ложную ошибку `No populated ZDC blocks found` на шлюзах `3Q0907530G` SW `5304` (`013023`), где строки `BEM` и `MAIN_GW` идут в другом порядке.
+  - В `can_flash_frf()` добавлена перехватка `FblEraseFailedError` (`71 01 FF 00 01`) с понятной диагностикой (код в блоке ещё не стёрт).
+- **`17 Kombi VDD` и `17 FPK_E` — маршрутизация аналоговых приборок `MQB-A0`, контроль потока `0x1BFCA2EE` и авто-стирание при `status=4` ([issues #223](https://github.com/perkthefox/mqb_contitool/issues/223), [#233](https://github.com/perkthefox/mqb_contitool/issues/233), [#234](https://github.com/perkthefox/mqb_contitool/issues/234), [#235](https://github.com/perkthefox/mqb_contitool/issues/235)):**
+  - Аналоговые приборные панели VDO `MQB-A0` (`2G0920740C`, `6F0920740A`, `920640..920960` на `EV_DashBoardVDDMQBA0`) теперь корректно направляются в модуль `17 Kombi VDD` вместо `FPK_E`.
+  - После отправки потока кадров в `fpke_establish_level8()` проверяются ответы отказа `14 ED` / `14 EE` / `14 EF` на `0x1BFCA2EE` до чтения памяти (вместо неинформативного `7f2333`).
+  - В `fpke_write_dflash_blocks_in_session()` при ответе `status == 4` (`PRGERR`, `FSTATR=0x00009000`) на нестираемом 64-байтном блоке автоматически выполняется повторная запись с `do_erase=True`.
+
+### 🇬🇧 What's New in `2.3.0-rc17` (since `2.3.0-rc16`)
+- **`13 ACC Radar` (MRR) — VNCI 6154A D-PDU RawMode reliability & pre-erase SRAM checksum gate ([issues #236](https://github.com/perkthefox/mqb_contitool/issues/236), [#238](https://github.com/perkthefox/mqb_contitool/issues/238), [#244](https://github.com/perkthefox/mqb_contitool/issues/244)):**
+  - On D-PDU adapters (`VNCI 6154A` / `VAS 6154`), SRAM flash-driver uploads now use ACKed `XCP DOWNLOAD` + `BUILD_CHECKSUM` verification instead of un-ACKed 29-bit RawMode burst streaming.
+  - `xcp_flash_write_sectors()` now verifies `BUILD_CHECKSUM` on all three SRAM flash-driver regions **before** arming `synch_slot` or erasing any Code Flash sector.
+  - Extended `wait_rx` frame timeout in both SRAM stream drivers (`0x00200000 → 0x00A00000`, ~`1.2 s`), coalesced back-to-back buffered `0x77E READY` frames (`slcan`-safe), filtered stale `<100 ms` in-flight retries and late `FF 00` DTOs prior to batch 1, and added `1.5 ms` inter-frame pacing on D-PDU.
+- **`13 ACC Radar` (MRR) — `NMH_Gateway` (`0x17F00010`) sub-bus wakeup, `S3Server` hold & `ch4` bridge discovery ([issues #242](https://github.com/perkthefox/mqb_contitool/issues/242), [#246](https://github.com/perkthefox/mqb_contitool/issues/246)):**
+  - Added VW `NMH_Gateway` (`0x17F00010`) frames to `send_wake_pulse()` matching hardware FlexCAN RX mailboxes on `5Q0907572` / `3QF907561` radars, armed the radar's 5.0 s `S3Server` timer (`10 03` + `3E 00`) right before J533 enters its RAM bridge (and between sub-bus probes), and added `ch4` to automatic bridge sub-bus discovery (`ch2 → ch0 → ch1 → ch4 → ch5`).
+  - Added `10 4F` fallback and clear bilingual diagnostics when early `EV_ACCMRRBoschVW372` firmware (`5Q0907572D` SW `0304`, [#242](https://github.com/perkthefox/mqb_contitool/issues/242)) rejects `DID 0x0902` (`NRC 0x31`), plus tuned `FBLv` recovery polling (`35 ms`) and gateway-latency guidance over native J533 routing ([#243](https://github.com/perkthefox/mqb_contitool/issues/243)).
+- **`13 ACC Radar` (`5Q0907572P` / `3QF907561D` SW `0682`) — verified SHA-256 hashes & bench `B201200 (DATASET_MISMATCH)` explanation ([issue #237](https://github.com/perkthefox/mqb_contitool/issues/237)):**
+  - Populated verified stock and CP-disabled `SHA-256` hashes for profile `0682` (`DB_10FLASHDATA_0682.bin`) and added a clear bilingual diagnostic note when `0x201000` (`B201200 DATASET_MISMATCH`) unmasks after CP/SWaP inhibition clears on a bench (persisted in `DFLASH0` `NvM` block `0x25` when parameterized without J533 `Systeminfo_01` / `Diagnose_01` vehicle variant signals).
+- **`19 Gateway J533` — `DataFlash`-offset ZDC map matching on `SW 5304` (`ODX 013023`) & `FBL EraseMemory` diagnostics ([issues #241](https://github.com/perkthefox/mqb_contitool/issues/241), [#245](https://github.com/perkthefox/mqb_contitool/issues/245)):**
+  - `parse_cflash_zdc_upload_map()` now maps CFlash ZDC descriptor rows to logical `ZDC #0..#6` indices by `DataFlash` offset (`0x1340 → ZDC #4 MAIN_GW`), fixing `No populated ZDC blocks found` on `3Q0907530G` SW `5304` (`013023`) where `BEM` and `MAIN_GW` rows are ordered differently.
+  - Handled `FblEraseFailedError` (`71 01 FF 00 01`) in `can_flash_frf()` with a clear bilingual diagnostic message.
+- **`17 Kombi VDD` & `17 FPK_E` — `MQB-A0` analog cluster routing, post-stream `0x1BFCA2EE` check & `status=4` erase retry ([issues #223](https://github.com/perkthefox/mqb_contitool/issues/223), [#233](https://github.com/perkthefox/mqb_contitool/issues/233), [#234](https://github.com/perkthefox/mqb_contitool/issues/234), [#235](https://github.com/perkthefox/mqb_contitool/issues/235)):**
+  - Routed analog VDO `MQB-A0` clusters (`2G0920740C`, `6F0920740A`, `920640..920960` on `EV_DashBoardVDDMQBA0`) to `17 Kombi VDD` instead of `FPK_E`, surfaced `14 ED/EE/EF` stream rejections on `0x1BFCA2EE` immediately after the frame burst, and retried `status == 4` (`PRGERR`) non-erased 64-byte DFlash block writes with `do_erase=True`.
+
 ## 2.3.0-rc16 — 2026-12-03
 
 > [!WARNING]
