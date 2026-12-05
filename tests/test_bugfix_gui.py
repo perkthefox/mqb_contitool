@@ -161,7 +161,7 @@ def test_fpa_editor_saved_untouched_leaves_the_dataset_as_it_was(synth_dflash: b
     app, win = create_window()
     fpa = build_fpa_preset_block("fwd_dcc")
     full = fpa.default_cycle_ring()  # None above: every profile
-    fpa.configure_buttons(mode="both", mfl_keycode=0x19, mfl_long_press=True, console_ring=console or full,
+    fpa.configure_buttons(mode="both", mfl_keycode=0x19, console_ring=console or full,
                           mfl_ring=wheel or full)
     df = apply_zdc_passport(apply_fpa_dataset(synth_dflash, fpa))
     dlg = FpaEditorDialog(df, None, None, win)

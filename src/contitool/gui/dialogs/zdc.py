@@ -35,9 +35,6 @@ from contitool.core.analyzer import analyze_dflash_swap
 from contitool.core.zdc_templates import FPA_SLOT_DEFAULTS
 from contitool.core import (
     BEM_SUPPLIER_NAMES,
-    FPA_MFL_HOLD_DEFAULT_MS,
-    FPA_MFL_HOLD_MAX_MS,
-    FPA_MFL_HOLD_MIN_MS,
     FPA_PRESET_CATALOG,
     FPA_TARGET_MODE_NAMES,
     MFL_KEYCODE_PRESETS,
@@ -431,57 +428,50 @@ class FpaEditorDialog(Dialog):
         )
         self.row_custom_hex.setVisible(False)
 
-        self.cmb_mfl_press = QComboBox()
-        self.cmb_mfl_press.addItem(
-            tr("По короткому одиночному нажатию", "On short single press"),
-            False,
+        self.row_r_firm = QWidget()
+        r_firm_lay = QHBoxLayout(self.row_r_firm)
+        r_firm_lay.setContentsMargins(0, 0, 0, 0)
+        r_firm_lay.setSpacing(8)
+        self.chk_r_firm = QCheckBox(
+            tr(
+                "Сильное нажатие R (0x71) сразу включает режим:",
+                "Firm R press (0x71) jumps straight to:",
+            )
         )
-        self.cmb_mfl_press.addItem(
-            tr("По длинному удержанию кнопки", "On long press / hold"),
-            True,
-        )
-        self.cmb_mfl_press.currentIndexChanged.connect(lambda _i: self._sync_mfl_hold_visibility())
-
-        self.lbl_mfl_hold = QLabel(tr("Время удержания:", "Hold duration:"))
-        self.row_mfl_hold = QWidget()
-        hold_lay = QHBoxLayout(self.row_mfl_hold)
-        hold_lay.setContentsMargins(0, 0, 0, 0)
-        hold_lay.setSpacing(8)
-        self.spn_mfl_hold = QSpinBox()
-        self.spn_mfl_hold.setRange(FPA_MFL_HOLD_MIN_MS, FPA_MFL_HOLD_MAX_MS)
-        self.spn_mfl_hold.setSingleStep(100)
-        self.spn_mfl_hold.setSuffix(tr(" мс", " ms"))
-        self.spn_mfl_hold.setValue(FPA_MFL_HOLD_DEFAULT_MS)
-        hold_lay.addWidget(self.spn_mfl_hold)
-        hold_lay.addWidget(
-            hint(
-                tr(
-                    "рекомендуется 700–1000 мс (короткое нажатие останется за штатной функцией кнопки)",
-                    "recommended 700–1000 ms (short press keeps the button's original function)",
-                )
-            ),
-            1,
-        )
-        self.lbl_mfl_hold.setVisible(False)
-        self.row_mfl_hold.setVisible(False)
+        self.cmb_r_firm_slot = QComboBox()
+        for r_slot, r_ru, r_en in (
+            (6, "Race / Cupra", "Race / Cupra"),
+            (3, "Sport", "Sport"),
+            (7, "Individual", "Individual"),
+        ):
+            self.cmb_r_firm_slot.addItem(r_en if get_lang() == "en" else r_ru, r_slot)
+        self.chk_r_firm.toggled.connect(lambda on: self.cmb_r_firm_slot.setEnabled(on))
+        self.cmb_r_firm_slot.setEnabled(False)
+        r_firm_lay.addWidget(self.chk_r_firm)
+        r_firm_lay.addWidget(self.cmb_r_firm_slot)
+        r_firm_lay.addStretch(1)
+        self.row_r_firm.setVisible(False)
 
         grid_mfl.addWidget(QLabel(tr("Кнопка на руле:", "Wheel button:")), 0, 0)
         grid_mfl.addWidget(self.cmb_mfl_preset, 0, 1)
         grid_mfl.addWidget(self.btn_learn_mfl, 0, 2)
         grid_mfl.addWidget(self.row_custom_hex, 1, 1, 1, 2)
-        grid_mfl.addWidget(QLabel(tr("Как срабатывает:", "Trigger:")), 2, 0)
-        grid_mfl.addWidget(self.cmb_mfl_press, 2, 1, 1, 2)
-        grid_mfl.addWidget(self.lbl_mfl_hold, 3, 0)
-        grid_mfl.addWidget(self.row_mfl_hold, 3, 1, 1, 2)
+        grid_mfl.addWidget(self.row_r_firm, 2, 1, 1, 2)
         grid_mfl.setColumnStretch(1, 1)
         self.sec_wheel.body.addLayout(grid_mfl)
         self.sec_wheel.body.addWidget(
             hint(
                 tr(
-                    "Кнопки круиз-контроля (SET, RES, Travel Assist) идут по отдельной линии и профили переключать не"
-                    " могут. Подходят кнопки голосового управления, VIEW, ассистентов или обогрева руля.",
-                    "The cruise-control buttons (SET, RES, Travel Assist) use a separate line and cannot switch "
-                    "profiles. The voice, VIEW, assistants or wheel-heating buttons work.",
+                    "Обычные физические кнопки руля MQB передают один код и переключают профиль сразу при нажатии "
+                    "(таймер удержания в прошивке шлюза для кадров MFL не работает; кнопки VIEW и Ассистентов при этом "
+                    "сохраняют и штатную реакцию приборки). Раздельное короткое и сильное/долгое нажатие поддерживается "
+                    "только на сенсорном руле R / Cupra (коды 0x70 и 0x71) или с внешним LIN-модулем. Кнопки "
+                    "круиз-контроля (SET, RES, Travel Assist) профили переключать не могут.",
+                    "Standard physical MQB wheel buttons send a single code and switch profiles immediately on press "
+                    "(the gateway firmware's hold timer does not work for MFL frames; VIEW and Assistants also keep "
+                    "their cluster action). Separate short and firm/long press works only on capacitive R / Cupra "
+                    "wheels (codes 0x70 and 0x71) or with an inline LIN module. Cruise-control buttons (SET, RES, "
+                    "Travel Assist) cannot switch profiles.",
                 )
             )
         )
@@ -1039,9 +1029,14 @@ class FpaEditorDialog(Dialog):
         self.cmb_mfl_preset.blockSignals(False)
         self.row_custom_hex.setVisible(p_idx < 0)
 
-        self.cmb_mfl_press.setCurrentIndex(max(0, self.cmb_mfl_press.findData(cfg.mfl_long_press)))
-        self.spn_mfl_hold.setValue(cfg.mfl_hold_ms)
-        self._sync_mfl_hold_visibility()
+        has_r_firm = kc == 0x70 and cfg.mfl_second_keycode == 0x71 and len(cfg.mfl_second_ring) >= 1
+        self.chk_r_firm.setChecked(has_r_firm)
+        self.cmb_r_firm_slot.setEnabled(has_r_firm)
+        if has_r_firm:
+            r_idx = self.cmb_r_firm_slot.findData(cfg.mfl_second_ring[0])
+            if r_idx >= 0:
+                self.cmb_r_firm_slot.setCurrentIndex(r_idx)
+        self._sync_r_firm_visibility()
 
         c_ring = cfg.console_ring or def_ring
         m_ring = cfg.mfl_ring or c_ring
@@ -1072,12 +1067,13 @@ class FpaEditorDialog(Dialog):
         return kc or 0x19
 
     def _current_buttons_ui_state(self) -> tuple[Any, ...]:
-        is_long = bool(self.cmb_mfl_press.currentData())
+        kc = self._selected_mfl_keycode()
+        r_firm_on = kc == 0x70 and self.chk_r_firm.isChecked()
         return (
             str(self.cmb_btn_mode.currentData() or "none"),
-            self._selected_mfl_keycode(),
-            is_long,
-            self.spn_mfl_hold.value() if is_long else FPA_MFL_HOLD_DEFAULT_MS,
+            kc,
+            r_firm_on,
+            int(self.cmb_r_firm_slot.currentData() or 6) if r_firm_on else 0,
             self._current_console_ring(),
             self._current_mfl_ring(),
             self.chk_led_off_normal.isChecked(),
@@ -1087,15 +1083,16 @@ class FpaEditorDialog(Dialog):
             self.chk_pso.isChecked(),
         )
 
-    def _sync_mfl_hold_visibility(self) -> None:
-        is_long = bool(self.cmb_mfl_press.currentData())
-        self.lbl_mfl_hold.setVisible(is_long)
-        self.row_mfl_hold.setVisible(is_long)
+    def _sync_r_firm_visibility(self) -> None:
+        self.row_r_firm.setVisible(self._selected_mfl_keycode() == 0x70)
 
     def _has_multi_factory_mfl(self) -> bool:
-        s036, s039 = self.fpa.sec_bytes(36), self.fpa.sec_bytes(39)
-        mfl_cnt = sum(1 for b in s036 if b in (0xFD, 0xFE, 0xFB))
-        return mfl_cnt > 1 and all(b <= 0x03 for b in s039)
+        s036, s038, s039 = self.fpa.sec_bytes(36), self.fpa.sec_bytes(38), self.fpa.sec_bytes(39)
+        mfl_idxs = [i for i, b in enumerate(s036) if b in (0xFD, 0xFE, 0xFB)]
+        return (
+            len(mfl_idxs) > 1
+            and all((s038[i] & 0x02) == 0 and s039[i] <= 0x03 for i in mfl_idxs)
+        )
 
     def _sync_button_controls(self) -> None:
         mode = str(self.cmb_btn_mode.currentData() or "none")
@@ -1118,22 +1115,23 @@ class FpaEditorDialog(Dialog):
             self.row_custom_hex.setVisible(False)
         else:
             self.row_custom_hex.setVisible(True)
+        self._sync_r_firm_visibility()
 
     def _on_mfl_hex_changed(self, txt: str) -> None:
-        if self.row_custom_hex.isVisible():
-            return
-        try:
-            kc = int(txt.strip().removeprefix("0x"), 16) & 0xFF
-        except ValueError:
-            return
-        if kc <= 0:
-            return
-        p_idx = self.cmb_mfl_preset.findData(kc)
-        self.cmb_mfl_preset.blockSignals(True)
-        self.cmb_mfl_preset.setCurrentIndex(p_idx if p_idx >= 0 else self.cmb_mfl_preset.count() - 1)
-        self.cmb_mfl_preset.blockSignals(False)
-        if p_idx < 0:
-            self.row_custom_hex.setVisible(True)
+        if not self.row_custom_hex.isVisible():
+            try:
+                kc = int(txt.strip().removeprefix("0x"), 16) & 0xFF
+            except ValueError:
+                return
+            if kc <= 0:
+                return
+            p_idx = self.cmb_mfl_preset.findData(kc)
+            self.cmb_mfl_preset.blockSignals(True)
+            self.cmb_mfl_preset.setCurrentIndex(p_idx if p_idx >= 0 else self.cmb_mfl_preset.count() - 1)
+            self.cmb_mfl_preset.blockSignals(False)
+            if p_idx < 0:
+                self.row_custom_hex.setVisible(True)
+        self._sync_r_firm_visibility()
 
     def _on_ring_mode_changed(self) -> None:
         c_custom = str(self.cmb_console_ring_mode.currentData() or "all") == "custom"
@@ -1159,31 +1157,35 @@ class FpaEditorDialog(Dialog):
             self.fpa.add_4motion_knob()  # first: the button setup below keeps the knob and its switches as the car's own
         elif (
             hasattr(self, "_buttons_loaded_state")
+            and not self.fpa.button_config().needs_mfl_repair
             and self._has_multi_factory_mfl()
             and self._current_buttons_ui_state() == self._buttons_loaded_state
         ):
             return
         mode = str(self.cmb_btn_mode.currentData() or "none")
         kc = self._selected_mfl_keycode()
+        r_firm_on = mode in ("mfl", "both") and kc == 0x70 and self.chk_r_firm.isChecked()
+        sec_kc = 0x71 if r_firm_on else 0
+        sec_ring = [int(self.cmb_r_firm_slot.currentData() or 6)] if r_firm_on else []
 
         c_ring = self._current_console_ring()
         m_ring = self._current_mfl_ring()
         shown_c, shown_m, loaded_c, loaded_m = self._rings_loaded
         c_ring = loaded_c if c_ring == shown_c else c_ring
         m_ring = loaded_m if m_ring == shown_m else m_ring
-        # Automatically enable any profile explicitly picked for a quick toggle (e.g. Sport / Race / Individual)
+        # Automatically enable any profile explicitly picked for a quick toggle or firm-R jump (e.g. Sport / Race)
         if mode in ("mfl", "both"):
-            for s in m_ring:
+            for s in (*m_ring, *sec_ring):
                 if 1 <= s <= 9 and not self.fpa.slots()[s - 1].selectable:
                     self.fpa.set_slot_enabled(s, True)
 
         self.fpa.configure_buttons(
             mode=mode,
             mfl_keycode=kc,
-            mfl_long_press=bool(self.cmb_mfl_press.currentData()),
-            mfl_hold_ms=self.spn_mfl_hold.value(),
             console_ring=c_ring,
             mfl_ring=m_ring,
+            mfl_second_keycode=sec_kc,
+            mfl_second_ring=sec_ring,
             normal_led_off=self.chk_led_off_normal.isChecked(),
             led_pwm=self.spn_led_pwm.value(),
             mib_popup=self.chk_mib_popup.isChecked(),

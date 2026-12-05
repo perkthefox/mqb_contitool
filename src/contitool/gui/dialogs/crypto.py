@@ -368,7 +368,6 @@ class SwapActivateDialog(Dialog):
             fpa_preset=str(self.cmb_param_preset.currentData() or "surgical"),
             button_mode=str(self.cmb_param_btn.currentData() or "keep"),
             mfl_keycode=int(self.cmb_param_mfl_key.currentData() or 0x19),
-            mfl_long_press=False,
             kl15_persist_profiles=kl15,  # S029 only; the S075 option lives in the profile editor
         )
 

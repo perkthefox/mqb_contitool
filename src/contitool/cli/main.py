@@ -701,21 +701,31 @@ def cmd_parameterize(args: argparse.Namespace) -> int:
                 "dataset tag (PC00/NC00).",
             )
         )
+    if getattr(args, "mfl_long_press", False) or getattr(args, "mfl_hold_ms", None) is not None:
+        raise ValueError(
+            tr(
+                "Удержание одной кнопки руля (--mfl-long-press / --mfl-hold-ms) не поддерживается прошивкой шлюза "
+                "J533 (FUN_c0864 сбрасывает таймер S018 на пустых 20 мс тактах очереди MFL_01). Обычные кнопки руля "
+                "работают по одиночному нажатию (--mfl-key); для сенсорной кнопки R используйте --mfl-key 0x71 или "
+                "--mfl-key 0x70 --mfl-second-key 0x71 --mfl-second-ring 6.",
+                "Single-button MFL hold (--mfl-long-press / --mfl-hold-ms) is not supported by J533 firmware "
+                "(FUN_c0864 resets the S018 timer on empty 20 ms MFL_01 queue ticks). Standard wheel buttons trigger "
+                "on press (--mfl-key); for capacitive R buttons use --mfl-key 0x71 or --mfl-key 0x70 "
+                "--mfl-second-key 0x71 --mfl-second-ring 6.",
+            )
+        )
     if not args.button_mode:
         _only_with("--button-mode", [o for o, v in (
-            ("--mfl-key", args.mfl_key), ("--mfl-long-press", args.mfl_long_press or None),
-            ("--mfl-hold-ms", args.mfl_hold_ms),
+            ("--mfl-key", args.mfl_key), ("--mfl-second-key", args.mfl_second_key),
+            ("--mfl-second-ring", args.mfl_second_ring),
             ("--console-ring", args.console_ring), ("--mfl-ring", args.mfl_ring)) if v is not None])
-    if args.mfl_hold_ms is not None:
-        if not args.mfl_long_press:
-            _only_with("--mfl-long-press", ["--mfl-hold-ms"])
-        if not 200 <= args.mfl_hold_ms <= 2500:
-            raise ValueError(
-                tr(
-                    f"--mfl-hold-ms: допустимо 200..2500 мс, указано {args.mfl_hold_ms}",
-                    f"--mfl-hold-ms: allowed 200..2500 ms, given {args.mfl_hold_ms}",
-                )
+    if (args.mfl_second_key is None) != (args.mfl_second_ring is None):
+        raise ValueError(
+            tr(
+                "Укажите одновременно --mfl-second-key и --mfl-second-ring (например --mfl-second-key 0x71 --mfl-second-ring 6).",
+                "Specify --mfl-second-key and --mfl-second-ring together (e.g. --mfl-second-key 0x71 --mfl-second-ring 6).",
             )
+        )
     for opt, kmh in (("--mke-speed-on", args.mke_speed_on), ("--mke-speed-off-high", args.mke_speed_off_high)):
         if kmh is not None and not 0 <= kmh <= 255:
             raise ValueError(tr(f"{opt}: допустимо 0..255 км/ч, указано {kmh}", f"{opt}: allowed 0..255 km/h, given {kmh}"))
@@ -826,13 +836,14 @@ def cmd_parameterize(args: argparse.Namespace) -> int:
             if args.button_mode:
                 c_ring = [int(x, 0) for x in args.console_ring.split(",") if x.strip()] if args.console_ring else None
                 m_ring = [int(x, 0) for x in args.mfl_ring.split(",") if x.strip()] if args.mfl_ring else None
+                m2_ring = [int(x, 0) for x in args.mfl_second_ring.split(",") if x.strip()] if args.mfl_second_ring else None
                 fpa.configure_buttons(
                     mode=args.button_mode,
                     mfl_keycode=0x19 if args.mfl_key is None else args.mfl_key,
-                    mfl_long_press=args.mfl_long_press,
-                    mfl_hold_ms=800 if args.mfl_hold_ms is None else args.mfl_hold_ms,
                     console_ring=c_ring,
                     mfl_ring=m_ring,
+                    mfl_second_keycode=0 if args.mfl_second_key is None else args.mfl_second_key,
+                    mfl_second_ring=m2_ring,
                 )
             if args.kl15_profiles or args.kl15_powertrain:
                 fpa.set_kl15_persistence(
@@ -2906,8 +2917,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_par.add_argument("--disable-fpa-slots", type=int, nargs="+")
     p_par.add_argument("--button-mode", choices=("none", "console", "mfl", "both"))
     p_par.add_argument("--mfl-key", type=lambda x: int(x, 0))
-    p_par.add_argument("--mfl-long-press", action="store_true")
-    p_par.add_argument("--mfl-hold-ms", type=int, default=None)
+    p_par.add_argument("--mfl-second-key", type=lambda x: int(x, 0))
+    p_par.add_argument("--mfl-second-ring")
+    p_par.add_argument("--mfl-long-press", action="store_true", help=argparse.SUPPRESS)
+    p_par.add_argument("--mfl-hold-ms", type=int, default=None, help=argparse.SUPPRESS)
     p_par.add_argument("--console-ring")
     p_par.add_argument("--mfl-ring")
     p_par.add_argument("--kl15-profiles", choices=("keep", "reset"))

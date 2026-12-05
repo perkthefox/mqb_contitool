@@ -359,7 +359,7 @@ MFL_KEYCODE_PRESETS: tuple[tuple[int, str, str], ...] = (
     (0x23, "Кнопка VIEW — смена вида приборки (0x23)", "VIEW button — cluster view (0x23)"),
     (0x0C, "Кнопка меню ассистентов (0x0C)", "Assistants menu button (0x0C)"),
     (0x25, "Кнопка обогрева руля (0x25)", "Steering-wheel heating button (0x25)"),
-    (0x70, "Кнопка R / Cupra — обычное нажатие (0x70)", "R / Cupra button — normal press (0x70)"),
-    (0x71, "Кнопка R / Cupra — сильное нажатие (0x71)", "R / Cupra button — firm press (0x71)"),
+    (0x70, "Сенсорная кнопка R / Cupra — короткое нажатие (0x70)", "Capacitive R / Cupra button — short press (0x70)"),
+    (0x71, "Сенсорная кнопка R / Cupra — сильное / долгое нажатие (0x71)", "Capacitive R / Cupra button — firm / long press (0x71)"),
     (0x21, "Кнопка * / Звёздочка Audi (0x21)", "* / Star Joker button Audi (0x21)"),
 )
