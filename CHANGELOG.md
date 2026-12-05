@@ -1,5 +1,26 @@
 # Changelog / История изменений
 
+## 2.3.0-rc20 — 2026-12-05
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc20` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc20` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc20` (поверх `2.3.0-rc19`)
+- **`19 Gateway J533` — устранение нерабочего режима удержания кнопки руля `MFL` (`S038 = 0x03`), автолечение дампов `rc17–rc19` и штатная двухкодовая схема `R / Cupra` (`0x70` + `0x71`):**
+  - Полная сквозная трассировка тракта `MFL_01 RX (0x00082E14)` → очередь AUTOSAR RTE `MultiKo_MainFunction 20 мс (0x000B487A)` → `FUN_c0864 (0x000C088E)` → `FUN_c046a` в прошивках `SW 5366` и `SW 5504` доказала, почему таймер удержания `S038 = 0x03` (`S038 & 0x02`) физически не срабатывает на кнопках руля: кадры `MFL_01` поступают через событийную очередь RTE (а не каждые `20 мс`), и на следующем же `20 мс` такте при пустой очереди (`r9 == 0`) `FUN_c0864` обнуляет `r13 = 0; r12 = 0` и сбрасывает таймер `S018` в состояние покоя, а при `MFL_Eventcode_1 > 1` выставляет флаг отмены.
+  - Из GUI и CLI удалены вводящие в заблуждение настройки удержания одной физической кнопки (`--mfl-long-press` / `--mfl-hold-ms`); все входы руля `MFL` (`0xFD` / `0xFE`) теперь строго записываются с проверенным `S038 = 0x01` (мгновенное срабатывание по приходу кода), `S039 = 0x03`, `S058 = 0x00`. Дампы, ранее сохранённые в `rc17–rc19` (`S038 = 0x03`, `S018/S019`, одиночный `0xFE`, `S039 = 0x04`, `S058 = 0x02`), автоматически восстанавливаются при сохранении (`S036 = 0xFD`, `S038 = 0x01`, `S018 = 0x01`, `S019 = 0x14`).
+  - Добавлена заводская двухкодовая схема сенсорной кнопки `R / Cupra` и внешних LIN-модулей (`PF00` / `PO00`): короткое нажатие `0x70` (`0xFD` → `S057[0]`) листает кольцо профилей, а сильное/долгое нажатие `0x71` (`0xFE` → `S057[1]`, `--mfl-second-key 0x71 --mfl-second-ring 6`) напрямую включает выбранный профиль (`Race / Sport / Individual`) с установкой флага прямого перехода `S044 = 0x0042` (`FUN_b4d52` @ `0x000B4DD8`). Также защищён дорожный переключатель `0xE8` (`Switch 1`) на датасетах `PF00` с шайбой `4Motion Active Control`.
+
+### 🇬🇧 What's New in `2.3.0-rc20` (since `2.3.0-rc19`)
+- **`19 Gateway J533` — remove broken single-button `MFL` timed hold (`S038 = 0x03`), auto-heal `rc17–rc19` dumps & support factory dual-keycode `R / Cupra` (`0x70` + `0x71`):**
+  - End-to-end trace of `MFL_01 RX (0x00082E14)` → `MultiKo_MainFunction` 20 ms queued RTE read (`0x000B487A`) → `FUN_c0864 (0x000C088E)` → `FUN_c046a` across `SW 5366` and `SW 5504` proved why `S038 = 0x03` (`S038 & 0x02`) never fires on real cars: `MFL_01` frames arrive through an event-queued RTE port, so on the next 20 ms tick with an empty queue (`r9 == 0`), `FUN_c0864` initializes `r13 = 0; r12 = 0`, clears `button_pressed`, and aborts the `S018` hold timer back to idle (and also sets `abort_flag` whenever `MFL_Eventcode_1 > 1`).
+  - Removed the non-functional single-button hold mode and hold-duration controls from GUI and CLI (`--mfl-long-press` / `--mfl-hold-ms` now fail fast with a clear hardware explanation); all `MFL` inputs (`0xFD` / `0xFE`) strictly emit verified `S038 = 0x01`, `S039 = 0x03`, `S058 = 0x00`. Dumps previously written by `rc17–rc19` (`S038 = 0x03`, modified `S018/S019`, lone `0xFE`, `S039 = 0x04`, `S058 = 0x02`) are automatically repaired on save (`S036 = 0xFD`, `S038 = 0x01`, `S018 = 0x01`, `S019 = 0x14`).
+  - Added factory `PF00` / `PO00` dual-keycode support for capacitive `R / Cupra` steering wheels and inline LIN modules: short press `0x70` (`0xFD` → `S057[0]`) cycles the profile ring while firm/long press `0x71` (`0xFE` → `S057[1]`, `--mfl-second-key 0x71 --mfl-second-ring 6`) jumps directly to `Race / Sport / Individual` with single-slot flag `S044 = 0x0042` (`FUN_b4d52` @ `0x000B4DD8`), while protecting the `0xE8` on-road switch (`Switch 1`) on `PF00` `4Motion` knob datasets.
+
 ## 2.3.0-rc19 — 2026-12-05
 
 > [!WARNING]
