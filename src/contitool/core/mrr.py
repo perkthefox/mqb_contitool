@@ -1040,7 +1040,11 @@ def _app_slice_matches_swap_sites(app_slice: bytes, prof: dict[str, Any]) -> boo
             data_off = int(uds_3c00["data_pa"]) - MRR_APP_BASE
             data_stock = bytes.fromhex(str(uds_3c00["data_stock"]))
             data_actual = app_slice[data_off:data_off + len(data_stock)]
-            if data_actual != data_stock and mrr_decode_gen2_3c00_read_stub(data_actual) is None:
+            if (
+                data_actual != data_stock
+                and mrr_decode_gen2_3c00_read_stub(data_actual) is None
+                and _mrr_decode_gen2_3c00_legacy_4f_stub(data_actual) is None
+            ):
                 return False
         return True
     return False
@@ -2121,6 +2125,10 @@ MRR_GEN2_3C00_LEN_STOCK = bytes.fromhex("0080182106f0d3f1013f")
 MRR_GEN2_3C00_LEN_SUFFIX = bytes.fromhex("b04348030004")
 MRR_GEN2_3C00_READ_PREFIX = bytes.fromhex("4904480570c00090")
 MRR_GEN2_3C00_READ_SUFFIX = bytes.fromhex(
+    "74e7403f74e0063f2a00e60890439153926393032c8094032043200674c0073f2a40e2ef48030004"
+)
+# Earlier 56-byte Gen 2 stub (v2.3.0-rc15..rc20) that emitted 0x4F (`4cf0`) instead of 0xFF (`2c80`)
+_MRR_GEN2_3C00_LEGACY_4F_SUFFIX = bytes.fromhex(
     "74e7403f74e0063f2a00e60890439153926393034cf094032043200674c0073f2a40e2ef48030004"
 )
 
@@ -2209,7 +2217,7 @@ def mrr_decode_gen2_3c00_len_stub(stub: bytes) -> int | None:
 
 
 def mrr_build_gen2_3c00_read_stub(g0: int, g1: int, g2: int, g3: int) -> bytes:
-    """Build 56-byte PowerPC VLE stub for Gen 2 DID 0x3C00 ReadData reporting active (g0..g3) with status 0x4F."""
+    """Build 56-byte PowerPC VLE stub for Gen 2 DID 0x3C00 ReadData reporting active (g0..g3) with status 0xFF."""
     _validate_gen2_swap_groups(g0, g1, g2, g3)
     hi16 = ((g0 & 0xFF) << 8) | (g1 & 0xFF)
     lo16 = ((g2 & 0xFF) << 8) | (g3 & 0xFF)
@@ -2223,12 +2231,14 @@ def mrr_build_gen2_3c00_read_stub(g0: int, g1: int, g2: int, g3: int) -> bytes:
     )
 
 
-def mrr_decode_gen2_3c00_read_stub(stub: bytes) -> tuple[int, int, int, int] | None:
-    """Decode (g0, g1, g2, g3) from a 56-byte Gen 2 DID 0x3C00 ReadData stub, or return None."""
+def _mrr_decode_gen2_3c00_read_stub_with_suffix(
+    stub: bytes,
+    suffix: bytes,
+) -> tuple[int, int, int, int] | None:
     if (
         len(stub) != 56
         or stub[:8] != MRR_GEN2_3C00_READ_PREFIX
-        or stub[16:] != MRR_GEN2_3C00_READ_SUFFIX
+        or stub[16:] != suffix
     ):
         return None
     w_lis = int.from_bytes(stub[8:12], "big")
@@ -2240,9 +2250,20 @@ def mrr_decode_gen2_3c00_read_stub(stub: bytes) -> tuple[int, int, int, int] | N
     g0, g1, g2, g3 = (hi16 >> 8) & 0xFF, hi16 & 0xFF, (lo16 >> 8) & 0xFF, lo16 & 0xFF
     if not _is_valid_gen2_swap_groups(g0, g1, g2, g3):
         return None
-    if stub == mrr_build_gen2_3c00_read_stub(g0, g1, g2, g3):
-        return (g0, g1, g2, g3)
+    return (g0, g1, g2, g3)
+
+
+def mrr_decode_gen2_3c00_read_stub(stub: bytes) -> tuple[int, int, int, int] | None:
+    """Decode (g0, g1, g2, g3) from a 56-byte Gen 2 DID 0x3C00 ReadData stub, or return None."""
+    grps = _mrr_decode_gen2_3c00_read_stub_with_suffix(stub, MRR_GEN2_3C00_READ_SUFFIX)
+    if grps is not None and stub == mrr_build_gen2_3c00_read_stub(*grps):
+        return grps
     return None
+
+
+def _mrr_decode_gen2_3c00_legacy_4f_stub(stub: bytes) -> tuple[int, int, int, int] | None:
+    """Detect earlier 56-byte Gen 2 DID 0x3C00 ReadData stub emitting status 0x4F (`4cf0`)."""
+    return _mrr_decode_gen2_3c00_read_stub_with_suffix(stub, _MRR_GEN2_3C00_LEGACY_4F_SUFFIX)
 
 
 def mrr_get_swap_patch_stats(prof: dict[str, Any]) -> tuple[int, int]:
@@ -2693,6 +2714,8 @@ def mrr_inspect_swap_sites(
         data_stock_b = bytes.fromhex(data_stock_hex)
         data_actual = read_fn(data_addr, len(data_stock_b))
         read_groups = mrr_decode_gen2_3c00_read_stub(data_actual)
+        legacy_read_groups = _mrr_decode_gen2_3c00_legacy_4f_stub(data_actual)
+        has_legacy_3c00 = False
         if data_actual == data_stock_b:
             data_state = "stock"
             stock_count += 1
@@ -2708,6 +2731,12 @@ def mrr_inspect_swap_sites(
                 patched_count += 1
             else:
                 data_state = "unknown"
+        elif legacy_read_groups is not None:
+            has_legacy_3c00 = True
+            data_state = "legacy"
+            if decoded_groups is None:
+                decoded_groups = legacy_read_groups
+            data_pat_hex = mrr_build_gen2_3c00_read_stub(*decoded_groups).hex()
         else:
             data_state = "unknown"
             data_pat_hex = mrr_build_gen2_3c00_read_stub(*ref_groups).hex()
@@ -2721,6 +2750,8 @@ def mrr_inspect_swap_sites(
                 data_state,
             )
         )
+    else:
+        has_legacy_3c00 = False
 
     legacy_3c01_detected = False
     legacy_3c01 = (uds_3c00 or {}).get("legacy_3c01") or {}
@@ -2733,6 +2764,7 @@ def mrr_inspect_swap_sites(
             leg_cond_actual == MRR_GEN2_3C00_COND_PATCHED
             or mrr_decode_gen2_3c00_len_stub(leg_len_actual) is not None
             or mrr_decode_gen2_3c00_read_stub(leg_data_actual) is not None
+            or _mrr_decode_gen2_3c00_legacy_4f_stub(leg_data_actual) is not None
         ):
             legacy_3c01_detected = True
 
@@ -2741,7 +2773,7 @@ def mrr_inspect_swap_sites(
         overall = "swap_activated"
     elif stock_count == total:
         overall = "stock"
-    elif patched_count > 0 and stock_count > 0:
+    elif patched_count > 0 and (stock_count > 0 or has_legacy_3c00):
         overall = "partial"
     else:
         overall = "unknown"
@@ -2983,7 +3015,11 @@ def mrr_apply_swap_sites(
         data_stock = bytes.fromhex(str(uds_3c00["data_stock"]))
         data_target = data_stock if restore_stock else mrr_build_gen2_3c00_read_stub(*g_tuple)
         data_actual = read_fn(data_addr, len(data_stock))
-        if data_actual != data_stock and mrr_decode_gen2_3c00_read_stub(data_actual) is None:
+        if (
+            data_actual != data_stock
+            and mrr_decode_gen2_3c00_read_stub(data_actual) is None
+            and _mrr_decode_gen2_3c00_legacy_4f_stub(data_actual) is None
+        ):
             raise ValueError(f"Unexpected 56-byte DID 0x3C00 ReadData at {_loc(data_addr)} for profile {prof['sw']}")
         write_fn(data_addr, data_target)
         records.append(
@@ -3028,7 +3064,10 @@ def mrr_apply_swap_sites(
             leg_data_addr = int(legacy_3c01["data_pa"])
             leg_data_stock = bytes.fromhex(str(legacy_3c01["data_stock"]))
             leg_data_actual = read_fn(leg_data_addr, len(leg_data_stock))
-            if mrr_decode_gen2_3c00_read_stub(leg_data_actual) is not None:
+            if (
+                mrr_decode_gen2_3c00_read_stub(leg_data_actual) is not None
+                or _mrr_decode_gen2_3c00_legacy_4f_stub(leg_data_actual) is not None
+            ):
                 write_fn(leg_data_addr, leg_data_stock)
                 legacy_healed.append(
                     _record(

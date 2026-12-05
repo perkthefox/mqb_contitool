@@ -655,13 +655,19 @@ class FakeMrrBus:
                             buf_3c.append(0xFF if idx_i == p_idx else 0xB0)
                         raw_3c00 = bytes(buf_3c)
                 elif int(swap_cfg.get("generation") or 0) == 2:
+                    from contitool.core.mrr import _mrr_decode_gen2_3c00_legacy_4f_stub
                     d_pa = int(uds_3c00["data_pa"])
-                    grps = mrr_decode_gen2_3c00_read_stub(bytes(self.cflash[d_pa : d_pa + 56]))
+                    d_slice = bytes(self.cflash[d_pa : d_pa + 56])
+                    grps = mrr_decode_gen2_3c00_read_stub(d_slice)
+                    st_byte = 0xFF
+                    if grps is None:
+                        grps = _mrr_decode_gen2_3c00_legacy_4f_stub(d_slice)
+                        st_byte = 0x4F
                     if grps is not None:
                         buf_3c = bytearray()
                         for g_i, g_val in enumerate(grps):
                             if g_val > 0:
-                                buf_3c.extend(bytes([0x10, 0x00, 0x90 + g_i, g_val, 0x4F]))
+                                buf_3c.extend(bytes([0x10, 0x00, 0x90 + g_i, g_val, st_byte]))
                         raw_3c00 = bytes(buf_3c)
             if raw_3c00 is None:
                 if self.swap_3c00_entries:

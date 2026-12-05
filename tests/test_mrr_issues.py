@@ -2201,6 +2201,73 @@ def test_mrr_issue_243_fblv_recovery_via_native_gateway_warns_and_polls_cleanly(
     assert any("Extended CAN" in w for w in warns)
 
 
+def test_mrr_issue_263_gen2_3c00_stub_emits_0xff_and_upgrades_legacy_4f(tmp_path: Path) -> None:
+    """#263: Gen 2 DID 0x3C00 stub emits 0xFF (`se_bmaski r0, 8`) so ODIS shows Configuration OK / Functions available,
+    while earlier v2.3.0-rc15..rc20 0x4F (`se_li r0, 0x4F`) stubs are detected as `partial` (`legacy`) and upgrade/restore cleanly.
+    """
+    from contitool.can.mrr import can_mrr_activate_swap, can_mrr_read_keys, can_mrr_restore_swap_stock
+    from contitool.core.mrr import (
+        _MRR_GEN2_3C00_LEGACY_4F_SUFFIX,
+        _mrr_decode_gen2_3c00_legacy_4f_stub,
+        mrr_decode_gen2_3c00_read_stub,
+        mrr_detect_profile,
+        mrr_inspect_swap_sites,
+    )
+
+    stub_ff = mrr_build_gen2_3c00_read_stub(8, 3, 4, 7)
+    assert len(stub_ff) == 56
+    assert stub_ff[36:38] == bytes.fromhex("2c80")  # se_bmaski r0, 8 -> 0x000000FF
+    assert mrr_decode_gen2_3c00_read_stub(stub_ff) == (8, 3, 4, 7)
+    assert _mrr_decode_gen2_3c00_legacy_4f_stub(stub_ff) is None
+
+    # Construct legacy rc15..rc20 0x4F stub (`4cf0`)
+    stub_4f = stub_ff[:16] + _MRR_GEN2_3C00_LEGACY_4F_SUFFIX
+    assert len(stub_4f) == 56
+    assert stub_4f[36:38] == bytes.fromhex("4cf0")
+    assert mrr_decode_gen2_3c00_read_stub(stub_4f) is None
+    assert _mrr_decode_gen2_3c00_legacy_4f_stub(stub_4f) == (8, 3, 4, 7)
+
+    # Fresh SWaP activation on 0682 reports 0xFF in UDS 22 3C 00 (all ODX bits 0x01..0x40 set)
+    bus = FakeMrrBus(sw_profile="0682", cp_counter=0x0000, xcp_gate_open=True)
+    res_new = can_mrr_activate_swap("fake", groups=(8, 3, 4, 7), bus=bus, session_dir=tmp_path / "new_0682")
+    assert res_new["cflash_swap"]["swap_patch_state"] == "swap_activated"
+    assert res_new["cflash_swap"]["patched_points"] == 22
+    feats_new = res_new["swap_uds"]["features"]
+    assert len(feats_new) == 4
+    assert all(f["status"] == 0xFF and f["status_hex"] == "0xFF" and f["state"] == "active" for f in feats_new)
+
+    # Simulate radar previously patched with rc15..rc20 (0x4F stub at data_pa)
+    prof = mrr_get_profile("0682")
+    d_pa = int(prof["swap_config"]["uds_3c00"]["data_pa"])
+    bus.cflash[d_pa : d_pa + 56] = stub_4f
+
+    # Profile auto-detection from binary image still matches verified 0682
+    det = mrr_detect_profile(image_bytes=bytes(bus.cflash))
+    assert det["verified"] is True and det["sw"] == "0682"
+
+    insp_leg = mrr_inspect_swap_sites(prof, lambda a, n: bytes(bus.cflash[a : a + n]))
+    assert insp_leg["swap_patch_state"] == "partial"
+    assert insp_leg["patched_points"] == 21
+    assert insp_leg["points"][-1]["state"] == "legacy"
+
+    live_leg = can_mrr_read_keys("fake", bus=bus)
+    assert live_leg["swap_patch_state"] == "partial"
+    assert all(f["status"] == 0x4F for f in live_leg["swap_uds"]["features"])
+
+    # 1-click upgrade rewrites DID 0x3C00 stub to 0xFF (and skips unchanged 0x060000 sector!)
+    res_upg = can_mrr_activate_swap("fake", groups=(8, 3, 4, 7), bus=bus, session_dir=tmp_path / "upg_0682")
+    assert res_upg["cflash_swap"]["swap_patch_state"] == "swap_activated"
+    assert res_upg["cflash_swap"]["patched_points"] == 22
+    assert all(f["status"] == 0xFF for f in res_upg["swap_uds"]["features"])
+
+    # 1-click restore from legacy 0x4F stub also restores cleanly back to stock
+    bus.cflash[d_pa : d_pa + 56] = stub_4f
+    res_rst = can_mrr_restore_swap_stock("fake", bus=bus, session_dir=tmp_path / "rst_4f")
+    assert res_rst["swap_patch_state"] == "stock"
+    assert res_rst["cflash_swap"]["stock_points"] == 22
+
+
+
 
 
 
