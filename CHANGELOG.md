@@ -1,5 +1,24 @@
 # Changelog / История изменений
 
+## 2.3.0-rc21 — 2026-12-05
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc21` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc21` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc21` (поверх `2.3.0-rc20`)
+- **`13 ACC MRR` (`5Q0 / 3QF` Gen 2 `MRRevo14F`: `0682`, `X720`, `0771`, `0780`) — статус `0xFF` в диагностическом ответе `UDS 22 3C 00` (#263):**
+  - В косметическом диагностическом обработчике `DID 0x3C00` для радаров Gen 2 байт статуса активных функций изменён с внутреннего значения координатора `0x4F` на `0xFF` (по аналогии с `3Q0` Gen 1), чтобы в ODIS по ODX-маске `EV_ACCBOSCHVW416` биты `0x10` (*Configuration*) и `0x20` (*Functions*) отображались как `OK / available` вместо `not OK / not available`.
+  - Радары и образы прошивок, ранее пропатченные в `v2.3.0-rc15..rc20` со старым диагностическим статусом `0x4F`, автоматически определяются как требующие обновления `3C00` (`partial / legacy`) и обновляются до `0xFF` (либо откатываются в заводской сток) в 1 клик по кнопке **«Обновить SWaP + 3C00…»** — при этом переписывается только верхний сектор с обработчиком `0x3C00`, а неизменённый сектор координатора пропускается.
+
+### 🇬🇧 What's New in `2.3.0-rc21` (since `2.3.0-rc20`)
+- **`13 ACC MRR` (`5Q0 / 3QF` Gen 2 `MRRevo14F`: `0682`, `X720`, `0771`, `0780`) — emit `0xFF` status byte in `UDS 22 3C 00` (#263):**
+  - Updated the Gen 2 cosmetic `DID 0x3C00` diagnostic callback to emit status byte `0xFF` instead of the internal coordinator value `0x4F` (matching `3Q0` Gen 1), so ODIS (`EV_ACCBOSCHVW416`) displays bits `0x10` (*Configuration: OK*) and `0x20` (*Functions: available*) cleanly.
+  - Radars and firmware dumps previously patched with `v2.3.0-rc15..rc20` (`0x4F` diagnostic byte) are automatically recognized as `partial / legacy` and upgrade to `0xFF` (or restore to factory stock) in 1 click via **“Update SWaP + 3C00…”**, rewriting only the modified `0x3C00` sector while skipping the unchanged coordinator sector.
+
 ## 2.3.0-rc20 — 2026-12-05
 
 > [!WARNING]
