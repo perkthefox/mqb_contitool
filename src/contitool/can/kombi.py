@@ -190,9 +190,11 @@ _KOMBI_PRESERVED_RUNTIME_KEYS: tuple[str, ...] = (
 )
 
 KOMBI_KNOWN_STAGING_ADDRS: tuple[int, ...] = (
-    KOMBI_RAM_STAGING_ADDR,       # 0xFEDD5508 (5NA920740B SW 0310)
+    KOMBI_RAM_STAGING_ADDR,       # 0xFEDD5508 (5NA920740B / 5NA920850B SW 0310)
     KOMBI_0312_RAM_STAGING_ADDR,  # 0xFEDD6138 (5F0920750E SW 0310 / 5F0920759E SW 0312)
-    0xFEDD5708,                   # 0xFEDD5708 (3V0920711 SW 6421 / 5F0920863 SW 6420 / 5G1920958A SW 4090)
+    0xFEDDC3E0,                   # 0xFEDDC3E0 (5G1920895B SW 4191)
+    0xFEDD5708,                   # 0xFEDD5708 (3V0920711 SW 6421 / 5F0920863 SW 6420 / 5G1920958A SW 4090/6420)
+    0xFEDD4AE8,                   # 0xFEDD4AE8 (5G1920840A SW 6420)
     0xFEDD46A8,                   # 0xFEDD46A8 (5G1920658 / 5E0920951 SW 4270)
     KOMBI_2210_RAM_STAGING_ADDR,  # 0xFEDD2878 (5E0920861B SW 2210)
     0xFEDD2458,                   # 0xFEDD2458 (8V0920860E SW 2220)
@@ -413,7 +415,9 @@ def _wait_fd11_timer_ready(
     to fail and escalate the penalty timer further.
     """
     start_t = time.monotonic()
-    deadline = start_t + max(0.0, float(max_wait_s))
+    effective_max_wait = max(0.0, float(max_wait_s))
+    allow_live_extend = effective_max_wait >= 60.0
+    deadline = start_t + effective_max_wait
     logged = False
     last_log_t = start_t
     cleared_once = False
@@ -448,6 +452,13 @@ def _wait_fd11_timer_ready(
         elif now - first_sample[0] >= 1.0 and first_sample[1] > cur_ticks:
             tick_rate = max(1.0, (first_sample[1] - cur_ticks) / (now - first_sample[0]))
         est_rem_s = max(1, int(round(cur_ticks / tick_rate))) if cur_ticks > 0 else 0
+        # Standard VAG 10-minute (600 s) FD11 lockout (#260): while the counter is actively ticking down,
+        # extend the wait window up to 750 s so a live 600 s countdown finishes instead of aborting at 180 s.
+        if allow_live_extend and first_sample is not None and first_sample[1] > cur_ticks and est_rem_s > 0:
+            needed_wait = (now - start_t) + est_rem_s + 45.0
+            if needed_wait > effective_max_wait:
+                effective_max_wait = min(750.0, needed_wait)
+                deadline = start_t + effective_max_wait
 
         if not logged:
             logged = True
@@ -481,16 +492,17 @@ def _wait_fd11_timer_ready(
             _sleep_cancelable(min(poll_interval_s, max(0.01, deadline - now)), reporter=reporter)
 
     if last_active_st is not None:
+        waited_s = int(round(effective_max_wait))
         rem_ticks = int.from_bytes(last_active_st[4:6], "big")
         rem_s = max(1, int(round(rem_ticks / tick_rate))) if rem_ticks > 0 else 0
         rem_ru = f", осталось ~{rem_s} с" if rem_s > 0 else ""
         rem_en = f", ~{rem_s} s remaining" if rem_s > 0 else ""
         raise RuntimeError(
             tr(
-                f"Таймер блокировки FD11 не истёк за {int(round(max_wait_s))} с "
+                f"Таймер блокировки FD11 не истёк за {waited_s} с "
                 f"(2E FD11 0E: {last_active_st.hex().upper()}{rem_ru}). "
                 "Дождитесь окончания таймера при включённом зажигании (KL15) и повторите попытку.",
-                f"FD11 delay timer did not expire within {int(round(max_wait_s))} s "
+                f"FD11 delay timer did not expire within {waited_s} s "
                 f"(2E FD11 0E: {last_active_st.hex().upper()}{rem_en}). "
                 "Wait for the timer to expire with ignition (KL15) ON and retry.",
             )

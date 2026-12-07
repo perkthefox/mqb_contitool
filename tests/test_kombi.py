@@ -1631,8 +1631,8 @@ def test_kombi_rc5_fixes_secdata_derivation_fd11_recovery_and_coil_exit(
     assert stuck_link.records[0x0068][0x4B] == 0x01
     assert stuck_link.ram_immo_mode == 0x01
 
-    # 4) Verify FPK part numbers 5G1920895B (#112) and 3G0920320B (#69) are excluded from V850E2 Kombi
-    assert is_kombi_ident([{"did": "F187", "value": "5G1920895B"}, {"did": "F189", "value": "4191"}]) is False
+    # 4) Verify V850E2 5G1920895B (#258, 3 MB Cflash + 134 EEL blocks) routes to Kombi while FPK_E 3G0920320B (#69) stays excluded
+    assert is_kombi_ident([{"did": "F187", "value": "5G1920895B"}, {"did": "F189", "value": "4191"}]) is True
     assert is_kombi_ident([{"did": "F187", "value": "3G0920320B"}, {"did": "F189", "value": "5176"}]) is False
 
 

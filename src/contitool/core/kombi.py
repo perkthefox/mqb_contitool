@@ -279,13 +279,19 @@ KOMBI_FD11_STAGED_SUBBLOCKS: tuple[tuple[str, bytes, int, int, int], ...] = (
     ("0x006416_slot6_key", bytes.fromhex("2efd110a06"), 20, 0x0064, 0x16),
 )
 
-KOMBI_VERIFIED_SW_VERSIONS: tuple[str, ...] = ("0310", "0312", "2210", "2220")
+KOMBI_VERIFIED_SW_VERSIONS: tuple[str, ...] = ("0310", "0312", "2210", "2220", "4191", "6420")
 KOMBI_VERIFIED_PART_NUMBERS: tuple[str, ...] = (
     "5NA920740B",
+    "5NA920850B",
     "5F0920750E",
     "5F0920759E",
     "5E0920861B",
     "8V0920860E",
+    "5G1920958A",
+    "5G1920840A",
+    "5G1920940A",
+    "5G1920895B",
+    "5G1920985B",
 )
 
 
@@ -460,17 +466,25 @@ def get_kombi_sw_profile(
             "secdata_scan_range": KOMBI_0312_SECDATA_SCAN_RANGE,
             "secdata_derived": True,
         }
-    # Verified V850E2 SW 4270 (5G1920658, 5E0920951) and SW 4291 (8V0920871F) use SA1 delta +0x4E87
-    # (same as SW 2220); automatic +0x4E87 <-> +0xB80B fallback in kombi_extract_sl7_key still covers any exception.
-    default_sa1_delta = KOMBI_2220_SA1_DELTA if sw_norm in ("4270", "4291") else KOMBI_SA1_DELTA
+    # Verified V850E2 SW 4191 (5G1920895B), SW 4270 (5G1920658, 5E0920951), SW 4291 (8V0920871F),
+    # and SW 6420 (5G1920840A, 5G1920958A) use SA1 delta +0x4E87 (same as SW 2220);
+    # automatic +0x4E87 <-> +0xB80B fallback in kombi_extract_sl7_key still covers any exception.
+    default_sa1_delta = KOMBI_2220_SA1_DELTA if sw_norm in ("4191", "4270", "4291", "6420") else KOMBI_SA1_DELTA
+    default_staging_addr = KOMBI_RAM_STAGING_ADDR
+    if pn_norm.startswith(("5G1920895", "5G1920985")) or (pn_norm.startswith("5G1920") and sw_norm == "4191"):
+        default_staging_addr = 0xFEDDC3E0
+    elif pn_norm.startswith(("5G1920840", "5G1920940")):
+        default_staging_addr = 0xFEDD4AE8
+    elif pn_norm.startswith("5G1920958") and sw_norm == "6420":
+        default_staging_addr = 0xFEDD5708
     return {
         "sw_profile": "0310",
         "platform": "V850E2-KOMBI-0310",
         "target_label": "VW Kombi MQB V850E2 SW 0310 (5NA920740B)",
         "sa1_delta": default_sa1_delta,
         "sa1_lockout_reset_delta": KOMBI_SA1_LOCKOUT_RESET_DELTA,
-        "ram_staging_addr": KOMBI_RAM_STAGING_ADDR,
-        "ram_sl7_key_addr": KOMBI_RAM_SL7_KEY_ADDR,
+        "ram_staging_addr": default_staging_addr,
+        "ram_sl7_key_addr": default_staging_addr + 0x28,
         "ram_eel_phys_table_addr": KOMBI_RAM_EEL_PHYS_TABLE_ADDR,
         "ram_level_addr": KOMBI_RAM_LEVEL_ADDR,
         "ram_immo_mode_addr": KOMBI_RAM_IMMO_MODE_ADDR,
@@ -534,12 +548,16 @@ def is_kombi_ident(ident: list[dict[str, str]] | dict[str, Any] | None) -> bool:
     pn = "".join((vals.get("F187") or vals.get("F191") or "").split()).upper()
     if "FPK" in odx or "FPK" in sys_name or "AU27" in odx:
         return False
+    if pn in KOMBI_VERIFIED_PART_NUMBERS:
+        return True
     if pn.startswith("83A920700") or (
         len(pn) >= 9
         and pn[3:9] in ("920320", "920790", "920791", "920794", "920795", "920890", "920891", "920894", "920895")
     ):
         return False
-    if pn in KOMBI_VERIFIED_PART_NUMBERS or pn.startswith(("5NA920740", "8V0920860", "6P0920740", "5F0920750", "5F0920759", "5E0920861")):
+    if pn.startswith(
+        ("5NA920740", "5NA920850", "8V0920860", "6P0920740", "5F0920750", "5F0920759", "5E0920861", "5G1920840", "5G1920958")
+    ):
         return True
     if "MQBA0" in odx:
         return bool(

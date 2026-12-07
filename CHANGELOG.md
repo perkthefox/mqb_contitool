@@ -1,5 +1,43 @@
 # Changelog / История изменений
 
+## 2.3.0-rc22 — 2026-12-07
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc22` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc22` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc22` (поверх `2.3.0-rc21`)
+- **`17 FPK_E` — официальная поддержка `83A920800B` (`ПО 4192`) и маршрутизация поколений `4xxx / 5xxx / 6xxx` (#251, #272):**
+  - Добавлен проверенный по дампу `Cflash.bin` профиль **`SW 4192`** (`83A920800B`), устраняющий отказ записи DataFlash (`Unexpected saved return`) на этой ревизии ПО.
+  - Исправлена маршрутизация поколений прошивок `41xx / 42xx–43xx / 5xxx / 6xxx` (ранее для некоторых номеров деталей выбирался старый профиль `1703` вместо `4193 / 4320 / 5400 / 83a`), а при отказе `UDS 0x23` (`7F 23 33`) на неподтверждённой ревизии ПО выводится понятная диагностика.
+- **`17 Kombi VDD` — ожидание 10-минутного таймера `FD11` и новые проверенные панели (#255, #257, #258, #259, #260):**
+  - Таймаут ожидания `2E FD11 0E` теперь динамически продлевается (до `750 с`), пока штрафной таймер панели активно отсчитывает секунды вниз — стандартная 10-минутная (`600 с`) блокировка больше не обрывается на `180 с`.
+  - В список официально проверенных панелей `17 Kombi VDD` добавлены **`5G1920958A` (`ПО 6420`)**, **`5NA920850B` (`ПО 0310`)**, **`5G1920895B / 5G1920985B` (`ПО 4191`)** и **`5G1920840A / 5G1920940A` (`ПО 6420`)** вместе с их адресами буферов NvM в ОЗУ.
+- **`19 Gateway J533` — устойчивость записи `FACI`, прошивка `FRF` на кросс-прошитых блоках `3Q0`, `SWaP` после `ZDC` и окно восстановления (#214, #217, #268, #270):**
+  - При сбросе приёма пакета заводским RAM-Loader по межфреймовому таймауту `~150 мс` (`0300020001`, до запуска FACI) добавлена автоматическая пересинхронизация и повтор отправки пакета (#268).
+  - Для кросс-прошитых шлюзов внутри семейства `3Q0907530*` (например, ПО `3Q0907530AR 5504` на железе `F191=3Q0907530E / HW 524`) несовпадение `F191/F1A3` переведено в подтверждаемое предупреждение, что позволяет перепрошить `FRF` с нулевым серийником в `F15B` и открыть вход в RAM-Loader (#270); чужие платформы (`5Q0907530` и др.) по-прежнему жёстко блокируются.
+  - Чтение статуса функций `SWaP` (`22 3C 00`) автоматически повторяет запрос при `NRC 0x21` (`busyRepeatRequest`) сразу после записи параметрии `ZDC` (#217).
+  - Окно **«Залить бэкап в блок»** корректно пропускает read-only дампы `Eeprom.bin` и `Opbt.bin` без ошибки `KeyError: 'eeprom'` (#214).
+- **`09 BCM` — поддержка `5Q0937086AJ` (`ПО 0112`) и резервный триггер `80 01` (#169):**
+  - Номер `5Q0937086AJ` добавлен в профиль `s_0112`, а при отклонении нулевого триггера `80 01` с кодом `7F 80 01 35` выполняется автоматический повтор с шифрованием под текущий `GFA` из ОЗУ.
+
+### 🇬🇧 What's New in `2.3.0-rc22` (since `2.3.0-rc21`)
+- **`17 FPK_E` — official `83A920800B` (`SW 4192`) profile & `4xxx / 5xxx / 6xxx` generation routing (#251, #272):**
+  - Added a dedicated, `Cflash.bin`-verified **`SW 4192`** (`83A920800B`) profile resolving `Unexpected saved return` during DataFlash writes.
+  - Fixed SW-generation profile selection for `41xx / 42xx–43xx / 5xxx / 6xxx` revisions (preventing fallback to `1703`) and replaced raw `7f2333` errors on unverified firmware with a clear diagnostic message.
+- **`17 Kombi VDD` — live 10-minute `FD11` countdown extension & newly verified clusters (#255, #257, #258, #259, #260):**
+  - `_wait_fd11_timer_ready` now dynamically extends the wait window (up to `750 s`) while `2E FD11 0E` is actively counting down, allowing VAG's standard 10-minute (`600 s`) lockout timer to finish cleanly instead of aborting at `180 s`.
+  - Added official verified support and NvM staging buffer addresses for **`5G1920958A` (`SW 6420`)**, **`5NA920850B` (`SW 0310`)**, **`5G1920895B / 5G1920985B` (`SW 4191`)**, and **`5G1920840A / 5G1920940A` (`SW 6420`)**.
+- **`19 Gateway J533` — `FACI` packet retry, cross-flashed `3Q0` `FRF` override, post-`ZDC` `SWaP` retry & Restore dialog fix (#214, #217, #268, #270):**
+  - Automatically re-syncs and retries RAM-Loader packet uploads if a `>150 ms` host OS/USB stall triggers `0300020001` before FACI runs (#268).
+  - Allows user-confirmed `FRF / ODX` flashing across `3Q0907530*` hardware revisions (e.g. `3Q0907530AR SW 5504` on `F191=3Q0907530E / HW 524`) to clear non-zero ODIS `F15B` tester serials while keeping non-`3Q0907530` hardware strictly blocked (#270).
+  - Retries `UDS 22 3C 00` on `NRC 0x21` (`busyRepeatRequest`) right after `ZDC` dataset commits (#217) and skips read-only `Eeprom.bin` / `Opbt.bin` files cleanly in `RestoreDialog` (#214).
+- **`09 BCM` — `5Q0937086AJ` (`SW 0112`) & encrypted `80 01` trigger fallback (#169):**
+  - Added `5Q0937086AJ` to profile `s_0112` and added an automatic GFA-encrypted `80 01` retry when a zero-payload trigger is rejected with `7F 80 01 35`.
+
 ## 2.3.0-rc21 — 2026-12-05
 
 > [!WARNING]

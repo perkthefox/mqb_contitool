@@ -259,19 +259,29 @@ def frf_signature_problem(frf: FrfImage, *, fbl_modulus: bytes | None = None, fb
     )
 
 
+def _is_3q0_gateway_pn(pn: str) -> bool:
+    return "".join((pn or "").split()).upper().startswith("3Q0907530")
+
+
 def frf_ident_problems(frf: FrfImage, ecu: dict[str, str]) -> tuple[list[str], list[str]]:
     """(hardware mismatches — refused, other mismatches — ODIS would refuse, the user may override) for the ECU's DIDs."""
     labels = {"F187": tr("номер детали", "part number"), "F189": tr("версия ПО", "software version"),
               "F191": tr("номер оборудования", "hardware number"), "F1A3": tr("версия оборудования", "hardware version")}
     hard: list[str] = []
     soft: list[str] = []
+    ecu_hw_is_3q0 = _is_3q0_gateway_pn(ecu.get("F191") or "")
+    frf_is_3q0 = _is_3q0_gateway_pn(frf.part_number) or any(
+        _is_3q0_gateway_pn(a) for did in ("F191", "F187") for a in frf.idents.get(did, ())
+    )
+    same_3q0_family = ecu_hw_is_3q0 and frf_is_3q0
     for did, allowed in frf.idents.items():
         have = (ecu.get(did) or "").strip()
         if not have:  # a gateway stuck in its bootloader may not answer every one: the user decides
             soft.append(tr(f"{labels[did]} блока не прочитан", f"the ECU's {labels[did]} could not be read"))
         elif have not in {a.strip() for a in allowed}:
             line = tr(f"{labels[did]} блока {have} нет в списке FRF", f"the ECU's {labels[did]} {have} is not in the FRF's list")
-            (hard if did in HARDWARE_IDENTS else soft).append(line)
+            is_hard = (did in HARDWARE_IDENTS) and not same_3q0_family
+            (hard if is_hard else soft).append(line)
     return hard, soft
 
 

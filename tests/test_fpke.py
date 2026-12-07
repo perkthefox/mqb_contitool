@@ -3793,7 +3793,7 @@ def test_fpke_new_sw_profiles_trimmed_extra_area_bosch_rejection_and_level8_reco
 
     # 6. RC4 regressions (#92, #95, #96, #97, #98, #100, #102) + #130 dedicated 5320 profile:
     # - 83A920800B SW 4192 / 4310 / 4320 -> '4320' (#97); 83A920700D SW 5320 -> '5320' (#130); 17A920790 SW 0620 -> '0640' (#102)
-    assert fpke_detect_sw_profile(f189="4192", f187="83A920800B") == "4320"
+    assert fpke_detect_sw_profile(f189="4192", f187="83A920800B") == "4192"
     assert fpke_detect_sw_profile(f189="4310", f187="83A920800B") == "4320"
     assert fpke_detect_sw_profile(f189="", f187="83A920800B") == "4320"
     assert fpke_detect_sw_profile(f189="5320", f187="83A920700D") == "5320"

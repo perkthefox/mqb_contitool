@@ -206,7 +206,7 @@ BCM_PROFILES: dict[str, dict[str, Any]] = {
         "id": "s_0112",
         "label": "5Q0 937 084 S / N / J / E (SW 0112)",
         "sw_versions": ("0112",),
-        "part_prefixes": ("5Q0937084S", "5Q0937084N", "5Q0937084J", "5Q0937084E"),
+        "part_prefixes": ("5Q0937084S", "5Q0937084N", "5Q0937084J", "5Q0937084E", "5Q0937086AJ"),
         "xcp_tx_id": BCM_XCP_TX_ID,
         "xcp_rx_id": BCM_XCP_RX_ID,
         "r13": 0x40008004,
@@ -279,6 +279,7 @@ def bcm_get_profile(profile_id: str) -> dict[str, Any]:
         "5q0937084n",
         "5q0937084j",
         "5q0937084e",
+        "5q0937086aj",
     ):
         return {**BCM_PROFILES["s_0112"], "matched": True}
     if key in BCM_PROFILES:

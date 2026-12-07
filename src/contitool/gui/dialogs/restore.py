@@ -80,7 +80,7 @@ class RestoreDialog(Dialog):
                         kind = None
                 except OSError:
                     kind = None
-            if kind is None:
+            if kind is None or kind not in self.boxes:
                 rejected.append(p.name)
                 continue
             self.files[kind] = p

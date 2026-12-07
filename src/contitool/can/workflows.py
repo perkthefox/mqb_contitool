@@ -1988,8 +1988,15 @@ def can_swap_status(
     with J533CanLink(port, interface=interface, bus=bus) as link:
         reporter.step(1, 1, tr("Чтение состояния функций SWaP (UDS 22 3C 00)", "Reading SWaP feature states (UDS 22 3C 00)"))
         link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
-        for attempt in range(3):
-            raw = link.request_uds(bytes([0x22, SWAP_STATUS_DID >> 8, SWAP_STATUS_DID & 0xFF]), 0x62, timeout=2.0)[3:]
+        features: list[dict[str, int]] = []
+        for attempt in range(5):
+            try:
+                raw = link.request_uds(bytes([0x22, SWAP_STATUS_DID >> 8, SWAP_STATUS_DID & 0xFF]), 0x62, timeout=2.0)[3:]
+            except UdsNegativeResponse as exc:
+                if exc.sid == 0x22 and exc.nrc == 0x21 and attempt < 4:
+                    time.sleep(0.4)  # NRC 0x21 busyRepeatRequest right after ZDC commit / ECU reset (#217)
+                    continue
+                raise
             if len(raw) % 5:
                 raise RuntimeError(
                     tr(f"Неожиданный ответ 22 3C 00: {raw.hex().upper()}", f"Unexpected 22 3C 00 answer: {raw.hex().upper()}")
@@ -2000,7 +2007,7 @@ def can_swap_status(
                 if raw[i : i + 4] not in (b"\x00" * 4, b"\xff" * 4)
             ]
             checking = [f for f in features if f["status"] & 1 and f["status"] & SWAP_STATUS_ACTIVE != SWAP_STATUS_ACTIVE]
-            if not checking or attempt == 2:
+            if not checking or attempt >= 2:
                 break
             time.sleep(1.0)  # right after a reset the gateway may still be checking its certificates
     for f in features:
@@ -2836,9 +2843,27 @@ def _execute_faci_payloads(
     for idx, payload in enumerate(payloads, start=1):
         reporter.check_cancelled()
         pkt_label = f"{label} ({idx}/{total})" if total > 1 else label
-        link.send_loader_payload(payload, reporter=reporter, progress_label=pkt_label)
-        resp_frame = bytes(link.receive_frame(link.LOADER_RX_ID, timeout=60.0).data)
+        resp_frame = b""
+        for pkt_try in range(3):
+            link.send_loader_payload(payload, reporter=reporter, progress_label=pkt_label)
+            resp_frame = bytes(link.receive_frame(link.LOADER_RX_ID, timeout=60.0).data)
+            if resp_frame[:2] == b"\x00\x00":
+                break
+            if resp_frame in LOADER_ERR_FRAMES and pkt_try < 2:
+                detail = describe_loader_error(resp_frame)
+                suffix = f" ({detail})" if detail else ""
+                reporter.warning(
+                    tr(
+                        f"{pkt_label}: загрузчик сбросил приём пакета ({resp_frame.hex()}{suffix}) до запуска FACI — повтор ({pkt_try + 2}/3)…",
+                        f"{pkt_label}: loader aborted packet transfer ({resp_frame.hex()}{suffix}) before FACI execution — retrying ({pkt_try + 2}/3)…",
+                    )
+                )
+                continue
+            break
         if resp_frame[:2] != b"\x00\x00":
+            detail = describe_loader_error(resp_frame)
+            if detail:
+                raise RuntimeError(f"{pkt_label} returned loader error frame: {resp_frame.hex()} ({detail})")
             raise RuntimeError(f"{pkt_label} returned loader error frame: {resp_frame.hex()}")
 
         status_raw = read_memory_bytes(link, 0xFEDE9000, status_words * 4)
