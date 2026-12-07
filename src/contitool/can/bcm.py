@@ -1376,7 +1376,6 @@ def _read_bcm_job3_target_in_session(
     *,
     target_addr: int,
     trigger_80_01_pdu: bytes | None = None,
-    fallback_k_ffb: bytes | None = None,
 ) -> dict[str, Any]:
     """Run one two-stage WFS Job 3 queue pass to read 16-byte RAM at `target_addr` and working `GFA`."""
     _enter_bcm_diagnostic_session(link, 0x01, timeout=1.2)
@@ -1530,7 +1529,8 @@ def _read_bcm_job3_target_in_session(
                     cand_raw = link.xcp_read_memory(int(profile["gfa_aes_buf"]), 16, timeout=1.2)
                     if len(cand_raw) == 16 and cand_raw not in (bytes(16), b"\xff" * 16):
                         cand_gfa = bcm_gfa_raw_to_working(cand_raw)
-                        cand_kffb = fallback_k_ffb if (fallback_k_ffb and len(fallback_k_ffb) == 16) else (b"\x01" * 16)
+                        fb_k = getattr(link, "_bcm_fallback_k_ffb", None)
+                        cand_kffb = fb_k if (isinstance(fb_k, bytes) and len(fb_k) == 16) else (b"\x01" * 16)
                         pdu_trigger = bcm_build_wfs_80_01(cand_gfa, cand_kffb)
                         continue
             break
@@ -1717,12 +1717,13 @@ def _read_bcm_keys_in_session(
         _hard_reset_and_wait_bcm(link, profile=profile)
 
     try:
+        with contextlib.suppress(Exception):
+            link._bcm_fallback_k_ffb = ffb_backup.get("k_ffb") if len(ffb_backup.get("k_ffb") or b"") == 16 else None
         ika_pass = _read_bcm_job3_target_in_session(
             link,
             profile,
             target_addr=int(profile["ika_working_addr"]),
             trigger_80_01_pdu=ika_trigger_pdu,
-            fallback_k_ffb=ffb_backup.get("k_ffb") if len(ffb_backup.get("k_ffb") or b"") == 16 else None,
         )
     except Exception:
         if preserve_ffb and len(ffb_backup.get("k_ffb") or b"") == 16:
