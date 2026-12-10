@@ -2047,14 +2047,14 @@ class Ars4bScreen(QWidget):
         )
         btn_patch_flash_odx = self._register_can_btn(
             button(
-                tr("Патч и прошивка ODX / FRF…", "Patch & flash from ODX / FRF…"),
+                tr("Патч и прошивка ODX…", "Patch & flash ODX…"),
                 slot=self.action_choose_and_patch_flash_file,
             ),
             needs_xcp=True,
             needs_flash_write=True,
         )
         btn_pick_offline = button(
-            tr("Патч файла в .bin…", "Patch .bin / .odx / .frf file…"),
+            tr("Патч в .bin…", "Patch to .bin…"),
             slot=self.action_choose_and_patch_file,
         )
         sec_patch.add_footer(btn_auto, btn_patch_flash_odx, btn_pick_offline)
@@ -2151,13 +2151,13 @@ class Ars4bScreen(QWidget):
                 sec_off.body.addWidget(out_box)
 
             self.btn_apply_patch = button(
-                tr("Сохранить патч в .bin…", "Apply patch and save…"),
+                tr("Сохранить .bin…", "Save .bin…"),
                 "PrimaryBtn",
                 slot=self.action_apply_patch,
             )
             self.btn_apply_patch.setEnabled(self._patch_source_path is not None)
             self.btn_inspect_patch = button(
-                tr("Проверить патч", "Inspect patch state"),
+                tr("Проверить патч", "Inspect patch"),
                 slot=self.action_inspect_patch,
             )
             self.btn_inspect_patch.setEnabled(self._patch_source_path is not None)
@@ -2165,7 +2165,7 @@ class Ars4bScreen(QWidget):
             if self._patch_source_path is not None:
                 btn_pf_loaded = self._register_can_btn(
                     button(
-                        tr("Патч и прошивка…", "Patch & flash to radar…"),
+                        tr("Патч и прошивка…", "Patch & flash…"),
                         slot=self.action_patch_and_flash_loaded_file,
                     ),
                     needs_xcp=True,
@@ -2177,7 +2177,7 @@ class Ars4bScreen(QWidget):
                 odx_sel_off = self._app_image_path.suffix.lower() in (".odx", ".odx-f", ".frf")
                 btn_fl_now = self._register_can_btn(
                     button(
-                        tr("Прошить образ…", "Flash selected image…"),
+                        tr("Прошить образ…", "Flash image…"),
                         slot=self.action_flash_app,
                     ),
                     needs_xcp=not odx_sel_off,
@@ -2328,11 +2328,11 @@ class Ars4bScreen(QWidget):
             needs_xcp=True,
         )
         btn_rd_keys_vfbl = self._register_can_btn(
-            button(tr("Считать через VFBL (FbL)", "Read via VFBL (FbL)"), slot=self.action_read_keys_vfbl),
+            button(tr("Через VFBL (FbL)", "Read via VFBL (FbL)"), slot=self.action_read_keys_vfbl),
             needs_xcp=True,
         )
         btn_wr_keys = self._register_can_btn(
-            button(tr("Записать ключи (UDS)…", "Write keys (UDS)…"), "PrimaryBtn", slot=self.action_write_keys),
+            button(tr("Записать ключи…", "Write keys (UDS)…"), "PrimaryBtn", slot=self.action_write_keys),
         )
         sec_keys.add_footer(btn_wr_keys, btn_rd_keys, btn_rd_keys_vfbl)
         lay.addWidget(sec_keys)
@@ -2382,6 +2382,8 @@ class Ars4bScreen(QWidget):
             lbl_desc = QLabel(f"<b>{row.get('label', '—')}</b><br><span style='color:{theme.TEXT_MUTED};'>{row.get('group_title', '')}</span>")
             lbl_desc.setTextFormat(Qt.TextFormat.RichText)
             lbl_desc.setWordWrap(True)
+            lbl_desc.setMinimumWidth(0)
+            lbl_desc.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
             rl.addWidget(lbl_code, 0, Qt.AlignmentFlag.AlignVCenter)
             rl.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -3050,6 +3052,8 @@ class Ars4bScreen(QWidget):
 
                 c3 = QLabel(str(item.get("description") or "—"))
                 c3.setWordWrap(True)
+                c3.setMinimumWidth(0)
+                c3.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
                 c3.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
                 rl.addWidget(c0, 0, Qt.AlignmentFlag.AlignVCenter)

@@ -1301,15 +1301,20 @@ def test_ars4b_screen_x_vs_non_x_banners_vfbl_reading_and_auto_x_odx_unlock(
     txt_locked = "\n".join(lbl.text() for lbl in scr.page_area.findChildren(QLabel))
     assert "0x2345" in txt_locked and "VFBL (FbL)" in txt_locked
 
-    # Verify zero horizontal content clipping across all 4 tabs at default and compact window sizes
+    # Verify zero horizontal content clipping across all 4 tabs & both languages at default and compact window sizes
     win.show()
     win.stack.setCurrentWidget(scr)
-    for win_w in (1180, 1000):
-        win.resize(win_w, 820)
-        for tab in ("cp_keys", "memory", "status", "dtc"):
-            scr.select(tab)
-            app.processEvents()
-            assert scr.page_area.widget().width() <= scr.page_area.viewport().width()
+    for lang_check in ("ru", "en"):
+        set_lang(lang_check)
+        scr.refresh()
+        for win_w in (1180, 1000):
+            win.resize(win_w, 820)
+            for tab in ("cp_keys", "memory", "status", "dtc"):
+                scr.select(tab)
+                app.processEvents()
+                assert scr.page_area.widget().width() <= scr.page_area.viewport().width()
+    set_lang("en")
+    scr.refresh()
     scr.select("cp_keys")
     app.processEvents()
 
