@@ -1,5 +1,30 @@
 # Changelog / История изменений
 
+## 2.3.0-rc26 — 2026-12-10
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc26` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc26` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc26` (поверх `2.3.0-rc25`)
+- **`09 BCM` (Continental MQBAB) — добавлен профиль `dg_0312` для `5Q0 937 084 DG / DH` SW `0312` (#164, PR #315 — спасибо `@magna413`!):**
+  - Добавлен и проверен на живом автомобиле (`5Q0937084DH SW 0312`) профиль адресов ОЗУ **`dg_0312`** (`XCP 0x1BFC7600/01`, извлечение `IKA / GFA / K_ffb` через `XCP + Job 3` и адаптация пультов `FFB`) с интеграцией в автоопределение, CLI (`--profile dg_0312`), выбор профиля в GUI и документацию.
+- **`19 J533` RAM-Bridge — автоматическая проверка таблиц `Port_Init` шлюза перед включением `full_port_init` на `ch2` (PR #315 — спасибо `@magna413`!):**
+  - В `J533CanBridge` добавлен параметр `full_port_init` (`True / False / None`): на шинах `ch0 / ch1 / ch4 / ch5` по умолчанию сохраняется компактная минимальная настройка выводов (`1 344 Б`), а на `ch2` (`Extended CAN`: радары `13 ACC`) перед загрузкой моста из CFlash шлюза (`0x0000C62C`, `0x18C Б`) вычитываются и сверяются по SHA-256 заводские таблицы `Port_Init` (`3Q0 907 530` SW `5xxx / 6xxx`), чтобы полная конфигурация портов `P8/P9/P11/P12/P18/P20` (`P12_0 = CAN2TX`) применялась только на совместимых ревизиях платы.
+- **`13 ACC MRR` (Bosch) — уточнена классификация `MRRevo14F Gen1` vs `MRR1Plus` (`VW372`) (PR #318 — спасибо `@magna413`!):**
+  - Радары `3Q0 907 572 A/B/C` (`SW 0130 / 0192 / 0194 / 0196`, `EV_ACCBOSCHVW48X`, `ACC BOSCH MQBJ428`, маркер `SecNv 0x01`, `MPC5674K`) теперь корректно именуются **`MRRevo14F Gen1`**, а имя **`MRR1Plus`** сохранено за радарами `VW372` (`5Q0 907 572 A..K`, `EV_ACCMRRBoschVW372`, `MRR1 VW MQB`, маркер `SecNv 0x10`). Дополнительно расширено распознавание `MQBJ428` в `mrr_support_info`.
+
+### 🇬🇧 What's New in `2.3.0-rc26` (since `2.3.0-rc25`)
+- **`09 BCM` (Continental MQBAB) — `dg_0312` profile for `5Q0 937 084 DG / DH` SW `0312` (#164, PR #315 — thanks `@magna413`!):**
+  - Added and car-verified the **`dg_0312`** SRAM profile (`XCP 0x1BFC7600/01`, `XCP + Job 3` `IKA / GFA / K_ffb` readout, and `FFB` remote key adaptation), wired across auto-detection, CLI (`--profile dg_0312`), the GUI profile selector, and documentation.
+- **`19 J533` RAM-Bridge — automatic `Port_Init` table verification on `ch2` (`full_port_init`) (PR #315 — thanks `@magna413`!):**
+  - Added `full_port_init` (`True / False / None`) to `J533CanBridge` and `build_j533_can_bridge_applet`: `ch0 / ch1 / ch4 / ch5` keep the compact minimal pin setup (`1,344 B`) by default, while `ch2` (`Extended CAN`: `13 ACC` radars) reads the gateway's own `Port_Init` tables (`0x0000C62C`, `0x18C B`) in the RAM-Loader and replays the full stock `P8/P9/P11/P12/P18/P20` (`P12_0 = CAN2TX`) configuration only when `SHA-256` matches verified `3Q0 907 530` `5xxx / 6xxx` hardware.
+- **`13 ACC MRR` (Bosch) — accurate `MRRevo14F Gen1` vs `MRR1Plus` (`VW372`) naming (PR #318 — thanks `@magna413`!):**
+  - Named `3Q0 907 572 A/B/C` (`SW 0130 / 0192 / 0194 / 0196`, `EV_ACCBOSCHVW48X`, `ACC BOSCH MQBJ428`, `SecNv` marker `0x01`, `MPC5674K`) **`MRRevo14F Gen1`**, keeping **`MRR1Plus`** exclusively for `VW372` Golf 7 units (`5Q0 907 572 A..K`, `EV_ACCMRRBoschVW372`, `MRR1 VW MQB`, `SecNv` marker `0x10`), and extended `mrr_support_info` matching for `MQBJ428` system names.
+
 ## 2.3.0-rc25 — 2026-12-10
 
 > [!WARNING]

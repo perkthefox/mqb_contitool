@@ -5,7 +5,7 @@
 - **`17 FPK_E / Virtual Cockpit`** (`Continental RH850/D1L`)
 - **`17 Kombi VDD`** (`Continental V850E2/Dx4 uPD70F3526`)
 - **`09 BCM / J519`** (`Continental MPC5607B`)
-- **`13 ACC Radar / J428`** (`Bosch MRR1Plus MPC5674K` и `MRRevo14F MPC5675K`)
+- **`13 ACC Radar / J428`** (`Bosch MRRevo14F Gen1 MPC5674K`, `MRRevo14F Gen2 MPC5675K` и `Continental ARS4B S32R274`)
 - **`2B ELV / J764`** (`Continental 3Q0/5Q0 905 861 xx`, `NXP S12Z / MC9S12ZVL`)
 
 This directory contains concrete, byte-accurate engineering documentation for **ContiTool**'s architecture, CAN/VCI transport adapters, the transparent `19 J533` CAN RAM-bridge, and the memory layouts, read/write protocols, diagnostics, and recovery workflows of every supported **VAG MQB** ECU:
@@ -13,7 +13,7 @@ This directory contains concrete, byte-accurate engineering documentation for **
 - **`17 FPK_E / Virtual Cockpit`** (`Continental RH850/D1L`)
 - **`17 Kombi VDD`** (`Continental V850E2/Dx4 uPD70F3526`)
 - **`09 BCM / J519`** (`Continental MPC5607B`)
-- **`13 ACC Radar / J428`** (`Bosch MRR1Plus MPC5674K` & `MRRevo14F MPC5675K`)
+- **`13 ACC Radar / J428`** (`Bosch MRRevo14F Gen1 MPC5674K`, `MRRevo14F Gen2 MPC5675K` & `Continental ARS4B S32R274`)
 - **`2B ELV / J764`** (`Continental 3Q0/5Q0 905 861 xx`, `NXP S12Z / MC9S12ZVL`)
 
 > [!WARNING]
@@ -56,10 +56,10 @@ This directory contains concrete, byte-accurate engineering documentation for **
 
 ### Кузовные и ADAS-модули (`09 BCM`, `13 ACC Radar`, `2B ELV`)
 7. **[Блок бортовой сети `09 BCM / J519` (`bcm-mqb.md`)](bcm-mqb.md)**
-   - Платформа `Continental MPC5607B` на Komfort CAN (`ch0`), 6 профилей ПО (`ea_0511`, `dd_0273`, `bq_0212`, `bl_0175`, `ac_0137`, `s_0112`), автоматический RAM-мост `J533` с `GAFL`-фильтром `BCM_BRIDGE_RX_FILTER`.
+   - Платформа `Continental MPC5607B` на Komfort CAN (`ch0`), 7 профилей ПО (`ea_0511`, `dg_0312`, `dd_0273`, `bq_0212`, `bl_0175`, `ac_0137`, `s_0112`), автоматический RAM-мост `J533` с `GAFL`-фильтром `BCM_BRIDGE_RX_FILTER`.
    - Чтение `GFA` / `IKA` / `K_ffb` через `XCP`, запись ключей CP (`2E 00BE` / `2E 00BD`), адаптация радиоключей `FFB` по 29-битному каналу `WFS Ch 3` (`0x17F8140E / 0x17FA0E14`) и сохранение отчётов сессии.
 8. **[Радар адаптивного круиз-контроля `13 ACC Radar / J428` (`mrr-acc-radar.md`)](mrr-acc-radar.md)**
-   - Платформы **Bosch MRR1Plus (`3Q0`, `MPC5674K`, 3 профиля)** и **MRRevo14F (`5Q0`/`3QF`, `MPC5675K`, 17 профилей)** на Extended CAN (`ch1`), карта `C90FL` + `DFLASH0`, канал `XCP` (`0x1BFEBA00/01`) и его открытие.
+   - Платформы **Bosch MRRevo14F Gen1 (`3Q0`, `MPC5674K`, 4 профиля)** и **MRRevo14F (`5Q0`/`3QF`, `MPC5675K`, 17 профилей)** на Extended CAN (`ch2`), карта `C90FL` + `DFLASH0`, канал `XCP` (`0x1BFEBA00/01`) и его открытие.
    - Быстрое чтение `0x77E` (~`25 КиБ/с`) с изоляцией Harvard L1 I-cache, `xcp_configure_sram_exec`, потоковая запись RAM с EABI-стеком `0x40` Б и сторожевым таймером Bosch SBC по `DSPI2`, пассивное ожидание при обрыве потока (`_quiesce_aborted_sram_stream`), встроенный драйвер `DB_99ERASEROUTI` и пост-верификация.
    - Отключение/восстановление CP (7 точек `CFLASH` + живой сброс счётчика через KS), активация `SWaP / FSC` (Gen 1 `9` точек, Gen 2 `22` точки + автолечение `legacy_3c01`) и чисто-UDS прошивка `.frf`/`.odx` через `FBLv` с быстрым захватом окна `10 02` в режиме восстановления.
 9. **[Блокиратор рулевой колонки `2B ELV / J764` (`elv-steering-lock.md`)](elv-steering-lock.md)**
@@ -100,10 +100,10 @@ This directory contains concrete, byte-accurate engineering documentation for **
 
 ### Body & ADAS ECUs (`09 BCM`, `13 ACC Radar`, `2B ELV`)
 7. **[Body Control Module `09 BCM / J519` (`bcm-mqb.en.md`)](bcm-mqb.en.md)**
-   - `Continental MPC5607B` on Komfort CAN (`ch0`), 6 firmware profiles (`ea_0511`, `dd_0273`, `bq_0212`, `bl_0175`, `ac_0137`, `s_0112`), automatic `J533` RAM-bridge with `BCM_BRIDGE_RX_FILTER`.
+   - `Continental MPC5607B` on Komfort CAN (`ch0`), 7 firmware profiles (`ea_0511`, `dg_0312`, `dd_0273`, `bq_0212`, `bl_0175`, `ac_0137`, `s_0112`), automatic `J533` RAM-bridge with `BCM_BRIDGE_RX_FILTER`.
    - `GFA` / `IKA` / `K_ffb` readout over `XCP`, UDS CP key writing (`2E 00BE` / `2E 00BD`), `FFB` remote pairing over 29-bit `WFS Ch 3` (`0x17F8140E / 0x17FA0E14`), and automatic session artifacts.
 8. **[Adaptive Cruise Control Radar `13 ACC Radar / J428` (`mrr-acc-radar.en.md`)](mrr-acc-radar.en.md)**
-   - **Bosch MRR1Plus (`3Q0`, `MPC5674K`, 3 profiles)** & **MRRevo14F (`5Q0`/`3QF`, `MPC5675K`, 17 profiles)** on Extended CAN (`ch1`), `C90FL` + `DFLASH0` map, `XCP` (`0x1BFEBA00/01`) gate unlock.
+   - **Bosch MRRevo14F Gen1 (`3Q0`, `MPC5674K`, 4 profiles)** & **MRRevo14F (`5Q0`/`3QF`, `MPC5675K`, 17 profiles)** on Extended CAN (`ch2`), `C90FL` + `DFLASH0` map, `XCP` (`0x1BFEBA00/01`) gate unlock.
    - Fast `0x77E` readout (~`25 KiB/s`) with Harvard L1 I-cache isolation, `xcp_configure_sram_exec`, fast RAM streaming with PowerPC EABI `0x40` B stack frame & Bosch SBC `DSPI2` watchdog service, passive abort quiesce (`_quiesce_aborted_sram_stream`), embedded `DB_99ERASEROUTI` sector driver, and post-flash verification.
    - CP deactivation/restore (7 `CFLASH` sites + live KS counter reset), `SWaP / FSC` activation (Gen 1 `9` sites, Gen 2 `22` sites + `legacy_3c01` auto-healing), and pure-UDS `.frf`/`.odx` flashing via `FBLv` with rapid `10 02` boot-window catch in recovery mode.
 9. **[Electronic Steering Column Lock `2B ELV / J764` (`elv-steering-lock.en.md`)](elv-steering-lock.en.md)**

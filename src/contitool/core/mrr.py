@@ -1230,6 +1230,8 @@ def mrr_support_info(
             ("3Q0907572", "3QF907572", "3QF907561", "5QF907572", "5QF907561", "5Q0907572", "5Q0907561", "561907567")
         )
         or "MRR" in sys_name
+        or "MQBJ428" in sys_name
+        or "ACCBOSCH" in sys_name.replace(" ", "")
         or asam.startswith(("EV_ACCBOSCHVW48", "EV_ACCBOSCHVW416", "EV_ACCBOSCHVW372", "EV_ACCMRRBOSCHVW372"))
     )
 

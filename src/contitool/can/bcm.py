@@ -1102,11 +1102,11 @@ def _require_verified_bcm_profile(
         raise RuntimeError(
             tr(
                 f"Блок 09 BCM {pn} (ПО {sw}) официально не поддерживается для чтения ключей через XCP / Job 3: "
-                "проверены только ПО 0112, 0137, 0173, 0175, 0212, 0273 и 0511. "
+                "проверены только ПО 0112, 0137, 0173, 0175, 0212, 0273, 0312 и 0511. "
                 "Чтение ключей отменено, чтобы не стереть радиоключи FFB в DFLASH. "
                 "По UDS доступны чтение статуса, ошибок DTC и запись IKA/GFA (2E 00BE / 00BD).",
                 f"Unsupported 09 BCM firmware ({pn}, SW {sw}) for XCP/Job 3 key extraction: only "
-                "SW 0112, 0137, 0173, 0175, 0212, 0273, and 0511 are officially verified. "
+                "SW 0112, 0137, 0173, 0175, 0212, 0273, 0312, and 0511 are officially verified. "
                 "Key extraction aborted to prevent erasing FFB remote keys in DFLASH. "
                 "Standard UDS status, DTCs, and IKA/GFA writes (2E 00BE / 00BD) remain available.",
             )

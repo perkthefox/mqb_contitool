@@ -265,7 +265,7 @@ BCM_PROFILES: dict[str, dict[str, Any]] = {
 
 
 def bcm_get_profile(profile_id: str) -> dict[str, Any]:
-    """Return a copy of the BCM firmware profile dict (`'ea_0511'`, `'dd_0273'`, `'bq_0212'`, `'bl_0175'`, `'ac_0137'`, or `'s_0112'`)."""
+    """Return a copy of the BCM firmware profile dict (`'ea_0511'`, `'dg_0312'`, `'dd_0273'`, `'bq_0212'`, `'bl_0175'`, `'ac_0137'`, or `'s_0112'`)."""
     key = (profile_id or "").strip().lower()
     if key in ("ea", "0511", "ea_0511", "5q0937084ea", "5q0937086bh", "5q0937085c"):
         return {**BCM_PROFILES["ea_0511"], "matched": True}
@@ -327,7 +327,7 @@ def bcm_detect_profile(
     part_number: str = "",
     sw_profile: str | None = None,
 ) -> dict[str, Any]:
-    """Detect BCM RAM profile (`'ea_0511'` vs `'dd_0273'`) from UDS identification or explicit profile ID."""
+    """Detect BCM RAM profile (`'ea_0511'`, `'dg_0312'`, `'dd_0273'`, `'bq_0212'`, `'bl_0175'`, `'ac_0137'`, or `'s_0112'`) from UDS identification or explicit profile ID."""
     if sw_profile:
         return bcm_get_profile(sw_profile)
 
@@ -457,10 +457,10 @@ def bcm_support_info(
         warning = tr(
             f"Блок {unit_id_ru} официально не поддерживается. Можно попробовать чтение по UDS "
             "(паспорт, статус, слоты FFB, ошибки DTC) и запись IKA/GFA; чтение ключей из ОЗУ (XCP / Job 3) "
-            "проверено только для ПО 0112, 0137, 0173, 0175, 0212, 0273 и 0511.",
+            "проверено только для ПО 0112, 0137, 0173, 0175, 0212, 0273, 0312 и 0511.",
             f"Unit {unit_id_en} is not officially supported. You can still try UDS reads "
             "(passport, status, FFB slots, DTCs) and IKA/GFA writes; SRAM key extraction (XCP / Job 3) "
-            "is verified only for SW 0112, 0137, 0173, 0175, 0212, 0273, and 0511.",
+            "is verified only for SW 0112, 0137, 0173, 0175, 0212, 0273, 0312, and 0511.",
         )
     return {
         "verified": verified,

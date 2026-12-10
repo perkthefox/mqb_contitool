@@ -263,6 +263,7 @@ class FakeBcmBus:
             did = int.from_bytes(pdu[1:3], "big")
             pn_map = {
                 "ea_0511": b"5Q0937084EA ",
+                "dg_0312": b"5Q0937084DH ",
                 "dd_0273": b"5Q0937084DD ",
                 "bq_0212": b"5Q0937084BQ ",
                 "bl_0175": b"5Q0937084BL ",
@@ -271,6 +272,7 @@ class FakeBcmBus:
             }
             sw_map = {
                 "ea_0511": b"0511",
+                "dg_0312": b"0312",
                 "dd_0273": b"0273",
                 "bq_0212": b"0212",
                 "bl_0175": b"0175",
@@ -2159,4 +2161,55 @@ def test_issue_169_end_to_end_s_0112_job3_key_read(tmp_path: Path) -> None:
     assert bus.ffb_serials[1] == bytes.fromhex("532B3512")
     assert bus.ffb_counters[1] == (2048).to_bytes(4, "big")
     assert (tmp_path / "bcm_s_0112" / "bcm_keys.json").is_file()
+
+
+def test_issue_164_end_to_end_dg_0312_job3_key_read_and_cli_profile(tmp_path: Path) -> None:
+    """#164 / PR #315: 09 BCM 5Q0937084DG/DH SW 0312 (`dg_0312`) profile invariants, CLI `--profile`, and Job 3 read."""
+    from contitool.cli.main import build_arg_parser
+    from contitool.core.bcm import bcm_get_profile
+
+    prof = BCM_PROFILES["dg_0312"]
+    assert int(prof["last_round_key_addr"]) - int(prof["gfa_aes_buf"]) == 0x162
+    assert int(prof["job3_state_addr"]) == int(prof["job_state_base_addr"]) + 3 * 0x11
+    assert int(prof["current_queue_addr"]) - int(prof["queue_base_addr"]) == int(prof["queue_slots"]) * 8
+
+    for alias in ("dg", "dh", "0312", "dg_0312", "5q0937084dg", "5q0937084dh"):
+        got = bcm_get_profile(alias)
+        assert got["id"] == "dg_0312" and got["matched"] is True
+
+    assert bcm_detect_profile({"part_number": "5Q0937084DG", "sw_version": "0312"})["id"] == "dg_0312"
+    assert bcm_detect_profile({"part_number": "5Q0937084DH", "sw_version": "0312"})["id"] == "dg_0312"
+
+    args = build_arg_parser().parse_args(["bcm", "status", "--port", "COM1", "--profile", "dg_0312"])
+    assert args.profile == "dg_0312"
+
+    set_lang("ru")
+    init_ika = bytes.fromhex("2233445566778899aabbccddeeff0011")
+    init_gfa = bytes.fromhex("99887766554433221100ffeeddccbbaa")
+    orig_k_ffb = bytes.fromhex("deadbeef0123456789abcdefcafebabe")
+
+    bus = FakeBcmBus(profile_id="dg_0312", ika=init_ika, gfa=init_gfa, freq_code=0x02)
+    bus.k_ffb = orig_k_ffb
+    bus.ffb_serials[1] = bytes.fromhex("A1B2C3D4")
+    bus.ffb_counters[1] = (512).to_bytes(4, "big")
+    bus.ffb_learned_mask = 1 << 1
+    bus.ffb_synced_mask = 1 << 1
+    bus._sync_ffb_ram_mirror()
+
+    res = can_bcm_read_keys(
+        "fake",
+        interface="slcan",
+        output_dir=tmp_path / "bcm_dg_0312",
+        bus=bus,
+    )
+    assert res["profile"]["id"] == "dg_0312"
+    assert res["profile"]["matched"] is True
+    assert res["passport"]["part_number"] == "5Q0937084DH"
+    assert res["passport"]["sw_version"] == "0312"
+    assert res["ika_hex"] == init_ika.hex()
+    assert res["gfa_working_hex"] == init_gfa.hex()
+    assert res["k_ffb_hex"] == orig_k_ffb.hex()
+    assert bus.k_ffb == orig_k_ffb
+    assert (tmp_path / "bcm_dg_0312" / "bcm_keys.json").is_file()
+
 

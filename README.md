@@ -10,7 +10,7 @@
 
 [![English](https://img.shields.io/badge/English-README-2563EB?style=for-the-badge)](README.en.md)
 [![Stable v2.2.1a](https://img.shields.io/badge/Stable-v2.2.1a-16A34A?style=for-the-badge)](https://github.com/perkthefox/mqb_contitool/releases/latest)
-[![Next v2.3.0-rc25](https://img.shields.io/badge/Next%20RC-v2.3.0--rc25-D97706?style=for-the-badge)](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc25)
+[![Next v2.3.0-rc26](https://img.shields.io/badge/Next%20RC-v2.3.0--rc26-D97706?style=for-the-badge)](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc26)
 [![Platforms](https://img.shields.io/badge/GUI%20%2B%20CLI-Windows%20%7C%20macOS%20%7C%20Linux-0F172A?style=for-the-badge)](#быстрый-запуск)
 [![License](https://img.shields.io/badge/License-PolyForm%20NC-0284C7?style=for-the-badge)](#лицензия)
 
@@ -25,11 +25,11 @@
 
 <br>
 
-| Стабильный релиз · **`v2.2.1a`** *(основной)* | Релиз-кандидат · **`v2.3.0-rc25`** *(ветка 2.3)* |
+| Стабильный релиз · **`v2.2.1a`** *(основной)* | Релиз-кандидат · **`v2.3.0-rc26`** *(ветка 2.3)* |
 | :--- | :--- |
 | Основная рабочая версия для шлюзов **`19 J533`** (`3Q0 907 530`). Проверена на реальных блоках и адаптерах. | Крупное обновление на **все шесть адресов ЭБУ MQB**: приборки `17 FPK_E` и `17 Kombi VDD`, `09 BCM`, радары `13 ACC MRR` и `13 ACC ARS4B (2Q0)`, `2B ELV (V850 / SPC560D)`, сканер шины и прозрачный RAM-мост `J533`. |
 | **Выбирайте её**, если нужна спокойная ежедневная работа со шлюзами J533. В «Настройках» можно в любой момент переключиться на канал `candidate`. | **Нестабильный канал:** часть функций может не работать, вести себя криво или быть сломана. Работайте только на столе с полным бэкапом и присылайте баги в [Issues](https://github.com/perkthefox/mqb_contitool/issues). |
-| 👉 **[Скачать стабильный v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest)** | 👉 **[Попробовать v2.3.0-rc25](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc25)** |
+| 👉 **[Скачать стабильный v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest)** | 👉 **[Попробовать v2.3.0-rc26](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc26)** |
 
 <p align="center">
   <img src="assets/screenshots/ru_features.png" alt="ContiTool: открытый блок, активация функций SWaP с ответом самого шлюза" width="100%">
@@ -65,7 +65,7 @@
 | **`19`** | **J533 Gateway**<br>`3Q0 907 530`, `8S0 907 468` | Renesas `RH850/F1L` | Все Continental `3Q0`/`8S0` (`HW 517–527+`) | `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`<br>`VAS 6154 / VNCI` · `J2534` | **`2.2.x` + `2.3`** |
 | **`17`** | **FPK_E / AID**<br>`83A`, `6F0`, `5E0`, `5NA`, `3G0` | Renesas `RH850/D1M2A` | `SW 83A (6181)`, `0510`, `0640`, `1651`, `1701`, `1703`, `1711`, `4193`, `4320`, `5320`, `5400` | **Напрямую (`T18`):** `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`¹<br>**Через мост `J533`:** также `VAS 6154 / VNCI` | **`2.3 RC`** |
 | **`17`** | **Kombi VDD**<br>`EV_DashBoardVDDMQBAB` | Renesas `V850E2/Dx4` | `5NA 920 740 B (0310)`<br>`8V0 920 860 E (2220)` | `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`<br>`VAS 6154 / VNCI` · `J2534` *(прямо и через шлюз)* | **`2.3 RC`** |
-| **`09`** | **BCM MQBAB**<br>Continental `5Q0 937 084 / 085 ...` | Renesas `RH850` / `MPC5607B` | `SW 0112`, `0137`, `0173`, `0175`, `0212`, `0273`, `0511` (`S`/`AC`/`BL`/`BQ`/`DD`/`EA` и др.) | `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`<br>`VAS 6154 / VNCI` *(полный RawMode, прямо и через мост)*² | **`2.3 RC`** |
+| **`09`** | **BCM MQBAB**<br>Continental `5Q0 937 084 / 085 ...` | Renesas `RH850` / `MPC5607B` | `SW 0112`, `0137`, `0173`, `0175`, `0212`, `0273`, `0312`, `0511` (`S`/`AC`/`BL`/`BQ`/`DD`/`DG`/`DH`/`EA` и др.) | `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`<br>`VAS 6154 / VNCI` *(полный RawMode, прямо и через мост)*² | **`2.3 RC`** |
 | **`13`** | **ACC Radar MRR / ARS4B**<br>Bosch `3Q0`/`5Q0`/`3QF` · Conti `2Q0 907 572` | NXP `MPC5674K` / `MPC5675K` · `S32R274` | MRR Gen1/Gen2 (`0130..0780`) · ARS4B (`0155..0401`, `P380`, `X371..X390`) | `CANable` / `SLCAN` / `candleLight` / `CAN Hacker`<br>`VAS 6154 / VNCI` *(полный RawMode, прямо и через мост)*² | **`2.3 RC`** |
 | **`2B`** | **ELV / J764**<br>`5Q0` / `3Q0` / `2Q0` | Renesas `RH850/F1L` (`V850`) · ST `SPC560D` | UDS + `32 КБ` (`V850`) / `64 КБ` (`SPC560D`) `DataFlash` (`0x1BFD8A0B/0A`) | UDS: любой; `DataFlash`: `CANable` / `SLCAN` / `candleLight` / `CAN Hacker` или `VAS 6154 / VNCI` *(RawMode)*² | **`2.3 RC`** |
 
@@ -95,7 +95,7 @@
 - Доступ `FD11 SL 7` по известному ключу или `10 4F + SA1` со **встроенным сбросом таймера блокировки `7F 27 37` (`+0x62EF`)**, чтение/запись EEL по чистому 11-бит UDS (напрямую и через любой шлюз), обучение ключей через катушку (режим 5) и перенос A→B.
 
 ### `09 BCM`, `13 ACC MRR / ARS4B`, `2B ELV` и RAM-мост `J533` (`2.3 RC`)
-- **`09 BCM` (Continental MQBAB):** профили `SW 0173 / 0175 / 0212 / 0253`, pre-bridge проверка по UDS, чтение `GFA`/`IKA`/`K_ffb` с автоматическим Fail-closed бэкапом и восстановлением `FFB`, ручная и автоматическая (с приборки `FPK_E` / `Kombi VDD`) адаптация пультов ДУ.
+- **`09 BCM` (Continental MQBAB):** профили `SW 0112 / 0137 / 0173 / 0175 / 0212 / 0273 / 0312 / 0511`, pre-bridge проверка по UDS, чтение `GFA`/`IKA`/`K_ffb` с автоматическим Fail-closed бэкапом и восстановлением `FFB`, ручная и автоматическая (с приборки `FPK_E` / `Kombi VDD`) адаптация пультов ДУ.
 - **`13 ACC MRR` (Bosch) и `13 ACC ARS4B` (Continental `2Q0 907 572`):** чтение/запись `DFlash` (FEE) и `CFlash` по XCP / UDS, ключи `GFA`/`IKA` (включая расшифровку из `VFBL NvM FEE` на `ARS4B`), **отключение CP**, **активация 4 групп `SWaP / FeC`** и прошивка заводских `FRF`/`ODX` (включая парную запись `DB_51 + DB_50`).
 - **`2B ELV` (J764 `V850` и `SPC560D`):** паспорт/статус/DTC, безопасное чтение `32 КБ` (`V850`) и `64 КБ` (`SPC560D`) `DataFlash`, инспектор `EeeLib` / `C90FL_EEE`, привязка `2E 02E2` (или из дампа приборки), обнуление (`virginize`), сброс `IDAC` и проверка загрузчика `31 01 02 03` + WFS5.
 - **Сканер шины, CAN-терминал и приватные отчёты:** единая топология шины, переключение открытых блоков в шапке, терминал 11/29-бит raw CAN + ISO-TP UDS, прозрачный RAM-мост `J533CanBridge` (с фильтром `GAFL` и `BURST-GO`), а «Отчёт о проблеме» автоматически вырезает все ключи, `VIN` и `FAZIT`, когда не приложены дампы.
@@ -118,11 +118,11 @@
 
 Все архивы лежат в **[GitHub Releases](https://github.com/perkthefox/mqb_contitool/releases)**. В Windows-сборку уже вложен проверенный драйвер D-PDU `27.2` (`dpdu/VW_PDUAPI_27.2`).
 
-| ОС | Стабильный **`v2.2.1a`** *(основной)* | Релиз-кандидат **`v2.3.0-rc25`** *(нестабильный)* |
+| ОС | Стабильный **`v2.2.1a`** *(основной)* | Релиз-кандидат **`v2.3.0-rc26`** *(нестабильный)* |
 | :--- | :--- | :--- |
-| **Windows x64** | `ContiTool-v2.2.1a-windows-amd64.zip` → `ContiTool.exe` | `ContiTool-v2.3.0-rc25-windows-amd64.zip` → `ContiTool.exe` |
-| **macOS Apple Silicon** | `ContiTool-v2.2.1a-macos-arm64.dmg` → `ContiTool.app` | `ContiTool-v2.3.0-rc25-macos-arm64.dmg` → `ContiTool.app` |
-| **Linux x86_64** | `ContiTool-v2.2.1a-linux-x86_64.tar.gz` → `ContiTool/ContiTool` | `ContiTool-v2.3.0-rc25-linux-x86_64.tar.gz` → `ContiTool/ContiTool` |
+| **Windows x64** | `ContiTool-v2.2.1a-windows-amd64.zip` → `ContiTool.exe` | `ContiTool-v2.3.0-rc26-windows-amd64.zip` → `ContiTool.exe` |
+| **macOS Apple Silicon** | `ContiTool-v2.2.1a-macos-arm64.dmg` → `ContiTool.app` | `ContiTool-v2.3.0-rc26-macos-arm64.dmg` → `ContiTool.app` |
+| **Linux x86_64** | `ContiTool-v2.2.1a-linux-x86_64.tar.gz` → `ContiTool/ContiTool` | `ContiTool-v2.3.0-rc26-linux-x86_64.tar.gz` → `ContiTool/ContiTool` |
 
 ### Запуск из исходного кода (`Python 3.12+`)
 
@@ -238,8 +238,8 @@ python3 conti_cp_tool.py elv status --port /dev/ttyACM0
 
 ## Частые вопросы (FAQ)
 
-**Какую версию ставить: `v2.2.1a` или `v2.3.0-rc25`?**
-Для спокойной работы со шлюзами **`19 J533`** — стабильный **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)** (в окне **«Настройки»** можно выбрать канал автообновлений `stable` или `candidate`). Если нужны приборки `FPK_E` / `Kombi VDD`, `BCM`, `MRR` / `ARS4B`, `ELV` или RAM-мост `J533` — пробуйте релиз-кандидат **[`v2.3.0-rc25`](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc25)**, но помните, что это тестовая сборка и бэкапы обязательны.
+**Какую версию ставить: `v2.2.1a` или `v2.3.0-rc26`?**
+Для спокойной работы со шлюзами **`19 J533`** — стабильный **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)** (в окне **«Настройки»** можно выбрать канал автообновлений `stable` или `candidate`). Если нужны приборки `FPK_E` / `Kombi VDD`, `BCM`, `MRR` / `ARS4B`, `ELV` или RAM-мост `J533` — пробуйте релиз-кандидат **[`v2.3.0-rc26`](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc26)**, но помните, что это тестовая сборка и бэкапы обязательны.
 
 **Можно ли залить `Dflash.bin` от `FPK_E / AID`, считанный ContiTool, внешним программатором (VVDI / Multiprog / UPA)?**
 Да, начиная с `2.3.0-rc1`. При чтении `FPK_E` ContiTool прогоняет аппаратный RV40F FACI Blank-Check (`0x71`) по всем 64 КБ и очищает пустые ячейки в честный `0xFF` (`fpke_report.json` → `dflash.blank_checked: true`). Если на неподтверждённом ПО Blank-Check был пропущен (`blank_checked: false`), программа прямо предупредит — такой сырой дамп программатором лить нельзя (обратно через ContiTool по CAN всё равно безопасно).

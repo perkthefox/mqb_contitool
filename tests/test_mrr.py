@@ -3245,6 +3245,24 @@ def test_mrr_xcp_sram_exec_minimizes_hook_window_and_disables_fast_read_on_dpdu(
         assert bus_g2._read_mem(0x40000048, 4) == orig_48
 
 
+def test_mrr_gen1_naming_vs_vw372_mrr1plus_and_mqbj428_support() -> None:
+    """PR #318: 3Q0907572A/B/C are MRRevo14F Gen1 while VW372 (5Q0907572A..K) keeps MRR1Plus."""
+    from contitool.core.mrr import mrr_detect_profile, mrr_support_info
+
+    for sw in ("0130", "0192", "0194", "0196"):
+        assert MRR_PROFILES[sw]["family"] == "MRRevo14F Gen1"
+        assert mrr_detect_profile(sw_version=sw)["family"] == "MRRevo14F Gen1"
+
+    vw372 = mrr_detect_profile({"part_number": "5Q0907572D", "asam_odx": "EV_ACCMRRBoschVW372", "sw_version": "0400"})
+    assert vw372["family"] == "MRR1Plus"
+    assert vw372["verified"] is False
+
+    sup_mqbj428 = mrr_support_info({"system_name": "ACC BOSCH MQBJ428", "sw_version": "0199"})
+    assert sup_mqbj428["bosch_family"] is True
+    assert sup_mqbj428["verified"] is False
+
+
+
 
 
 

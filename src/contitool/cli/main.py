@@ -3554,10 +3554,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_bcm.add_argument("--gateway-channel", type=int, default=0, help=tr("Канал RSCAN0 шлюза J533 (по умолчанию 0 — Komfort CAN)", "J533 RSCAN0 sub-bus channel (default 0 — Komfort CAN)"))
     p_bcm.add_argument(
         "--profile",
-        choices=("ea_0511", "dd_0273", "bq_0212", "bl_0175", "ac_0137", "s_0112"),
+        choices=("ea_0511", "dg_0312", "dd_0273", "bq_0212", "bl_0175", "ac_0137", "s_0112"),
         help=tr(
-            "Явный профиль адресов ОЗУ BCM (ea_0511, dd_0273, bq_0212, bl_0175, ac_0137 или s_0112)",
-            "Explicit BCM RAM profile (ea_0511, dd_0273, bq_0212, bl_0175, ac_0137, or s_0112)",
+            "Явный профиль адресов ОЗУ BCM (ea_0511, dg_0312, dd_0273, bq_0212, bl_0175, ac_0137 или s_0112)",
+            "Explicit BCM RAM profile (ea_0511, dg_0312, dd_0273, bq_0212, bl_0175, ac_0137, or s_0112)",
         ),
     )
     p_bcm.add_argument("--current-ika", help=tr("Текущий 16-байтный IKA блока BCM (32 hex) для write-keys", "Current 16-byte BCM IKA (32 hex) for write-keys"))

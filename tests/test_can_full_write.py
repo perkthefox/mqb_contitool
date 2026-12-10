@@ -2104,14 +2104,37 @@ def test_the_bridge_applet_sends_the_whole_level8_table_on_burst_go_then_keeps_b
     _run_bridge(mcu, applet)
     assert mcu.ports[0xFFC14700] == 0x5FEF  # PIS0 (Port 0 CAN0/1/2/4 RX Schmitt4 threshold)
     assert mcu.ports[0xFFC14704] == 0x0AAA  # PIS1 (Port 1 CAN3/5 RX Schmitt4 threshold)
-    assert mcu.ports[0xFFC10430] == 0x0001  # PMC12 (P12_0 = CAN2TX Alt-1 output enabled)
-    assert mcu.ports[0xFFC10448] == 0x0000  # PMC18 (stock Port_GstConfiguration -> GPIO mode)
-    assert mcu.ports[0xFFC10048] == 0x0008  # P18 (P18_3 = 1 HIGH transceiver power rail enable)
-    assert mcu.ports[0xFFC10348] == 0xFFF0  # PM18 (stock Port_GstConfiguration -> P18_0..3 output mode)
+    assert mcu.ports[0xFFC10448] == 0xFFF7  # PMC18 bit 3 cleared -> GPIO mode (minimal default pin setup)
+    assert mcu.ports[0xFFC10048] == 0x0008  # P18 bit 3 set HIGH (transceiver power rail enable)
+    assert mcu.ports[0xFFC10348] == 0xFFF7  # PM18 bit 3 cleared -> output mode
     assert mcu.tx[0] == [(can_id | 0x80000000, data) for can_id, data in frames]  # all 29-bit, in order
     # STOPBRDG is only seen in the bridge loop: the applet went back to it after answering BURST-OK
     assert mcu.tx[3] == [(J533_BRIDGE_END_ID, d) for d in (J533_BRIDGE_READY_DATA, J533_BRIDGE_BURST_OK, J533_BRIDGE_END_DATA)]
     assert min(mcu.wdta_kicks.values()) > 2 * len(frames)  # kicked while waiting out every frame
+
+
+def test_the_bridge_applet_full_port_init_replays_stock_port_config_for_ch2(
+    synth_cflash: bytes, synth_uflash: bytes, synth_dflash: bytes
+) -> None:
+    applet = build_j533_can_bridge_applet(2, full_port_init=True)
+    mcu = SimulatedRh850WithRscan0(
+        synth_cflash,
+        synth_uflash,
+        synth_dflash,
+        from_diag=[(J533_BRIDGE_STOP_ID, J533_BRIDGE_STOP_DATA)],
+    )
+    _run_bridge(mcu, applet)
+    assert mcu.ports[0xFFC10000] == 0x0100  # P0: ch2 STB (P0_6) LOW=0, ch4 STB (P0_8) HIGH=1
+    assert mcu.ports[0xFFC14700] == 0x5FEF  # PIS0
+    assert mcu.ports[0xFFC14704] == 0x0AAA  # PIS1
+    assert mcu.ports[0xFFC1472C] == 0xF7E3  # PIS11
+    assert mcu.ports[0xFFC14730] == 0x0005  # PIS12
+    assert mcu.ports[0xFFC10430] == 0x0001  # PMC12 (P12_0 = CAN2TX Alt-1 output enabled, #309 / #315)
+    assert mcu.ports[0xFFC10330] == 0xFFF8  # PM12
+    assert mcu.ports[0xFFC10448] == 0x0000  # PMC18
+    assert mcu.ports[0xFFC10048] == 0x0008  # P18 (P18_3 = 1)
+    assert mcu.ports[0xFFC10348] == 0xFFF0  # PM18
+    assert mcu.ports[0xFFC10350] == 0xFFCF  # PM20
 
 
 def test_the_bridge_applet_drops_the_rest_of_the_table_when_the_sub_bus_stops_acking(
