@@ -9,6 +9,7 @@ the applet triggers a hardware `SWRESA` reset so the gateway boots cleanly back 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 from pathlib import Path
 import time
 from typing import Any
@@ -34,6 +35,16 @@ from contitool.i18n import tr
 from contitool.progress import NULL_REPORTER, OperationReporter
 
 BRIDGE_NATIVE_INTERFACES: tuple[str, ...] = ("slcan", "gs_usb", "socketcan", "pcan", "kvaser", "vector", "canhacker")
+
+# Stock Port_Init configuration tables of the 3Q0 907 530 application (PSR/PIBC/PIS/PIPC, PFCE/PFC/PFCAE/PMCSR, PMSR).
+# Byte-identical in every application dumped so far: HW D/E/G, SW AD 6383 (EV), AL 5463, AR 5502, AR 5504.
+STOCK_PORT_TABLES_ADDR = 0x0000C62C
+STOCK_PORT_TABLES_LEN = 0x18C
+STOCK_PORT_TABLES_SHA256 = "869d1085fdb38c0405ed44433574235c0011a705cc1c35d6e78a2a271d7020fb"
+# Sub-buses whose transceiver TX needs the stock port setup replayed (ch2 Extended CAN: verified on a car
+# 2026-12-10 — without it TX is dead with B0ERR, with it the 13 ACC radar answers). Other channels keep the
+# existing applet byte-for-byte.
+STOCK_PORT_CHANNELS: tuple[int, ...] = (2,)
 
 
 def bridge_bus_ok(interface: str, bus: Any = None) -> bool:
@@ -82,8 +93,12 @@ class J533CanBridge:
         verify_app_return: bool = True,
         burst_frames: list[tuple[int, bytes]] | None = None,
         target_rx_filter: list[tuple[int, bool]] | tuple[tuple[int, bool], ...] | None = None,
+        full_port_init: bool | None = None,
         reporter: OperationReporter = NULL_REPORTER,
     ) -> None:
+        """`full_port_init`: True / False force the stock port replay on / off; None (default) = automatic:
+        on `STOCK_PORT_CHANNELS` the gateway's own Port_Init tables are read in the RAM-Loader and the stock ports
+        are replayed only if they match `STOCK_PORT_TABLES_SHA256` (unknown variants keep the old pin setup)."""
         if target_channel not in J533_BUS_CHANNELS:
             raise ValueError(
                 f"Unsupported J533 bridge target_channel={target_channel} (expected one of {tuple(J533_BUS_CHANNELS)})"
@@ -101,6 +116,9 @@ class J533CanBridge:
         self.verify_app_return = verify_app_return
         self.burst_frames = list(burst_frames) if burst_frames else None
         self.target_rx_filter = tuple((int(cid), bool(ext)) for cid, ext in target_rx_filter) if target_rx_filter else None
+        self.full_port_init: bool | None = None if full_port_init is None else bool(full_port_init)
+        self.full_port_init_used: bool = bool(full_port_init)
+        self.stock_ports_info: dict[str, Any] = {}
         self.reporter = reporter
 
         self._link: J533CanLink | None = None
@@ -175,11 +193,13 @@ class J533CanBridge:
             # A VNCI may still turn out to need CAN1 primed while entering the loader (its monitor then filters ids)
             if self._injected_bus is None and not bridge_bus_ok(self.interface, link.bus):
                 raise _no_bridge_adapter(self.interface)
+            self.full_port_init_used = self._resolve_full_port_init(link)
             applet = build_j533_can_bridge_applet(
                 self.target_channel,
                 idle_limit=self.idle_limit,
                 burst_frames=self.burst_frames,
                 target_rx_filter=self.target_rx_filter,
+                full_port_init=self.full_port_init_used,
             )
             filter_note = f", GAFL={len(self.target_rx_filter)} ID" if self.target_rx_filter else ""
             self.reporter.can_log(
@@ -213,6 +233,58 @@ class J533CanBridge:
         except BaseException:
             self._close_safely(had_error=True)
             raise
+
+    def _resolve_full_port_init(self, link: Any) -> bool:
+        """Decide whether the applet replays the stock port setup (see `full_port_init` in `__init__`)."""
+        if self.full_port_init is not None:
+            self.stock_ports_info = {"mode": "forced", "used": self.full_port_init}
+            return self.full_port_init
+        if self.target_channel not in STOCK_PORT_CHANNELS:
+            self.stock_ports_info = {"mode": "auto", "used": False, "reason": "channel"}
+            return False
+        if self._injected_bus is not None:
+            # injected (test) buses do not emulate the RAM-Loader reader; callers force the flag explicitly there
+            self.stock_ports_info = {"mode": "auto", "used": False, "reason": "injected bus"}
+            return False
+        from contitool.can.workflows import read_memory_bytes
+
+        try:
+            table = read_memory_bytes(link, STOCK_PORT_TABLES_ADDR, STOCK_PORT_TABLES_LEN)
+        except Exception as exc:  # noqa: BLE001 - any read problem must fall back to the old, known pin setup
+            self.stock_ports_info = {"mode": "auto", "used": False, "reason": f"read failed: {exc}"}
+            self.reporter.warning(
+                tr(
+                    f"Не удалось прочитать таблицы Port_Init шлюза ({exc}) — мост ch{self.target_channel} "
+                    "запускается со старой настройкой выводов (передача на этой шине может не работать).",
+                    f"Could not read the gateway's Port_Init tables ({exc}): the ch{self.target_channel} bridge "
+                    "starts with the old pin setup (transmitting on this bus may not work).",
+                )
+            )
+            return False
+        digest = hashlib.sha256(table).hexdigest()
+        if digest == STOCK_PORT_TABLES_SHA256:
+            self.stock_ports_info = {"mode": "auto", "used": True, "sha256": digest}
+            self.reporter.info(
+                tr(
+                    f"Таблицы Port_Init шлюза совпадают с известными — мост ch{self.target_channel} повторяет "
+                    "заводскую настройку выводов (P8/P9/P11/P12/P18/P20).",
+                    f"Gateway Port_Init tables match the known ones: the ch{self.target_channel} bridge replays the "
+                    "stock pin setup (P8/P9/P11/P12/P18/P20).",
+                )
+            )
+            return True
+        self.stock_ports_info = {"mode": "auto", "used": False, "sha256": digest, "reason": "unknown tables"}
+        self.reporter.warning(
+            tr(
+                f"Таблицы Port_Init этого шлюза отличаются от известных (SHA-256 {digest[:16]}…) — неизвестный "
+                f"вариант. Мост ch{self.target_channel} запускается со старой настройкой выводов, передача может "
+                "не работать. Пришлите, пожалуйста, дамп Cflash этого шлюза.",
+                f"This gateway's Port_Init tables differ from the known ones (SHA-256 {digest[:16]}…): unknown "
+                f"variant. The ch{self.target_channel} bridge starts with the old pin setup, so transmitting may not "
+                "work. Please send a Cflash dump of this gateway.",
+            )
+        )
+        return False
 
     def stop(self) -> dict[str, Any]:
         return self._close_safely(had_error=False)
@@ -367,6 +439,7 @@ def j533_can_bridge(
     verify_app_return: bool = True,
     burst_frames: list[tuple[int, bytes]] | None = None,
     target_rx_filter: list[tuple[int, bool]] | tuple[tuple[int, bool], ...] | None = None,
+    full_port_init: bool | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> J533CanBridge:
     """Create a `J533CanBridge` context manager bridging Diagnosis CAN (`ch3`) <-> `target_channel`."""
@@ -382,5 +455,6 @@ def j533_can_bridge(
         verify_app_return=verify_app_return,
         burst_frames=burst_frames,
         target_rx_filter=target_rx_filter,
+        full_port_init=full_port_init,
         reporter=reporter,
     )
