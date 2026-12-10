@@ -36,6 +36,7 @@ from contitool.can.elv import (
     can_elv_check_bootloader,
     can_elv_clear_dtc,
     can_elv_read_dflash,
+    can_elv_read_dflash_spc,
     can_elv_read_idp,
     can_elv_reset_idac,
     can_elv_status,
@@ -59,6 +60,18 @@ from contitool.core.elv import (
     elv_mode_label,
     elv_parse_dflash,
     elv_virginize_dflash,
+)
+from contitool.core.elv_spc import (
+    ELV_SPC_DFLASH_BASE_ADDR,
+    ELV_SPC_DFLASH_FILENAMES,
+    ELV_SPC_DFLASH_SIZE,
+    ELV_SPC_REPORT_FILENAMES,
+    ELV_SPC_SYSTEM_NAME,
+    ELV_VARIANT_SPC560D,
+    ELV_VARIANT_V850,
+    elv_is_spc_dflash_bytes,
+    elv_spc_analyze_dflash,
+    elv_spc_detect_variant,
 )
 from contitool.core.fpke import is_fpke_dflash
 from contitool.core.kombi import is_kombi_dflash
@@ -93,6 +106,7 @@ _SIBLING_DFLASH_NAMES: tuple[str, ...] = (
     "elv_dflash_32k.bin",
     "elv_dflash_64k.bin",
     "elv_dflash_32k_backup.bin",
+    *ELV_SPC_DFLASH_FILENAMES,
     "elv_dflash.bin",
 )
 
@@ -670,6 +684,7 @@ class ElvScreen(QWidget):
         self._status: dict[str, Any] = {}
         self._dflash_bytes: bytes | None = None
         self._dflash_parsed: dict[str, Any] | None = None
+        self._spc_dflash_analysis: dict[str, Any] | None = None
         self._dflash_path: Path | None = None
         self._active_seed10: bytes | None = None
         self._pflash_path: Path | None = None
@@ -710,6 +725,8 @@ class ElvScreen(QWidget):
         self._ed_cur_k5: QLineEdit | None = None
         self._ed_offline_idac: QLineEdit | None = None
         self._ed_virgin_k5: QLineEdit | None = None
+        self.btn_read_df: QPushButton | None = None
+        self.btn_read_df_spc: QPushButton | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -785,6 +802,14 @@ class ElvScreen(QWidget):
         b34 = (self._dflash_parsed or {}).get("block34") or {}
         return b34.get("mode")
 
+    def _detected_variant(self) -> str | None:
+        det = elv_spc_detect_variant(self._passport)
+        if det["variant"] in (ELV_VARIANT_SPC560D, ELV_VARIANT_V850):
+            return str(det["variant"])
+        if not det.get("conflict") and self._spc_dflash_analysis is not None:
+            return ELV_VARIANT_SPC560D
+        return None
+
     def _elv_unit_name(self) -> str:
         ident = (self._dflash_parsed or {}).get("identity") or {}
         fazit = str(self._passport.get("fazit") or ident.get("fazit") or "ELV")
@@ -821,11 +846,14 @@ class ElvScreen(QWidget):
             "fazit": ecu.fazit,
             "vin": ecu.vin,
             "system_name": ecu.system_name,
+            "asam_odx": ecu.did_value("F19E"),
+            "asam_version": ecu.did_value("F1A2"),
             "in_bootloader": ecu.in_fbl,
         }
         self._status = {}
         self._dflash_bytes = None
         self._dflash_parsed = None
+        self._spc_dflash_analysis = None
         self._dflash_path = None
         self._active_seed10 = None
         self._pflash_path = None
@@ -878,6 +906,7 @@ class ElvScreen(QWidget):
             self._status = {}
             self._dflash_bytes = None
             self._dflash_parsed = None
+            self._spc_dflash_analysis = None
             self._dflash_path = None
             self._active_seed10 = None
             self._pflash_path = None
@@ -904,6 +933,7 @@ class ElvScreen(QWidget):
         elif isinstance(res.get("dflash_parsed"), dict):
             self._verify_02f9 = None
         if isinstance(res.get("dflash_parsed"), dict):
+            self._spc_dflash_analysis = None
             self._dflash_parsed = _sanitize_dflash_parsed(
                 dict(res["dflash_parsed"]),
                 verify_02f9=self._verify_02f9,
@@ -913,6 +943,9 @@ class ElvScreen(QWidget):
                 self._recovered_idp_source = ""
             if not self._draft_cur_k5 and self.current_k5_hex:
                 self._draft_cur_k5 = self.current_k5_hex
+        elif isinstance(res.get("dflash_analysis"), dict):
+            self._dflash_parsed = None
+            self._spc_dflash_analysis = dict(res["dflash_analysis"])
         if dflash_path is not None:
             self._dflash_path = dflash_path
         elif (res.get("saved_files") or {}).get("dflash"):
@@ -954,8 +987,56 @@ class ElvScreen(QWidget):
         seed10: bytes | None = None,
         pflash_path: Path | None = None,
     ) -> None:
-        """Open an offline 32 KiB or 64 KiB ELV Data Flash dump file (auto-loading sibling PFLASH if needed)."""
+        """Open an offline 32 KiB or 64 KiB ELV Data Flash dump file (V850 or SPC560D)."""
         data = path.read_bytes() if raw is None else bytes(raw)
+        if not elv_is_dflash_bytes(data) and elv_is_spc_dflash_bytes(data, filename=path.name):
+            spc_analysis = elv_spc_analyze_dflash(data)
+            sib_report: Path | None = None
+            sib_data: dict[str, Any] = {}
+            if path.parent.is_dir():
+                for rname in ELV_SPC_REPORT_FILENAMES:
+                    cand_r = path.parent / rname
+                    if cand_r.is_file():
+                        try:
+                            loaded = json.loads(cand_r.read_text(encoding="utf-8"))
+                            if isinstance(loaded, dict):
+                                sib_data = loaded
+                                sib_report = cand_r
+                                break
+                        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                            continue
+
+            self._session_gen += 1
+            self._is_open = True
+            self._offline_mode = True
+            self._via_gateway = False
+            self._gateway_bridge = False
+            self._gateway_channel = 0
+            self._dflash_bytes = data
+            self._dflash_parsed = None
+            self._spc_dflash_analysis = spc_analysis
+            self._dflash_path = path
+            self._active_seed10 = None
+            self._pflash_path = None
+            self._report_path = sib_report
+            self._verify_02f9 = None
+            self._recovered_idp_hex = ""
+            self._recovered_idp_source = ""
+            self._bootloader_check = None
+            self._dtcs = list(sib_data["dtcs"]) if isinstance(sib_data.get("dtcs"), list) else None
+            self._show_eeelib_records = False
+            self._passport = (
+                dict(sib_data["passport"])
+                if isinstance(sib_data.get("passport"), dict)
+                else {"asam_odx": ELV_SPC_SYSTEM_NAME}
+            )
+            self._status = dict(sib_data["status"]) if isinstance(sib_data.get("status"), dict) else {}
+            self._reset_drafts()
+            self._refresh_cluster_from_provider()
+            self._refresh_all()
+            self.changed.emit()
+            return
+
         eff_seed10 = seed10
         eff_pflash = pflash_path
         parsed_raw = elv_parse_dflash(data, seed10=eff_seed10)
@@ -973,6 +1054,7 @@ class ElvScreen(QWidget):
         self._gateway_channel = 0
         self._dflash_bytes = data
         self._dflash_parsed = parsed
+        self._spc_dflash_analysis = None
         self._dflash_path = path
         self._active_seed10 = eff_seed10
         self._pflash_path = eff_pflash
@@ -1047,6 +1129,7 @@ class ElvScreen(QWidget):
         # Look for a sibling DFLASH binary (and matching PFLASH if needed) in the same session folder
         sibling_bytes: bytes | None = None
         sibling_parsed: dict[str, Any] | None = None
+        sibling_spc_analysis: dict[str, Any] | None = None
         sibling_path: Path | None = None
         sibling_seed10: bytes | None = None
         sibling_pflash_path: Path | None = None
@@ -1064,6 +1147,13 @@ class ElvScreen(QWidget):
                             sib_pf = self._find_sibling_pflash_seed10(parent_dir, raw_bin)
                             if sib_pf is not None:
                                 sibling_seed10, sibling_pflash_path, sibling_parsed = sib_pf
+                        sibling_bytes = raw_bin
+                        sibling_path = cand
+                        break
+                    if elv_is_spc_dflash_bytes(raw_bin, filename=cand.name) or (
+                        data.get("variant") == ELV_VARIANT_SPC560D and len(raw_bin) == ELV_SPC_DFLASH_SIZE
+                    ):
+                        sibling_spc_analysis = elv_spc_analyze_dflash(raw_bin)
                         sibling_bytes = raw_bin
                         sibling_path = cand
                         break
@@ -1128,6 +1218,7 @@ class ElvScreen(QWidget):
                 report_parsed["wfs5_idp_recovery"] = dict(data["wfs5_idp_recovery"])
 
         if sibling_parsed is not None:
+            self._spc_dflash_analysis = None
             sanitized_sibling = _sanitize_dflash_parsed(sibling_parsed, verify_02f9=verify_02f9_in)
             rep_sha = str((report_parsed or {}).get("sha256") or "")
             sib_sha = str(sanitized_sibling.get("sha256") or "")
@@ -1188,9 +1279,16 @@ class ElvScreen(QWidget):
                     sanitized_sibling["wfs5_idp_recovery"] = dict(report_parsed["wfs5_idp_recovery"])
             self._dflash_parsed = sanitized_sibling
         elif report_parsed is not None:
+            self._spc_dflash_analysis = None
             self._dflash_parsed = _sanitize_dflash_parsed(report_parsed, verify_02f9=verify_02f9_in)
         else:
             self._dflash_parsed = None
+            if sibling_spc_analysis is not None:
+                self._spc_dflash_analysis = sibling_spc_analysis
+            elif isinstance(data.get("dflash_analysis"), dict):
+                self._spc_dflash_analysis = dict(data["dflash_analysis"])
+            else:
+                self._spc_dflash_analysis = None
 
         parsed_ident = (self._dflash_parsed or {}).get("identity") or {}
         parsed_b34 = (self._dflash_parsed or {}).get("block34") or {}
@@ -1253,6 +1351,7 @@ class ElvScreen(QWidget):
         self._status = {}
         self._dflash_bytes = None
         self._dflash_parsed = None
+        self._spc_dflash_analysis = None
         self._dflash_path = None
         self._active_seed10 = None
         self._pflash_path = None
@@ -1707,7 +1806,7 @@ class ElvScreen(QWidget):
         self.btn_poll_top.setEnabled(not busy)
         self.btn_export_top.setText(tr("Экспорт JSON", "Export JSON"))
         self.btn_export_top.setEnabled(
-            not busy and bool(self._dflash_parsed or self._passport or self._status)
+            not busy and bool(self._dflash_parsed or self._spc_dflash_analysis or self._passport or self._status)
         )
         self.btn_term_top.setText(tr("CAN-терминал", "CAN terminal"))
         self.btn_term_top.setEnabled(not busy)
@@ -1842,6 +1941,12 @@ class ElvScreen(QWidget):
             else:
                 df_txt, df_tone = tr("из отчёта", "from report"), "info"
             df_tip = str(self._report_path) if self._report_path else ""
+        elif self._spc_dflash_analysis:
+            used_cnt = len(self._spc_dflash_analysis.get("used_blocks") or [])
+            tot_cnt = len(self._spc_dflash_analysis.get("blocks") or []) or 4
+            df_txt = tr(f"64 КБ SPC · {used_cnt}/{tot_cnt}", f"64 KB SPC · {used_cnt}/{tot_cnt}")
+            df_tone = "ok" if not self._spc_dflash_analysis.get("all_blank") else "warn"
+            df_tip = str(self._dflash_path or self._report_path or "")
         else:
             df_txt, df_tone, df_tip = tr("не считан", "not read"), "muted", ""
         self.state_list.addWidget(self._ledger_row("Data Flash", df_txt, df_tone, df_tip))
@@ -1924,6 +2029,8 @@ class ElvScreen(QWidget):
         self._eeelib_table = None
         self._btn_eeelib_toggle = None
         self._eeelib_count = 0
+        self.btn_read_df = None
+        self.btn_read_df_spc = None
 
         vbar = self.page_area.verticalScrollBar()
         saved_scroll = vbar.value() if self._last_rendered_key == self._key else 0
@@ -1990,9 +2097,13 @@ class ElvScreen(QWidget):
 
         lay.addLayout(head_row)
 
-        elv_prof = elv_detect_profile(self._passport)
+        prof_passport = dict(self._passport)
+        if self._spc_dflash_analysis is not None and not prof_passport.get("asam_odx"):
+            prof_passport["asam_odx"] = ELV_SPC_SYSTEM_NAME
+        elv_prof = elv_detect_profile(prof_passport)
         if elv_prof["warning"]:
-            sup_box = Callout("warn")
+            co_tone = str(elv_prof.get("tone") or "warn")
+            sup_box = Callout(co_tone if co_tone in ("info", "ok", "warn", "err") else "warn")
             sup_box.label.setText(elv_prof["warning"])
             lay.addWidget(sup_box)
 
@@ -2103,6 +2214,11 @@ class ElvScreen(QWidget):
             )
         elif parsed:
             df_kpi, df_tone = tr("Из отчёта", "From report"), "info"
+        elif self._spc_dflash_analysis:
+            used_cnt = len(self._spc_dflash_analysis.get("used_blocks") or [])
+            tot_cnt = len(self._spc_dflash_analysis.get("blocks") or []) or 4
+            df_kpi = tr(f"64 КБ SPC560D · блоков {used_cnt}/{tot_cnt}", f"64 KB SPC560D · {used_cnt}/{tot_cnt} blocks")
+            df_tone = "ok" if not self._spc_dflash_analysis.get("all_blank") else "warn"
         else:
             df_kpi, df_tone = tr("Не считан", "Not read"), "muted"
 
@@ -2136,6 +2252,15 @@ class ElvScreen(QWidget):
                 0,
                 Qt.AlignmentFlag.AlignVCenter,
             )
+        elif self._spc_dflash_analysis:
+            sec_read.head.addWidget(
+                status_readout(
+                    tr("Дамп SPC560D считан (64 КБ)", "SPC560D dump read (64 KB)"),
+                    "ok" if not self._spc_dflash_analysis.get("all_blank") else "warn",
+                ),
+                0,
+                Qt.AlignmentFlag.AlignVCenter,
+            )
         elif self._status:
             sec_read.head.addWidget(
                 status_readout(tr("Статус UDS получен", "UDS status read"), "info"),
@@ -2154,16 +2279,65 @@ class ElvScreen(QWidget):
             )
         )
 
-        btn_read_df = button(tr("Считать DFLASH (32 КБ)", "Read DFLASH (32 KB)"), "PrimaryBtn", slot=self.action_read_dflash)
-        btn_read_df.setEnabled(not busy and not bridge_blocked)
-        btn_read_df.setToolTip(self._bridge_blocked_tip() if bridge_blocked else "")
+        unit_variant = self._detected_variant()
+        is_spc = unit_variant == ELV_VARIANT_SPC560D
+        is_v850 = unit_variant == ELV_VARIANT_V850
+
+        btn_read_df = button(
+            tr("Считать DFLASH (32 КБ)", "Read DFLASH (32 KB)"),
+            "" if is_spc else "PrimaryBtn",
+            slot=self.action_read_dflash,
+        )
+        btn_read_df.setEnabled(not busy and not bridge_blocked and not is_spc)
+        if is_spc:
+            btn_read_df.setToolTip(
+                tr(
+                    "Этот блок ELV построен на ST SPC560D (Marquardt EV_ELVMarqMQBA0): адрес V850 0xFCFF8000 "
+                    "не отображён и вызывает сброс блока. Используйте «Считать DFLASH SPC560D (64 КБ)».",
+                    "This ELV unit is ST SPC560D (Marquardt EV_ELVMarqMQBA0): V850 address 0xFCFF8000 "
+                    "is unmapped and resets the unit. Use “Read SPC560D DFLASH (64 KB)”.",
+                )
+            )
+        elif bridge_blocked:
+            btn_read_df.setToolTip(self._bridge_blocked_tip())
+        else:
+            btn_read_df.setToolTip("")
         btn_read_df.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        btn_read_df_spc = button(
+            tr("Считать DFLASH SPC560D (64 КБ)", "Read SPC560D DFLASH (64 KB)"),
+            "PrimaryBtn" if is_spc else "",
+            slot=self.action_read_dflash_spc,
+        )
+        btn_read_df_spc.setEnabled(not busy and not bridge_blocked and not is_v850)
+        if is_v850:
+            btn_read_df_spc.setToolTip(
+                tr(
+                    "Этот блок ELV построен на Renesas V850 (Marquardt EV_ELVMarquMQBB): "
+                    "используйте «Считать DFLASH (32 КБ)».",
+                    "This ELV unit is Renesas V850 (Marquardt EV_ELVMarquMQBB): "
+                    "use “Read DFLASH (32 KB)”.",
+                )
+            )
+        elif bridge_blocked:
+            btn_read_df_spc.setToolTip(self._bridge_blocked_tip())
+        else:
+            btn_read_df_spc.setToolTip(
+                tr(
+                    "Чтение 64 КБ Data Flash блока ELV на ST SPC560D (Marquardt EV_ELVMarqMQBA0) с адреса 0x00800000",
+                    "Read 64 KB Data Flash of an ST SPC560D ELV (Marquardt EV_ELVMarqMQBA0) at 0x00800000",
+                )
+            )
+        btn_read_df_spc.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        self.btn_read_df = btn_read_df
+        self.btn_read_df_spc = btn_read_df_spc
 
         btn_status = button(tr("Обновить статус по UDS", "Refresh UDS status"), slot=self.action_read_status)
         btn_status.setEnabled(not busy)
         btn_status.setCursor(Qt.CursorShape.PointingHandCursor)
 
-        sec_read.add_footer(btn_read_df, btn_status)
+        sec_read.add_footer(btn_read_df, btn_read_df_spc, btn_status)
         lay.addWidget(sec_read)
 
         # Actionable Callout when encrypted EEH blocks failed CRC-32 (non-standard PFLASH seed10)
@@ -2779,7 +2953,7 @@ class ElvScreen(QWidget):
         btn_can_adapt = button(tr("Привязать по CAN", "Adapt over CAN"), "PrimaryBtn", slot=self.action_can_adapt)
         btn_off_adapt = button(tr("Сохранить в файл .bin…", "Save to .bin file…"), slot=self.action_offline_adapt)
         btn_can_adapt.setEnabled(not busy)
-        btn_off_adapt.setEnabled(not busy and self._dflash_bytes is not None)
+        btn_off_adapt.setEnabled(not busy and self._dflash_bytes is not None and self._dflash_parsed is not None)
         for b in (btn_can_adapt, btn_off_adapt):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
         sec_ad.add_footer(btn_can_adapt, btn_off_adapt)
@@ -2826,7 +3000,7 @@ class ElvScreen(QWidget):
         btn_can_vir = button(tr("Сбросить в Virgin по CAN", "Virginize over CAN"), "DangerBtn", slot=self.action_can_virginize)
         btn_off_vir = button(tr("Сохранить Virgin .bin…", "Save Virgin .bin…"), slot=self.action_offline_virginize)
         btn_can_vir.setEnabled(not busy)
-        btn_off_vir.setEnabled(not busy and self._dflash_bytes is not None)
+        btn_off_vir.setEnabled(not busy and self._dflash_bytes is not None and self._dflash_parsed is not None)
         for b in (btn_can_vir, btn_off_vir):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             vrow.addWidget(b)
@@ -3419,7 +3593,7 @@ class ElvScreen(QWidget):
         pf_bytes = path.read_bytes() if raw is None else bytes(raw)
         seed10 = elv_extract_seed10_from_pflash(pf_bytes)
 
-        if self._dflash_bytes is not None:
+        if self._dflash_bytes is not None and self._dflash_parsed is not None:
             new_parsed_raw = elv_parse_dflash(self._dflash_bytes, seed10=seed10)
             if not new_parsed_raw.get("encrypted_crc_ok"):
                 return False
@@ -3530,7 +3704,9 @@ class ElvScreen(QWidget):
         if self._dflash_bytes is None:
             return
         default_name = (
-            f"elv_dflash_{'32k' if len(self._dflash_bytes) == ELV_DFLASH_COMPACT_SIZE else '64k'}.bin"
+            "elv_dflash_spc64k.bin"
+            if self._spc_dflash_analysis is not None and self._dflash_parsed is None
+            else f"elv_dflash_{'32k' if len(self._dflash_bytes) == ELV_DFLASH_COMPACT_SIZE else '64k'}.bin"
         )
         out, _ = QFileDialog.getSaveFileName(
             self,
@@ -3569,6 +3745,9 @@ class ElvScreen(QWidget):
             "verify_02f9": self._verify_02f9,
             "dtcs": self._dtcs,
         }
+        if self._spc_dflash_analysis is not None:
+            payload["variant"] = ELV_VARIANT_SPC560D
+            payload["dflash_analysis"] = self._spc_dflash_analysis
         if self._recovered_idp_hex:
             payload["recovered_idp_hex"] = self._recovered_idp_hex
             payload["recovered_idp_source"] = self._recovered_idp_source
@@ -3734,6 +3913,84 @@ class ElvScreen(QWidget):
 
         self.runner.run_task(
             tr("Чтение 32 КБ Data Flash ELV", "Read 32 KB ELV Data Flash"),
+            _task,
+            on_success=_done,
+        )
+
+    def action_read_dflash_spc(self) -> None:
+        """Read the 64 KiB Data Flash of an ST SPC560D ELV (Marquardt EV_ELVMarqMQBA0)."""
+        if self.runner.is_busy or not ensure_ready(self.conn, self):
+            return
+        if self._via_gateway and not self._gateway_bridge:
+            QMessageBox.warning(
+                self,
+                tr("Чтение DFLASH недоступно", "DFLASH Read Unavailable"),
+                self._bridge_blocked_tip(),
+            )
+            return
+        port, iface = self.conn.port, self.conn.interface
+        via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
+        s_dir = self._create_session_dir("elv_dflash_spc", dumps=True)
+        if s_dir is None:
+            return
+        gen = self._session_gen
+
+        def _task(rep: Any) -> dict[str, Any]:
+            res = can_elv_read_dflash_spc(
+                port,
+                out_dir=s_dir,
+                interface=iface,
+                via_gateway=via_gw,
+                gateway_bridge=gw_br,
+                gateway_channel=gw_ch,
+                reporter=rep,
+            )
+            res["session_dir"] = str(s_dir)
+            return res
+
+        def _done(res: dict[str, Any]) -> None:
+            if not _qt_valid(self) or not self._is_open or self._session_gen != gen:
+                return
+            self.open_from_read_result(
+                res,
+                via_gateway=via_gw,
+                gateway_bridge=gw_br,
+                gateway_channel=gw_ch,
+            )
+            an = res.get("dflash_analysis") or {}
+            blocks = an.get("blocks") or []
+            used = an.get("used_blocks") or []
+            saved = res.get("saved_files") or {}
+            used_txt = ", ".join(str(i) for i in used) or tr("нет", "none")
+            lines = [
+                tr(
+                    f"Считано {an.get('size', 0)} Б Data Flash блока ELV на ST SPC560D "
+                    f"(Marquardt {ELV_SPC_SYSTEM_NAME}) с адреса 0x{ELV_SPC_DFLASH_BASE_ADDR:08X}.",
+                    f"Read {an.get('size', 0)} B of Data Flash from an ST SPC560D ELV "
+                    f"(Marquardt {ELV_SPC_SYSTEM_NAME}) at 0x{ELV_SPC_DFLASH_BASE_ADDR:08X}.",
+                ),
+                f"SHA-256: {an.get('sha256', '')}",
+                tr(
+                    f"Занятые блоки: {used_txt} (из {len(blocks)}).",
+                    f"Used blocks: {used_txt} (of {len(blocks)}).",
+                ),
+            ]
+            if saved.get("dflash"):
+                lines.append(tr(f"Дамп: {saved['dflash']}", f"Dump: {saved['dflash']}"))
+            if saved.get("report"):
+                lines.append(tr(f"Отчёт: {saved['report']}", f"Report: {saved['report']}"))
+            note_txt = str(an.get("note") or "")
+            if note_txt:
+                lines.append(note_txt)
+            QMessageBox.information(
+                self,
+                tr("Data Flash ELV SPC560D считан", "SPC560D ELV Data Flash Read"),
+                "\n\n".join(lines),
+            )
+            self.note.emit(tr("Data Flash ELV SPC560D сохранён", "SPC560D ELV Data Flash saved"))
+
+        self.runner.run_task(
+            tr("Чтение 64 КБ Data Flash ELV SPC560D", "Read 64 KB SPC560D ELV Data Flash"),
             _task,
             on_success=_done,
         )
@@ -3925,6 +4182,7 @@ class ElvScreen(QWidget):
             if res.get("ok"):
                 self._dflash_bytes = None
                 self._dflash_parsed = None
+                self._spc_dflash_analysis = None
                 self._dflash_path = None
                 if res.get("idp_hex"):
                     self._recovered_idp_hex = str(res["idp_hex"]).upper()
@@ -4085,6 +4343,7 @@ class ElvScreen(QWidget):
             if res.get("ok"):
                 self._dflash_bytes = None
                 self._dflash_parsed = None
+                self._spc_dflash_analysis = None
                 self._dflash_path = None
                 if res.get("virgin_k5_hex"):
                     self._draft_cur_k5 = str(res["virgin_k5_hex"]).upper()

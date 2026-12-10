@@ -42,6 +42,8 @@ from contitool.can.transport import (
 )
 from contitool.core.fpke import (
     EEL_MARK,
+    FDL_POOL_MAGIC,
+    FDL_POOL_MAGIC_120MHZ,
     FPKE_BFLASH_ADDR,
     FPKE_BFLASH_SIZE,
     FPKE_CFLASH_ADDR,
@@ -65,6 +67,7 @@ from contitool.core.fpke import (
     eel_read_record_any,
     extract_fpke_eel_updates,
     fpke_eel_layout,
+    fpke_extract_dflash_ident,
     fpke_support_info,
     is_fpke_dflash,
     normalize_fpke_dflash_for_faci,
@@ -957,6 +960,44 @@ def fpke_detect_sw_profile(
     return "83a"
 
 
+def fpke_infer_backup_sw_profile(
+    candidate_dflash: bytes | Path,
+    *,
+    path: Path | None = None,
+    cflash_bytes: bytes | None = None,
+) -> str | None:
+    """Infer the FPK_E software profile (`'4192'`, `'83a'`, etc.) from a backup `Dflash.bin` or sibling `fpke_report.json`.
+
+    Used when recovering a cluster whose live `22 F189` / `22 F187` DIDs in DataFlash were erased.
+    """
+    eff_path = path if path is not None else (Path(candidate_dflash) if isinstance(candidate_dflash, (str, Path)) else None)
+    if eff_path is not None:
+        parent = eff_path.parent
+        for rep_name in ("fpke_report.json", "fpke_write_report.json"):
+            rep_file = parent / rep_name
+            if not rep_file.is_file():
+                continue
+            with contextlib.suppress(Exception):
+                meta = json.loads(rep_file.read_text(encoding="utf-8"))
+                if isinstance(meta, dict):
+                    sw_p = str(meta.get("sw_profile") or "").strip().lower()
+                    if sw_p in FPKE_PROFILES:
+                        return sw_p
+                    ident_meta = meta.get("ident")
+                    if isinstance(ident_meta, list) and ident_meta:
+                        return fpke_detect_sw_profile(ident_meta)
+    try:
+        raw = Path(candidate_dflash).read_bytes() if isinstance(candidate_dflash, (str, Path)) else bytes(candidate_dflash)
+    except Exception:
+        return None
+    df_ident = fpke_extract_dflash_ident(raw, cflash_bytes)
+    sw = df_ident.get("f189", "")
+    pn = df_ident.get("f187") or df_ident.get("f191") or ""
+    if sw or pn:
+        return fpke_detect_sw_profile(f189=sw, f187=pn)
+    return None
+
+
 # Hardware-verified 256-byte RAM-buffer reader applets (PSW ID|NP save/restore)
 FPKE_BFLASH_BUF_PAYLOAD_SHA256 = "310e3e70aede2e2ca80368f55cb8c7087d9ac611843e205dff87b360a701b2fb"
 FPKE_BFLASH_BUF_PAYLOAD = (
@@ -1347,6 +1388,7 @@ class FpkeCanLink:
         self._resolved_saved_return: tuple[str, int] | None = None
         self.sw_profile = sw_profile.strip().lower() if sw_profile else None
         self._explicit_sw_profile: str | None = self.sw_profile
+        self._fallback_sw_profile: str | None = None
         self._stack_profile_verified: bool = False
         self.is_closed = False
         self.level8_active = False
@@ -2113,8 +2155,16 @@ def _managed_fpke_link(
     keep_open: bool = False,
     via_gateway: bool = False,
     ecu_kind: str = "fpke",
+    sw_profile: str | None = None,
+    fallback_sw_profile: str | None = None,
 ) -> Iterator[FpkeCanLink]:
     """Yield an `FpkeCanLink`, keeping it open on exit when `keep_open=True` or when reusing an active session."""
+    norm_sw = fpke_get_profile(sw_profile)["name"] if sw_profile else None
+    norm_fb = (
+        fallback_sw_profile.strip().lower()
+        if (fallback_sw_profile and fallback_sw_profile.strip().lower() in FPKE_PROFILES)
+        else None
+    )
     active = get_active_fpke_link(port, interface, ecu_kind=ecu_kind)
     reused = (
         active is not None
@@ -2122,7 +2172,7 @@ def _managed_fpke_link(
         and (bus is None or getattr(active, "bus", None) is bus)
     )
     if keep_open or reused:
-        yield open_or_reuse_fpke_link(
+        lnk = open_or_reuse_fpke_link(
             port,
             interface=interface,
             log_path=log_path,
@@ -2130,6 +2180,14 @@ def _managed_fpke_link(
             via_gateway=via_gateway,
             ecu_kind=ecu_kind,
         )
+        if norm_sw is not None:
+            lnk._explicit_sw_profile = norm_sw
+            lnk.sw_profile = norm_sw
+            lnk._stack_profile_verified = False
+            lnk._resolved_saved_return = None
+        if norm_fb is not None:
+            lnk._fallback_sw_profile = norm_fb
+        yield lnk
     else:
         with FpkeCanLink(
             port,
@@ -2138,7 +2196,9 @@ def _managed_fpke_link(
             bus=bus,
             via_gateway=via_gateway,
             ecu_kind=ecu_kind,
+            sw_profile=norm_sw,
         ) as link:
+            link._fallback_sw_profile = norm_fb
             yield link
 
 
@@ -2154,6 +2214,8 @@ def _managed_fpke_session(
     gateway_bridge: bool = False,
     gateway_channel: int = 0,
     needs_level8: bool = True,
+    sw_profile: str | None = None,
+    fallback_sw_profile: str | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> Iterator[tuple[FpkeCanLink, bool]]:
     """Open an FPK_E CAN session over either direct CAN or a J533 gateway (with automatic Level-2 RAM-Bridge).
@@ -2166,6 +2228,12 @@ def _managed_fpke_session(
         Otherwise, enters `J533CanBridge` (`ch3 Diag CAN ↔ ch{gateway_channel}`) so 29-bit `0x1BFCA2xx`/`0x17FA0E14`
         pass transparently, runs the operation, and resets J533 cleanly back to Application on exit (`bridged=True`).
     """
+    norm_sw = fpke_get_profile(sw_profile)["name"] if sw_profile else None
+    norm_fb = (
+        fallback_sw_profile.strip().lower()
+        if (fallback_sw_profile and fallback_sw_profile.strip().lower() in FPKE_PROFILES)
+        else None
+    )
     if not via_gateway:
         with _managed_fpke_link(
             port,
@@ -2174,6 +2242,8 @@ def _managed_fpke_session(
             bus=bus,
             keep_open=keep_open,
             via_gateway=False,
+            sw_profile=norm_sw,
+            fallback_sw_profile=norm_fb,
         ) as link:
             yield link, False
         return
@@ -2186,6 +2256,8 @@ def _managed_fpke_session(
             bus=bus,
             keep_open=keep_open,
             via_gateway=True,
+            sw_profile=norm_sw,
+            fallback_sw_profile=norm_fb,
         ) as link:
             yield link, False
         return
@@ -2194,7 +2266,8 @@ def _managed_fpke_session(
     close_active_fpke_link()
     gateway_sends_stream = gateway_bridge and bus is None and interface not in FPKE_NATIVE_INTERFACES
     burst_profile: str | None = None
-    probe = FpkeCanLink(port, interface=interface, log_path=log_path, bus=bus, via_gateway=True)
+    probe = FpkeCanLink(port, interface=interface, log_path=log_path, bus=bus, via_gateway=True, sw_profile=norm_sw)
+    probe._fallback_sw_profile = norm_fb
     try:
         already_l8 = False
         try:
@@ -2212,9 +2285,9 @@ def _managed_fpke_session(
             return
 
         # A VAS 6154 sends one frame per 3-7 ms, too slow for the level-8 stream: the gateway sends it instead, so the
-        # table (which depends on the firmware profile) goes into its RAM with the bridge applet. It is built only for
-        # the profile the cluster reports itself: a guessed one forges the wrong pointer into its RAM.
-        burst_profile = _read_sw_profile(probe) if gateway_sends_stream else None
+        # table (which depends on the firmware profile) goes into its RAM with the bridge applet. When live DIDs are
+        # wiped on a corrupted cluster, fall back to an explicit or backup-inferred profile.
+        burst_profile = (norm_sw or _read_sw_profile(probe) or norm_fb) if gateway_sends_stream else None
         sup_pre = _check_fpke_link_support(probe, reporter=reporter)
         if sup_pre.get("non_continental"):
             raise RuntimeError(
@@ -2229,16 +2302,17 @@ def _managed_fpke_session(
                 )
             )
     finally:
-        probe.close()
+        if not probe.level8_active:
+            probe.close()
     if gateway_sends_stream and burst_profile is None:
         raise RuntimeError(
             tr(
                 "Панель приборов не сообщила версию ПО (нет ответа на UDS 22 F189 / F187), а без неё шлюзу J533 "
-                "нельзя загрузить поток уровня 8. Включите зажигание (KL15), дождитесь, пока панель проснётся, "
-                "и повторите.",
+                "нельзя загрузить поток уровня 8. Выберите бэкап DataFlash для восстановления (или укажите профиль ПО) "
+                "либо включите зажигание (KL15) и повторите.",
                 "The instrument cluster did not report its software version (no answer to UDS 22 F189 / F187), "
-                "and the J533 gateway cannot be given the level-8 stream without it. Switch the ignition (KL15) "
-                "on, wait for the cluster to wake up, and retry.",
+                "and the J533 gateway cannot be given the level-8 stream without it. Select a DataFlash backup "
+                "to restore (or specify the SW profile), or switch ignition (KL15) on and retry.",
             )
         )
     if not gateway_bridge:
@@ -2279,8 +2353,10 @@ def _managed_fpke_session(
             log_path=log_path,
             bus=bridge.bus,
             via_gateway=False,
-            sw_profile=burst_profile,
+            sw_profile=norm_sw or burst_profile,
         ) as br_link:
+            br_link._explicit_sw_profile = norm_sw
+            br_link._fallback_sw_profile = norm_fb
             if burst_profile:
                 br_link.gateway_burst = bridge.fire_burst
                 br_link.gateway_burst_profile = burst_profile
@@ -2387,7 +2463,7 @@ def _resolve_link_profile(link: FpkeCanLink) -> dict[str, Any]:
 
 
 def _probe_link_sw_profile(link: FpkeCanLink, *, force: bool = False) -> str:
-    """Detect `link.sw_profile` (`'83a'`, `'1703'`, or `'1711'`) via UDS `22 F189` / `22 F187`."""
+    """Detect `link.sw_profile` via UDS `22 F189` / `22 F187`, falling back to backup-inferred `_fallback_sw_profile` if DIDs were erased."""
     explicit = getattr(link, "_explicit_sw_profile", None)
     if explicit in FPKE_PROFILES:
         link.sw_profile = str(explicit)
@@ -2396,28 +2472,47 @@ def _probe_link_sw_profile(link: FpkeCanLink, *, force: bool = False) -> str:
     if not force and cur in FPKE_PROFILES:
         return str(cur)
     detected = _read_sw_profile(link)
+    fallback = getattr(link, "_fallback_sw_profile", None)
+    # If F189 (actual SW version) is missing on the live cluster, a PN-only heuristic (e.g. 83A920800B -> 4320 vs 4192)
+    # is ambiguous — prefer the exact SW profile inferred from the backup DataFlash when available.
+    if not getattr(link, "_last_ident_sw", "") and fallback in FPKE_PROFILES:
+        if fallback != cur:
+            link._stack_profile_verified = False
+            link._resolved_saved_return = None
+        link.sw_profile = str(fallback)
+        return str(fallback)
     if detected:
         if detected != cur:
             link._stack_profile_verified = False
             link._resolved_saved_return = None
         link.sw_profile = detected
         return detected
-    if cur in FPKE_PROFILES:
+    if fallback in FPKE_PROFILES:
+        if fallback != cur:
+            link._stack_profile_verified = False
+            link._resolved_saved_return = None
+        link.sw_profile = str(fallback)
+        return str(fallback)
+    if not force and cur in FPKE_PROFILES:
         return str(cur)
     link.sw_profile = "83a"
     return "83a"
 
 
 def _read_sw_profile(link: FpkeCanLink) -> str | None:
-    """The profile the cluster reports itself in UDS `22 F189` / `22 F187`, or None when it answers neither."""
+    """The profile the cluster reports itself in UDS `22 F189` / `22 F187`, or None when neither is present."""
     f189_str = ""
     f187_str = ""
     with contextlib.suppress(Exception):
         r89 = link.request_uds(b"\x22\xf1\x89", 0x62, timeout=0.8)
-        f189_str = r89[3:].decode("latin1", errors="ignore").strip("\x00 ")
+        f189_str = r89[3:].decode("latin1", errors="ignore").strip("\x00\xff ")
     with contextlib.suppress(Exception):
         r87 = link.request_uds(b"\x22\xf1\x87", 0x62, timeout=0.8)
-        f187_str = r87[3:].decode("latin1", errors="ignore").strip("\x00 ")
+        f187_str = r87[3:].decode("latin1", errors="ignore").strip("\x00\xff ")
+    if f189_str and not any(ch.isalnum() for ch in f189_str):
+        f189_str = ""
+    if f187_str and not any(ch.isalnum() for ch in f187_str):
+        f187_str = ""
     if f189_str or f187_str:
         link._last_ident_sw = f189_str
         link._last_ident_pn = f187_str
@@ -2641,18 +2736,19 @@ def fpke_establish_level8(
         link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
     link._stack_profile_verified = False
     if link.gateway_burst is not None:
-        # The gateway holds the stream for one profile: the cluster answering now must report that same one
+        # The gateway holds the stream for one profile: if the cluster still reports DIDs, verify they agree
         want = str(link.gateway_burst_profile).upper()
         live = _read_sw_profile(link)
-        if live != link.gateway_burst_profile:
+        explicit_prof = getattr(link, "_explicit_sw_profile", None)
+        if live is not None and live != link.gateway_burst_profile and explicit_prof != link.gateway_burst_profile:
             raise RuntimeError(
                 tr(
                     f"Поток уровня 8 не отправлен: шлюз J533 загружен потоком для ПО панели {want}, а панель "
-                    f"сейчас отвечает на UDS 22 F189 / F187: {live.upper() if live else 'нет ответа'}. "
+                    f"сейчас отвечает на UDS 22 F189 / F187: {live.upper()}. "
                     "Повторите операцию.",
                     f"The level-8 stream was not sent: the J533 gateway holds the stream for cluster software "
                     f"{want}, but the cluster now answers UDS 22 F189 / F187 with: "
-                    f"{live.upper() if live else 'no answer'}. Retry the operation.",
+                    f"{live.upper()}. Retry the operation.",
                 )
             )
     elif getattr(link, "_explicit_sw_profile", None) is None:
@@ -3464,6 +3560,100 @@ def _apply_dflash_hardware_blank_check(
     return dflash_clean
 
 
+def _probe_live_cflash_eel_layout(link: FpkeCanLink) -> dict[str, Any] | None:
+    """Read the 24-byte FDL/EEL descriptor and `ID-L` table directly from live CodeFlash via `UDS 0x23`."""
+    for known_off in (0x19F150, 0x1B87C0, 0x1EAB60):
+        with contextlib.suppress(Exception):
+            desc = fpke_read_memory_0x23(link, FPKE_CFLASH_ADDR + known_off, 0x18, timeout=0.8)
+            if len(desc) != 0x18 or desc[0x10:0x18] not in (FDL_POOL_MAGIC_120MHZ, FDL_POOL_MAGIC):
+                continue
+            vblk_blocks, threshold, idl, _ram, n_ids = struct.unpack_from("<HHIIH", desc, 0)
+            _mhz, _fdl_blocks, eel_start, eel_blocks = struct.unpack_from("<HHHH", desc, 0x10)
+            idl_off = idl & 0xFFFFFF
+            if not (0 < vblk_blocks < 64 and 0 < n_ids < 512 and idl_off + 4 * n_ids <= FPKE_CFLASH_SIZE):
+                continue
+            total_idl = 4 * n_ids
+            idl_buf = bytearray()
+            for rel in range(0, total_idl, 480):
+                part = fpke_read_memory_0x23(
+                    link,
+                    FPKE_CFLASH_ADDR + idl_off + rel,
+                    min(480, total_idl - rel),
+                    timeout=1.0,
+                )
+                idl_buf.extend(part)
+            if len(idl_buf) == total_idl:
+                ids = dict(struct.unpack_from("<HH", idl_buf, 4 * i) for i in range(n_ids))
+                vb = vblk_blocks * 64
+                return {
+                    "vb": vb,
+                    "n_vb": (eel_blocks * 64) // vb,
+                    "base": eel_start * 64,
+                    "threshold": threshold,
+                    "ids": ids,
+                }
+    return None
+
+
+def _ensure_session_with_profile_fallback(
+    link: FpkeCanLink,
+    *,
+    frame_delay: float = FPKE_DEFAULT_FRAME_DELAY,
+    wake_seconds: float = 4.0,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, Any]:
+    """Establish diagnostic memory access, automatically iterating SW profiles when live DID F189 is blank."""
+    try:
+        return fpke_ensure_level8(
+            link,
+            frame_delay=frame_delay,
+            wake_seconds=wake_seconds,
+            reporter=reporter,
+        )
+    except RuntimeError as first_err:
+        if (
+            getattr(link, "_explicit_sw_profile", None) is not None
+            or getattr(link, "_last_ident_sw", "")
+            or link.gateway_burst is not None
+        ):
+            raise
+        tried: set[str] = {str(getattr(link, "sw_profile", "") or "")}
+        seen_sha: set[str] = set()
+        if getattr(link, "sw_profile", None) in FPKE_PROFILES:
+            seen_sha.add(str(FPKE_PROFILES[str(link.sw_profile)]["template_sha256"]))
+        last_err: Exception = first_err
+        for cand_name, cand_prof in FPKE_PROFILES.items():
+            reporter.check_cancelled()
+            sha = str(cand_prof["template_sha256"])
+            if cand_name in tried or sha in seen_sha:
+                continue
+            tried.add(cand_name)
+            seen_sha.add(sha)
+            reporter.info(
+                tr(
+                    f"Идентификация F189 отсутствует — проверка профиля ПО {cand_name}…",
+                    f"Missing F189 identification — trying SW profile {cand_name}…",
+                )
+            )
+            link._explicit_sw_profile = cand_name
+            link.sw_profile = cand_name
+            try:
+                info = fpke_ensure_level8(
+                    link,
+                    frame_delay=frame_delay,
+                    wake_seconds=0.3,
+                    reporter=reporter,
+                )
+                link._explicit_sw_profile = None
+                _refine_link_profile_from_stack(link, force=True)
+                return info
+            except RuntimeError as exc:
+                last_err = exc
+                continue
+        link._explicit_sw_profile = None
+        raise last_err from first_err
+
+
 def can_fpke_full_read(
     port: str,
     *,
@@ -3479,6 +3669,7 @@ def can_fpke_full_read(
     read_cflash: bool = False,
     cflash_bytes: bytes | None = None,
     ident: list[dict[str, str]] | None = None,
+    sw_profile: str | None = None,
     keep_open: bool = False,
     via_gateway: bool = False,
     gateway_bridge: bool = False,
@@ -3524,6 +3715,7 @@ def can_fpke_full_read(
         gateway_bridge=gateway_bridge,
         gateway_channel=gateway_channel,
         needs_level8=True,
+        sw_profile=sw_profile,
         reporter=reporter,
     ) as (link, bridged):
         eff_stream = use_stream and (not via_gateway or bridged)
@@ -3549,7 +3741,7 @@ def can_fpke_full_read(
                 total_steps,
                 tr("Проверка доступа уровня 8 по CAN", "Checking level 8 CAN access"),
             )
-            exploit_info = fpke_ensure_level8(
+            exploit_info = _ensure_session_with_profile_fallback(
                 link,
                 frame_delay=frame_delay,
                 wake_seconds=eff_wake,
@@ -3835,6 +4027,7 @@ def can_fpke_read_region(
     fd11_key_hex: str | None = None,
     output_path: Path | None = None,
     session_dir: Path | None = None,
+    sw_profile: str | None = None,
     keep_open: bool = False,
     via_gateway: bool = False,
     gateway_bridge: bool = False,
@@ -3888,6 +4081,7 @@ def can_fpke_read_region(
         gateway_bridge=gateway_bridge,
         gateway_channel=gateway_channel,
         needs_level8=(mode != "known-key"),
+        sw_profile=sw_profile,
         reporter=reporter,
     ) as (link, bridged):
         eff_stream = use_stream and mode != "known-key" and (not via_gateway or bridged)
@@ -3905,7 +4099,7 @@ def can_fpke_read_region(
                 access_info: dict[str, Any] = {"exploit": False, "vendor_level": 6, "fd11_identifier": fd11_id}
             else:
                 reporter.step(1, 2, tr("Проверка доступа уровня 8 по CAN", "Checking level 8 CAN access"))
-                access_info = fpke_ensure_level8(
+                access_info = _ensure_session_with_profile_fallback(
                     link,
                     frame_delay=frame_delay,
                     wake_seconds=eff_wake,
@@ -5393,6 +5587,7 @@ def can_fpke_write_dflash(
     full_rewrite: bool = False,
     allow_foreign: bool = False,
     reset_after: bool = True,
+    sw_profile: str | None = None,
     keep_open: bool = True,
     via_gateway: bool = False,
     gateway_bridge: bool = False,
@@ -5417,7 +5612,8 @@ def can_fpke_write_dflash(
     from contitool.core.kombi import is_kombi_dflash
 
     verify_fpke_self_tests()
-    cand_bytes = Path(candidate_dflash).read_bytes() if isinstance(candidate_dflash, (str, Path)) else bytes(candidate_dflash)
+    cand_path = Path(candidate_dflash) if isinstance(candidate_dflash, (str, Path)) else None
+    cand_bytes = cand_path.read_bytes() if cand_path is not None else bytes(candidate_dflash)
     if is_kombi_dflash(cand_bytes):
         raise ValueError(
             tr(
@@ -5439,6 +5635,7 @@ def can_fpke_write_dflash(
         if isinstance(base_dflash, (str, Path))
         else (bytes(base_dflash) if base_dflash is not None else None)
     )
+    inferred_sw = fpke_infer_backup_sw_profile(cand_bytes, path=cand_path, cflash_bytes=cflash_bytes)
 
     out_dir = session_dir or default_session_dir(None, "fpke_write")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -5462,6 +5659,8 @@ def can_fpke_write_dflash(
         gateway_bridge=gateway_bridge,
         gateway_channel=gateway_channel,
         needs_level8=True,
+        sw_profile=sw_profile,
+        fallback_sw_profile=inferred_sw,
         reporter=reporter,
     ) as (link, bridged):
         eff_wake = min(wake_seconds, 2.0) if bridged else wake_seconds
@@ -5469,7 +5668,7 @@ def can_fpke_write_dflash(
         try:
             # Step 1: Level 8 access
             reporter.step(1, total_steps, tr("Проверка доступа уровня 8 по CAN", "Checking level 8 CAN access"))
-            access_info = fpke_ensure_level8(
+            access_info = _ensure_session_with_profile_fallback(
                 link,
                 frame_delay=frame_delay,
                 wake_seconds=eff_wake,
@@ -5502,17 +5701,21 @@ def can_fpke_write_dflash(
                 )
             idauth_unlocked = True
 
-            dflash_before, before_meta = _read_verified_dflash(
+            dflash_before_raw, before_meta = _read_verified_dflash(
                 link,
                 use_stream=False,
                 label="DataFlash (backup)",
                 reporter=reporter,
             )
+            eff_cflash: bytes | dict[str, Any] | None = (
+                cflash_bytes if cflash_bytes is not None else _probe_live_cflash_eel_layout(link)
+            )
+            dflash_before, _ = normalize_fpke_dflash_for_faci(dflash_before_raw, eff_cflash)
             atomic_write(before_path, dflash_before)
-            before_info = analyze_fpke_dflash(dflash_before, cflash_bytes)
-            cand_info = analyze_fpke_dflash(cand_bytes, cflash_bytes)
+            before_info = analyze_fpke_dflash(dflash_before, eff_cflash)
+            cand_info = analyze_fpke_dflash(cand_bytes, eff_cflash)
 
-            # Foreign cluster safety check (FD11 identifier & vendor keys in EEL 0x63)
+            # Foreign cluster safety check (FD11 identifier & vendor keys in EEL 0x63, or sibling ExtraArea IDCODE on recovery)
             live_fd11 = before_info.get("fd11_identifier")
             cand_fd11 = cand_info.get("fd11_identifier")
             if live_fd11 and (not cand_fd11 or live_fd11 != cand_fd11) and not allow_foreign:
@@ -5526,6 +5729,23 @@ def can_fpke_write_dflash(
                         "Use the “Donor transfer” tab to transfer immo, keys, odometer, and CP safely.",
                     )
                 )
+            if not live_fd11 and cand_path is not None and not allow_foreign:
+                sibling_extra = cand_path.parent / "ExtraArea.bin"
+                if sibling_extra.is_file():
+                    sib_raw = b""
+                    with contextlib.suppress(OSError):
+                        sib_raw = sibling_extra.read_bytes()
+                    if len(sib_raw) >= 0x60:
+                        sib_idcode = bytes(sib_raw[0x50:0x60])
+                        if sib_idcode != b"\xff" * 16 and sib_idcode != candidate_idcode:
+                            raise RuntimeError(
+                                tr(
+                                    "Отказано в записи чужого бэкапа DataFlash: IDCODE процессора в папке бэкапа "
+                                    "не совпадает с подключённой приборной панелью.",
+                                    "Refusing to write a foreign DataFlash backup: MCU IDCODE in the backup folder "
+                                    "does not match the connected instrument cluster.",
+                                )
+                            )
 
             # Step 3: Hardware Blank-Check & differential block job calculation
             reporter.step(
@@ -5536,19 +5756,19 @@ def can_fpke_write_dflash(
                     "Hardware Blank-Check & calculating DataFlash block updates",
                 ),
             )
-            lay = fpke_eel_layout(cflash_bytes, dflash_before)
+            lay = fpke_eel_layout(eff_cflash, dflash_before)
             vb_sz = lay["vb"]
             n_vb = lay["n_vb"]
             pool_end = lay["base"] + n_vb * vb_sz
 
             ref_base = base_bytes if base_bytes is not None else dflash_before
-            change_summary = summarize_fpke_dflash_changes(ref_base, cand_bytes, cflash_bytes)
-            eel_updates = extract_fpke_eel_updates(ref_base, cand_bytes, cflash_bytes)
-            ref_clean_df, ref_mask = normalize_fpke_dflash_for_faci(ref_base, cflash_bytes)
-            cand_clean_df, cand_mask = normalize_fpke_dflash_for_faci(cand_bytes, cflash_bytes)
+            change_summary = summarize_fpke_dflash_changes(ref_base, cand_bytes, eff_cflash)
+            eel_updates = extract_fpke_eel_updates(ref_base, cand_bytes, eff_cflash)
+            ref_clean_df, ref_mask = normalize_fpke_dflash_for_faci(ref_base, eff_cflash)
+            cand_clean_df, cand_mask = normalize_fpke_dflash_for_faci(cand_bytes, eff_cflash)
             can_smart_append_without_base = False
             if base_bytes is None and not full_rewrite and eel_updates:
-                cand_lay = fpke_eel_layout(cflash_bytes, cand_bytes)
+                cand_lay = fpke_eel_layout(eff_cflash, cand_bytes)
                 if cand_lay["base"] == lay["base"] and cand_lay["vb"] == vb_sz and cand_lay["n_vb"] == n_vb and cand_lay["ids"] == lay["ids"]:
                     _, live_latest_ids = eel_parse_pool(lay, ref_clean_df, ref_mask)
                     _, cand_latest_ids = eel_parse_pool(cand_lay, cand_clean_df, cand_mask)
@@ -5586,55 +5806,97 @@ def can_fpke_write_dflash(
                 else:
                     write_mode = "smart_tail_update"
 
-                live_clean_df, live_mask = normalize_fpke_dflash_for_faci(dflash_before, cflash_bytes)
-                live_clean_mut = bytearray(live_clean_df)
-                live_mask_mut = bytearray(live_mask)
-                scanned_eel_offsets: set[int] = set()
-                scanned_tail_offsets: set[int] = set()
-
-                if use_smart_eel or use_smart_both:
-                    blocks_live, _ = eel_parse_pool(lay, live_clean_df, live_mask)
-                    active_nums = {b["vb"] for b in blocks_live if b["state"] == "active"}
-                    ring_start = 0
-                    if 0 in active_nums and (n_vb - 1) in active_nums and len(active_nums) < n_vb:
-                        ring_start = n_vb - 1
-                        while ((ring_start - 1) % n_vb) in active_nums:
-                            ring_start = (ring_start - 1) % n_vb
-                    active_sorted = sorted(
-                        (b for b in blocks_live if b["state"] == "active"),
-                        key=lambda blk: (blk["ec"] or 0, (blk["vb"] - ring_start) % n_vb),
+                if link.interface in FPKE_NATIVE_INTERFACES:
+                    # Single 64 KiB FACI Blank-Check pass (~6.5 s): faster than multiple applet round-trips and
+                    # guarantees Dflash_before.bin + all 28 VBs carry exact hardware BCST.
+                    live_clean_df, live_mask = fpke_read_dflash_blank_checked(
+                        link,
+                        offset=0,
+                        length=FPKE_DFLASH_SIZE,
+                        cpu_dflash=dflash_before_raw,
+                        reporter=reporter,
                     )
-                    if not active_sorted:
+                    dflash_before = live_clean_df
+                    atomic_write(before_path, dflash_before)
+                    live_clean_mut = bytearray(live_clean_df)
+                    live_mask_mut = bytearray(live_mask)
+                    blocks_live, _ = eel_parse_pool(lay, live_clean_df, live_mask)
+                    if (use_smart_eel or use_smart_both) and not any(b["state"] == "active" for b in blocks_live):
                         raise RuntimeError("No active EEL virtual blocks found in live DataFlash pool")
-                    head_vb = active_sorted[-1]["vb"]
-                    scan_vbs = [head_vb, (head_vb + 1) % n_vb, (head_vb + 2) % n_vb]
-                    for v_idx in scan_vbs:
-                        vb_off = lay["base"] + v_idx * vb_sz
-                        bc_slice, bc_mask = fpke_read_dflash_blank_checked(
-                            link,
-                            offset=vb_off,
-                            length=vb_sz,
-                            cpu_dflash=dflash_before,
-                            reporter=reporter,
-                        )
-                        live_clean_mut[vb_off : vb_off + vb_sz] = bc_slice
-                        live_mask_mut[vb_off : vb_off + vb_sz] = bc_mask
-                        for bo in range(vb_off, vb_off + vb_sz, 64):
-                            scanned_eel_offsets.add(bo)
+                    scanned_eel_offsets: set[int] = (
+                        set(range(lay["base"], pool_end, 64)) if (use_smart_eel or use_smart_both) else set()
+                    )
+                    scanned_tail_offsets: set[int] = {
+                        o for t_off in tail_diff_128_offsets for o in (t_off, t_off + 64)
+                    }
+                else:
+                    live_clean_df, live_mask = normalize_fpke_dflash_for_faci(dflash_before_raw, eff_cflash)
+                    live_clean_mut = bytearray(live_clean_df)
+                    live_mask_mut = bytearray(live_mask)
+                    scanned_eel_offsets = set()
+                    scanned_tail_offsets = set()
 
-                if use_smart_tail or use_smart_both:
-                    for t_off in tail_diff_128_offsets:
-                        bc_slice, bc_mask = fpke_read_dflash_blank_checked(
-                            link,
-                            offset=t_off,
-                            length=128,
-                            cpu_dflash=dflash_before,
-                            reporter=reporter,
+                    if use_smart_eel or use_smart_both:
+                        blocks_live, _ = eel_parse_pool(lay, live_clean_df, live_mask)
+                        active_nums = {b["vb"] for b in blocks_live if b["state"] == "active"}
+                        ring_start = 0
+                        if 0 in active_nums and (n_vb - 1) in active_nums and len(active_nums) < n_vb:
+                            ring_start = n_vb - 1
+                            while ((ring_start - 1) % n_vb) in active_nums:
+                                ring_start = (ring_start - 1) % n_vb
+                        active_sorted = sorted(
+                            (b for b in blocks_live if b["state"] == "active"),
+                            key=lambda blk: (blk["ec"] or 0, (blk["vb"] - ring_start) % n_vb),
                         )
-                        live_clean_mut[t_off : t_off + 128] = bc_slice
-                        live_mask_mut[t_off : t_off + 128] = bc_mask
-                        scanned_tail_offsets.add(t_off)
-                        scanned_tail_offsets.add(t_off + 64)
+                        if not active_sorted:
+                            raise RuntimeError("No active EEL virtual blocks found in live DataFlash pool")
+                        head_vb = active_sorted[-1]["vb"]
+                        scan_vbs = [head_vb, (head_vb + 1) % n_vb, (head_vb + 2) % n_vb]
+                        for v_idx in scan_vbs:
+                            vb_off = lay["base"] + v_idx * vb_sz
+                            bc_slice, bc_mask = fpke_read_dflash_blank_checked(
+                                link,
+                                offset=vb_off,
+                                length=vb_sz,
+                                cpu_dflash=dflash_before_raw,
+                                reporter=reporter,
+                            )
+                            live_clean_mut[vb_off : vb_off + vb_sz] = bc_slice
+                            live_mask_mut[vb_off : vb_off + vb_sz] = bc_mask
+                            for bo in range(vb_off, vb_off + vb_sz, 64):
+                                scanned_eel_offsets.add(bo)
+                        blocks_live, _ = eel_parse_pool(lay, bytes(live_clean_mut), live_mask_mut)
+                        # If hardware Blank-Check revealed `(head_vb + 1)` is also active, scan the whole pool so we
+                        # never overwrite a live VB.
+                        if blocks_live[(head_vb + 1) % n_vb]["state"] == "active":
+                            full_bc_df, full_bc_mask = fpke_read_dflash_blank_checked(
+                                link,
+                                offset=lay["base"],
+                                length=n_vb * vb_sz,
+                                cpu_dflash=dflash_before_raw,
+                                reporter=reporter,
+                            )
+                            live_clean_mut[lay["base"] : pool_end] = full_bc_df
+                            live_mask_mut[lay["base"] : pool_end] = full_bc_mask
+                            scanned_eel_offsets = set(range(lay["base"], pool_end, 64))
+                            blocks_live, _ = eel_parse_pool(lay, bytes(live_clean_mut), live_mask_mut)
+
+                    if use_smart_tail or use_smart_both:
+                        for t_off in tail_diff_128_offsets:
+                            bc_slice, bc_mask = fpke_read_dflash_blank_checked(
+                                link,
+                                offset=t_off,
+                                length=128,
+                                cpu_dflash=dflash_before_raw,
+                                reporter=reporter,
+                            )
+                            live_clean_mut[t_off : t_off + 128] = bc_slice
+                            live_mask_mut[t_off : t_off + 128] = bc_mask
+                            scanned_tail_offsets.add(t_off)
+                            scanned_tail_offsets.add(t_off + 64)
+
+                    dflash_before = bytes(live_clean_mut)
+                    atomic_write(before_path, dflash_before)
 
                 live_clean_df = bytes(live_clean_mut)
                 live_mask = live_mask_mut
@@ -5643,15 +5905,15 @@ def can_fpke_write_dflash(
 
                 if use_smart_eel or use_smart_both:
                     synth_before_mask = eel_faci_word_mask(lay, live_clean_df)
-                    appended_df = eel_append_records(live_clean_df, eel_updates, cflash_bytes)
-                    eel_target_clean, eel_target_mask = normalize_fpke_dflash_for_faci(appended_df, cflash_bytes)
+                    appended_df = eel_append_records(live_clean_df, eel_updates, eff_cflash)
+                    eel_target_clean, eel_target_mask = normalize_fpke_dflash_for_faci(appended_df, eff_cflash)
                     blocks_after, _ = eel_parse_pool(lay, eel_target_clean, eel_target_mask)
                     newly_activated_vbs = {
                         v_idx
                         for v_idx in range(n_vb)
                         if blocks_live[v_idx]["state"] != "active" and blocks_after[v_idx]["state"] == "active"
                     }
-                    # Check if rollover touched any VB outside `scan_vbs` and blank-check it as well
+                    # Check if rollover touched any VB outside `scanned_eel_offsets` and blank-check it as well
                     for v_idx in range(n_vb):
                         vb_off = lay["base"] + v_idx * vb_sz
                         if vb_off in scanned_eel_offsets:
@@ -5665,7 +5927,7 @@ def can_fpke_write_dflash(
                                 link,
                                 offset=vb_off,
                                 length=vb_sz,
-                                cpu_dflash=dflash_before,
+                                cpu_dflash=dflash_before_raw,
                                 reporter=reporter,
                             )
                             live_clean_mut[vb_off : vb_off + vb_sz] = bc_slice
@@ -5676,6 +5938,8 @@ def can_fpke_write_dflash(
                                 scanned_eel_offsets.add(bo)
                     live_clean_df = bytes(live_clean_mut)
                     live_mask = live_mask_mut
+                    dflash_before = live_clean_df
+                    atomic_write(before_path, dflash_before)
                     # Apply all newly added, newly erased (invalid VB rollover), or modified EEL words while
                     # preserving exact hardware BCST on untouched words inside already-active VBs.
                     for bo in scanned_eel_offsets:
@@ -5727,9 +5991,9 @@ def can_fpke_write_dflash(
                 )
             else:
                 write_mode = "full_blank_checked_diff"
-                target_clean_df, target_mask = normalize_fpke_dflash_for_faci(cand_bytes, cflash_bytes)
+                target_clean_df, target_mask = normalize_fpke_dflash_for_faci(cand_bytes, eff_cflash)
                 # The CPU-read backup already tells how many blocks change: refuse before the 64 KB blank-check
-                est_clean_df, est_mask = normalize_fpke_dflash_for_faci(dflash_before, cflash_bytes)
+                est_clean_df, est_mask = normalize_fpke_dflash_for_faci(dflash_before_raw, eff_cflash)
                 _refuse_slow_adapter_write(link.interface, len(_build_faci_block_jobs(
                     est_clean_df, est_mask, target_clean_df, target_mask, vb_size=vb_sz, pool_end=pool_end
                 )))
@@ -5737,9 +6001,11 @@ def can_fpke_write_dflash(
                     link,
                     offset=0,
                     length=FPKE_DFLASH_SIZE,
-                    cpu_dflash=dflash_before,
+                    cpu_dflash=dflash_before_raw,
                     reporter=reporter,
                 )
+                dflash_before = live_clean_df
+                atomic_write(before_path, dflash_before)
                 block_jobs = _build_faci_block_jobs(
                     live_clean_df,
                     live_mask,
@@ -5838,7 +6104,7 @@ def can_fpke_write_dflash(
             atomic_write(dflash_path, dflash_readback)
 
             # Verify every updated EEL record in the full 64 KB readback image
-            lay_rb = fpke_eel_layout(cflash_bytes, dflash_readback)
+            lay_rb = fpke_eel_layout(eff_cflash, dflash_readback)
             for ident, expected_rec in eel_updates.items():
                 got_rec, got_src = eel_read_record_any(lay_rb, dflash_readback, ident)
                 if got_src.get("generation") != "current" or got_rec != expected_rec:
@@ -5866,7 +6132,7 @@ def can_fpke_write_dflash(
                 reset_info = fpke_trigger_swresa_reset(link, wake_seconds=eff_wake, reporter=reporter)
 
             prof = _resolve_link_profile(link)
-            readback_secrets = analyze_fpke_dflash(dflash_readback, cflash_bytes)
+            readback_secrets = analyze_fpke_dflash(dflash_readback, eff_cflash)
             elapsed_s = round(time.monotonic() - started, 3)
             report: dict[str, Any] = {
                 "ok": True,

@@ -76,6 +76,7 @@ from contitool.core.elv import (
     elv_detect_profile,
     is_elv_ident,
 )
+from contitool.core.ars4b import ars4b_support_info, is_ars4b_ident
 from contitool.core.fpke import fpke_support_info, is_fpke_ident
 from contitool.core.mrr import mrr_support_info
 from contitool.core.analyzer import (
@@ -1612,7 +1613,7 @@ def can_identify(
     result: dict[str, Any] = {
         "responding": False,
         "ident": [],
-        "ecu_kind": norm_target if norm_target in ("fpke", "kombi", "bcm", "mrr", "elv") else "j533",
+        "ecu_kind": norm_target if norm_target in ("fpke", "kombi", "bcm", "mrr", "ars4b", "elv") else "j533",
     }
     in_fbl = False
     probed_fpke = False
@@ -1651,7 +1652,8 @@ def can_identify(
                     )
                 )
             probed_bcm = True
-        elif norm_target == "mrr":
+        elif norm_target in ("mrr", "ars4b"):
+            # Both radars answer on 0x757 -> 0x7C1; the passport decides which platform this is.
             ok_mrr, in_fbl = _probe_mrr_uds_once(link, timeout=0.35 if bus is not None else 0.7)
             if not ok_mrr:
                 raise RuntimeError(
@@ -1835,23 +1837,36 @@ def can_identify(
                 reporter.warning(sup["warning"])
             skip_gateway_checks = True
         elif probed_mrr:
-            result["ecu_kind"] = "mrr"
+            # Both radars answer on 0x757 -> 0x7C1: the passport decides which platform this is.
+            is_ars4b = is_ars4b_ident(result["ident"])
+            result["ecu_kind"] = "ars4b" if is_ars4b else "mrr"
             result["diag_addr"] = "13"
             result["uds_tx_id"] = f"0x{MRR_UDS_TX_ID:03X}"
             result["uds_rx_id"] = f"0x{MRR_UDS_RX_ID:03X}"
             if not direct_raw_ok:
                 result["capabilities"] = ["uds", "dtc", "terminal"]
-                result["memory_unavailable_reason"] = tr(
-                    "Работа с 29-битным XCP радара 13 ACC (0x1BFEBA00/01) требует адаптер с произвольным raw CAN "
-                    "(CANable / SLCAN / candleLight или VAS 6154 / VNCI с полным RawMode). "
-                    "По UDS доступны чтение паспорта, статуса, ошибок DTC и запись IKA/GFA.",
-                    "29-bit 13 ACC radar XCP operations (0x1BFEBA00/01) require an adapter with arbitrary raw CAN "
-                    "(CANable / SLCAN / candleLight, or a VAS 6154 / VNCI with full RawMode). "
-                    "UDS passport, status, DTCs, and IKA/GFA writes remain available.",
+                result["memory_unavailable_reason"] = (
+                    tr(
+                        "Работа с 29-битным XCP радара Continental ARS4B (0x1BFEBA00/01) требует адаптер с "
+                        "произвольным raw CAN (CANable / SLCAN / candleLight или VAS 6154 / VNCI с полным RawMode). "
+                        "По UDS доступны чтение паспорта, ошибок DTC и запись IKA/GFA.",
+                        "29-bit Continental ARS4B radar XCP operations (0x1BFEBA00/01) require an adapter with "
+                        "arbitrary raw CAN (CANable / SLCAN / candleLight, or a VAS 6154 / VNCI with full RawMode). "
+                        "UDS passport, DTCs, and IKA/GFA writes remain available.",
+                    )
+                    if is_ars4b
+                    else tr(
+                        "Работа с 29-битным XCP радара 13 ACC (0x1BFEBA00/01) требует адаптер с произвольным raw CAN "
+                        "(CANable / SLCAN / candleLight или VAS 6154 / VNCI с полным RawMode). "
+                        "По UDS доступны чтение паспорта, статуса, ошибок DTC и запись IKA/GFA.",
+                        "29-bit 13 ACC radar XCP operations (0x1BFEBA00/01) require an adapter with arbitrary raw CAN "
+                        "(CANable / SLCAN / candleLight, or a VAS 6154 / VNCI with full RawMode). "
+                        "UDS passport, status, DTCs, and IKA/GFA writes remain available.",
+                    )
                 )
             else:
                 result["capabilities"] = ["uds", "memory", "dtc", "terminal"]
-            sup = mrr_support_info(result["ident"])
+            sup = ars4b_support_info(result["ident"]) if is_ars4b else mrr_support_info(result["ident"])
             result["officially_supported"] = bool(sup["verified"])
             if sup["warning"]:
                 result["support_warning"] = sup["warning"]

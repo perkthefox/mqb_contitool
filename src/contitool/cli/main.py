@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import inspect
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ from contitool import __version__
 from contitool.can import (
     FPKE_DEFAULT_FRAME_DELAY,
     FPKE_NATIVE_INTERFACES,
+    FPKE_PROFILES,
     SUPPORTED_CAN_INTERFACES,
     can_backup,
     can_bcm_adapt_ffb,
@@ -43,10 +45,17 @@ from contitool.can import (
     can_mrr_status,
     can_mrr_swap_status,
     can_mrr_write_keys,
-    can_elv_adapt,
+    can_ars4b_flash_app,
+    can_ars4b_read_app,
+    can_ars4b_read_keys,
+    can_ars4b_read_memory,
+    can_ars4b_read_patch_flash,
+    can_ars4b_status,
+    can_ars4b_write_keys,    can_elv_adapt,
     can_elv_check_bootloader,
     can_elv_clear_dtc,
     can_elv_read_dflash,
+    can_elv_read_dflash_spc,
     can_elv_read_idp,
     can_elv_reset_idac,
     can_elv_status,
@@ -123,6 +132,10 @@ from contitool.core import (
     clean_user_path,
     clear_dflash_slots,
     discover_hw_identity,
+    ELV_SPC_DFLASH_SIZE,
+    elv_is_dflash_bytes,
+    elv_is_spc_dflash_bytes,
+    elv_spc_analyze_dflash,
     erase_zdc_block,
     export_zdc_block,
     generate_rsa1024_e3_keypair,
@@ -1609,6 +1622,7 @@ def cmd_fpke(args: argparse.Namespace) -> int:
                 full_rewrite=getattr(args, "full_rewrite", False),
                 allow_foreign=getattr(args, "allow_foreign", False),
                 reset_after=not getattr(args, "no_reset", False),
+                sw_profile=getattr(args, "sw_profile", None),
                 keep_open=False,
                 via_gateway=via_gw,
                 gateway_bridge=via_gw,
@@ -1637,6 +1651,7 @@ def cmd_fpke(args: argparse.Namespace) -> int:
                 read_bflash=args.read_bflash,
                 read_cflash=args.read_cflash,
                 cflash_bytes=cf_bytes,
+                sw_profile=getattr(args, "sw_profile", None),
                 via_gateway=via_gw,
                 gateway_bridge=via_gw,
                 gateway_channel=gw_ch,
@@ -1670,6 +1685,7 @@ def cmd_fpke(args: argparse.Namespace) -> int:
                 fd11_key_hex=args.fd11_key,
                 output_path=out_file,
                 session_dir=sdir,
+                sw_profile=getattr(args, "sw_profile", None),
                 via_gateway=via_gw,
                 gateway_bridge=via_gw,
                 gateway_channel=gw_ch,
@@ -2390,6 +2406,350 @@ def cmd_mrr(args: argparse.Namespace) -> int:
     return 0
 
 
+def _ars4b_key(value: str, flag: str) -> bytes:
+    raw = bytes.fromhex(str(value).strip())
+    if len(raw) != 16:
+        raise ValueError(
+            tr(
+                f"{flag}: нужен 16-байтный ключ (32 hex-символа)",
+                f"{flag}: a 16-byte key (32 hex digits) is required",
+            )
+        )
+    return raw
+
+
+def _call_ars4b_cli(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Forward gateway routing kwargs to `can_ars4b_*` when supported by `fn`."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        params = {}
+    has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if not has_varkw and params:
+        for opt_k in ("via_gateway", "gateway_bridge", "gateway_channel", "db51_block"):
+            if opt_k in kwargs and opt_k not in params:
+                kwargs.pop(opt_k)
+    return fn(*args, **kwargs)
+
+
+def _ars4b_cli_resume_session_dir(base_out: Path, prefix: str) -> Path:
+    """Reuse `base_out` if it directly holds `app_state.json`, or an incomplete session subfolder under `base_out`."""
+    import json
+
+    if (base_out / "app_state.json").is_file():
+        return base_out
+    if base_out.is_dir():
+        cands: list[Path] = []
+        try:
+            for p in base_out.iterdir():
+                if p.is_dir() and (p.name.startswith(f"{prefix}_") or p.name.endswith(f"_{prefix}")):
+                    cands.append(p)
+        except OSError:
+            cands = []
+        cands.sort(key=lambda p: p.name, reverse=True)
+        for cand in cands:
+            st_file = cand / "app_state.json"
+            if not st_file.is_file():
+                continue
+            try:
+                st = json.loads(st_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            off = int(st.get("off", 0) or 0)
+            length = int(st.get("length", 0) or 0)
+            if 0 < off < length:
+                return cand
+    return default_session_dir(base_out, prefix)
+
+
+def cmd_ars4b(args: argparse.Namespace) -> int:
+    import json
+
+    from contitool.core.ars4b import (
+        apply_app_patch,
+        extract_ars4b_odx_app_image,
+        extract_ars4b_odx_db51_block,
+        inspect_app_patch,
+        is_ars4b_odx_or_frf_bytes,
+        resolve_companion_db51_for_app_file,
+        serialize_ars4b_db51_sidecar,
+    )
+
+    action = args.ars4b_action
+
+    if action == "inspect":
+        if not args.cflash:
+            raise ValueError(
+                tr(
+                    "Для ars4b inspect укажите --cflash (образ приложения)",
+                    "ars4b inspect requires --cflash (application image)",
+                )
+            )
+        raw_in = clean_user_path(args.cflash).read_bytes()
+        app_in = extract_ars4b_odx_app_image(raw_in)["app_image"] if is_ars4b_odx_or_frf_bytes(raw_in) else raw_in
+        report = inspect_app_patch(app_in)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
+
+    if action == "patch":
+        if not args.cflash or not args.output:
+            raise ValueError(
+                tr(
+                    "Для ars4b patch укажите --cflash ВХОДНОЙ.bin/.odx/.frf и -o / --output ВЫХОДНОЙ.bin",
+                    "ars4b patch requires --cflash INPUT.bin/.odx/.frf and -o / --output OUTPUT.bin",
+                )
+            )
+        src_p = clean_user_path(args.cflash)
+        out_p = clean_user_path(args.output)
+        if src_p.resolve() == out_p.resolve():
+            raise ValueError(tr("Отказ перезаписывать исходный дамп", "Refusing to overwrite input dump"))
+        raw_groups = getattr(args, "swap_groups", None)
+        parsed_groups: tuple[int, ...] | None = None
+        if raw_groups and not bool(getattr(args, "no_swap", False)):
+            parsed_groups = tuple(int(part.strip()) for part in str(raw_groups).split(",") if part.strip() != "")
+        raw_src = src_p.read_bytes()
+        is_cont = is_ars4b_odx_or_frf_bytes(raw_src)
+        app_src = extract_ars4b_odx_app_image(raw_src)["app_image"] if is_cont else raw_src
+        db51_blk = extract_ars4b_odx_db51_block(raw_src) if is_cont else None
+        patched, manifest = apply_app_patch(
+            app_src,
+            cp_off=not bool(getattr(args, "no_cp", False)),
+            swap_level=(
+                None
+                if bool(getattr(args, "no_swap", False))
+                else (None if getattr(args, "swap_level", None) is None else int(args.swap_level))
+            ),
+            swap_groups=parsed_groups,
+            bypass_self_check=not bool(getattr(args, "no_self_check", False)),
+        )
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_bytes(patched)
+        manifest["input_file"] = str(src_p)
+        manifest["output_file"] = str(out_p)
+        if db51_blk is not None:
+            sidecar_p = out_p.with_name(out_p.name + ".db51.json")
+            sidecar_p.write_text(
+                json.dumps(serialize_ars4b_db51_sidecar(db51_blk), ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            manifest["db51_sidecar"] = str(sidecar_p)
+        print(json.dumps(manifest, ensure_ascii=False, indent=2))
+        return 0
+
+    if action in ("write-keys", "flash-app", "auto-patch") and not bool(getattr(args, "yes", False)):
+        raise ValueError(
+            tr(
+                f"Команда ars4b {action} меняет ключи или прошивку радара. Для подтверждения добавьте флаг --yes.",
+                f"ars4b {action} changes radar keys or firmware. Pass --yes to confirm.",
+            )
+        )
+
+    if not args.port and args.interface not in ("j2534", "dpdu"):
+        raise ValueError(
+            tr(
+                "Укажите порт CAN-адаптера через --port (список портов: contitool can ports)",
+                "Specify CAN adapter port via --port (list available ports with: contitool can ports)",
+            )
+        )
+    _apply_allow_dpdu_driver(args)
+    port = args.port or ""
+
+    disp = _make_cli_display(args)
+    rep = disp.create_reporter()
+    via_gw = bool(getattr(args, "via_gateway", False))
+    gw_ch = 2 if getattr(args, "gateway_channel", None) is None else int(args.gateway_channel)
+    base_out = clean_user_path(args.output_dir) if getattr(args, "output_dir", None) else None
+
+    try:
+        if action == "status":
+            res = _call_ars4b_cli(
+                can_ars4b_status,
+                port,
+                interface=args.interface,
+                via_gateway=via_gw,
+                gateway_bridge=via_gw,
+                gateway_channel=gw_ch,
+                reporter=rep,
+            )
+        elif action == "read-keys":
+            s_dir = default_session_dir(base_out, "ars4b_keys") if base_out else None
+            res = _call_ars4b_cli(
+                can_ars4b_read_keys,
+                port,
+                interface=args.interface,
+                via_gateway=via_gw,
+                gateway_bridge=via_gw,
+                gateway_channel=gw_ch,
+                session_dir=s_dir,
+                reporter=rep,
+            )
+        elif action == "read-mem":
+            addr_arg = getattr(args, "address", None)
+            len_arg = getattr(args, "length", None)
+            if (addr_arg is None) != (len_arg is None):
+                raise ValueError(
+                    tr(
+                        "Для произвольного диапазона ars4b read-mem укажите оба параметра: --address и --length.",
+                        "Custom range for ars4b read-mem requires both --address and --length.",
+                    )
+                )
+            s_dir = default_session_dir(base_out, "ars4b_read")
+            res = _call_ars4b_cli(
+                can_ars4b_read_memory,
+                port,
+                region=(getattr(args, "region", "app") or "app").strip().lower(),
+                address=addr_arg,
+                length=len_arg,
+                interface=args.interface,
+                via_gateway=via_gw,
+                gateway_bridge=via_gw,
+                gateway_channel=gw_ch,
+                session_dir=s_dir,
+                reporter=rep,
+            )
+        elif action == "read-app":
+            if base_out is None:
+                raise ValueError(
+                    tr(
+                        "Для ars4b read-app укажите --output-dir (чтение приложения должно сохраняться на диск)",
+                        "ars4b read-app requires --output-dir (the application dump must be saved to disk)",
+                    )
+                )
+            s_dir = _ars4b_cli_resume_session_dir(base_out, "ars4b_app")
+            res = _call_ars4b_cli(
+                can_ars4b_read_app,
+                port,
+                interface=args.interface,
+                via_gateway=via_gw,
+                gateway_bridge=via_gw,
+                gateway_channel=gw_ch,
+                session_dir=s_dir,
+                with_dflash=not bool(getattr(args, "no_dflash", False)),
+                reporter=rep,
+            )
+        elif action == "auto-patch":
+            drv_bytes: bytes | None = None
+            chk_bytes: bytes | None = None
+            if getattr(args, "driver", None):
+                driver_p = clean_user_path(args.driver)
+                if not driver_p.is_file():
+                    raise FileNotFoundError(str(driver_p))
+                drv_bytes = driver_p.read_bytes()
+            if getattr(args, "check_payload", None):
+                chk_p = clean_user_path(args.check_payload)
+                if not chk_p.is_file():
+                    raise FileNotFoundError(str(chk_p))
+                chk_bytes = chk_p.read_bytes()
+            if base_out is None:
+                raise ValueError(
+                    tr(
+                        "Для ars4b auto-patch укажите --output-dir",
+                        "ars4b auto-patch requires --output-dir",
+                    )
+                )
+            raw_groups = getattr(args, "swap_groups", None)
+            parsed_groups = (
+                tuple(int(part.strip()) for part in str(raw_groups).split(",") if part.strip() != "")
+                if (raw_groups and not bool(getattr(args, "no_swap", False)))
+                else None
+            )
+            s_dir = _ars4b_cli_resume_session_dir(base_out, "ars4b_auto")
+            res = _call_ars4b_cli(
+                can_ars4b_read_patch_flash,
+                port,
+                driver_image=drv_bytes,
+                check_payload=chk_bytes,
+                cp_off=not bool(getattr(args, "no_cp", False)),
+                swap_level=None if bool(getattr(args, "no_swap", False)) else int(getattr(args, "swap_level", 3)),
+                swap_groups=parsed_groups,
+                bypass_self_check=not bool(getattr(args, "no_self_check", False)),
+                with_dflash=not bool(getattr(args, "no_dflash", False)),
+                interface=args.interface,
+                via_gateway=via_gw,
+                gateway_bridge=via_gw,
+                gateway_channel=gw_ch,
+                session_dir=s_dir,
+                ensure_launch_gate=not bool(getattr(args, "no_launch_gate", False)),
+                reporter=rep,
+            )
+        elif action == "write-keys":
+            current = _ars4b_key(args.current_ika, "--current-ika") if getattr(args, "current_ika", None) else None
+            if current is None:
+                raise ValueError(
+                    tr(
+                        "Для ars4b write-keys укажите --current-ika (32 hex)",
+                        "ars4b write-keys requires --current-ika (32 hex)",
+                    )
+                )
+            res = _call_ars4b_cli(
+                can_ars4b_write_keys,
+                port,
+                current_ika=current,
+                new_ika=_ars4b_key(args.new_ika, "--new-ika") if getattr(args, "new_ika", None) else None,
+                new_gfa=_ars4b_key(args.new_gfa, "--new-gfa") if getattr(args, "new_gfa", None) else None,
+                interface=args.interface,
+                via_gateway=via_gw,
+                gateway_bridge=via_gw,
+                gateway_channel=gw_ch,
+                reset_after=not bool(getattr(args, "no_reset", False)),
+                reporter=rep,
+            )
+        elif action == "flash-app":
+            if not getattr(args, "image", None):
+                raise ValueError(tr("Для ars4b flash-app укажите --image", "ars4b flash-app requires --image"))
+            image_p = clean_user_path(args.image)
+            if not image_p.is_file():
+                raise FileNotFoundError(str(image_p))
+            drv_bytes = None
+            chk_bytes = None
+            if getattr(args, "driver", None):
+                driver_p = clean_user_path(args.driver)
+                if not driver_p.is_file():
+                    raise FileNotFoundError(str(driver_p))
+                drv_bytes = driver_p.read_bytes()
+            if getattr(args, "check_payload", None):
+                chk_p = clean_user_path(args.check_payload)
+                if not chk_p.is_file():
+                    raise FileNotFoundError(str(chk_p))
+                chk_bytes = chk_p.read_bytes()
+            s_dir = default_session_dir(base_out, "ars4b_flash")
+            raw_img = image_p.read_bytes()
+            comp_db51 = (
+                None
+                if is_ars4b_odx_or_frf_bytes(raw_img)
+                else resolve_companion_db51_for_app_file(image_p, raw_img)
+            )
+            res = _call_ars4b_cli(
+                can_ars4b_flash_app,
+                port,
+                image=raw_img,
+                db51_block=comp_db51,
+                driver_image=drv_bytes,
+                check_payload=chk_bytes,
+                interface=args.interface,
+                via_gateway=via_gw,
+                gateway_bridge=via_gw,
+                gateway_channel=gw_ch,
+                session_dir=s_dir,
+                ensure_launch_gate=not bool(getattr(args, "no_launch_gate", False)),
+                reporter=rep,
+            )
+        else:
+            raise ValueError(
+                tr(f"Неподдерживаемое действие ars4b: {action}", f"Unsupported ars4b action: {action}")
+            )
+    finally:
+        disp.finish()
+
+    out_txt = json.dumps(res, ensure_ascii=False, indent=2)
+    print(out_txt)
+    if getattr(args, "output", None) and action != "read-mem":
+        out_path = clean_user_path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(out_txt + "\n", encoding="utf-8")
+    return 0
+
+
 def cmd_elv(args: argparse.Namespace) -> int:
     """Offline and live CAN workflows for VAG MQB 2B ELV / J764 (Marquardt 3Q0 905 861)."""
     import json
@@ -2418,9 +2778,20 @@ def cmd_elv(args: argparse.Namespace) -> int:
         if not args.dflash:
             raise ValueError(tr("Для elv inspect укажите --dflash ПУТЬ_К_ДАМПУ.bin", "elv inspect requires --dflash PATH.bin"))
         df_p = clean_user_path(args.dflash)
-        info = elv_parse_dflash(df_p.read_bytes(), seed10=eff_seed10)
-        if not getattr(args, "records", False):
-            info = {k: v for k, v in info.items() if k != "records"}
+        raw_df = df_p.read_bytes()
+        force_spc = str(getattr(args, "variant", "auto") or "auto") == "spc560d"
+        if not force_spc and elv_is_dflash_bytes(raw_df):
+            info = elv_parse_dflash(raw_df, seed10=eff_seed10)
+            if not getattr(args, "records", False):
+                info = {k: v for k, v in info.items() if k != "records"}
+        elif elv_is_spc_dflash_bytes(raw_df, filename=df_p.name) or (force_spc and len(raw_df) == ELV_SPC_DFLASH_SIZE):
+            info = elv_spc_analyze_dflash(raw_df)
+            if not getattr(args, "records", False):
+                info = {k: v for k, v in info.items() if k != "eee_records"}
+        else:
+            info = elv_parse_dflash(raw_df, seed10=eff_seed10)
+            if not getattr(args, "records", False):
+                info = {k: v for k, v in info.items() if k != "records"}
         out_txt = json.dumps(info, ensure_ascii=False, indent=2)
         print(out_txt)
         if getattr(args, "output", None):
@@ -2647,6 +3018,19 @@ def cmd_elv(args: argparse.Namespace) -> int:
             res = {k: v for k, v in res.items() if k != "dflash_bytes"}
             if "dflash_parsed" in res and not getattr(args, "records", False):
                 res["dflash_parsed"] = {k: v for k, v in res["dflash_parsed"].items() if k != "records"}
+        elif action == "read-dflash-spc":
+            s_dir = default_session_dir(base_out, "elv_dflash_spc")
+            res = can_elv_read_dflash_spc(
+                port,
+                out_dir=s_dir,
+                variant=str(getattr(args, "variant", "auto") or "auto"),
+                interface=args.interface,
+                via_gateway=via_gw,
+                gateway_bridge=via_gw,
+                gateway_channel=gw_ch,
+                reporter=rep,
+            )
+            res = {k: v for k, v in res.items() if k != "dflash_bytes"}
         elif action == "read-idp":
             eff_cl_idac = getattr(args, "idac", None)
             eff_cur_k5 = getattr(args, "current_k5", None)
@@ -2984,7 +3368,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_can.add_argument("--interface", choices=iface_choices, default="slcan")
     p_can.add_argument(
         "--target",
-        choices=("all", "j533", "fpke", "kombi", "bcm", "mrr", "elv"),
+        choices=("all", "j533", "fpke", "kombi", "bcm", "mrr", "ars4b", "elv"),
         default="all",
         help=tr("Целевой блок для can scan (all, j533, fpke, kombi, bcm, mrr, elv)", "Target ECU for can scan (all, j533, fpke, kombi, bcm, mrr, elv)"),
     )
@@ -3089,6 +3473,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_fpke.add_argument("--read-cflash", action="store_true", help=tr("В режиме report также считать CodeFlash (2 МБ)", "Also read CodeFlash (2 MB) in report mode"))
     p_fpke.add_argument("--idcode", help=tr("Опциональный 16-байтный IDCODE (32 hex) для проверки IDAUTH", "Optional 16-byte IDCODE (32 hex) for IDAUTH verification"))
     p_fpke.add_argument("--fd11-key", help=tr("Известный 16-байтный ключ FD11 (32 hex) для режима known-key", "Known 16-byte FD11 key (32 hex) for known-key mode"))
+    p_fpke.add_argument(
+        "--sw-profile",
+        choices=tuple(FPKE_PROFILES),
+        help=tr(
+            "Явно указать профиль ПО FPK_E для восстановления панели с повреждённым DID F189 (напр. 4192, 4320, 5400, 83a)",
+            "Explicitly override FPK_E SW profile for recovering a cluster with wiped DID F189 (e.g. 4192, 4320, 5400, 83a)",
+        ),
+    )
     p_fpke.add_argument("--via-gateway", action="store_true", help=tr("Работать с панелью приборов через диагностический CAN шлюза J533 (прозрачный RAM-мост ch3 ↔ ch0)", "Access cluster through J533 gateway Diagnosis CAN (transparent RAM-Bridge ch3 ↔ ch0)"))
     p_fpke.add_argument("--gateway-channel", type=int, default=0, help=tr("Канал RSCAN0 шлюза J533 (по умолчанию 0 — Komfort CAN)", "J533 RSCAN0 sub-bus channel (default 0 — Komfort CAN)"))
     p_fpke.add_argument("-o", "--output", help=tr("Путь к выходному файлу .bin", "Output .bin file path"))
@@ -3252,11 +3644,74 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     p_mrr.set_defaults(func=cmd_mrr)
 
+    p_ars4b = _add(
+        "ars4b",
+        tr(
+            "Радар 13 ACC Continental ARS4B (2Q0 907 572, NXP S32R274): чтение памяти по XCP, состояние CP/SWaP, чтение и запись IKA/GFA, запись образа приложения через загрузчик VFBL, офлайн-патч CP/SWaP",
+            "Continental ARS4B 13 ACC radar (2Q0 907 572, NXP S32R274): XCP memory read, CP/SWaP state, IKA/GFA read and write, application image write through the VFBL bootloader, offline CP/SWaP patch",
+        ),
+    )
+    p_ars4b.add_argument(
+        "ars4b_action",
+        choices=("status", "read-keys", "read-mem", "read-app", "write-keys", "flash-app", "auto-patch", "inspect", "patch"),
+        help=tr(
+            "Действие: status, read-keys, read-mem, read-app, write-keys, flash-app, auto-patch, inspect, patch",
+            "Action: status, read-keys, read-mem, read-app, write-keys, flash-app, auto-patch, inspect, patch",
+        ),
+    )
+    p_ars4b.add_argument("--port", help=tr("Порт CAN-адаптера", "CAN adapter port"))
+    p_ars4b.add_argument("--interface", choices=iface_choices, default="slcan")
+    p_ars4b.add_argument(
+        "--via-gateway",
+        action="store_true",
+        help=tr(
+            "Работать через диагностический CAN шлюза J533 (RAM-мост ch3 ↔ ch2 Extended CAN)",
+            "Access ARS4B through J533 gateway Diagnosis CAN (RAM-Bridge ch3 ↔ ch2 Extended CAN)",
+        ),
+    )
+    p_ars4b.add_argument(
+        "--gateway-channel",
+        type=int,
+        default=2,
+        help=tr(
+            "Канал RSCAN0 шлюза J533 (по умолчанию 2 — Extended CAN)",
+            "J533 RSCAN0 sub-bus channel (default 2 — Extended CAN)",
+        ),
+    )
+    p_ars4b.add_argument("--region", choices=("app", "dflash", "vfbl", "bres"), default="app", help=tr("Область памяти для read-mem", "Memory region for read-mem"))
+    p_ars4b.add_argument("--address", type=lambda x: int(x, 0), help=tr("Произвольный адрес для read-mem", "Custom start address for read-mem"))
+    p_ars4b.add_argument("--length", type=lambda x: int(x, 0), help=tr("Произвольная длина в байтах для read-mem", "Custom byte length for read-mem"))
+    p_ars4b.add_argument("--current-ika", help=tr("Текущий 16-байтный IKA радара (32 hex) для write-keys", "Current 16-byte radar IKA (32 hex) for write-keys"))
+    p_ars4b.add_argument("--new-ika", help=tr("Новый 16-байтный IKA (32 hex) для записи в DID 0x00BE", "New 16-byte IKA (32 hex) to write to DID 0x00BE"))
+    p_ars4b.add_argument("--new-gfa", "--gfa", dest="new_gfa", help=tr("16-байтный групповой ключ GFA (32 hex) для записи в DID 0x00BD", "16-byte vehicle group key GFA (32 hex) to write to DID 0x00BD"))
+    p_ars4b.add_argument("--no-reset", action="store_true", help=tr("Не отправлять 11 02 Reset после записи ключей", "Skip 11 02 Reset after writing keys"))
+    p_ars4b.add_argument("--cflash", "--app", dest="cflash", help=tr("Образ приложения для inspect и patch", "Application image for inspect and patch"))
+    p_ars4b.add_argument("--image", help=tr("Образ приложения для flash-app", "Application image for flash-app"))
+    p_ars4b.add_argument("--driver", help=tr("Образ драйвера флеши DB_30 для flash-app", "DB_30 flash driver image for flash-app"))
+    p_ars4b.add_argument("--check-payload", help=tr("Полезная нагрузка CheckMemory (31 01 02 02) для flash-app", "CheckMemory payload (31 01 02 02) for flash-app"))
+    p_ars4b.add_argument("--no-launch-gate", action="store_true", help=tr("Не ставить задание NvM-блока 6 после записи", "Do not queue the NvM block 6 job after writing"))
+    p_ars4b.add_argument("--swap-groups", help=tr("4 группы FeC/SWaP g0,g1,g2,g3 (1000900x..1000930x, напр. 8,3,5,7 или 8,0,5,0)", "4 FeC/SWaP groups g0,g1,g2,g3 (1000900x..1000930x, e.g. 8,3,5,7 or 8,0,5,0)"))
+    p_ars4b.add_argument("--swap-level", type=int, default=3, help=tr("Единый уровень SWaP для patch (устаревший режим, если не задан --swap-groups)", "Uniform SWaP level for patch (legacy mode when --swap-groups is not set)"))
+    p_ars4b.add_argument("--no-dflash", action="store_true", help=tr("Не считывать DataFlash при read-app / auto-patch", "Do not read DataFlash in read-app / auto-patch"))
+    p_ars4b.add_argument("--no-swap", action="store_true", help=tr("Не менять уровень SWaP в auto-patch", "Do not change the SWaP level in auto-patch"))
+    p_ars4b.add_argument("--no-cp", action="store_true", help=tr("Не отключать защиту компонентов в patch", "Do not disable component protection in patch"))
+    p_ars4b.add_argument("--no-self-check", action="store_true", help=tr("Не обходить самопроверку CRC приложения в patch", "Do not bypass the application CRC self-check in patch"))
+    p_ars4b.add_argument("-y", "--yes", action="store_true", help=tr("Подтвердить запись ключей / прошивки", "Confirm live key / firmware write"))
+    p_ars4b.add_argument("-o", "--output", help=tr("Путь к выходному файлу (.bin или .json)", "Output file path (.bin or .json)"))
+    p_ars4b.add_argument("--output-dir", help=tr("Базовая папка сессии", "Base session output directory"))
+    p_ars4b.add_argument(
+        "--allow-dpdu-driver",
+        action="store_true",
+        help=tr("Разрешить установленный драйвер D-PDU непроверенной версии (он перепрошьёт VCI под себя)",
+                "Allow an unverified installed D-PDU driver version (it reflashes the VCI to its own version)"),
+    )
+    p_ars4b.set_defaults(func=cmd_ars4b)
+
     p_elv = _add(
         "elv",
         tr(
-            "Работа с блокиратором руля 2B ELV / J764 (Marquardt 3Q0 905 861): чтение 32 КБ Data Flash по CAN, адаптация WFS5 (2E 02E2), сброс в Virgin, сброс IDac (2E 02E1), офлайн-правка DFLASH 32/64 КБ",
-            "2B ELV / J764 Steering Column Lock (Marquardt 3Q0 905 861): CAN 32 KB Data Flash read, WFS5 adaptation (2E 02E2), Virgin reset, IDac reset (2E 02E1), offline 32/64 KB DFLASH tools",
+            "Работа с блокиратором руля 2B ELV / J764: Marquardt 3Q0 905 861 (Renesas V850) — чтение 32 КБ Data Flash по CAN, адаптация WFS5 (2E 02E2), сброс в Virgin, сброс IDac (2E 02E1), офлайн-правка DFLASH 32/64 КБ; Marquardt EV_ELVMarqMQBA0 (ST SPC560D) — чтение 64 КБ Data Flash по CAN (read-dflash-spc)",
+            "2B ELV / J764 Steering Column Lock: Marquardt 3Q0 905 861 (Renesas V850) — CAN 32 KB Data Flash read, WFS5 adaptation (2E 02E2), Virgin reset, IDac reset (2E 02E1), offline 32/64 KB DFLASH tools; Marquardt EV_ELVMarqMQBA0 (ST SPC560D) — CAN 64 KB Data Flash read (read-dflash-spc)",
         ),
     )
     p_elv.add_argument(
@@ -3264,6 +3719,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         choices=(
             "status",
             "read-dflash",
+            "read-dflash-spc",
             "read-idp",
             "adapt",
             "virginize",
@@ -3275,8 +3731,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "adapt-dflash",
         ),
         help=tr(
-            "Действие: status, read-dflash, read-idp, adapt, virginize, reset-idac, check-bootloader, clear-dtc, inspect, virginize-dflash, adapt-dflash",
-            "Action: status, read-dflash, read-idp, adapt, virginize, reset-idac, check-bootloader, clear-dtc, inspect, virginize-dflash, adapt-dflash",
+            "Действие: status, read-dflash, read-dflash-spc, read-idp, adapt, virginize, reset-idac, check-bootloader, clear-dtc, inspect, virginize-dflash, adapt-dflash",
+            "Action: status, read-dflash, read-dflash-spc, read-idp, adapt, virginize, reset-idac, check-bootloader, clear-dtc, inspect, virginize-dflash, adapt-dflash",
         ),
     )
     p_elv.add_argument("--port", help=tr("Порт CAN-адаптера", "CAN adapter port"))
@@ -3298,6 +3754,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_elv.add_argument("--lock-cluster-idac", action="store_true", help=tr("В adapt-dflash / read-idp сразу залочить (0xAA) указанный IDac вместо автообучения 0x00", "In adapt-dflash / read-idp lock (0xAA) the supplied cluster IDac instead of restoring auto-learn 0x00"))
     p_elv.add_argument("--cfg", type=_parse_u8_hex, help=tr("Байт конфигурации WFS5 в hex (например 80 или 0x80, по умолчанию 0x80)", "WFS5 config byte in hex (e.g. 80 or 0x80, default 0x80)"))
     p_elv.add_argument("--brand", type=_parse_u8_hex, help=tr("Байт бренда WFS5 в hex (например 01 или 0x01, по умолчанию 0x01)", "WFS5 brand byte in hex (e.g. 01 or 0x01, default 0x01)"))
+    p_elv.add_argument(
+        "--variant",
+        choices=("auto", "spc560d"),
+        default="auto",
+        help=tr(
+            "Вариант блока для read-dflash-spc: auto — требовать подтверждения SPC560D по идентификации; spc560d — принудительно (если паспорт не читается или неоднозначен)",
+            "Unit variant for read-dflash-spc: auto — require SPC560D confirmation from identification; spc560d — force it (when the passport is unreadable or ambiguous)",
+        ),
+    )
     p_elv.add_argument("--no-verify-02f9", action="store_true", help=tr("Пропустить онлайн-проверку криптоподписи 22 02F9 после read-dflash", "Skip live 22 02F9 MAC check after read-dflash"))
     p_elv.add_argument("--enter-programming", action="store_true", help=tr("В check-bootloader войти в 10 02 и проверить SecurityAccess 27 11/12 (затем 11 01 Reset)", "In check-bootloader enter 10 02 and test SecurityAccess 27 11/12 (then 11 01 Reset)"))
     p_elv.add_argument("--records", action="store_true", help=tr("Включить полный список всех 47 записей EEELib в вывод JSON", "Include full list of all 47 EEELib records in JSON output"))
@@ -3317,6 +3782,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] not in ("gui", "wizard"):
+        for name in ("stdin", "stdout", "stderr"):  # None in a windowed build (no console): run the command all the same
+            stream = getattr(sys, name, None)
+            if stream is None:
+                setattr(sys, name, open(os.devnull, "r" if name == "stdin" else "w", encoding="utf-8"))
+            elif name in ("stdout", "stderr") and hasattr(stream, "reconfigure"):
+                enc = (getattr(stream, "encoding", "") or "").lower().replace("-", "")
+                if enc != "utf8":
+                    with contextlib.suppress(OSError, ValueError):
+                        stream.reconfigure(encoding="utf-8", errors="replace")
+
     early_lang = detect_early_cli_lang(raw_argv)
     if early_lang:
         set_lang(early_lang)
@@ -3328,10 +3804,6 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd is None or args.cmd in ("gui", "wizard"):
         return cmd_gui(args)
-
-    for name in ("stdin", "stdout", "stderr"):  # None in a windowed build (no console): run the command all the same
-        if getattr(sys, name) is None:
-            setattr(sys, name, open(os.devnull, "r" if name == "stdin" else "w", encoding="utf-8"))
     try:
         err_color = (not getattr(args, "no_color", False)) and sys.stderr.isatty() and ("NO_COLOR" not in os.environ)
         print(format_startup_banner(Style(err_color)), file=sys.stderr)

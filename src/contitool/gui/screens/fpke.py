@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
 from contitool.can.fpke import (
     FPKE_CAN_PRESETS,
     FPKE_NATIVE_INTERFACES,
+    FPKE_PROFILES,
     atomic_write,
     can_fpke_full_read,
     can_fpke_read_region,
@@ -49,6 +50,7 @@ from contitool.can.fpke import (
     fpke_coil_poll_transponder,
     fpke_extract_live_s0_s1_from_coil,
     fpke_finish_coil_key_learning,
+    fpke_infer_backup_sw_profile,
     fpke_learn_next_key_on_coil,
     fpke_prepare_additive_coil_learning,
     fpke_run_procedure,
@@ -76,6 +78,7 @@ from contitool.core.fpke import (
     format_fpke_report,
     format_fpke_transfer_plan,
     fpke_derive_k_ffb,
+    fpke_extract_dflash_ident,
     fpke_support_info,
     fpke_verify_s0_s1,
     is_fpke_dflash,
@@ -381,6 +384,7 @@ class FpkeScreen(QWidget):
         self._swap_ab: bool = False
         self._cached_s0_hex: str = ""
         self._cached_s1_hex: str = ""
+        self._recovery_sw_profile: str | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -509,6 +513,7 @@ class FpkeScreen(QWidget):
     def open_from_ident(self, ident: dict[str, Any]) -> None:
         self._session_gen += 1
         self._cflash_dirty = False
+        self._recovery_sw_profile = None
         self.is_open = True
         self.source = "can"
         self.via_gateway = bool(ident.get("via_gateway", False))
@@ -565,6 +570,7 @@ class FpkeScreen(QWidget):
         if source != "can":
             self.ident_items = []
             self.idauth_info = None
+            self._recovery_sw_profile = None
         if self.folder is not None and self.folder.is_dir():
             _remember_recent(self.folder)
 
@@ -686,6 +692,7 @@ class FpkeScreen(QWidget):
         self._recipient_dflash = None
         self._recipient_cflash = None
         self._swap_ab = False
+        self._recovery_sw_profile = None
         self.changed.emit()
 
     def _is_kombi_mode(self) -> bool:
@@ -3639,6 +3646,53 @@ class FpkeScreen(QWidget):
                 )
             lay.addWidget(warn)
 
+        live_f189 = next(
+            (str(it.get("value") or "").strip() for it in self.ident_items if it.get("did") == "F189"),
+            "",
+        )
+        if self.source == "can" and not self._is_kombi_mode() and not live_f189:
+            sec_rec = Section()
+            sec_rec.set_text(
+                tr("Восстановление панели из бэкапа DataFlash", "Cluster recovery from DataFlash backup"),
+                tr(
+                    "На подключённой панели отсутствует идентификация DataFlash (DID F189 / F187). "
+                    "Выберите сохранённый исходный Dflash.bin (64 КБ): ContiTool автоматически определит версию ПО "
+                    "из бэкапа и восстановит все виртуальные блоки EEL.",
+                    "DataFlash identification (DID F189 / F187) is missing on the connected cluster. "
+                    "Select your saved original Dflash.bin (64 KB): ContiTool will detect the SW profile from the backup "
+                    "and restore all EEL virtual blocks.",
+                ),
+            )
+            rec_row = QHBoxLayout()
+            rec_row.setSpacing(12)
+            lbl_prof = QLabel(tr("Профиль ПО:", "SW profile:"))
+            lbl_prof.setObjectName("FieldLabel")
+            cmb_prof = QComboBox()
+            cmb_prof.setObjectName("RecProfileCombo")
+            cmb_prof.addItem(
+                tr("Авто (из файла бэкапа / автоподбор)", "Auto (from backup file / auto-probe)"),
+                None,
+            )
+            for p_key, p_cfg in FPKE_PROFILES.items():
+                cmb_prof.addItem(f"{p_key.upper()} — {p_cfg['target_label']}", p_key)
+            cur_idx = cmb_prof.findData(self._recovery_sw_profile)
+            if cur_idx >= 0:
+                cmb_prof.setCurrentIndex(cur_idx)
+            cmb_prof.currentIndexChanged.connect(
+                lambda _i, c=cmb_prof: setattr(self, "_recovery_sw_profile", c.currentData())
+            )
+            rec_row.addWidget(lbl_prof)
+            rec_row.addWidget(cmb_prof, 1)
+            sec_rec.body.addLayout(rec_row)
+            btn_rec = button(
+                tr("Восстановить из бэкапа…", "Recover from backup…"),
+                "PrimaryBtn",
+                slot=self.restore_dflash_from_file,
+            )
+            btn_rec.setEnabled(not busy and native_ok)
+            sec_rec.add_footer(btn_rec)
+            lay.addWidget(sec_rec)
+
         sec_full = Section()
         sec_full.set_text(
             tr("Чтение памяти блока", "Read ECU memory"),
@@ -3774,6 +3828,7 @@ class FpkeScreen(QWidget):
         via_gw = self.via_gateway
         gw_bridge = self.gateway_bridge
         gw_ch = self.gateway_channel
+        rec_prof = self._recovery_sw_profile
 
         def task(rep: Any) -> dict[str, Any]:
             return can_fpke_full_read(
@@ -3785,6 +3840,7 @@ class FpkeScreen(QWidget):
                 read_bflash=read_bf,
                 read_cflash=read_cf,
                 ident=ident_list,
+                sw_profile=rec_prof,
                 keep_open=not via_gw,
                 via_gateway=via_gw,
                 gateway_bridge=gw_bridge,
@@ -3831,6 +3887,7 @@ class FpkeScreen(QWidget):
         via_gw = self.via_gateway
         gw_bridge = self.gateway_bridge
         gw_ch = self.gateway_channel
+        rec_prof = self._recovery_sw_profile
 
         def task(rep: Any) -> dict[str, Any]:
             return can_fpke_read_region(
@@ -3840,6 +3897,7 @@ class FpkeScreen(QWidget):
                 session_dir=sdir,
                 use_stream=use_stream,
                 blank_check_dflash=(mode == "dflash"),
+                sw_profile=rec_prof,
                 keep_open=not via_gw,
                 via_gateway=via_gw,
                 gateway_bridge=gw_bridge,
@@ -4012,6 +4070,7 @@ class FpkeScreen(QWidget):
         via_gw = self.via_gateway
         gw_bridge = self.gateway_bridge
         gw_ch = self.gateway_channel
+        rec_prof = self._recovery_sw_profile
 
         def task(rep: Any) -> dict[str, Any]:
             return can_fpke_write_dflash(
@@ -4024,6 +4083,7 @@ class FpkeScreen(QWidget):
                 wake_seconds=self._wake_seconds,
                 full_rewrite=full_rewrite,
                 reset_after=True,
+                sw_profile=rec_prof,
                 keep_open=not via_gw,
                 via_gateway=via_gw,
                 gateway_bridge=gw_bridge,
@@ -4084,11 +4144,27 @@ class FpkeScreen(QWidget):
         iface = self.conn.interface or "slcan"
 
         _, cf_bytes = self._own_dflash_and_cflash()
+        sib_cf = detect_fpke_files([path.parent]).get("cflash")
+        if cf_bytes is None and sib_cf is not None and sib_cf.is_file():
+            with contextlib.suppress(OSError):
+                cf_bytes = sib_cf.read_bytes()
+        df_ident = fpke_extract_dflash_ident(raw, cf_bytes)
+        inferred_prof = self._recovery_sw_profile or fpke_infer_backup_sw_profile(raw, path=path, cflash_bytes=cf_bytes)
+        bak_pn = df_ident.get("f187") or df_ident.get("f191") or ""
+        bak_sw = df_ident.get("f189") or ""
         if confirm:
+            bak_summary_parts = [p for p in (bak_pn, (tr(f"ПО {bak_sw}", f"SW {bak_sw}") if bak_sw else "")) if p]
+            if inferred_prof:
+                bak_summary_parts.append(tr(f"профиль {inferred_prof}", f"profile {inferred_prof}"))
+            bak_line = (
+                tr(f"\nРаспознан бэкап: {' · '.join(bak_summary_parts)}.", f"\nRecognized backup: {' · '.join(bak_summary_parts)}.")
+                if bak_summary_parts
+                else ""
+            )
             prompt_txt = tr(
-                f"Записать бэкап DataFlash из файла «{path.name}» ({path.parent.name}) в приборную панель {self.part_number}?\n\n"
+                f"Записать бэкап DataFlash из файла «{path.name}» ({path.parent.name}) в приборную панель {bak_pn or self.part_number}?{bak_line}\n\n"
                 "Перед записью текущий DataFlash панели будет автоматически сохранён в Dflash_before.bin.",
-                f"Write DataFlash backup from “{path.name}” ({path.parent.name}) to cluster {self.part_number}?\n\n"
+                f"Write DataFlash backup from “{path.name}” ({path.parent.name}) to cluster {bak_pn or self.part_number}?{bak_line}\n\n"
                 "The cluster's current DataFlash will be backed up to Dflash_before.bin before writing.",
             )
             ans = QMessageBox.question(
@@ -4103,7 +4179,7 @@ class FpkeScreen(QWidget):
 
         gen = self._session_gen
         port = self.conn.port
-        ident_list = list(self.ident_items or [{"did": "F187", "value": self.part_number}])
+        ident_list = list(self.ident_items or [{"did": "F187", "value": bak_pn or self.part_number}])
         try:
             sdir = new_session(
                 self.conn.out_dir,
@@ -4118,11 +4194,13 @@ class FpkeScreen(QWidget):
         via_gw = self.via_gateway
         gw_bridge = self.gateway_bridge
         gw_ch = self.gateway_channel
+        rec_prof = self._recovery_sw_profile
+        backup_path = path
 
         def task(rep: Any) -> dict[str, Any]:
             return can_fpke_write_dflash(
                 port,
-                raw,
+                backup_path,
                 interface=iface,
                 base_dflash=None,
                 cflash_bytes=cf_bytes,
@@ -4130,6 +4208,7 @@ class FpkeScreen(QWidget):
                 wake_seconds=self._wake_seconds,
                 full_rewrite=True,
                 reset_after=True,
+                sw_profile=rec_prof,
                 keep_open=not via_gw,
                 via_gateway=via_gw,
                 gateway_bridge=gw_bridge,

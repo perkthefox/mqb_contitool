@@ -1,5 +1,36 @@
 # Changelog / История изменений
 
+## 2.3.0-rc23 — 2026-12-10
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc23` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc23` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc23` (поверх `2.3.0-rc22`)
+- **`13 ACC ARS4B` (Continental `2Q0 907 572`, NXP `S32R274` PowerPC `e200z7` VLE) — полная поддержка радара в GUI и CLI:**
+  - Работа напрямую по Extended CAN (`0x757 → 0x7C1` UDS, `0x1BFEBA00 → 0x1BFEBA01` 29-бит XCP) и через прозрачный **RAM-мост `19 J533`** (`ch3 ↔ ch2` с автопоиском подшины `ch2 / ch1 / ch0 / ch4 / ch5`, удержанием `S3_Server` и поддержкой `VAS 6154 / VNCI` в D-PDU RawMode + аппаратный ISO-TP `0x757/0x7C1`).
+  - Поддержка всей линейки прошивок `2Q0 907 572` (`0155..0397`, `P380`, `X371..X390`): деактивация Component Protection (`CP OFF`), 4-групповая активация функций `SWaP / FeC` (`1000900x..1000930x` — `ACC High 210 Stop&Go`, `pACC`, `TJA`, `AWV` с защитой пешеходов и велосипедистов), пересчёт CRC-32 и снятие автоблокировки XCP (`0x51CC` / `0x2345`).
+  - Быстрое чтение памяти по 240-байтному `XCP UPLOAD (0xF5)` (с авто-переходом в `VFBL` на старых ревизиях) и ускоренная UDS-запись `TransferData (0x36)` блоками по `4093 Б` со встроенным подписанным драйвером `DB_30`, парной прошивкой калибровок `DB_51` из `.odx / .frf` (предотвращает ошибку `B200087`) и автоматическим открытием `Launch-Gate` (`NvM блок 6`).
+  - Работа со стоковыми серийными (`не-X`) прошивками с закрытым XCP (`0x2345`): чтение статуса `CP`, лицензий `SWaP/FeC` и `VCRN` по чистому UDS (`22 3C00 / 3C0A`), прямая расшифровка ключей `IKA / GFA / KS_META` из `K_NVM (0x00F9D3DD)` и кластеров `AUTOSAR FEE (0x00808000..0x00817FFF)` с проверкой `CRC-16` через `VFBL`, прошивка заводских `.odx / .frf` по UDS без XCP, явный выбор пользователем инженерного `X-ODX` для открытия XCP и полная база **461 кода DTC ODIS** (`EV_ACCMRRCONTIVW376`).
+- **`2B ELV` (Marquardt `EV_ELVMarqMQBA0` на ST `SPC560D`: `3Q0 905 861 B/C`, `2Q0 905 861`, `ПО 0020`) — безопасное чтение `64 КБ DataFlash`:**
+  - Автораспознавание платформы `SPC560D` против `Renesas V850` по UDS-паспорту до любых чтений памяти (исключён сброс `Machine Check` при обращении к `0xFF200000` на `ПО 0020`), вычитка 4 банков `DataFlash` (`0x00800000..0x0080FFFF`, `64 КБ`) по `0x1BFD8A0B/0A` (напрямую и через RAM-мост `J533`) и оффлайн/онлайн инспектор записей `C90FL_EEE`.
+- **`17 FPK_E / AID` — восстановление приборок со стёртым `DataFlash` (#302) и сборка без `UPX`:**
+  - Добавлено восстановление профиля ПО (`4192`, `83a` и др.) из выбранного бэкапа `Dflash.bin` / `fpke_report.json` и автоподбор смещения возврата стека при пустых `22 F187 / F189` после прерванной записи `DataFlash` (#302), учтён `120 МГц` заголовок пула `FDL`, а в `scripts/build_release.py` включён флаг `--noupx` для исключения ложных срабатываний антивирусов.
+
+### 🇬🇧 What's New in `2.3.0-rc23` (since `2.3.0-rc22`)
+- **`13 ACC ARS4B` (Continental `2Q0 907 572`, NXP `S32R274` PowerPC `e200z7` VLE) — full Desktop GUI & CLI radar support:**
+  - Works over direct Extended CAN (`0x757 → 0x7C1` UDS, `0x1BFEBA00 → 0x1BFEBA01` 29-bit XCP) and through the **`19 J533` transparent RAM-Bridge** (`ch3 ↔ ch2` with `ch2 / ch1 / ch0 / ch4 / ch5` sub-bus auto-discovery, `S3_Server` keep-awake, and `VAS 6154 / VNCI` D-PDU RawMode + hardware ISO-TP `0x757/0x7C1`).
+  - Covers the entire `2Q0 907 572` firmware lineup (`0155..0397`, `P380`, `X371..X390`): Component Protection defeat (`CP OFF`), 4-group `SWaP / FeC` feature activation (`1000900x..1000930x` — `ACC High 210 Stop&Go`, `pACC`, `TJA`, `AWV` pedestrian/cyclist protection), CRC-32 recalculation, and XCP gate unlock (`0x51CC` / `0x2345` relock bypass).
+  - Fast 240-byte `XCP UPLOAD (0xF5)` memory dumps (with automatic `VFBL` speed upgrade on older revisions) and high-speed `4,093 B` UDS `TransferData (0x36)` programming using the built-in signed `DB_30` flash driver, paired `DB_51` calibration flashing from `.odx / .frf` (preventing `B200087`), and automatic `Launch-Gate` (`NvM block 6`) queuing.
+  - Full handling of factory XCP-locked (`0x2345`) series (`non-X`) firmwares: non-intrusive UDS `CP / FeC / VCRN` status (`22 3C00 / 3C0A`), direct `VFBL` decryption of `IKA / GFA / KS_META` from `K_NVM (0x00F9D3DD)` + `AUTOSAR FEE (0x00808000..0x00817FFF)` with `CRC-16` verification, pure-UDS signed `.odx / .frf` flashing, explicit user-selected `X-ODX` XCP unlock, and **461 ODIS DTC definitions** (`EV_ACCMRRCONTIVW376`).
+- **`2B ELV` (Marquardt `EV_ELVMarqMQBA0` on ST `SPC560D`: `3Q0 905 861 B/C`, `2Q0 905 861`, `SW 0020`) — safe `64 KB DataFlash` readout:**
+  - Identifies `SPC560D` vs `Renesas V850` units via UDS before touching memory (preventing `Machine Check` resets on `0xFF200000`), dumps all four 16 KB `DataFlash` blocks (`0x00800000..0x0080FFFF`, `64 KB`) over `0x1BFD8A0B/0A` (direct and via `J533` RAM-Bridge), and adds a `C90FL_EEE` record inspector.
+- **`17 FPK_E / AID` — erased-`DataFlash` cluster recovery (#302) & `--noupx` release packaging:**
+  - Recovers the exact `sw_profile` (`4192`, `83a`, etc.) from a selected backup `Dflash.bin` / `fpke_report.json` with automatic saved-return stack probing when live `22 F187 / F189` DIDs are blank after an interrupted erase (#302), recognizes `120 MHz` `FDL` pool headers, and passes `--noupx` in `scripts/build_release.py` to avoid false-positive AV flags.
+
 ## 2.3.0-rc22 — 2026-12-07
 
 > [!WARNING]

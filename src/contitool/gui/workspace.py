@@ -50,16 +50,40 @@ def kind_of(det: DetectedDumpFile) -> str | None:
     return next((k for k, accepted in ACCEPTS.items() if det.kind in accepted), None)
 
 
-def other_ecu_dflash_label(raw: bytes) -> str | None:
-    """Return a short ECU label if `raw` is a DataFlash dump of FPK_E, 2B ELV, or 13 ACC MRR (never J533)."""
+def other_ecu_dflash_label(
+    raw: bytes,
+    *,
+    filename: str = "",
+    path: Path | None = None,
+) -> str | None:
+    """Return a short ECU label if `raw` is a DataFlash dump of FPK_E, 2B ELV, 13 ARS4B, or 13 ACC MRR (never J533)."""
     from contitool.core.elv import elv_is_dflash_bytes
+    from contitool.core.elv_spc import (
+        ELV_SPC_DFLASH_SIZE,
+        ELV_SPC_REPORT_FILENAMES,
+        elv_is_spc_dflash_bytes,
+    )
     from contitool.core.fpke import is_fpke_dflash
     from contitool.core.mrr import MRR_DFLASH_SIZE, mrr_parse_dflash_fee
 
+    eff_name = filename or (path.name if path is not None else "")
     if is_fpke_dflash(raw):
         return "17 FPK_E"
-    if elv_is_dflash_bytes(raw):
+    if elv_is_dflash_bytes(raw) or elv_is_spc_dflash_bytes(raw, filename=eff_name):
         return "2B ELV"
+    if (
+        path is not None
+        and len(raw) == ELV_SPC_DFLASH_SIZE
+        and path.parent.is_dir()
+        and any((path.parent / rname).is_file() for rname in ELV_SPC_REPORT_FILENAMES)
+    ):
+        return "2B ELV"
+    if (
+        len(raw) in (32728, 32768, 65536, 131072)
+        and raw[:8] == b"GRMSTRM\x00"
+        and (b"ARS410" in raw[:0x100] or int.from_bytes(raw[0x10:0x14], "big") == 0x00800000)
+    ):
+        return "13 ARS4B"
     if len(raw) == MRR_DFLASH_SIZE:
         try:
             fee = mrr_parse_dflash_fee(raw)
@@ -153,7 +177,7 @@ class Workspace(QObject):
             kind = kind_of(detect_dump_file(p))
             if kind in ("dflash", "uflash"):
                 try:
-                    if other_ecu_dflash_label(p.read_bytes()) is not None:
+                    if other_ecu_dflash_label(p.read_bytes(), path=p) is not None:
                         kind = None
                 except OSError:
                     kind = None
@@ -176,7 +200,7 @@ class Workspace(QObject):
             valid_slot = det is not None and kind_of(det) == kind
             if valid_slot and p is not None and kind in ("dflash", "uflash"):
                 try:
-                    if other_ecu_dflash_label(p.read_bytes()) is not None:
+                    if other_ecu_dflash_label(p.read_bytes(), path=p) is not None:
                         valid_slot = False
                 except OSError:
                     valid_slot = False
@@ -238,7 +262,7 @@ class Workspace(QObject):
             return det.summary_text
         if kind in ("dflash", "uflash"):
             try:
-                other = other_ecu_dflash_label(path.read_bytes())
+                other = other_ecu_dflash_label(path.read_bytes(), path=path)
             except OSError as exc:
                 return str(exc)
             if other is not None:

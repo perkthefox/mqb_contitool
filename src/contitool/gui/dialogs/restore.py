@@ -76,7 +76,7 @@ class RestoreDialog(Dialog):
             kind = kind_of(detect_dump_file(p))
             if kind in ("dflash", "uflash"):
                 try:
-                    if other_ecu_dflash_label(p.read_bytes()) is not None:
+                    if other_ecu_dflash_label(p.read_bytes(), path=p) is not None:
                         kind = None
                 except OSError:
                     kind = None

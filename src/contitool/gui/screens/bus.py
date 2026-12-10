@@ -172,7 +172,11 @@ class _LiveTopologyDiagram(QWidget):
                     col = (
                         theme.CAN
                         if sl.kind in ("fpke", "kombi")
-                        else (theme.ACCENT if sl.kind == "mrr" else (theme.WARN if sl.kind == "elv" else theme.INFO))
+                        else (
+                            theme.ACCENT
+                            if sl.kind in ("mrr", "ars4b")
+                            else (theme.WARN if sl.kind == "elv" else theme.INFO)
+                        )
                     )
                     draw_arrow(branch_x, rect.center().y(), rect.left() - 5, rect.center().y(), col if sl.memory_access_available else "#586278", dashed=not sl.memory_access_available)
                     sp = QPainterPath()
@@ -225,7 +229,11 @@ class _LiveTopologyDiagram(QWidget):
                 col = (
                     theme.CAN
                     if ecu.kind in ("fpke", "kombi")
-                    else (theme.ACCENT if ecu.kind == "mrr" else (theme.WARN if ecu.kind == "elv" else theme.OK))
+                    else (
+                        theme.ACCENT
+                        if ecu.kind in ("mrr", "ars4b")
+                        else (theme.WARN if ecu.kind == "elv" else theme.OK)
+                    )
                 )
                 r_e = draw_box(sl_x, ry, sl_w, row_h, f"[{ecu.diag_addr}] {ecu.part_number}", f"0x{ecu.uds_tx_id:03X} → 0x{ecu.uds_rx_id:03X}", col)
                 draw_arrow(host_r.right() + 6, cy, r_e.left() - 6, r_e.center().y(), col)
@@ -236,7 +244,7 @@ class _LiveTopologyDiagram(QWidget):
 class BusScreen(QWidget):
     """Interactive topology view of all ECUs discovered on Diagnosis CAN or a direct bench harness."""
 
-    scan_requested = Signal(str)  # target_kind ("all", "j533", "fpke", "kombi", "bcm", "mrr", "elv")
+    scan_requested = Signal(str)  # target_kind ("all", "j533", "fpke", "kombi", "bcm", "mrr", "ars4b", "elv")
     read_ecu_requested = Signal(object)  # DiscoveredEcu
     restore_ecu_requested = Signal(object)  # DiscoveredEcu
     open_j533_workspace_requested = Signal()
@@ -244,6 +252,7 @@ class BusScreen(QWidget):
     open_kombi_workspace_requested = Signal(object)  # DiscoveredEcu
     open_bcm_workspace_requested = Signal(object)  # DiscoveredEcu
     open_mrr_workspace_requested = Signal(object)  # DiscoveredEcu
+    open_ars4b_workspace_requested = Signal(object)  # DiscoveredEcu
     open_elv_workspace_requested = Signal(object)  # DiscoveredEcu
     open_terminal_requested = Signal(object)  # DiscoveredEcu
     back_requested = Signal()
@@ -265,6 +274,7 @@ class BusScreen(QWidget):
         self.kombi_loaded: bool = False
         self.bcm_loaded: bool = False
         self.mrr_loaded: bool = False
+        self.ars4b_loaded: bool = False
         self.elv_loaded: bool = False
         self._dtc_cache: dict[str, list[dict[str, Any]]] = {}
         self._status_cache: dict[str, tuple[str, str]] = {}
@@ -309,6 +319,7 @@ class BusScreen(QWidget):
         kombi_loaded: bool = False,
         bcm_loaded: bool = False,
         mrr_loaded: bool = False,
+        ars4b_loaded: bool = False,
         elv_loaded: bool = False,
     ) -> None:
         if (
@@ -317,6 +328,7 @@ class BusScreen(QWidget):
             or self.kombi_loaded != kombi_loaded
             or self.bcm_loaded != bcm_loaded
             or self.mrr_loaded != mrr_loaded
+            or self.ars4b_loaded != ars4b_loaded
             or self.elv_loaded != elv_loaded
         ):
             self.j533_loaded = j533_loaded
@@ -324,6 +336,7 @@ class BusScreen(QWidget):
             self.kombi_loaded = kombi_loaded
             self.bcm_loaded = bcm_loaded
             self.mrr_loaded = mrr_loaded
+            self.ars4b_loaded = ars4b_loaded
             self.elv_loaded = elv_loaded
             self.refresh()
 
@@ -690,6 +703,21 @@ class BusScreen(QWidget):
             )
             btn_open_mrr.setEnabled(not busy)
             left_actions.append(btn_open_mrr)
+        elif ecu.kind == "ars4b":
+            btn_read_ars = button(
+                tr("Считать 13 Радар", "Read 13 Radar"),
+                "PrimaryBtn",
+                slot=lambda e=ecu: self.read_ecu_requested.emit(e),
+            )
+            btn_read_ars.setEnabled(not busy and not ecu.unsupported_reason)
+            left_actions.append(btn_read_ars)
+
+            btn_open_ars = button(
+                tr("Открыть 13", "Open 13") if self.ars4b_loaded else tr("Рабочее место 13", "Workbench 13"),
+                slot=lambda e=ecu: self.open_ars4b_workspace_requested.emit(e),
+            )
+            btn_open_ars.setEnabled(not busy)
+            left_actions.append(btn_open_ars)
         elif ecu.kind == "elv":
             btn_read_elv = button(
                 tr("Считать 2B ELV", "Read 2B ELV"),
@@ -708,7 +736,7 @@ class BusScreen(QWidget):
 
         btn_dtc = button(
             tr("Ошибки DTC", "Read DTCs"),
-            "PrimaryBtn" if ecu.kind not in ("j533", "fpke", "kombi", "bcm", "mrr", "elv") else "",
+            "PrimaryBtn" if ecu.kind not in ("j533", "fpke", "kombi", "bcm", "mrr", "ars4b", "elv") else "",
             slot=lambda e=ecu: self._read_ecu_dtcs(e),
         )
         btn_dtc.setEnabled(not busy)

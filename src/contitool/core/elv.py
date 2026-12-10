@@ -1773,7 +1773,13 @@ def elv_detect_profile(
     sw_version: str = "",
     part_number: str = "",
 ) -> dict[str, Any]:
-    """Check whether a `2B ELV` unit matches verified Marquardt `3Q0 905 861` (`SW 0032`) without blocking reads."""
+    """Check whether a `2B ELV` unit matches verified Marquardt `3Q0 905 861` (`SW 0032`) or ST SPC560D without blocking reads."""
+    from contitool.core.elv_spc import (
+        ELV_SPC_ASAM_ODX,
+        ELV_VARIANT_SPC560D,
+        elv_spc_detect_variant,
+    )
+
     pn = part_number.strip()
     sw = sw_version.strip()
     sys_name = ""
@@ -1800,6 +1806,70 @@ def elv_detect_profile(
         sys_name = str(ident_or_passport.get("system_name") or ident_or_passport.get("F197") or "").strip()
         asam = str(ident_or_passport.get("asam_odx") or ident_or_passport.get("F19E") or "").strip()
 
+    if not ident_or_passport:
+        spc_det = elv_spc_detect_variant({"part_number": pn, "sw_version": sw} if (pn or sw) else None)
+    elif isinstance(ident_or_passport, dict) and (part_number.strip() or sw_version.strip()):
+        merged = dict(ident_or_passport)
+        if part_number.strip():
+            merged["part_number"] = pn
+        if sw_version.strip():
+            merged["sw_version"] = sw
+        spc_det = elv_spc_detect_variant(merged)
+    elif isinstance(ident_or_passport, list) and (part_number.strip() or sw_version.strip()):
+        merged_list = [
+            it
+            for it in ident_or_passport
+            if not (
+                isinstance(it, dict)
+                and (
+                    (part_number.strip() and str(it.get("did", "")).upper() in ("F187", "F191"))
+                    or (sw_version.strip() and str(it.get("did", "")).upper() == "F189")
+                )
+            )
+        ]
+        if part_number.strip():
+            merged_list.append({"did": "F187", "value": pn})
+        if sw_version.strip():
+            merged_list.append({"did": "F189", "value": sw})
+        spc_det = elv_spc_detect_variant(merged_list)
+    else:
+        spc_det = elv_spc_detect_variant(ident_or_passport)
+
+    meta_upper = f"{sys_name} {asam}".upper()
+    other_vendor = any(tok in meta_upper for tok in ("KOSTAL", "HUF", "VALEO", "TRW", "ZF", "BOSCH"))
+
+    if spc_det["variant"] == ELV_VARIANT_SPC560D and not other_vendor:
+        if pn and sw:
+            unit_prefix_ru = f"Блок {pn} (ПО {sw}) — "
+            unit_prefix_en = f"Unit {pn} (SW {sw}) — "
+        elif pn:
+            unit_prefix_ru = f"Блок {pn} — "
+            unit_prefix_en = f"Unit {pn} — "
+        elif sw:
+            unit_prefix_ru = f"Блок (ПО {sw}) — "
+            unit_prefix_en = f"Unit (SW {sw}) — "
+        else:
+            unit_prefix_ru = ""
+            unit_prefix_en = ""
+        warning_spc = tr(
+            f"{unit_prefix_ru}ST SPC560D ELV (Marquardt {ELV_SPC_ASAM_ODX}): поддерживаются чтение "
+            "64 КБ Data Flash по адресу 0x00800000 (read-dflash-spc), UDS-статус/диагностика и "
+            "UDS-адаптация с явно указанным ключом K_5; чтение 32 КБ V850 по адресу 0xFCFF8000 и "
+            "офлайн-расшифровка записей к этому варианту не относятся.",
+            f"{unit_prefix_en}ST SPC560D ELV (Marquardt {ELV_SPC_ASAM_ODX}): 64 KB Data Flash "
+            "readout at 0x00800000 (read-dflash-spc), UDS status/diagnostics, and UDS adaptation "
+            "with an explicit K_5 key are supported; 32 KB V850 readout at 0xFCFF8000 and offline "
+            "record decryption do not apply.",
+        )
+        return {
+            "verified": True,
+            "variant": ELV_VARIANT_SPC560D,
+            "part_number": pn,
+            "sw_version": sw,
+            "warning": warning_spc,
+            "tone": "info",
+        }
+
     if not pn and not sw:
         return {
             "verified": True,
@@ -1811,8 +1881,6 @@ def elv_detect_profile(
 
     pn_norm = "".join(pn.split()).upper()
     sw_norm = sw.strip().upper()
-    meta_upper = f"{sys_name} {asam}".upper()
-    other_vendor = any(tok in meta_upper for tok in ("KOSTAL", "HUF", "VALEO", "TRW", "ZF", "BOSCH"))
     pn_ok = (not pn_norm) or pn_norm.startswith(ELV_VERIFIED_PART_PREFIXES)
     sw_ok = (sw_norm in ELV_VERIFIED_SW_VERSIONS) if sw_norm else pn_norm.startswith(ELV_VERIFIED_PART_PREFIXES)
     verified = (not other_vendor) and pn_ok and sw_ok
@@ -1842,7 +1910,14 @@ elv_support_info = elv_detect_profile
 
 
 def elv_detect_folder_files(folder: Path) -> dict[str, Path]:
-    """Find ELV Data Flash dump (32 KiB or 64 KiB), optional 256 KiB PFLASH dump, and `elv_report.json` inside `folder`."""
+    """Find ELV Data Flash dump (32 KiB or 64 KiB V850/SPC560D), optional 256 KiB PFLASH dump, and ELV JSON report inside `folder`."""
+    from contitool.core.elv_spc import (
+        ELV_SPC_DFLASH_FILENAMES,
+        ELV_SPC_REPORT_FILENAMES,
+        elv_is_spc_dflash_bytes,
+        elv_is_spc_pflash_bytes,
+    )
+
     found: dict[str, Path] = {}
     if not folder.is_dir():
         return found
@@ -1850,6 +1925,7 @@ def elv_detect_folder_files(folder: Path) -> dict[str, Path]:
     preferred_bins = (
         "elv_dflash_32k.bin",
         "elv_dflash_64k.bin",
+        *ELV_SPC_DFLASH_FILENAMES,
         "elv_dflash.bin",
         "elv_dflash_32k_backup.bin",
         "elv_dflash_32k.raw",
@@ -1859,7 +1935,8 @@ def elv_detect_folder_files(folder: Path) -> dict[str, Path]:
         cand = folder / name
         if cand.is_file():
             try:
-                if elv_is_dflash_bytes(cand.read_bytes()):
+                raw_b = cand.read_bytes()
+                if elv_is_dflash_bytes(raw_b) or elv_is_spc_dflash_bytes(raw_b, filename=cand.name):
                     found["dflash"] = cand
                     break
             except OSError:
@@ -1871,15 +1948,22 @@ def elv_detect_folder_files(folder: Path) -> dict[str, Path]:
         try:
             sz = cand.stat().st_size
             if "dflash" not in found and sz in (ELV_DFLASH_COMPACT_SIZE, ELV_DFLASH_RAW64K_SIZE):
-                if elv_is_dflash_bytes(cand.read_bytes()):
+                raw_b = cand.read_bytes()
+                if elv_is_dflash_bytes(raw_b) or elv_is_spc_dflash_bytes(raw_b, filename=cand.name):
                     found["dflash"] = cand
             elif "pflash" not in found and sz == ELV_PFLASH_SIZE:
-                if elv_is_pflash_bytes(cand.read_bytes()):
+                raw_pf = cand.read_bytes()
+                if elv_is_pflash_bytes(raw_pf) or elv_is_spc_pflash_bytes(raw_pf):
                     found["pflash"] = cand
         except OSError:
             continue
 
-    for jname in ("elv_report.json", "elv_read_report.json", "elv_backup_report.json"):
+    for jname in (
+        "elv_report.json",
+        "elv_read_report.json",
+        "elv_backup_report.json",
+        *ELV_SPC_REPORT_FILENAMES,
+    ):
         jcand = folder / jname
         if jcand.is_file():
             found["report"] = jcand

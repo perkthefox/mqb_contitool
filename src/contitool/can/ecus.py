@@ -125,6 +125,21 @@ ECU_SPECS: tuple[EcuSpec, ...] = (
         full_support=True,
     ),
     EcuSpec(
+        kind="ars4b",
+        diag_addr="13",
+        uds_tx_id=0x757,
+        uds_rx_id=0x7C1,
+        name_ru="Радар ACC Continental ARS4B (13)",
+        name_en="Continental ARS4B ACC Radar (13)",
+        short_ru="Радар ARS4B (13)",
+        short_en="ARS4B Radar (13)",
+        is_gateway=False,
+        gateway_channel=2,  # Extended CAN (RSCAN0 ch2, STB=P0_6)
+        needs_bridge_for_memory=True,
+        needs_direct_wake=False,
+        full_support=True,
+    ),
+    EcuSpec(
         kind="elv",
         diag_addr="2B",
         uds_tx_id=0x731,
@@ -306,6 +321,24 @@ class DiscoveredEcu:
                 return tr(
                     "Прямой Extended CAN, полный доступ (XCP / память / CP / IKA/GFA)",
                     "Direct Extended CAN, full access (XCP / memory / CP / IKA/GFA)",
+                )
+            return tr("Прямой CAN (только UDS)", "Direct CAN (UDS only)")
+        if self.kind == "ars4b":
+            if self.via_gateway:
+                if self.bridge_available:
+                    ch = 2 if self.gateway_channel is None else self.gateway_channel
+                    return tr(
+                        f"Через шлюз J533 (RAM-мост ch{ch}: XCP / память / CP / SWaP / IKA-GFA)",
+                        f"Via J533 gateway (RAM bridge ch{ch}: XCP / memory / CP / SWaP / IKA-GFA)",
+                    )
+                return tr(
+                    "Через шлюз (UDS: паспорт / статус / DTC)",
+                    "Via gateway (UDS: passport / status / DTCs)",
+                )
+            if self.can_read_memory:
+                return tr(
+                    "Прямой Extended CAN, полный доступ (XCP / память / CP / SWaP / IKA-GFA)",
+                    "Direct Extended CAN, full access (XCP / memory / CP / SWaP / IKA-GFA)",
                 )
             return tr("Прямой CAN (только UDS)", "Direct CAN (UDS only)")
         if self.kind == "elv":
@@ -522,6 +555,10 @@ def _apply_slave_support(ecu: DiscoveredEcu) -> DiscoveredEcu:
         from contitool.core.mrr import mrr_support_info
 
         sup = mrr_support_info(ecu.ident)
+    elif ecu.kind == "ars4b":
+        from contitool.core.ars4b import ars4b_support_info
+
+        sup = ars4b_support_info(ecu.ident)
     elif ecu.kind == "elv":
         from contitool.core.elv import elv_detect_profile
 
@@ -553,6 +590,14 @@ def _build_slave_ecu(
             spec = ECU_SPEC_BY_KIND["kombi"]
         elif spec.kind == "kombi" and is_fpke_ident(ident):
             spec = ECU_SPEC_BY_KIND["fpke"]
+    if spec.diag_addr == "13" and ident:
+        from contitool.core.ars4b import is_ars4b_ident
+
+        # Both radars answer on 0x757 -> 0x7C1: the passport decides which platform this is.
+        if is_ars4b_ident(ident):
+            spec = ECU_SPEC_BY_KIND["ars4b"]
+        elif spec.kind == "ars4b":
+            spec = ECU_SPEC_BY_KIND["mrr"]
     ecu = _build_slave_ecu_raw(
         spec,
         ident,
@@ -811,6 +856,65 @@ def _build_slave_ecu_raw(
                 "Работа с 29-битным XCP радара MRRevo14F (0x1BFEBA00/01) требует адаптер с произвольным raw CAN "
                 "(CANable / SLCAN / candleLight или VAS 6154 / VNCI с полным RawMode).",
                 "29-bit MRRevo14F XCP operations (0x1BFEBA00/01) require an adapter with arbitrary raw CAN "
+                "(CANable / SLCAN / candleLight, or a VAS 6154 / VNCI with full RawMode).",
+            ),
+            capabilities=("uds", "dtc", "terminal"),
+        )
+    if spec.kind == "ars4b":
+        if via_gateway:
+            if gateway_bridge_capable:
+                ars_caps: tuple[str, ...] = ("uds", "memory", "bridge_memory", "dtc", "terminal")
+                ars_mem_err: str | None = None
+            else:
+                ars_caps = ("uds", "dtc", "terminal")
+                ars_mem_err = tr(
+                    "Чтение памяти, состояния CP/SWaP и ключей IKA/GFA по XCP (29-бит 0x1BFEBA00/01) через шлюз "
+                    "требует шлюз Continental 3Q0 907 530 и адаптер с произвольным raw CAN для прозрачного "
+                    "RAM-моста ch3 ↔ ch2. Паспорт, статус и DTC по UDS доступны.",
+                    "Reading memory, CP/SWaP state, and IKA/GFA over XCP (29-bit 0x1BFEBA00/01) through a gateway "
+                    "requires a Continental 3Q0 907 530 gateway and a raw-CAN adapter for the ch3 ↔ ch2 RAM bridge. "
+                    "UDS passport, status, and DTCs are available.",
+                )
+            return DiscoveredEcu(
+                kind="ars4b",
+                diag_addr=spec.diag_addr,
+                uds_tx_id=spec.uds_tx_id,
+                uds_rx_id=spec.uds_rx_id,
+                ident=ident,
+                via_gateway=True,
+                gateway_channel=spec.gateway_channel,
+                bridge_available=gateway_bridge_capable,
+                in_fbl=in_fbl,
+                memory_unavailable_reason=ars_mem_err,
+                capabilities=ars_caps,
+            )
+        if raw_ok:
+            return DiscoveredEcu(
+                kind="ars4b",
+                diag_addr=spec.diag_addr,
+                uds_tx_id=spec.uds_tx_id,
+                uds_rx_id=spec.uds_rx_id,
+                ident=ident,
+                via_gateway=False,
+                gateway_channel=None,
+                bridge_available=False,
+                in_fbl=in_fbl,
+                capabilities=("uds", "memory", "dtc", "terminal"),
+            )
+        return DiscoveredEcu(
+            kind="ars4b",
+            diag_addr=spec.diag_addr,
+            uds_tx_id=spec.uds_tx_id,
+            uds_rx_id=spec.uds_rx_id,
+            ident=ident,
+            via_gateway=False,
+            gateway_channel=None,
+            bridge_available=False,
+            in_fbl=in_fbl,
+            memory_unavailable_reason=tr(
+                "Работа с 29-битным XCP радара Continental ARS4B (0x1BFEBA00/01) требует адаптер с произвольным "
+                "raw CAN (CANable / SLCAN / candleLight или VAS 6154 / VNCI с полным RawMode).",
+                "29-bit Continental ARS4B XCP operations (0x1BFEBA00/01) require an adapter with arbitrary raw CAN "
                 "(CANable / SLCAN / candleLight, or a VAS 6154 / VNCI with full RawMode).",
             ),
             capabilities=("uds", "dtc", "terminal"),
@@ -1213,7 +1317,7 @@ def can_scan_bus(
                 if ecu.support_warning:
                     reporter.warning(ecu.support_warning)
 
-        ext29_ecus = [e for e in ecus if e.kind in ("bcm", "mrr", "elv") and e.can_read_memory]
+        ext29_ecus = [e for e in ecus if e.kind in ("bcm", "mrr", "ars4b", "elv") and e.can_read_memory]
         if interface == "dpdu" and ext29_ecus:
             names = ", ".join(f"[{e.diag_addr}] {e.spec.short_name}" for e in ext29_ecus)
             note = tr(
@@ -1382,6 +1486,8 @@ def can_uds_read_dtc(
             disp, desc = dtc_mod.describe_bcm(code)
         elif ecu_kind == "mrr":
             disp, desc = dtc_mod.describe_mrr(code)
+        elif ecu_kind == "ars4b":
+            disp, desc = dtc_mod.describe_ars4b(code)
         elif ecu_kind == "elv":
             disp, desc = dtc_mod.describe_elv(code)
         else:

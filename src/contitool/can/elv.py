@@ -69,6 +69,19 @@ from contitool.core.elv import (
     elv_verify_02f9,
     elv_verify_wfs5_01a_reply,
 )
+from contitool.core.elv_spc import (
+    ELV_SPC_DFLASH_BASE_ADDR,
+    ELV_SPC_DFLASH_END_ADDR,
+    ELV_SPC_DFLASH_SIZE,
+    ELV_SPC_SYSTEM_NAME,
+    ELV_VARIANT_AUTO,
+    ELV_VARIANT_SPC560D,
+    ELV_VARIANTS,
+    elv_spc_analyze_dflash,
+    elv_spc_detect_variant,
+    elv_spc_refuse_foreign_variant,
+    elv_spc_require_variant,
+)
 from contitool.i18n import tr
 from contitool.progress import NULL_REPORTER, OperationReporter
 
@@ -477,6 +490,12 @@ class ElvCanLink(J533CanLink):
         passport: dict[str, Any] | None = None,
     ) -> bytes:
         """Read the full 32 KiB Data Flash (`0xFCFF8000..0xFCFFFFFF`) in 4096 x 8-byte frames."""
+        if passport is not None:
+            elv_spc_refuse_foreign_variant(
+                passport,
+                action_ru="чтение 32 КБ Data Flash по адресу 0xFCFF8000 отменено.",
+                action_en="the 32 KB Data Flash read at 0xFCFF8000 was cancelled.",
+            )
         out = bytearray(ELV_DFLASH_COMPACT_SIZE)
         total_chunks = ELV_DFLASH_COMPACT_SIZE // 8
         self.drain_rx(quick=True)
@@ -547,6 +566,66 @@ class ElvCanLink(J533CanLink):
                     ELV_DFLASH_COMPACT_SIZE,
                     unit="B",
                     detail=tr("Чтение Data Flash ELV", "Reading ELV Data Flash"),
+                )
+        if not in_mem:
+            with contextlib.suppress(*TRANSPORT_ERRORS):
+                self.send_raw_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)
+        return bytes(out)
+
+    def read_dflash_spc64k(
+        self,
+        *,
+        reporter: OperationReporter = NULL_REPORTER,
+        timeout: float = 0.4,
+    ) -> bytes:
+        """Read the full 64 KiB SPC560D Data Flash (`0x00800000..0x0080FFFF`) in 8192 x 8-byte frames.
+
+        Call this only after `elv_spc_require_variant` has confirmed the SPC560D variant: the ELV
+        dereferences the requested address directly, so a wrong base address resets the unit.
+        """
+        out = bytearray(ELV_SPC_DFLASH_SIZE)
+        total_chunks = ELV_SPC_DFLASH_SIZE // 8
+        self.drain_rx(quick=True)
+        in_mem = _is_in_memory_bus(self)
+
+        # Fast-fail probe: read the first 64 B of block 0. An erased SPC560D Data Flash reads
+        # back as 0xFF, so 64 zero bytes mean either a blocked memory readout or a wrong variant.
+        reporter.check_cancelled()
+        probe = bytearray()
+        for idx in range(8):
+            off = idx * 8
+            chunk = self.dev_read_memory(ELV_SPC_DFLASH_BASE_ADDR + off, 8, timeout=timeout)
+            out[off : off + 8] = chunk
+            probe.extend(chunk)
+        if not any(probe):
+            raise RuntimeError(
+                tr(
+                    f"Блок ELV вернул одни нули (0x00) на чтение памяти 0x1BFD8A0B → 0x1BFD8A0A "
+                    f"по адресу 0x{ELV_SPC_DFLASH_BASE_ADDR:08X} — чтение прервано досрочно. "
+                    "Стёртая Data Flash читается как 0xFF, поэтому нули означают либо блокировку "
+                    "чтения памяти прошивкой, либо неверный вариант блока.",
+                    f"ELV returned all zeros (0x00) for memory read 0x1BFD8A0B → 0x1BFD8A0A at "
+                    f"0x{ELV_SPC_DFLASH_BASE_ADDR:08X} — read aborted early. An erased Data Flash "
+                    "reads back as 0xFF, so zeros mean either firmware blocks memory readout or the "
+                    "unit variant is wrong.",
+                )
+            )
+
+        for idx in range(8, total_chunks):
+            if idx % 32 == 0:
+                reporter.check_cancelled()
+            if not in_mem and idx > 0 and (idx % 512) == 0:
+                with contextlib.suppress(*TRANSPORT_ERRORS):
+                    self.send_raw_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)
+            off = idx * 8
+            chunk = self.dev_read_memory(ELV_SPC_DFLASH_BASE_ADDR + off, 8, timeout=timeout)
+            out[off : off + 8] = chunk
+            if (idx + 1) % 256 == 0 or (idx + 1) == total_chunks:
+                reporter.progress(
+                    (idx + 1) * 8,
+                    ELV_SPC_DFLASH_SIZE,
+                    unit="B",
+                    detail=tr("Чтение Data Flash ELV (SPC560D)", "Reading ELV Data Flash (SPC560D)"),
                 )
         if not in_mem:
             with contextlib.suppress(*TRANSPORT_ERRORS):
@@ -1308,6 +1387,7 @@ def _try_recover_block34_from_ram(
         or bool(passport.get("in_bootloader"))
         or bool(getattr(link, "_hw_uds", False))
         or bool(getattr(link.bus, "uds_only", False))
+        or elv_spc_detect_variant(passport)["variant"] == ELV_VARIANT_SPC560D
     ):
         return None, None, diag
 
@@ -2047,6 +2127,133 @@ def can_elv_read_dflash(
     }
 
 
+def can_elv_read_dflash_spc(
+    port: str,
+    *,
+    out_dir: Path | str | None = None,
+    variant: str = ELV_VARIANT_AUTO,
+    interface: str = "slcan",
+    via_gateway: bool = False,
+    gateway_bridge: bool = False,
+    gateway_channel: int = 0,
+    read_dtcs: bool = False,
+    log_path: Path | None = None,
+    bus: Any | None = None,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, Any]:
+    """Read the full 64 KiB Data Flash (`0x00800000..0x0080FFFF`) of an ST SPC560D 2B ELV over CAN.
+
+    The record format of this variant is not decoded yet, so the dump is saved raw together with a
+    structural report. `variant` may be `auto` (require identification to confirm SPC560D) or an
+    explicit `spc560d` override for units whose passport is unreadable or ambiguous.
+    """
+    if variant not in ELV_VARIANTS:
+        allowed = ", ".join(ELV_VARIANTS)
+        raise ValueError(
+            tr(
+                f"Неизвестный вариант ELV: {variant!r} (допустимо: {allowed}).",
+                f"Unknown ELV variant: {variant!r} (allowed: {allowed}).",
+            )
+        )
+    explicit = None if variant == ELV_VARIANT_AUTO else variant
+
+    t0 = time.monotonic()
+    with _managed_elv_session(
+        port,
+        interface=interface,
+        log_path=log_path,
+        bus=bus,
+        via_gateway=via_gateway,
+        gateway_bridge=gateway_bridge,
+        gateway_channel=gateway_channel,
+        needs_raw_komfort=True,
+        reporter=reporter,
+    ) as (link, used_bridge):
+        reporter.step(1, 3, tr("Чтение паспорта ELV и определение варианта", "Reading ELV passport & detecting variant"))
+        passport, status, _raw_dids, dtcs = _read_elv_passport_and_status(link, read_dtcs=read_dtcs)
+        verdict = elv_spc_require_variant(passport, expected=ELV_VARIANT_SPC560D, explicit=explicit)
+        if verdict.get("explicit"):
+            reporter.warning(
+                tr(
+                    "Вариант SPC560D выбран принудительно, идентификация блока его не подтверждает. "
+                    "При ошибке чтение памяти может привести к сбросу блока.",
+                    "The SPC560D variant was forced; the unit identification does not confirm it. "
+                    "On a mismatch the memory readout may reset the unit.",
+                )
+            )
+        else:
+            reporter.info(
+                tr(
+                    f"Вариант ELV подтверждён: ST SPC560D (Marquardt {ELV_SPC_SYSTEM_NAME}; "
+                    f"{', '.join(verdict['evidence'])}). Data Flash 64 КБ по адресу "
+                    f"0x{ELV_SPC_DFLASH_BASE_ADDR:08X}..0x{ELV_SPC_DFLASH_END_ADDR:08X}.",
+                    f"ELV variant confirmed: ST SPC560D (Marquardt {ELV_SPC_SYSTEM_NAME}; "
+                    f"{', '.join(verdict['evidence'])}). 64 KB Data Flash at "
+                    f"0x{ELV_SPC_DFLASH_BASE_ADDR:08X}..0x{ELV_SPC_DFLASH_END_ADDR:08X}.",
+                )
+            )
+
+        reporter.step(2, 3, tr("Чтение Data Flash ELV SPC560D (64 КБ по CAN)", "Reading SPC560D ELV Data Flash (64 KB over CAN)"))
+        dflash_bytes = link.read_dflash_spc64k(reporter=reporter)
+        analysis = elv_spc_analyze_dflash(dflash_bytes)
+        reporter.warning(str(analysis.get("note") or ""))
+        if analysis["all_erased"]:
+            reporter.warning(
+                tr(
+                    "Все четыре блока Data Flash стёрты (0xFF) — блок, вероятно, не адаптирован.",
+                    "All four Data Flash blocks read back erased (0xFF) — the unit is probably not adapted.",
+                )
+            )
+
+        reporter.step(3, 3, tr("Сохранение дампа и отчёта", "Saving dump and report"))
+
+    elapsed = round(time.monotonic() - t0, 2)
+    saved_files: dict[str, str] = {}
+    if out_dir is not None:
+        target_dir = Path(out_dir)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        bin_path = target_dir / "elv_dflash_spc64k.bin"
+        bin_path.write_bytes(dflash_bytes)
+        saved_files["dflash"] = str(bin_path)
+
+        rep_obj: dict[str, Any] = {
+            "ecu_kind": "elv",
+            "diag_addr": "2B",
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "elapsed_sec": elapsed,
+            "variant": ELV_VARIANT_SPC560D,
+            "variant_verdict": verdict,
+            "via_gateway": via_gateway,
+            "used_bridge": used_bridge,
+            "passport": passport,
+            "status": status,
+            "dflash_sha256": analysis["sha256"],
+            "dflash_size": len(dflash_bytes),
+            "dflash_analysis": analysis,
+            "dtcs": dtcs if dtcs is not None else [],
+        }
+        rep_path = target_dir / "elv_spc_report.json"
+        rep_path.write_text(json.dumps(rep_obj, indent=2, ensure_ascii=False), encoding="utf-8")
+        saved_files["report"] = str(rep_path)
+
+    return {
+        "ecu_kind": "elv",
+        "variant": ELV_VARIANT_SPC560D,
+        "diag_addr": "2B",
+        "via_gateway": via_gateway,
+        "used_bridge": used_bridge,
+        "elapsed_sec": elapsed,
+        "passport": passport,
+        "status": status,
+        "variant_verdict": verdict,
+        "dflash_bytes": dflash_bytes,
+        "dflash_analysis": analysis,
+        "dflash_parsed": None,
+        "dtcs": dtcs if dtcs is not None else [],
+        "saved_files": saved_files,
+    }
+
+
 def can_elv_read_idp(
     port: str,
     *,
@@ -2197,7 +2404,93 @@ def _backup_and_resolve_current_k5(
     parsed: dict[str, Any] | None = None
     dflash_bytes: bytes | None = None
 
-    need_dflash = current_k5 is None or (backup_dir is not None and not link.via_gateway and not link._hw_uds)
+    det_variant = elv_spc_detect_variant(passport)
+    if det_variant["variant"] == ELV_VARIANT_SPC560D:
+        if current_k5 is None:
+            evidence = ", ".join(det_variant["evidence"]) or ELV_SPC_SYSTEM_NAME
+            raise RuntimeError(
+                tr(
+                    f"Подключён блок ELV на ST SPC560D (Marquardt {ELV_SPC_SYSTEM_NAME}, {evidence}): "
+                    "автоматическое извлечение текущего ключа K_5 из его 64 КБ Data Flash пока не декодировано. "
+                    "Укажите известный текущий ключ K_5 явно (--current-k5) — перед записью ключ будет проверен через UDS 22 02F9.",
+                    f"Connected ELV is an ST SPC560D unit (Marquardt {ELV_SPC_SYSTEM_NAME}, {evidence}): "
+                    "automatic extraction of current K_5 from its 64 KB Data Flash is not decoded yet. "
+                    "Supply the known current K_5 explicitly (--current-k5) — it will be verified live via UDS 22 02F9 before writing.",
+                )
+            )
+        if backup_dir is not None and not link.via_gateway and not link._hw_uds:
+            try:
+                spc_bytes = link.read_dflash_spc64k(reporter=reporter)
+            except (*TRANSPORT_ERRORS, RuntimeError) as exc:
+                reporter.warning(
+                    tr(
+                        f"Не удалось выполнить 64 КБ бэкап Data Flash SPC560D перед записью ({exc}) — "
+                        "продолжаем с явно указанным ключом K_5 (подтверждается через 22 02F9).",
+                        f"Could not complete 64 KB SPC560D Data Flash backup before write ({exc}) — "
+                        "continuing with explicitly supplied K_5 (verified live via 22 02F9).",
+                    )
+                )
+            else:
+                spc_an = elv_spc_analyze_dflash(spc_bytes)
+                bdir = Path(backup_dir)
+                bdir.mkdir(parents=True, exist_ok=True)
+                bin_p = bdir / "elv_dflash_spc64k_backup.bin"
+                bin_p.write_bytes(spc_bytes)
+                rep_p = bdir / "elv_spc_backup_report.json"
+                rep_p.write_text(
+                    json.dumps(
+                        {
+                            "ecu_kind": "elv",
+                            "diag_addr": "2B",
+                            "variant": ELV_VARIANT_SPC560D,
+                            "variant_verdict": det_variant,
+                            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                            "dflash_sha256": spc_an["sha256"],
+                            "dflash_size": len(spc_bytes),
+                            "dflash_analysis": spc_an,
+                            "passport": passport,
+                            "status": status,
+                        },
+                        indent=2,
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
+                saved_files["backup_dflash"] = str(bin_p)
+                saved_files["backup_report"] = str(rep_p)
+                reporter.info(
+                    tr(
+                        f"Резервная копия Data Flash SPC560D (64 КБ) сохранена: {bin_p}",
+                        f"SPC560D Data Flash backup (64 KB) saved: {bin_p}",
+                    )
+                )
+
+    v850_ambiguous_blocked = det_variant["variant"] is None and bool(
+        det_variant.get("conflict")
+        or any(pn.startswith("2Q0905861") for pn in det_variant["part_numbers"])
+    )
+    if v850_ambiguous_blocked:
+        if current_k5 is None:
+            elv_spc_refuse_foreign_variant(
+                passport,
+                action_ru="автоматическое чтение ключа K_5 по адресу 0xFCFF8000 отменено — укажите текущий ключ K_5 явно (--current-k5).",
+                action_en="automatic K_5 readout at 0xFCFF8000 was cancelled — supply the known current K_5 explicitly (--current-k5).",
+            )
+        elif backup_dir is not None and not link.via_gateway and not link._hw_uds:
+            reporter.warning(
+                tr(
+                    "Резервное чтение Data Flash перед записью пропущено: вариант блока ELV (V850 / SPC560D) "
+                    "не подтверждён по F19E — продолжаем с явно указанным ключом K_5 (подтверждается через 22 02F9).",
+                    "Pre-write Data Flash backup skipped because the ELV variant (V850 vs SPC560D) is not "
+                    "confirmed via F19E — continuing with explicitly supplied K_5 (verified live via 22 02F9).",
+                )
+            )
+
+    need_dflash = (
+        det_variant["variant"] != ELV_VARIANT_SPC560D
+        and not v850_ambiguous_blocked
+        and (current_k5 is None or (backup_dir is not None and not link.via_gateway and not link._hw_uds))
+    )
     if need_dflash:
         try:
             dflash_bytes = link.read_dflash_32k(reporter=reporter, passport=passport)
@@ -3067,7 +3360,13 @@ def can_elv_check_bootloader(
 
         if not in_bl:
             bl_passport: dict[str, str] = {}
-            for k_key, did in (("part_number", 0xF187), ("sw_version", 0xF189), ("system_name", 0xF197)):
+            for k_key, did in (
+                ("part_number", 0xF187),
+                ("sw_version", 0xF189),
+                ("hw_part_number", 0xF191),
+                ("system_name", 0xF197),
+                ("asam_odx", 0xF19E),
+            ):
                 with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
                     raw_d = link.request_uds(bytes([0x22, (did >> 8) & 0xFF, did & 0xFF]), 0x62, timeout=0.9)[3:]
                     txt_d = _clean_ascii(raw_d)
@@ -3111,7 +3410,7 @@ def can_elv_check_bootloader(
                     "Adapted ELV (Mode 2): auto-reading K_5 / PowerClass / IDac from Data Flash…",
                 )
             )
-            dflash_bytes = link.read_dflash_32k(reporter=reporter)
+            dflash_bytes = link.read_dflash_32k(reporter=reporter, passport=bl_passport or None)
             parsed = elv_parse_dflash(dflash_bytes)
             if not parsed["all_crc_ok"]:
                 raise _dflash_integrity_error(

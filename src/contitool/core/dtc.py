@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contitool.core.dtc_ars4b import ARS4B_DTCS
 from contitool.core.dtc_bcm import BCM_DTCS
 from contitool.core.dtc_elv import ELV_DTCS
 from contitool.core.dtc_fpke import FPKE_DTCS
@@ -61,6 +62,15 @@ def describe_mrr(code: int) -> tuple[str, str]:
     hit = MRR_DTCS.get(code)
     if hit is None:
         return sae_code(code), tr("Неизвестный код неисправности 13 ACC Radar", "Unknown 13 ACC Radar trouble code")
+    display, ru, en = hit
+    return display or sae_code(code), tr(ru, en)
+
+
+def describe_ars4b(code: int) -> tuple[str, str]:
+    """(ODIS display code, description) for MQB 13 ACC Radar / J428 Continental ARS4B (2Q0 907 572)."""
+    hit = ARS4B_DTCS.get(code)
+    if hit is None:
+        return sae_code(code), tr("Неизвестный код неисправности 13 ACC ARS4B", "Unknown 13 ACC ARS4B trouble code")
     display, ru, en = hit
     return display or sae_code(code), tr(ru, en)
 

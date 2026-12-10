@@ -55,6 +55,16 @@ EEL_83A_IDS: dict[int, int] = {
     231: 200, 232: 248, 233: 200, 234: 248, 235: 201,
 }
 
+# ID-L table for Audi FPK_E SW 4192 (83A920800B, 235 IDs — 5 record lengths differ from SW 6170/6181)
+EEL_4192_IDS: dict[int, int] = {
+    **EEL_83A_IDS,
+    34: 48,
+    44: 200,
+    58: 84,
+    61: 216,
+    145: 36,
+}
+
 # ID-L table for VW / Skoda FPK_E SW 1703/1711 (5E0920790A, EEL descriptor @ 0x1B87C0: 162 IDs)
 EEL_1703_IDS: dict[int, int] = {
     1: 252, 2: 132, 3: 252, 4: 116, 5: 92, 6: 244, 7: 128, 8: 228, 9: 248, 10: 248,
@@ -821,9 +831,98 @@ def analyze_fpke_extra_area(data: bytes) -> dict[str, Any]:
 # ────────────────────────────── EEL T01 & Secret Extraction ──────────────────────────────
 
 
-def fpke_eel_layout(cflash: bytes | None = None, dflash: bytes | None = None) -> dict[str, Any]:
-    """Return EEL pool geometry & ID-L map, parsed from `cflash` or auto-detected from `dflash` (83A vs 1703)."""
-    if cflash is not None and len(cflash) >= FPKE_CFLASH_SIZE:
+def _refine_eel_ids_from_dflash(
+    df: bytes,
+    base_ids: dict[int, int],
+    *,
+    vb_sz: int = 0x800,
+    n_vb: int = 28,
+    base: int = 0,
+) -> dict[int, int]:
+    """Adapt EEL ID-L record lengths directly from packed FEE headers & DRP `widx` deltas in `df`.
+
+    Each active EEL T01 virtual block packs records downward from `vb_sz - 8` with a 2-byte little-endian FEE length
+    at `b + widx`, so consecutive DRPs satisfy `widx_i - ((hdr_len_i + 3) & ~3) == widx_{i+1}`. Works identically on
+    hardware-blank-checked dumps and raw CPU-read (`UDS 0x23`) dumps with floating-gate noise in erased cells.
+    """
+    votes: dict[int, dict[int, int]] = {}
+    for n in range(n_vb):
+        b = base + n * vb_sz
+        if b + vb_sz > len(df):
+            break
+        w_p, w_a0, _w_a1, w_ec = struct.unpack_from("<4I", df, b + 4)
+        if w_p != EEL_MARK or w_a0 != EEL_MARK or w_ec == 0xFFFFFFFF or eel_cs24(w_ec) != w_ec:
+            continue
+        nxt_idx = (n + 1) % n_vb
+        nxt_b = base + nxt_idx * vb_sz
+        limit_addr = b + vb_sz - 4
+        has_exact_rwp = False
+        if nxt_b + 0x18 <= len(df):
+            nxt_p, nxt_a0, _nxt_a1, nxt_ec, nxt_rwp = struct.unpack_from("<5I", df, nxt_b + 4)
+            exp_ec = (w_ec & 0xFFFFFF) + (1 if nxt_idx == 0 else 0)
+            if (
+                nxt_p == EEL_MARK
+                and nxt_a0 == EEL_MARK
+                and nxt_ec != 0xFFFFFFFF
+                and eel_cs24(nxt_ec) == nxt_ec
+                and (nxt_ec & 0xFFFFFF) == exp_ec
+                and nxt_rwp != 0xFFFFFFFF
+                and eel_cs24(nxt_rwp) == nxt_rwp
+                and b + 0x18 <= (nxt_rwp & 0xFFFFFF) <= b + vb_sz - 4
+            ):
+                limit_addr = nxt_rwp & 0xFFFFFF
+                has_exact_rwp = True
+
+        a = b + 0x18
+        drps: list[tuple[int, int, int]] = []
+        while a + 0x10 <= limit_addr:
+            w0, w1, w2, drp = struct.unpack_from("<4I", df, a)
+            if w0 != EEL_MARK or not (w1 == EEL_MARK or w2 == EEL_MARK):
+                break
+            ident, widx = drp & 0xFFFF, (drp >> 16) & 0x7FFF
+            if not (0x18 <= widx <= vb_sz - 8) or (widx & 3) != 0:
+                break
+            hdr_len = struct.unpack_from("<H", df, b + widx)[0]
+            if not (1 <= hdr_len <= 512):
+                break
+            drps.append((ident, widx, hdr_len))
+            a += 0x10
+
+        if not drps or drps[0][1] != vb_sz - 8:
+            continue
+        if has_exact_rwp and a != limit_addr:
+            continue
+        if any(drps[i][1] - ((drps[i][2] + 3) & ~3) != drps[i + 1][1] for i in range(len(drps) - 1)):
+            continue
+        _last_id, last_widx, last_hdr = drps[-1]
+        if last_widx - ((last_hdr + 3) & ~3) + 4 < (a - b):
+            continue
+        blank_sep = a + 4 <= b + vb_sz and struct.unpack_from("<I", df, a)[0] == 0xFFFFFFFF
+        for i, (ident, _widx, hdr_len) in enumerate(drps):
+            if i + 1 < len(drps) or has_exact_rwp or blank_sep:
+                bucket = votes.setdefault(ident, {})
+                bucket[hdr_len] = bucket.get(hdr_len, 0) + (2 if i + 1 < len(drps) else 1)
+
+    refined = dict(base_ids)
+    for ident, counts in votes.items():
+        if ident in refined:
+            best_len, best_score = max(counts.items(), key=lambda kv: (kv[1], kv[0] == refined[ident]))
+            if best_score >= 1:
+                refined[ident] = best_len
+    return refined
+
+
+def fpke_eel_layout(cflash: bytes | dict[str, Any] | None = None, dflash: bytes | None = None) -> dict[str, Any]:
+    """Return EEL pool geometry & ID-L map, parsed from `cflash` or auto-detected & refined from `dflash`."""
+    if isinstance(cflash, dict) and "ids" in cflash:
+        return {
+            "vb": int(cflash["vb"]),
+            "n_vb": int(cflash["n_vb"]),
+            "base": int(cflash["base"]),
+            "threshold": int(cflash["threshold"]),
+            "ids": dict(cflash["ids"]),
+        }
+    if isinstance(cflash, (bytes, bytearray, memoryview)) and len(cflash) >= FPKE_CFLASH_SIZE:
         for known_off in (0x19F150, 0x1B87C0, 0x1EAB60):
             if known_off + 0x18 <= len(cflash) and cflash[known_off + 0x10 : known_off + 0x18] in (
                 FDL_POOL_MAGIC_120MHZ,
@@ -838,24 +937,27 @@ def fpke_eel_layout(cflash: bytes | None = None, dflash: bytes | None = None) ->
                     return _parse_eel_desc(cflash, at - 0x10)
                 at = cflash.find(magic, at + 1)
 
-    chosen_ids = EEL_83A_IDS
+    chosen_ids: dict[int, int] = dict(EEL_83A_IDS)
     if dflash is not None and len(dflash) == FPKE_DFLASH_SIZE:
-        lay_83a = {"vb": 0x800, "n_vb": 28, "base": 0, "threshold": 8, "ids": EEL_83A_IDS}
-        lay_1703 = {"vb": 0x800, "n_vb": 28, "base": 0, "threshold": 8, "ids": EEL_1703_IDS}
+        ids_83a = _refine_eel_ids_from_dflash(dflash, EEL_83A_IDS, vb_sz=0x800, n_vb=28, base=0)
+        ids_1703 = _refine_eel_ids_from_dflash(dflash, EEL_1703_IDS, vb_sz=0x800, n_vb=28, base=0)
+        lay_83a = {"vb": 0x800, "n_vb": 28, "base": 0, "threshold": 8, "ids": ids_83a}
+        lay_1703 = {"vb": 0x800, "n_vb": 28, "base": 0, "threshold": 8, "ids": ids_1703}
         _, lat_83a = eel_parse_pool(lay_83a, dflash)
         _, lat_1703 = eel_parse_pool(lay_1703, dflash)
         has_high_id = any(ident > 162 for ident in lat_83a)
+        chosen_ids = ids_83a
         if not has_high_id and lat_1703:
             ok_83a = sum(
                 1 for ident, (_vb, top, _ref) in lat_83a.items()
-                if int.from_bytes(dflash[top : top + 2], "little") == EEL_83A_IDS[ident]
+                if int.from_bytes(dflash[top : top + 2], "little") == ids_83a[ident]
             )
             ok_1703 = sum(
                 1 for ident, (_vb, top, _ref) in lat_1703.items()
-                if int.from_bytes(dflash[top : top + 2], "little") == EEL_1703_IDS[ident]
+                if int.from_bytes(dflash[top : top + 2], "little") == ids_1703[ident]
             )
             if ok_1703 > ok_83a:
-                chosen_ids = EEL_1703_IDS
+                chosen_ids = ids_1703
 
     return {
         "vb": 0x800,
@@ -1015,24 +1117,29 @@ def eel_faci_word_mask(lay: dict[str, Any], df: bytes) -> bytearray:
                     succ[n] = nxt_idx
                     pred[nxt_idx] = n
 
+        # Trace full RWP-linked chains without cutting mid-chain on ghost 0x55555555 residue in I0+I1.
+        # In EEL T01 FIFO ring order, true un-erased invalid blocks can only appear at the oldest prefix of an RWP
+        # chain — never after a non-invalid (`not (i0 and i1)`) active block.
+        starts = [s for s in range(n_vb) if s not in pred] or list(range(n_vb))
         best_chain: list[int] = []
-        for start in range(n_vb):
-            if _is_invalid(start):
-                continue
-            if start in pred and not _is_invalid(pred[start]):
-                continue
+        for start in starts:
             if not (vb_meta[start]["p"] and vb_meta[start]["a0"] and vb_meta[start]["ec_ok"]):
                 continue
-            chain = [start]
+            full_chain = [start]
             cur_idx = start
-            while cur_idx in succ and not _is_invalid(succ[cur_idx]) and succ[cur_idx] not in chain:
+            while cur_idx in succ and succ[cur_idx] not in full_chain:
                 cur_idx = succ[cur_idx]
-                chain.append(cur_idx)
+                full_chain.append(cur_idx)
+            first_active_pos = next((i for i, idx in enumerate(full_chain) if not _is_invalid(idx)), None)
+            if first_active_pos is None:
+                continue
+            last_active_pos = max(i for i, idx in enumerate(full_chain) if not _is_invalid(idx))
+            chain = full_chain[first_active_pos : last_active_pos + 1]
             # Validate single-block candidate if not RWP-linked from a predecessor
-            if len(chain) == 1 and start not in pred:
-                if not vb_meta[start]["rwp_ok"]:
+            if len(chain) == 1 and chain[0] not in pred:
+                if not vb_meta[chain[0]]["rwp_ok"]:
                     continue
-                _sep, ents = _scan_drps(vb_meta[start]["b"], vb_meta[start]["b"] + vb_sz - 4, True)
+                _sep, ents = _scan_drps(vb_meta[chain[0]]["b"], vb_meta[chain[0]]["b"] + vb_sz - 4, True)
                 if not ents:
                     continue
             if len(chain) > len(best_chain) or (
@@ -1042,7 +1149,7 @@ def eel_faci_word_mask(lay: dict[str, Any], df: bytes) -> bytearray:
             ):
                 best_chain = chain
 
-        active_set = {n for n in best_chain if not _is_invalid(n)}
+        active_set = set(best_chain)
         if len(best_chain) <= 1:
             for n, m in enumerate(vb_meta):
                 if not _is_invalid(n) and m["p"] and m["a0"] and m["ec_ok"] and m["rwp_ok"]:
@@ -1355,6 +1462,64 @@ def eel_read_record_any(lay: dict[str, Any], df: bytes, ident: int) -> tuple[byt
     if rejected_current is not None:
         chosen_src["rejected_current"] = rejected_current
     return chosen_rec, chosen_src
+
+
+def fpke_extract_dflash_ident(dflash: bytes, cflash: bytes | None = None) -> dict[str, str]:
+    """Extract UDS identification (`F189`, `F187`, `F191`, `F19E`, `F1A2`) stored inside FPK_E DataFlash (`EEL 0x45` / `0x44`).
+
+    Used during cluster recovery when live `22 F187` / `22 F189` DIDs in DataFlash were erased on the target ECU.
+    """
+    if len(dflash) != FPKE_DFLASH_SIZE:
+        return {}
+    try:
+        clean_df, _ = normalize_fpke_dflash_for_faci(dflash, cflash)
+        lay = fpke_eel_layout(cflash, clean_df)
+    except Exception:
+        return {}
+
+    def _clean_ascii(buf: bytes) -> str:
+        trimmed = buf.strip(b"\x00\xff ")
+        if not trimmed or not all(0x20 <= b <= 0x7E for b in trimmed):
+            return ""
+        return trimmed.decode("ascii", errors="ignore").strip()
+
+    out: dict[str, str] = {}
+    with contextlib.suppress(Exception):
+        r45, _ = eel_read_record_any(lay, clean_df, 0x45)
+        if r45 and len(r45) >= 76:
+            sw = _clean_ascii(r45[2:6])
+            if len(sw) == 4 and sw[0].isdigit() and sw.isalnum():
+                out["f189"] = sw
+            odx_ver = _clean_ascii(r45[6:12])
+            if len(odx_ver) == 6 and odx_ver.isdigit():
+                out["f1a2"] = odx_ver
+            odx_raw = r45[12:37].split(b"\x00", 1)[0].split(b"\xff", 1)[0]
+            odx_name = _clean_ascii(odx_raw)
+            if odx_name.startswith("EV_"):
+                out["f19e"] = odx_name
+            pn = _clean_ascii(r45[37:49])
+            if len(pn) >= 9 and pn.replace(" ", "").isalnum():
+                out["f187"] = "".join(pn.split())
+            hw_pn = _clean_ascii(r45[64:76])
+            if len(hw_pn) >= 9 and hw_pn.replace(" ", "").isalnum():
+                out["f191"] = "".join(hw_pn.split())
+    if "f189" not in out:
+        with contextlib.suppress(Exception):
+            r44, _ = eel_read_record_any(lay, clean_df, 0x44)
+            if r44 and len(r44) >= 6:
+                sw44 = _clean_ascii(r44[2:6])
+                if len(sw44) == 4 and sw44[0].isdigit() and sw44.isalnum():
+                    out["f189"] = sw44
+    if "f187" not in out:
+        with contextlib.suppress(Exception):
+            r63, _ = eel_read_record_any(lay, clean_df, 0x63)
+            if r63 and len(r63) >= 17:
+                tok = _clean_ascii(r63[2:17]).split()
+                if tok and len(tok[0]) >= 9 and tok[0][3:6] == "920":
+                    out["f187"] = tok[0]
+                if len(tok) >= 2 and len(tok[1]) == 4 and tok[1].isdigit() and "f189" not in out:
+                    out["f189"] = tok[1]
+    return out
 
 
 def parse_fpke_transponders(r67: bytes | None, r6a: bytes | None) -> dict[str, Any]:
@@ -2429,7 +2594,7 @@ def extract_fpke_immo_passport(
         "platform": platform,
         "eel_total_ids": len(lay["ids"]),
         "dflash_sha256": info["sha256"],
-        "cflash_sha256": hashlib.sha256(cflash).hexdigest() if cflash is not None else None,
+        "cflash_sha256": hashlib.sha256(cflash).hexdigest() if isinstance(cflash, (bytes, bytearray, memoryview)) else None,
         "record_sources": rec_sources,
         "immo": {
             "personalized": cs_state == "present",

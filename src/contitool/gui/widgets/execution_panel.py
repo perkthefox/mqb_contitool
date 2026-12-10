@@ -257,7 +257,13 @@ class ExecutionPanel(QFrame):
     def _on_step(self, snap: StepSnapshot) -> None:
         clean = plain_step(snap.title)
         self._step_text = f"{self._title} — {clean}" if self._title else clean
+        self._last_snap = None
+        if snap.total > 1:
+            self.progress_bar.setValue(int(round(((max(1, snap.index) - 1) / snap.total) * 1000.0)))
+        else:
+            self.progress_bar.setValue(0)
         self._apply_status()
+        self._refresh_metrics_label()
         if self._op is not None:
             self._op.lines.append(("step", clean))
             self._render_short()

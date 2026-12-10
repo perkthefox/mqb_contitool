@@ -113,6 +113,7 @@ def build() -> None:
         "--name=ContiTool",
         "--noconfirm",
         "--clean",
+        "--noupx",
         "--windowed",
         f"--paths={SRC_DIR}",
         f"--distpath={dist_dir}",
