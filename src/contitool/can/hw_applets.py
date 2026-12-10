@@ -1424,6 +1424,7 @@ def build_j533_can_bridge_applet(
     burst_frames: list[tuple[int, bytes]] | None = None,
     burst_gap_loops: int = J533_BRIDGE_BURST_GAP_LOOPS,
     target_rx_filter: list[tuple[int, bool]] | tuple[tuple[int, bool], ...] | None = None,
+    full_port_init: bool = False,
 ) -> bytes:
     """Build RH850/F1L RAM-loader applet that transparently bridges Diagnosis CAN (`ch3`) <-> `target_channel`.
 
@@ -1443,6 +1444,11 @@ def build_j533_can_bridge_applet(
         unplugged bus never blocks `STOPBRDG`; auto-exits after `idle_limit` idle iterations with no `ch3` traffic.
       - On `0x6F0: STOPBRDG` (or idle timeout), replies `0x6F1: BRDG-END` and triggers `SWRESA` (`0xFFF80A04`)
         with WDTA reset fallback so the gateway boots cleanly back into its normal Application firmware.
+
+    `full_port_init` (opt-in; `J533CanBridge` enables it on ch2): additionally applies the rest of the stock
+    `Port_Init` (`0x2C7D8`, tables `0xC62C` / `0xC728` / `0xC794`) for Port 8, 9, 11, 12, 18 and 20 — the pins the
+    default applet leaves at their reset state (inputs). Among them `P12_0` is a peripheral output in the stock
+    firmware. Port 10 (SPI EEPROM) is left alone and the transceiver STB pins keep their per-target values.
 
     `burst_frames` (opt-in; without it and without `target_rx_filter` the applet is byte-identical to the verified one)
     appends a table of `(29-bit can_id, 8 data bytes)` that `0x6F0: BURST-GO` sends on the target channel back to back
@@ -1570,6 +1576,30 @@ def build_j533_can_bridge_applet(
     _mod_port16(b, _PMC18, ~0x0008 & 0xFFFF, 0)
     _mod_port16(b, _P18, ~0x0008 & 0xFFFF, 0x0008)
     _mod_port16(b, _PM18, ~0x0008 & 0xFFFF, 0)
+
+    if full_port_init:
+        # Rest of the stock Port_Init (3Q0 907 530 Cflash 0x0C62C / 0x0C728 / 0x0C794): latch, PFC, PFCE, PIBC, PIS,
+        # then PMC and PM last, as the stock driver orders it. STB bits keep their per-target values.
+        stock_ports = (
+            # (n, P latch, PFC, PFCE, PIBC, PIS or None, PMC, PM)
+            (8, stb_p8, 0x0000, 0x0000, 0x0000, None, 0x0000, 0xE000),
+            (9, 0x0000, 0x0000, 0x0000, 0x0000, None, 0x0000, 0xFF80),
+            (11, stb_p11, 0x0000, 0x0000, 0x0000, 0xF7E3, 0x0000, 0x0000),
+            (12, 0x0000, 0x0000, 0x0000, 0x0000, 0x0005, 0x0001, 0xFFF8),
+            (18, 0x0008, 0x0000, None, 0x0000, None, 0x0000, 0xFFF0),
+            (20, 0x0000, 0x0000, None, 0x0000, 0x0000, 0x0000, 0xFFCF),
+        )
+        for n, p_val, pfc, pfce, pibc, pis, pmc, pm in stock_ports:
+            o = 4 * n
+            _wr_h(b, 0xFFC10000 + o, p_val)
+            _wr_h(b, 0xFFC10500 + o, pfc)
+            if pfce is not None:
+                _wr_h(b, 0xFFC10600 + o, pfce)
+            _wr_h(b, 0xFFC14000 + o, pibc)
+            if pis is not None:
+                _wr_h(b, 0xFFC14700 + o, pis)
+            _wr_h(b, 0xFFC10400 + o, pmc)
+            _wr_h(b, 0xFFC10300 + o, pm)
 
     # Allow 5 V transceiver rail (P18_3) and newly awakened active-low STB pins (~4-5 ms at 80 MHz)
     # to stabilize before entering RSCAN0 Communication Mode and emitting J533BRDG.
