@@ -1,4 +1,4 @@
-"""Unit, simulated CAN/XCP bus, CLI, and headless Qt 6 GUI tests for 13 ACC Radar (Bosch MRR1Plus 3Q0 & MRRevo14F 5Q0/3QF)."""
+"""Unit, simulated CAN/XCP bus, CLI, and headless Qt 6 GUI tests for 13 ACC Radar (Bosch MRRevo14F Gen1 3Q0 & Gen2 5Q0/3QF)."""
 
 from __future__ import annotations
 
@@ -90,6 +90,7 @@ from contitool.core.mrr import (  # noqa: E402
     mrr_decode_swap_status_byte,
     mrr_describe_gen2_swap_groups,
     mrr_detect_profile,
+    mrr_get_profile,
     mrr_dev_compute_key,
     mrr_extract_cp_affected_sectors,
     mrr_extract_swap_affected_sectors,
@@ -624,11 +625,11 @@ class FakeMrrBus:
                     self._enqueue_isotp(MRR_UDS_RX_ID, b"\x7f\x22\x31")
                 return
             pn_map = {
-                "0130": (b"3Q0907572A ", b"3Q0907572A ", b"0130", b"H03", b"MRR1Plus"),
-                "0192": (b"3Q0907572B ", b"3Q0907572B ", b"0192", b"H04", b"MRR1Plus"),
-                "0194": (b"3Q0907572C ", b"3Q0907572B ", b"0194", b"H04", b"MRR1Plus"),
-                "0195": (b"3Q0907572B ", b"3Q0907572B ", b"0195", b"H04", b"MRR1Plus"),
-                "0196": (b"3Q0907572C ", b"3Q0907572B ", b"0196", b"H04", b"MRR1Plus"),
+                "0130": (b"3Q0907572A ", b"3Q0907572A ", b"0130", b"H03", b"ACC BOSCH MQBJ428"),
+                "0192": (b"3Q0907572B ", b"3Q0907572B ", b"0192", b"H04", b"ACC BOSCH MQBJ428"),
+                "0194": (b"3Q0907572C ", b"3Q0907572B ", b"0194", b"H04", b"ACC BOSCH MQBJ428"),
+                "0195": (b"3Q0907572B ", b"3Q0907572B ", b"0195", b"H04", b"ACC BOSCH MQBJ428"),
+                "0196": (b"3Q0907572C ", b"3Q0907572B ", b"0196", b"H04", b"ACC BOSCH MQBJ428"),
                 "0682": (b"3QF907561D ", b"3QF907561A ", b"0682", b"H10", b"MRRevo14F"),
                 "X720": (b"5Q0907572M ", b"5Q0907572G ", b"X720", b"H11", b"MRRevo14F"),
                 "0771": (b"5Q0907572R ", b"5Q0907572G ", b"0771", b"H12", b"MRRevo14F"),
@@ -1953,13 +1954,27 @@ def test_mrr_detect_profile_exact_sw_and_5q0_gen1_classification() -> None:
     assert p_sub["verified"] is False
     assert p_sub["flash_write_supported"] is False
 
-    # Unverified 5Q0 MRR1Plus Gen 1 must be classified as MPC5674K (1.5 MiB), not MPC5675K (2.0 MiB)
+    # Unverified 5Q0 MRR1Plus (VW372 Golf radar) shares the MPC5674K (1.5 MiB) layout, not MPC5675K (2.0 MiB)
     p_5q0_g1 = mrr_detect_profile(
         {"part_number": "5Q0907572F", "sw_version": "0400", "system_name": "ACC BOSCH MRR1Plus"}
     )
     assert p_5q0_g1["verified"] is False
     assert p_5q0_g1["mcu"] == "MPC5674K"
     assert p_5q0_g1["cflash_size"] == 0x00180000
+    assert p_5q0_g1["family"] == "MRR1Plus"
+    assert p_5q0_g1["odx_name"] == "EV_ACCMRRBoschVW372"
+
+
+def test_mrr_family_names_gen1_gen2_and_mrr1plus() -> None:
+    # 3Q0 907 572 A/B/C (2015-2019 Passat / Superb) is MRRevo14F Gen1, not the VW372 MRR1Plus Golf radar
+    for sw in ("0130", "0192", "0194", "0196"):
+        assert mrr_get_profile(sw)["family"] == "MRRevo14F Gen1"
+    for sw in ("0682", "X720", "0771", "0780"):
+        assert mrr_get_profile(sw)["family"] == "MRRevo14F"
+    gen1_unknown = mrr_detect_profile({"part_number": "3Q0907572C", "sw_version": "0199"})
+    assert (gen1_unknown["family"], gen1_unknown["mcu"]) == ("MRRevo14F Gen1", "MPC5674K")
+    vw372 = mrr_detect_profile({"part_number": "5Q0907572K", "sw_version": "0402", "asam_odx": "EV_ACCMRRBoschVW372"})
+    assert (vw372["family"], vw372["mcu"], vw372["verified"]) == ("MRR1Plus", "MPC5674K", False)
 
 
 def test_mrr_reset_reports_false_on_uds_nrc() -> None:
@@ -2522,7 +2537,7 @@ def _make_synth_mrr_frf_image(
         sw_version=sw_version,
         generation=gen,
         mcu="MPC5674K" if gen == 1 else "MPC5675K",
-        family="MRR1Plus" if gen == 1 else "MRRevo14F",
+        family="MRRevo14F Gen1" if gen == 1 else "MRRevo14F",
         fds_project_id="1317",
         layers=("BV_AdaptCruisContrUDS", "EV_ACCBOSCHVW48X_001"),
         sa2=MRR_FBLV_SA2_BYTECODE,

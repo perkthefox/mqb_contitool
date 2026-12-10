@@ -58,7 +58,7 @@ def describe_bcm(code: int) -> tuple[str, str]:
 
 
 def describe_mrr(code: int) -> tuple[str, str]:
-    """(ODIS display code, description) for MQB 13 ACC Radar / J428 (MRR1Plus / MRRevo14F)."""
+    """(ODIS display code, description) for MQB 13 ACC Radar / J428 (MRRevo14F Gen1 / Gen2)."""
     hit = MRR_DTCS.get(code)
     if hit is None:
         return sae_code(code), tr("Неизвестный код неисправности 13 ACC Radar", "Unknown 13 ACC Radar trouble code")
