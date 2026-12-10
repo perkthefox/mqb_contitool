@@ -1089,7 +1089,7 @@ def test_mrr_swap_patch_roundtrip_across_all_profiles(profile_code: str) -> None
 
 
 def test_mrr_embedded_drivers_and_dtc_descriptions() -> None:
-    assert len(MRR_FAST_READ_RAM_DRIVER) == 224
+    assert len(MRR_FAST_READ_RAM_DRIVER) == 248
     assert len(MRR_FAST_WRITE_RAM_DRIVER) == 1268
     assert len(MRR_FLASH_SECTOR_WRITE_DRIVER) == 2188
 

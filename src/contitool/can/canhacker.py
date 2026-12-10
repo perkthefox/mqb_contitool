@@ -239,6 +239,8 @@ class CanHackerBus(can.BusABC):
 
         try:
             self.ser = serial.Serial(str(channel), baudrate, timeout=0.05)
+            with contextlib.suppress(Exception):
+                self.ser.set_buffer_size(rx_size=262_144, tx_size=65_536)
         except serial.SerialException:
             with contextlib.suppress(Exception):
                 super().shutdown()
@@ -336,12 +338,17 @@ class CanHackerBus(can.BusABC):
                 chunk = self.ser.read(waiting if waiting > 0 else 1)
                 if chunk:
                     buf.extend(chunk)
+                    if waiting == 0:
+                        with contextlib.suppress(Exception):
+                            more = min(int(self.ser.in_waiting), 65_536)
+                            if more > 0:
+                                extra = self.ser.read(more)
+                                if extra:
+                                    buf.extend(extra)
                 self._parse_packets(buf)
-                if not chunk and not buf:
+                if not chunk:
                     time.sleep(0.001)
-        except serial.SerialException:
-            pass
-        except (OSError, EOFError):
+        except (serial.SerialException, OSError, EOFError, TypeError):
             pass
 
     def _parse_packets(self, buf: bytearray) -> None:

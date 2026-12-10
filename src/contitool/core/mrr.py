@@ -486,7 +486,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "xcp_dto_buffer": 0x4001A858,
         "mmu_dispatch_wrapper": 0x00099652,
         "mmu_load_single_entry": 0x00057BD8,
-        "sbc_last_tb_addr": 0x40016F68,
+        "sbc_last_tb_addr": 0x40016EF8,
         "tlb1_sram_entry": 0x04,
         "driver_control_addr": MRR_GEN2_DRIVER_CONTROL,
         "driver_address": MRR_GEN2_DRIVER_ADDRESS,
@@ -581,7 +581,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "xcp_dto_buffer": 0x4001A404,
         "mmu_dispatch_wrapper": 0x0009AE16,
         "mmu_load_single_entry": 0x00058744,
-        "sbc_last_tb_addr": 0x40017760,
+        "sbc_last_tb_addr": 0x400176F0,
         "tlb1_sram_entry": 0x04,
         "driver_control_addr": MRR_GEN2_DRIVER_CONTROL,
         "driver_address": MRR_GEN2_DRIVER_ADDRESS,
@@ -676,7 +676,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "xcp_dto_buffer": 0x4001AA1C,
         "mmu_dispatch_wrapper": 0x0009C922,
         "mmu_load_single_entry": 0x000599DC,
-        "sbc_last_tb_addr": 0x40017CE8,
+        "sbc_last_tb_addr": 0x40017C78,
         "tlb1_sram_entry": 0x04,
         "driver_control_addr": MRR_GEN2_DRIVER_CONTROL,
         "driver_address": MRR_GEN2_DRIVER_ADDRESS,
@@ -771,7 +771,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
         "xcp_dto_buffer": 0x4001AA3C,
         "mmu_dispatch_wrapper": 0x0009CB46,
         "mmu_load_single_entry": 0x00059B3C,
-        "sbc_last_tb_addr": 0x40017D00,
+        "sbc_last_tb_addr": 0x40017C90,
         "tlb1_sram_entry": 0x04,
         "driver_control_addr": MRR_GEN2_DRIVER_CONTROL,
         "driver_address": MRR_GEN2_DRIVER_ADDRESS,
@@ -3582,13 +3582,16 @@ def mrr_build_fast_read_ram_driver(
     b.stw(25, 31, 0x0C)
     b.lwz(26, 4, 0x28)
     b.stw(26, 31, 0x10)
+    b.lwz(3, 4, 0x24)
+    b.stw(3, 31, 0x18)
     b.lwz(27, 31, 0x2C)
-    b.word((31 << 26) | (26 << 21) | (0 << 16) | (27 << 11) | (60 << 1))
+    b.word((31 << 26) | (26 << 21) | (0 << 16) | (26 << 11) | (60 << 1))
     b.stw(0, 4, 0x28)
-    b.lwz(28, 31, 0x20)
-    b.stw(28, 4, 0x274)
+    b.stw(0, 4, 0x24)
     b.lwz(29, 31, 0x24)
     b.stw(29, 4, 0x270)
+    b.lwz(28, 31, 0x20)
+    b.stw(28, 4, 0x274)
     b.lwz(30, 31, 0x28)
     b.emit("4803")
     b.stw(3, 31, 0x14)
@@ -3625,9 +3628,12 @@ def mrr_build_fast_read_ram_driver(
     b.stw(3, 31, 0x14)
 
     b.label("restore")
+    b.stw(29, 4, 0x270)
     b.stw(25, 4, 0x274)
     b.stw(24, 4, 0x270)
     b.stw(27, 4, 0x30)
+    b.lwz(3, 31, 0x18)
+    b.stw(3, 4, 0x24)
     b.stw(26, 4, 0x28)
     b.branch("b", "return")
 

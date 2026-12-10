@@ -362,6 +362,7 @@ class Ars4bAutoPatchDialog(Dialog):
         part_number: str,
         cp_off: bool,
         swap_groups: tuple[int, int, int, int] | None,
+        suppress_cp_errors: bool = False,
         resume_dir: Path | None = None,
         via_gateway: bool = False,
         parent: QWidget | None = None,
@@ -377,6 +378,13 @@ class Ars4bAutoPatchDialog(Dialog):
                 tr(
                     "• <b>Защита компонентов (CP):</b> полное отключение (<code>CP OFF</code>)",
                     "• <b>Component Protection (CP):</b> disabled (<code>CP OFF</code>)",
+                )
+            )
+        if suppress_cp_errors:
+            bullets.append(
+                tr(
+                    "• <b>Ошибки автомата CP:</b> погашены (<code>U110000</code>, <code>U110100</code>, <code>U111400</code>)",
+                    "• <b>CP fault codes:</b> suppressed (<code>U110000</code>, <code>U110100</code>, <code>U111400</code>)",
                 )
             )
         if swap_groups is not None:
@@ -546,6 +554,7 @@ class Ars4bOdxPatchFlashDialog(Dialog):
         part_number: str,
         cp_off: bool,
         swap_groups: tuple[int, int, int, int] | None,
+        suppress_cp_errors: bool = False,
         unlock_x_name: str | None = None,
         via_gateway: bool = False,
         parent: QWidget | None = None,
@@ -572,6 +581,13 @@ class Ars4bOdxPatchFlashDialog(Dialog):
                 tr(
                     "• <b>Защита компонентов (CP):</b> полное отключение (<code>CP OFF</code>)",
                     "• <b>Component Protection (CP):</b> disabled (<code>CP OFF</code>)",
+                )
+            )
+        if suppress_cp_errors:
+            bullets.append(
+                tr(
+                    "• <b>Ошибки автомата CP:</b> погашены (<code>U110000</code>, <code>U110100</code>, <code>U111400</code>)",
+                    "• <b>CP fault codes:</b> suppressed (<code>U110000</code>, <code>U110100</code>, <code>U111400</code>)",
                 )
             )
         if swap_groups is not None:
@@ -728,6 +744,7 @@ class Ars4bScreen(QWidget):
 
         # CP & 4-group SWaP drafts
         self._draft_cp_off: bool = True
+        self._draft_suppress_cp_errors: bool = False
         self._draft_swap_keep: bool = False
         self._draft_swap_groups: list[int] = list(ARS4B_DEFAULT_SWAP_GROUPS)
         self._draft_swap_level: int = 3  # kept for legacy callers
@@ -1761,15 +1778,15 @@ class Ars4bScreen(QWidget):
             )
             return box
 
-        # mode == "series_locked": stock unpatched non-X firmware (0155..0397, P380) with FEE block 0x0004 == 0x2345
+        # mode == "series_locked": stock unpatched non-X firmware (0155..0401, P380) with FEE block 0x0004 == 0x2345
         sec_mode = self._compact_section(
             tr(
                 f"Стоковое серийное (не-X) ПО {sw_disp}: особенности чтения и патча",
                 f"Stock Series (non-X) SW {sw_disp}: Reading & Patching Guide",
             ),
             tr(
-                "Чем отличаются инженерные X-прошивки (X371..X390) и стоковые серийные не-X прошивки (0155..0397, P380)",
-                "How engineering X-firmwares (X371..X390) differ from stock series non-X firmwares (0155..0397, P380)",
+                "Чем отличаются инженерные X-прошивки (X371..X390) и стоковые серийные не-X прошивки (0155..0401, P380)",
+                "How engineering X-firmwares (X371..X390) differ from stock series non-X firmwares (0155..0401, P380)",
             ),
         )
         sec_mode.head.addWidget(status_readout(tr("XCP закрыт заводом (0x2345)", "XCP factory-locked (0x2345)"), "warn"))
@@ -1845,9 +1862,9 @@ class Ars4bScreen(QWidget):
                 "Component Protection (CP) Deactivation & SWaP / FeC Activation",
             ),
             tr(
-                "Прямой патч прошивки Code Flash (все версии ПО 2Q0 907 572: 0155..0397, P380, X371..X390): "
+                "Прямой патч прошивки Code Flash (все версии ПО 2Q0 907 572: 0155..0401, P380, X371..X390): "
                 "отключает защиту компонентов и активирует выбранные функции из 4 групп MQB FeC (1000900x..1000930x).",
-                "Direct Code Flash patch (all 2Q0 907 572 SW versions: 0155..0397, P380, X371..X390): "
+                "Direct Code Flash patch (all 2Q0 907 572 SW versions: 0155..0401, P380, X371..X390): "
                 "disables Component Protection and activates selected features across the 4 MQB FeC groups (1000900x..1000930x).",
             ),
         )
@@ -1956,12 +1973,24 @@ class Ars4bScreen(QWidget):
         self.chk_cp_off.setChecked(self._draft_cp_off)
         self.chk_cp_off.toggled.connect(lambda v: setattr(self, "_draft_cp_off", bool(v)))
 
+        self.chk_suppress_cp_errors = QCheckBox(
+            tr(
+                "Погасить ошибки автомата CP (U110000 / U110100 / U111400)",
+                "Suppress CP automaton fault codes (U110000 / U110100 / U111400)",
+            )
+        )
+        self.chk_suppress_cp_errors.setChecked(self._draft_suppress_cp_errors)
+        self.chk_suppress_cp_errors.toggled.connect(
+            lambda v: setattr(self, "_draft_suppress_cp_errors", bool(v))
+        )
+
         self.chk_swap_keep = QCheckBox(
             tr("Не трогать SWaP (оставить текущие лицензии)", "Do not touch SWaP (keep current licenses)")
         )
         self.chk_swap_keep.setChecked(self._draft_swap_keep)
         self.chk_swap_keep.toggled.connect(self._on_swap_keep_toggled)
         chk_col.addWidget(self.chk_cp_off)
+        chk_col.addWidget(self.chk_suppress_cp_errors)
         chk_col.addWidget(self.chk_swap_keep)
         sec_patch.body.addLayout(chk_col)
 
@@ -3849,8 +3878,9 @@ class Ars4bScreen(QWidget):
         if not ensure_ready(self.conn, self):
             return
         cp_off = self._draft_cp_off
+        suppress_cp_errors = self._draft_suppress_cp_errors
         swap_groups = self._effective_swap_groups()
-        if not cp_off and swap_groups is None:
+        if not cp_off and not suppress_cp_errors and swap_groups is None:
             QMessageBox.warning(
                 self,
                 tr("Опции патча выключены", "No patch options selected"),
@@ -3906,6 +3936,7 @@ class Ars4bScreen(QWidget):
                 part_number=self.part_number,
                 cp_off=cp_off,
                 swap_groups=swap_groups,
+                suppress_cp_errors=suppress_cp_errors,
                 unlock_x_name=unlock_x_path.name if unlock_x_path is not None else None,
                 via_gateway=self._via_gateway,
                 parent=self,
@@ -3935,6 +3966,7 @@ class Ars4bScreen(QWidget):
                 swap_level=None if swap_groups is None else swap_groups[0],
                 swap_groups=swap_groups,
                 bypass_self_check=bypass,
+                suppress_cp_errors=suppress_cp_errors,
                 interface=iface,
                 via_gateway=via_gw,
                 gateway_bridge=gw_br,
@@ -4028,6 +4060,7 @@ class Ars4bScreen(QWidget):
             return
         out_path = Path(out_str)
         cp_off = self._draft_cp_off
+        suppress_cp_errors = self._draft_suppress_cp_errors
         swap_groups = self._effective_swap_groups()
         bypass = self._draft_bypass_self_check
         gen = self._session_gen
@@ -4043,6 +4076,7 @@ class Ars4bScreen(QWidget):
                 swap_level=None if swap_groups is None else swap_groups[0],
                 swap_groups=swap_groups,
                 bypass_self_check=bypass,
+                suppress_cp_errors=suppress_cp_errors,
             )
             if out_path.parent != Path(""):
                 out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -4108,6 +4142,10 @@ class Ars4bScreen(QWidget):
                 f"{rep.get('total_sites', 0)} total",
             ),
             tr(f"Защита компонентов (CP): {cp_txt}", f"Component Protection (CP): {cp_txt}"),
+            tr(
+                f"Ошибки автомата CP: {'ПОГАШЕНЫ' if rep.get('cp_errors_suppressed') else 'заводская логика'}",
+                f"CP fault codes: {'SUPPRESSED' if rep.get('cp_errors_suppressed') else 'factory behavior'}",
+            ),
         ]
         sw_g = rep.get("swap_groups")
         if isinstance(sw_g, list) and len(sw_g) == 4:
@@ -4161,6 +4199,10 @@ class Ars4bScreen(QWidget):
             [
                 tr(f"Применено: {applied}", f"Applied: {applied}"),
                 tr(f"CP OFF: {'да' if rep.get('cp_off') else 'нет'}", f"CP OFF: {'yes' if rep.get('cp_off') else 'no'}"),
+                tr(
+                    f"Подавление CP-ошибок: {'да' if rep.get('cp_errors_suppressed') else 'нет'}",
+                    f"CP DTC suppression: {'yes' if rep.get('cp_errors_suppressed') else 'no'}",
+                ),
                 tr(f"Группы SWaP / FeC: {swap_txt}", f"SWaP / FeC groups: {swap_txt}"),
                 tr(f"CRC-32 сохранён: {rep.get('crc32_stored')}", f"CRC-32 stored: {rep.get('crc32_stored')}"),
                 tr(
@@ -4345,8 +4387,9 @@ class Ars4bScreen(QWidget):
                 self.action_choose_and_patch_flash_file()
             return
         cp_off = self._draft_cp_off
+        suppress_cp_errors = self._draft_suppress_cp_errors
         swap_groups = self._effective_swap_groups()
-        if not cp_off and swap_groups is None:
+        if not cp_off and not suppress_cp_errors and swap_groups is None:
             QMessageBox.warning(
                 self,
                 tr("Опции патча выключены", "No patch options selected"),
@@ -4367,6 +4410,7 @@ class Ars4bScreen(QWidget):
                 part_number=self.part_number,
                 cp_off=cp_off,
                 swap_groups=swap_groups,
+                suppress_cp_errors=suppress_cp_errors,
                 resume_dir=resume_dir,
                 via_gateway=self._via_gateway,
                 parent=self,
@@ -4391,6 +4435,7 @@ class Ars4bScreen(QWidget):
                 swap_level=None if swap_groups is None else swap_groups[0],
                 swap_groups=swap_groups,
                 bypass_self_check=bypass,
+                suppress_cp_errors=suppress_cp_errors,
                 with_dflash=with_dflash,
                 interface=iface,
                 via_gateway=via_gw,

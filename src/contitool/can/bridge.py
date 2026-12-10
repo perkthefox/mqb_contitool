@@ -136,7 +136,16 @@ class J533CanBridge:
 
     def start(self) -> J533CanBridge:
         from contitool.can.fpke import close_active_fpke_link
+        from contitool.can.payloads import build_loader_packet
         from contitool.can.workflows import enter_ram_loader
+
+        applet = build_j533_can_bridge_applet(
+            self.target_channel,
+            idle_limit=self.idle_limit,
+            burst_frames=self.burst_frames,
+            target_rx_filter=self.target_rx_filter,
+        )
+        build_loader_packet(applet)
 
         if self._injected_bus is None:
             close_active_fpke_link()
@@ -175,12 +184,6 @@ class J533CanBridge:
             # A VNCI may still turn out to need CAN1 primed while entering the loader (its monitor then filters ids)
             if self._injected_bus is None and not bridge_bus_ok(self.interface, link.bus):
                 raise _no_bridge_adapter(self.interface)
-            applet = build_j533_can_bridge_applet(
-                self.target_channel,
-                idle_limit=self.idle_limit,
-                burst_frames=self.burst_frames,
-                target_rx_filter=self.target_rx_filter,
-            )
             filter_note = f", GAFL={len(self.target_rx_filter)} ID" if self.target_rx_filter else ""
             self.reporter.can_log(
                 tr(

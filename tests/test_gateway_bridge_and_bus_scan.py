@@ -290,11 +290,11 @@ def test_fpke_memory_pages_check_the_selected_adapter_and_the_gateway_separately
 
 # sha256 of the hardware-verified bridge applet per target channel: the burst variant must never change these
 VERIFIED_BRIDGE_APPLETS = {
-    0: "be75c9f58a18c0a2d4c2cdb1ca5a6525cb125cd7cd4eea8310f92c8a25e5b1d6",
-    1: "ea6e187b3b53b65d9fb276b06426a55ecd2ffc2eb2ab3d4bfb8c8de13c6108de",
-    2: "d8821dc6a5202a4b713b375ac444a4e04b8c31730b67d2950a35aa5ed7a83058",
-    4: "cb618d85d6578db8e46933a42e2d5a885c2ff83233e8c8a0988650fff55a0b12",
-    5: "b296833a63954121021356b7b27fdbe1061580ed519dc099ed15d4521c9fc983",
+    0: "628c3dd628e253f11512aa7c853a76dbec3b6da1c2880c5bf05045265fa51b5b",
+    1: "dcbc90d9410d9b02c15e217d863eb646644219c74d0a84acfe188b4966d4b860",
+    2: "ede4f69080d4ed1591ebd215bb6e88043456961d8658f58e2145b147dbcaf866",
+    4: "70c35fab547f9522e1e9e994f71f2847a25155d7c3652b40760ceb36201b1aae",
+    5: "9a9ee4811a63893eae3e36b1f4f1e4ebabe01774f1560cea5648bce1ec125be4",
 }
 
 
@@ -306,14 +306,18 @@ def test_the_bridge_applet_without_a_burst_stays_byte_identical() -> None:
         blob = build_j533_can_bridge_applet(ch)
         assert len(blob) % 4 == 0
         assert hashlib.sha256(blob).hexdigest() == digest
-        # Every channel applet must program PIS0 (0xFFC14700 = 0x5FEF), PIS1 (0xFFC14704 = 0x0AAA),
-        # P18_3 (DIO 42: PMC18 0xFFC10448, P18 0xFFC10048 |= 0x0008, PM18 0xFFC10348 &= ~0x0008),
+        # Every channel applet must load PORT_BASE (movhi 0xFFC1, r0, r6), replay stock Port_Init across
+        # Ports 0/1/8/9/11/12/18/20 — including P12_0 = CAN2TX for ch2 Extended CAN (#309: PIS12=0x0005,
+        # PMC12=0x0001, PM12=0xFFF8), PIS0=0x5FEF, PIS1=0x0AAA, PIS11=0xF7E3, P18=0x0008 (5 V trcv rail) —
         # and wait ~4-5 ms (10,000 WDT-safe loops) for the transceiver rail + STB pins to settle.
-        for reg_addr in (0xFFC14700, 0xFFC14704, 0xFFC10448, 0xFFC10048, 0xFFC10348):
-            assert struct.pack("<HI", 0x0626, reg_addr) in blob
-        assert struct.pack("<HH", 0x3E80, 0x5FEF) in blob  # ori 0x5FEF, r0, r7 (PIS0)
-        assert struct.pack("<HH", 0x3E80, 0x0AAA) in blob  # ori 0x0AAA, r0, r7 (PIS1)
-        assert struct.pack("<HH", 0x3E87, 0x0008) in blob  # ori 0x0008, r7, r7 (P18_3 = 1)
+        assert struct.pack("<HH", 0x3640, 0xFFC1) in blob  # movhi 0xFFC1, r0, r6 (_PORT_BASE)
+        assert struct.pack("<HHHH", 0x3E80, 0x5FEF, 0x3F66, 0x4700) in blob  # PIS0 = 0x5FEF
+        assert struct.pack("<HHHH", 0x3E80, 0x0AAA, 0x3F66, 0x4704) in blob  # PIS1 = 0x0AAA
+        assert struct.pack("<HHHH", 0x3E80, 0xF7E3, 0x3F66, 0x472C) in blob  # PIS11 = 0xF7E3
+        assert struct.pack("<HHH", 0x3A05, 0x3F66, 0x4730) in blob  # PIS12 = 0x0005 (#309)
+        assert struct.pack("<HHH", 0x3A01, 0x3F66, 0x0430) in blob  # PMC12 = 0x0001 (P12_0 CAN2TX, #309)
+        assert struct.pack("<HHHH", 0x3E80, 0xFFF8, 0x3F66, 0x0330) in blob  # PM12 = 0xFFF8 (#309)
+        assert struct.pack("<HHH", 0x3A08, 0x3F66, 0x0048) in blob  # P18 = 0x0008 (P18_3 = 1)
         assert struct.pack("<HI", 0x062A, 10_000) in blob  # mov 10000, r10 (WAIT_TRCV_SETTLE)
         assert struct.pack("<HH", 0xBED7, 0x0009) in blob  # andi 0x0009, r23, r23 (TMTRM | TMTSTS == 0, #305)
 

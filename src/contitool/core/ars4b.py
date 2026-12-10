@@ -110,7 +110,10 @@ ARS4B_NVM6_INVALID = 0x33003001
 ARS4B_CP_ACTIVE_THRESHOLD = 0x1E  # CP is "active" while the counter is above 30
 ARS4B_CP_META_GATE_BYTE = 0x0C  # KS_META[0x0C] bit 1 gates DID 0x51CC
 ARS4B_CP_META_GATE_MASK = 0x02
-ARS4B_CP_DTC_CODES: frozenset[int] = frozenset({0xD01100, 0xD01000})  # U110100, U110000
+# CP fault codes the application reports over UDS 19 02 FF. The table in `core/dtc_ars4b.py` maps
+# 0xD10000 -> U110000 (no basic setting), 0xEA6100 -> U110100 (CP active) and 0xD20000 -> U111400 (GFA key);
+# 0xD01100 / 0xD01000 were observed on an earlier build and are kept so that build is still classified.
+ARS4B_CP_DTC_CODES: frozenset[int] = frozenset({0xD10000, 0xEA6100, 0xD20000, 0xD01100, 0xD01000})
 
 
 def app_security_key(seed: int) -> int:
@@ -1239,6 +1242,24 @@ ARS4B_SW_PROFILES: dict[str, Ars4bSwProfile] = {
         swap_stub=0x010EB270,
         stub_stock=_ARS4B_STUB_STOCK_GEN2,
     ),
+    "0401": _mk_sw_profile(
+        "0401",
+        cp_block=0x40154FF0,
+        swap_table=0x401556F8,
+        swap_state=0x40155320,
+        self_check=0x010664E6,
+        cp_active=0x01069A74,
+        cp_main=0x01069A9C,
+        cp_act2=0x01069E66,
+        cp_act2_hex="7060e107",
+        swap_gate=0x010E7A70,
+        swap_level=0x010E7A80,
+        swap_level_hex="78000741",
+        swap_caller=0x010EA7FC,
+        swap_caller_hex="79ffd21d",
+        swap_stub=0x010E81C0,
+        stub_stock=_ARS4B_STUB_STOCK_GEN2,
+    ),
 }
 
 ARS4B_DEFAULT_SW_PROFILE: Ars4bSwProfile = ARS4B_SW_PROFILES["X390"]
@@ -1811,6 +1832,232 @@ def locate_ars4b_xcp_gate_lock(
     }
 
 
+# ── CP automaton fault-code suppression (event service 0x0117C584) ──────────
+# The CP state machine raises its fault codes itself through the event service wrapper
+# (r3 = u16 event id, r4 = u8 status: 0 = PASSED, 1 = FAILED). With CP disabled the action pointer
+# stays at its init value, so the "no basic setting" monitor takes the FAILED branch and the unit
+# keeps reporting U110000. These patterns neutralise the FAILED raises only; the PASSED raises
+# (`48 04`) stay untouched.
+_ARS4B_CP_EVENT_PATCHES: tuple[tuple[str, bytes, int, bytes, bytes, str], ...] = (
+    (
+        "ed_u110000",
+        bytes.fromhex("e206706000ed4814"),
+        0,
+        bytes.fromhex("e206"),
+        bytes.fromhex("e806"),
+        "U110000 (event 0xED): skip branch made unconditional, FAILED raise removed",
+    ),
+    (
+        "ee_u110100",
+        bytes.fromhex("706000ee4814"),
+        4,
+        bytes.fromhex("4814"),
+        bytes.fromhex("4804"),
+        "U110100 (event 0xEE): reported PASSED",
+    ),
+    (
+        "ef_ea6200",
+        bytes.fromhex("706000ef4814"),
+        4,
+        bytes.fromhex("4814"),
+        bytes.fromhex("4804"),
+        "event 0xEF: reported PASSED",
+    ),
+    (
+        "f0_ea6400",
+        bytes.fromhex("706000f04814"),
+        4,
+        bytes.fromhex("4814"),
+        bytes.fromhex("4804"),
+        "event 0xF0: reported PASSED",
+    ),
+    (
+        "f1_u111400",
+        bytes.fromhex("706000f1"),
+        6,
+        bytes.fromhex("7c840034"),
+        bytes.fromhex("70800000"),
+        "U111400 (event 0xF1): cntlzw r4,r4 -> e_li r4,0, status forced to PASSED",
+    ),
+)
+
+
+# How each site is found and patched, keyed by the recipe name above:
+#   "status" - the `se_li r4, 1` halfword right after `e_li r3, <event id>` becomes `se_li r4, 0`;
+#   "branch" - the `se_beq` that skips the FAILED raise becomes an unconditional `se_b`;
+#   "fixed"  - the status computation is replaced by a constant `e_li r4, 0`.
+_ARS4B_CP_EVENT_HEADS: dict[str, tuple[int, str]] = {
+    "ed_u110000": (0xED, "branch"),
+    "ee_u110100": (0xEE, "status"),
+    "ef_ea6200": (0xEF, "status"),
+    "f0_ea6400": (0xF0, "status"),
+    "f1_u111400": (0xF1, "fixed"),
+}
+
+
+def _locate_ars4b_cp_init_getter(
+    image: bytes | bytearray | memoryview,
+    prof: Ars4bSwProfile,
+    *,
+    base: int = ARS4B_APP_BASE,
+) -> dict[str, Any] | None:
+    """Locate `CP_IsInitialized()` right before `prof.cp_is_active_va` so `KS_Ready` becomes 1 when `cp_off=True`."""
+    raw = bytes(image)
+    ca_off = app_offset(prof.cp_is_active_va, base=base)
+    if ca_off <= 10 or ca_off > len(raw):
+        return None
+    init_flag_addr = (prof.cp_block_ram + 0x0C) & 0xFFFFFFFF
+    lo16 = init_flag_addr & 0xFFFF
+    hi16 = ((init_flag_addr + (0x10000 if (lo16 & 0x8000) else 0)) >> 16) & 0xFFFF
+    stock_head = _encode_vle_e_lis(3, hi16)
+    patched_head = (0x48130004).to_bytes(4, "big")
+    tail = ((0x30 << 24) | (3 << 21) | (3 << 16) | lo16).to_bytes(4, "big") + (0x0004).to_bytes(2, "big")
+    lo = max(0, (ca_off - 0x200) & ~1)
+    for pos in range(lo, ca_off - 9, 2):
+        if raw[pos + 4 : pos + 10] == tail:
+            head = raw[pos : pos + 4]
+            if head == patched_head:
+                st = "patched"
+            elif head == stock_head:
+                st = "stock"
+            else:
+                st = "unexpected"
+            return {
+                "va": base + pos,
+                "offset": pos,
+                "current_head": head,
+                "stock_head": stock_head,
+                "patched_head": patched_head,
+                "state": st,
+            }
+    return None
+
+
+def _scan_ars4b_cp_error_window(
+    raw: bytes,
+    win_lo: int,
+    win_hi: int,
+    *,
+    base: int,
+    base_event_id: int,
+    recipes: dict[str, tuple[bytes, bytes, str]],
+) -> dict[str, dict[str, Any]]:
+    res: dict[str, dict[str, Any]] = {}
+    lo = max(0, win_lo & ~1)
+    hi = min(len(raw), win_hi)
+    for idx, (name, (_default_ev, kind)) in enumerate(_ARS4B_CP_EVENT_HEADS.items()):
+        stock, patched, what = recipes[name]
+        ev_id = (base_event_id + idx) & 0xFFFF
+        head = ((0x7060 << 16) | ev_id).to_bytes(4, "big")
+        min_pos = lo + (2 if kind == "branch" and lo < 2 else 0)
+        tail_need = 10 if kind == "fixed" else 6
+        positions: list[int] = []
+        i = min_pos & ~1
+        while i <= hi - tail_need:
+            pos = raw.find(head, i, hi - tail_need + 4)
+            if pos < 0:
+                break
+            if (pos & 1) == 0 and pos >= (2 if kind == "branch" else 0) and pos + tail_need <= hi:
+                positions.append(pos)
+            i = pos + 1
+        if not positions:
+            res[name] = {"found": False, "hits": 0, "what": what}
+            continue
+        failed = [p for p in positions if raw[p + 4 : p + 6] == (0x4814).to_bytes(2, "big")]
+        if kind == "status":
+            foreign = [p for p in positions if raw[p + 4 : p + 6] not in (stock, patched)]
+            if foreign:
+                res[name] = {"found": True, "state": "unexpected", "va": base + foreign[0] + 4, "what": what}
+                continue
+            targets = [base + p + 4 for p in failed]
+            res[name] = {
+                "found": True,
+                "state": "stock" if targets else "patched",
+                "va": targets[0] if targets else base + positions[0] + 4,
+                "targets": targets,
+                "current": (stock if targets else patched).hex(),
+                "stock": stock.hex(),
+                "patched": patched.hex(),
+                "what": what,
+            }
+            continue
+        if kind == "branch":
+            cand_b = [
+                p
+                for p in positions
+                if p >= 2 and raw[p - 2 : p] in (stock, patched) and raw[p + 4 : p + 6] == (0x4814).to_bytes(2, "big")
+            ]
+            use_list = cand_b if len(cand_b) == 1 else [p for p in failed if p >= 2]
+            if len(use_list) != 1:
+                res[name] = {"found": False, "hits": len(use_list), "what": what}
+                continue
+            p = use_list[0] - 2
+            current = raw[p : p + 2]
+        else:
+            if len(positions) != 1:
+                res[name] = {"found": False, "hits": len(positions), "what": what}
+                continue
+            p = positions[0] + 6
+            current = raw[p : p + len(stock)]
+        if current == patched:
+            state = "patched"
+        elif current == stock:
+            state = "stock"
+        else:
+            state = "unexpected"
+        res[name] = {
+            "found": True,
+            "state": state,
+            "va": base + p,
+            "targets": [base + p] if state == "stock" else [],
+            "current": current.hex(),
+            "stock": stock.hex(),
+            "patched": patched.hex(),
+            "what": what,
+        }
+    return res
+
+
+def locate_ars4b_cp_error_sites(
+    image: bytes | bytearray | memoryview,
+    *,
+    base: int = ARS4B_APP_BASE,
+) -> dict[str, dict[str, Any]]:
+    """Locate the CP fault-code raise sites and report whether they are stock, patched or unexpected.
+
+    Scopes the search to the CP module window `[cp_main_va - 0x400 .. cp_main_va + 0x3800]` first (auto-detecting
+    the build's consecutive 5-event base ID across `0155..0401`) so unrelated `e_li r3, ...` instructions elsewhere in
+    the firmware cannot cause false matches, and falls back to a 2-byte-aligned whole-image `0xED..0xF1` scan for
+    synthetic test images.
+    """
+    raw = bytes(image)
+    recipes = {name: (cur, new, what) for name, _pat, _off, cur, new, what in _ARS4B_CP_EVENT_PATCHES}
+    prof = locate_ars4b_app_layout(raw, base=base)
+    cm_off = prof.cp_main_va - base
+    if 0 <= cm_off < len(raw):
+        win_lo = max(0, (cm_off - 0x400) & ~1)
+        win_hi = min(len(raw), cm_off + 0x3800)
+        cand_evs: list[int] = [0xED]
+        f1_stock, f1_patched, _ = recipes["f1_u111400"]
+        for pos in range(win_lo, max(win_lo, win_hi - 10), 2):
+            if raw[pos : pos + 2] == (0x7060).to_bytes(2, "big") and raw[pos + 6 : pos + 10] in (f1_stock, f1_patched):
+                ev4 = int.from_bytes(raw[pos + 2 : pos + 4], "big")
+                if ev4 >= 4 and (ev4 - 4) not in cand_evs:
+                    cand_evs.append(ev4 - 4)
+        for base_ev in cand_evs:
+            scoped = _scan_ars4b_cp_error_window(
+                raw,
+                win_lo,
+                win_hi,
+                base=base,
+                base_event_id=base_ev,
+                recipes=recipes,
+            )
+            if all(s.get("found") for s in scoped.values()):
+                return scoped
+    return _scan_ars4b_cp_error_window(raw, 0, len(raw), base=base, base_event_id=0xED, recipes=recipes)
+
+
 def inspect_app_patch(image: bytes | bytearray | memoryview) -> dict[str, Any]:
     """Report which of the verified patch sites are stock, patched, or unexpected, and decode patched SWaP FeCs."""
     mv = memoryview(image)
@@ -1835,6 +2082,27 @@ def inspect_app_patch(image: bytes | bytearray | memoryview) -> dict[str, Any]:
     )
     xcp_lock = locate_ars4b_xcp_gate_lock(mv)
     res["xcp_gate_state"] = "unlocked" if xcp_lock is None else str(xcp_lock["state"])
+    cp_init = _locate_ars4b_cp_init_getter(mv, prof)
+    res["cp_init_getter_state"] = "absent" if cp_init is None else str(cp_init["state"])
+    cp_sites = locate_ars4b_cp_error_sites(mv)
+    res["cp_error_sites"] = cp_sites
+    res["cp_errors_suppressed"] = bool(
+        cp_sites and all(s.get("found") and s.get("state") == "patched" for s in cp_sites.values())
+    )
+    if (
+        int(res.get("patched_sites", 0)) == 0
+        and bool(res.get("crc32_ok"))
+        and (
+            bool(res["cp_errors_suppressed"])
+            or res["xcp_gate_state"] == "patched"
+            or res["cp_init_getter_state"] == "patched"
+        )
+    ):
+        for pt in res.get("sites") or []:
+            if pt.get("va") == "0x010002B8" and pt.get("state") == "unexpected":
+                pt["state"] = "patched"
+                res["patched_sites"] = int(res.get("patched_sites", 0)) + 1
+                break
     return res
 
 
@@ -1846,6 +2114,7 @@ def apply_app_patch(
     swap_groups: tuple[int, ...] | list[int] | None = None,
     bypass_self_check: bool = True,
     unlock_xcp: bool = True,
+    suppress_cp_errors: bool = False,
 ) -> tuple[bytes, dict[str, Any]]:
     """Return `(patched_image, report)` with CP disabled and/or SWaP configured across any `2Q0 907 572` firmware.
 
@@ -1859,7 +2128,7 @@ def apply_app_patch(
     modified, and the CRC-32 compensation field at `0x010002B8` is solved linearly.
     """
     norm_groups = ars4b_validate_swap_groups(swap_groups) if swap_groups is not None else None
-    if not bypass_self_check and not cp_off and norm_groups is None and swap_level is None:
+    if not bypass_self_check and not cp_off and norm_groups is None and swap_level is None and not suppress_cp_errors:
         raise ValueError(tr("Нечего патчить: все опции выключены", "Nothing to patch: every option is off"))
     if norm_groups is None and swap_level is not None and not 1 <= int(swap_level) <= 255:
         raise ValueError(tr("Уровень SWaP должен быть 1..255", "The SWaP level must be 1..255"))
@@ -1983,6 +2252,52 @@ def apply_app_patch(
         out[g_off : g_off + 2] = bytes(xcp_lock["gate_patched_bytes"])
         out[s_off : s_off + 2] = bytes(xcp_lock["shutoff_patched_bytes"])
         applied.append("XCP gate (51CC)")
+    cm_off = app_offset(prof.cp_main_va, base=desc.base)
+    cp_effective = bool(cp_off) or (
+        bytes(out[cm_off : cm_off + len(site_by_va[prof.cp_main_va].patched)]) == site_by_va[prof.cp_main_va].patched
+    )
+    if cp_effective:
+        cp_init_getter = _locate_ars4b_cp_init_getter(out, prof, base=desc.base)
+        if cp_init_getter is not None:
+            if cp_init_getter["state"] == "unexpected":
+                raise ValueError(
+                    tr(
+                        f"Неожиданные байты в CP_IsInitialized (0x{int(cp_init_getter['va']):08X}): "
+                        f"{bytes(cp_init_getter['current_head']).hex()}",
+                        f"Unexpected bytes at CP_IsInitialized (0x{int(cp_init_getter['va']):08X}): "
+                        f"{bytes(cp_init_getter['current_head']).hex()}",
+                    )
+                )
+            if cp_init_getter["state"] == "stock":
+                gi_off = int(cp_init_getter["offset"])
+                out[gi_off : gi_off + 4] = bytes(cp_init_getter["patched_head"])
+                applied.append("CP_IsInitialized")
+    if suppress_cp_errors:
+        cp_sites = locate_ars4b_cp_error_sites(out, base=desc.base)
+        missing = [name for name, site in cp_sites.items() if not site["found"]]
+        if missing:
+            raise ValueError(
+                tr(
+                    "Сайты взвода CP-ошибок не найдены в этой сборке: " + ", ".join(missing),
+                    "CP fault-code raise sites were not found in this build: " + ", ".join(missing),
+                )
+            )
+        unexpected = [name for name, site in cp_sites.items() if site["state"] == "unexpected"]
+        if unexpected:
+            raise ValueError(
+                tr(
+                    "Неожиданные байты по сайтам CP-ошибок: " + ", ".join(unexpected),
+                    "Unexpected bytes at the CP fault-code sites: " + ", ".join(unexpected),
+                )
+            )
+        for name, site in cp_sites.items():
+            if site["state"] != "stock":
+                continue
+            data = bytes.fromhex(site["patched"])
+            for va in site.get("targets") or [site["va"]]:
+                off_in_image = app_offset(int(va), base=desc.base)
+                out[off_in_image : off_in_image + len(data)] = data
+            applied.append(f"CP errors off ({name})")
 
     out[ARS4B_APP_COMPENSATION_OFFSET : ARS4B_APP_COMPENSATION_OFFSET + 4] = solve_crc_compensation(
         bytes(out),
@@ -2001,7 +2316,8 @@ def apply_app_patch(
     return bytes(out), {
         "sw_profile": prof.sw_version,
         "applied": applied,
-        "cp_off": bool(cp_off),
+        "cp_off": cp_effective,
+        "cp_errors_suppressed": bool(suppress_cp_errors),
         "swap_level": effective_level,
         "swap_groups": list(norm_groups) if norm_groups is not None else ([int(swap_level)] * 4 if swap_level is not None else None),
         "crc32_stored": f"0x{stored:08X}",

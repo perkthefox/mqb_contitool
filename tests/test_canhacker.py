@@ -390,3 +390,56 @@ def test_connection_dialog_shows_canhacker_terminator_checkbox(monkeypatch, _gui
     dlg.done(0)
     loop.processEvents()
     win.close()
+
+
+def test_canhacker_sets_large_usbser_rx_buffer_and_drains_wakeup_burst(monkeypatch) -> None:
+    """Windows usbser.sys defaults to a 4 KiB RX buffer; CanHackerBus requests 256 KiB and drains burst tail on wakeup."""
+    from contitool.can import canhacker
+
+    buf_calls: list[tuple[int, int]] = []
+    reads: list[int] = []
+    pkt = (
+        bytes((CMD_MESSAGE, 1))
+        + struct.pack("<HH", 0x2000, 20 + 8)
+        + struct.pack("<IIIII", 0, 0, 0, 0x77E, 8)
+        + b"\x01\x02\x03\x04\x05\x06\x07\x08"
+    )
+
+    class _BurstSerial:
+        def __init__(self, *_a, **_kw) -> None:
+            self._stream = bytearray(pkt)
+            self._woke = False
+
+        def set_buffer_size(self, rx_size: int = 4096, tx_size: int = 4096) -> None:
+            buf_calls.append((rx_size, tx_size))
+
+        @property
+        def in_waiting(self) -> int:
+            return len(self._stream) if self._woke else 0
+
+        def read(self, n: int) -> bytes:
+            reads.append(n)
+            self._woke = True
+            out = bytes(self._stream[:n])
+            del self._stream[:n]
+            return out
+
+        def reset_input_buffer(self) -> None:
+            pass
+
+        def write(self, _data: bytes) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(canhacker.serial, "Serial", _BurstSerial)
+    monkeypatch.setattr(CanHackerBus, "_sync", lambda self: None)
+    monkeypatch.setattr(CanHackerBus, "_device_open", lambda self: None)
+    monkeypatch.setattr(CanHackerBus, "_device_close", lambda self: None)
+    with CanHackerBus(channel="COM8", open_channel=False) as bus:
+        assert buf_calls == [(262_144, 65_536)]
+        msg = bus.recv(timeout=1.0)
+        assert msg is not None and msg.arbitration_id == 0x77E and bytes(msg.data) == b"\x01\x02\x03\x04\x05\x06\x07\x08"
+        assert reads[:2] == [1, len(pkt) - 1]
+

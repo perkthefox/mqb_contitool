@@ -252,17 +252,26 @@ def _describe_patch_summary(patch_state: dict[str, Any] | None) -> str:
         return tr("не проверено", "not inspected")
     cp_p = bool(patch_state.get("cp_patched"))
     sw_p = bool(patch_state.get("swap_patched"))
+    dtc_p = bool(patch_state.get("cp_errors_suppressed"))
+    dtc_suffix = tr(" + ошибки CP погашены", " + CP DTCs off") if dtc_p else ""
     groups = patch_state.get("swap_groups") or []
     grp_txt = ", ".join(str(x) for x in groups)
     if cp_p and sw_p:
         rows = ars4b_describe_patched_swap(groups) if len(groups) == 4 else []
         fecs = ", ".join(r["code"] for r in rows if r.get("active"))
         fec_suffix = f" [{fecs}]" if fecs else ""
-        return tr(f"CP OFF + SWaP ({grp_txt}){fec_suffix}", f"CP OFF + SWaP ({grp_txt}){fec_suffix}")
+        return tr(
+            f"CP OFF + SWaP ({grp_txt}){fec_suffix}{dtc_suffix}",
+            f"CP OFF + SWaP ({grp_txt}){fec_suffix}{dtc_suffix}",
+        )
     if cp_p:
-        return tr("только CP OFF", "CP OFF only")
+        return tr(f"только CP OFF{dtc_suffix}", f"CP OFF only{dtc_suffix}")
     if sw_p:
-        return tr(f"только SWaP ({grp_txt})", f"SWaP only ({grp_txt})")
+        return tr(f"только SWaP ({grp_txt}){dtc_suffix}", f"SWaP only ({grp_txt}){dtc_suffix}")
+    if dtc_p:
+        return tr("подавление CP-ошибок", "CP DTC suppression")
+    if patch_state.get("xcp_gate_state") == "patched":
+        return tr("открыт XCP (51CC)", "XCP gate unlocked (51CC)")
     if int(patch_state.get("patched_sites") or 0) == 0:
         return tr("заводской сток (без патча)", "factory stock (unpatched)")
     return tr(
@@ -2811,17 +2820,10 @@ def can_ars4b_write_keys(
     if new_ika is None and new_gfa is None:
         raise ValueError(tr("Нечего записывать", "Nothing to write"))
     written: dict[str, Any] = {}
-    with _managed_ars4b_link(
-        port,
-        interface=interface,
-        bus=bus,
-        log_path=log_path,
-        via_gateway=via_gateway,
-        gateway_bridge=gateway_bridge,
-        gateway_channel=gateway_channel,
-        needs_xcp=False,
-        reporter=reporter,
-    ) as link:
+    bridged = False
+
+    def _run_write_pass(link: Any, *, allow_direct_xcp: bool) -> None:
+        nonlocal bridged
         bridged = bool(getattr(link, "via_bridge", False))
         total_w_steps = 1 + int(new_ika is not None) + int(new_gfa is not None) + int(bool(reset_after))
         cur_w_step = 1
@@ -2848,6 +2850,8 @@ def can_ars4b_write_keys(
             if key is None:
                 continue
             cur_w_step += 1
+            if f"{did:04X}" in written:
+                continue
             _rep_call(
                 reporter,
                 "step",
@@ -2859,7 +2863,13 @@ def can_ars4b_write_keys(
                 ),
             )
             container = build_cp_key_container(wrapping, key)
-            resp = link.uds(bytes([0x2E, (did >> 8) & 0xFF, did & 0xFF]) + container, 0x6E, timeout=5.0)
+            resp = _write_ars4b_key_container_uds(
+                link,
+                did,
+                container,
+                allow_direct_xcp=allow_direct_xcp,
+                reporter=reporter,
+            )
             written[f"{did:04X}"] = {"container": container.hex(), "response": resp.hex()}
             _rep_call(
                 reporter,
@@ -2880,6 +2890,46 @@ def can_ars4b_write_keys(
             )
             link.uds(b"\x11\x02", 0x51, timeout=5.0, resend=False)
             _rep_call(reporter, "success", tr("Ключи записаны, радар перезагружен.", "Keys written, radar rebooted."))
+
+    try:
+        with _managed_ars4b_link(
+            port,
+            interface=interface,
+            bus=bus,
+            log_path=log_path,
+            via_gateway=via_gateway,
+            gateway_bridge=gateway_bridge,
+            gateway_channel=gateway_channel,
+            needs_xcp=False,
+            reporter=reporter,
+        ) as link:
+            can_direct_xcp = not (
+                (via_gateway and not bool(getattr(link, "via_bridge", False)))
+                or bool(getattr(link, "_hw_uds_active", False))
+            )
+            _run_write_pass(link, allow_direct_xcp=can_direct_xcp)
+    except _Ars4bNeedsXcpBridgeUnstick:
+        _rep_call(
+            reporter,
+            "info",
+            tr(
+                "Радар вернул 7F 2E 21 (KS_Ready=0) — переключение в режим XCP / RAM-моста J533 для разблокировки KS…",
+                "Radar returned 7F 2E 21 (KS_Ready=0) — upgrading to XCP / J533 RAM bridge to ready KS…",
+            ),
+        )
+        with _managed_ars4b_link(
+            port,
+            interface=interface,
+            bus=bus,
+            log_path=log_path,
+            via_gateway=via_gateway,
+            gateway_bridge=True if via_gateway else gateway_bridge,
+            gateway_channel=gateway_channel,
+            needs_xcp=True,
+            reporter=reporter,
+        ) as xcp_link:
+            _unstick_ars4b_ks_ready_over_xcp(xcp_link, reporter=reporter)
+            _run_write_pass(xcp_link, allow_direct_xcp=True)
     return {
         "ecu": "13_ARS4B",
         "ecu_kind": "ars4b",
@@ -2888,6 +2938,109 @@ def can_ars4b_write_keys(
         "written": written,
         "reset_after": reset_after,
     }
+
+
+class _Ars4bNeedsXcpBridgeUnstick(RuntimeError):
+    """Internal signal to upgrade `can_ars4b_write_keys` from pure-UDS link to XCP / J533 RAM bridge on `7F 2E 21`."""
+
+
+def _unstick_ars4b_ks_ready_over_xcp(link: Any, *, reporter: OperationReporter = NULL_REPORTER) -> bool:
+    """Set `*(u8 *)(cp_block_ram + 0x0C) = 1` over application XCP if legacy `CP OFF` left `KS_Ready == 0` (`7F 2E 21`)."""
+    sw_hint: str | None = None
+    read_did = getattr(link, "read_did", None)
+    if callable(read_did):
+        with contextlib.suppress(Exception):
+            raw_sw = read_did(0xF189)
+            if raw_sw:
+                sw_hint = bytes(raw_sw).decode("ascii", errors="ignore").strip("\x00 ")
+    for fn_name in ("login_app_level3", "enable_xcp_gate"):
+        fn = getattr(link, fn_name, None)
+        if callable(fn):
+            with contextlib.suppress(Exception):
+                fn()
+    xcp_conn = getattr(link, "xcp_connect", None)
+    read_mem = getattr(link, "read_memory", None)
+    write_ram = getattr(link, "write_ram", None)
+    if not (callable(xcp_conn) and callable(read_mem) and callable(write_ram)):
+        return False
+    xcp_conn()
+    prof: Ars4bSwProfile = resolve_ars4b_sw_profile(sw_hint) or ARS4B_DEFAULT_SW_PROFILE
+    ika = read_mem(prof.ram_ika, 16, chunk=6)
+    ika_inv = read_mem(prof.ram_ika_inv, 16, chunk=6)
+    ika_aux = read_mem(prof.ram_aux, 16, chunk=6)
+    chk = verify_ram_ika_invariant(ika, aux_16b=ika_aux, ika_inv_16b=ika_inv)
+    if not bool(chk["ram_layout_valid"]):
+        for cand in ARS4B_RAM_PROBE_PROFILES:
+            if cand.cp_block_ram == prof.cp_block_ram:
+                continue
+            c_ika = read_mem(cand.ram_ika, 16, chunk=6)
+            c_inv = read_mem(cand.ram_ika_inv, 16, chunk=6)
+            c_aux = read_mem(cand.ram_aux, 16, chunk=6)
+            c_chk = verify_ram_ika_invariant(c_ika, aux_16b=c_aux, ika_inv_16b=c_inv)
+            if bool(c_chk["ram_layout_valid"]):
+                prof = cand
+                chk = c_chk
+                break
+    if not bool(chk["ram_layout_valid"]):
+        return False
+    init_addr = (prof.cp_block_ram + 0x0C) & 0xFFFFFFFF
+    cur = read_mem(init_addr, 1, chunk=1)
+    if cur != b"\x01":
+        write_ram(init_addr, b"\x01")
+    xcp_req = getattr(link, "xcp_request", None)
+    if callable(xcp_req):
+        with contextlib.suppress(Exception):
+            xcp_req(b"\xfe\x00", timeout=0.6)
+    _rep_call(
+        reporter,
+        "info",
+        tr(
+            f"Подсистема ключей KS разблокирована через XCP RAM (0x{init_addr:08X} = 1, профиль {prof.sw_version}).",
+            f"KS key subsystem readied via XCP RAM (0x{init_addr:08X} = 1, profile {prof.sw_version}).",
+        ),
+    )
+    time.sleep(0.15)
+    link.session(0x03)
+    return True
+
+
+def _write_ars4b_key_container_uds(
+    link: Any,
+    did: int,
+    container: bytes,
+    *,
+    allow_direct_xcp: bool = True,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> bytes:
+    req = bytes([0x2E, (did >> 8) & 0xFF, did & 0xFF]) + container
+    unstuck_tried = False
+    for attempt in range(5):
+        try:
+            return link.uds(req, 0x6E, timeout=5.0)
+        except RuntimeError as exc:
+            msg_low = str(exc).lower()
+            if "7f2e21" not in msg_low:
+                raise
+            if attempt >= 1 and not unstuck_tried:
+                unstuck_tried = True
+                if not allow_direct_xcp:
+                    raise _Ars4bNeedsXcpBridgeUnstick(str(exc)) from exc
+                try:
+                    if _unstick_ars4b_ks_ready_over_xcp(link, reporter=reporter):
+                        continue
+                except Exception as xcp_exc:  # noqa: BLE001
+                    _rep_call(
+                        reporter,
+                        "warning",
+                        tr(
+                            f"Не удалось разблокировать KS_Ready через XCP RAM: {xcp_exc}",
+                            f"Could not ready KS_Ready via XCP RAM: {xcp_exc}",
+                        ),
+                    )
+            if attempt + 1 >= 5:
+                raise
+            time.sleep(0.25)
+    raise RuntimeError("unreachable")
 
 
 def _program_signed_datablock_uds(
@@ -3552,6 +3705,7 @@ def can_ars4b_patch_and_flash_image(
     swap_groups: tuple[int, ...] | list[int] | None = None,
     bypass_self_check: bool = True,
     unlock_xcp: bool = True,
+    suppress_cp_errors: bool = False,
     interface: str = "slcan",
     bus: Any | None = None,
     log_path: Path | None = None,
@@ -3605,6 +3759,7 @@ def can_ars4b_patch_and_flash_image(
         swap_groups=swap_groups,
         bypass_self_check=bypass_self_check,
         unlock_xcp=unlock_xcp,
+        suppress_cp_errors=suppress_cp_errors,
     )
     patched_inspect = inspect_app_patch(patched)
     patched_path: Path | None = None
@@ -4012,6 +4167,7 @@ def can_ars4b_read_patch_flash(
     swap_level: int | None = 3,
     swap_groups: tuple[int, ...] | list[int] | None = None,
     bypass_self_check: bool = True,
+    suppress_cp_errors: bool = False,
     with_dflash: bool = True,
     interface: str = "slcan",
     bus: Any | None = None,
@@ -4140,6 +4296,7 @@ def can_ars4b_read_patch_flash(
         swap_level=swap_level,
         swap_groups=swap_groups,
         bypass_self_check=bypass_self_check,
+        suppress_cp_errors=suppress_cp_errors,
     )
     patched_path = session_dir / "app_patched.bin"
     patched_path.write_bytes(patched)

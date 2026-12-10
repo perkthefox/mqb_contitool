@@ -179,6 +179,7 @@ from contitool.can.ars4b import (
     Ars4bCanLink,
     can_ars4b_flash_app,
     can_ars4b_flash_odx,
+    can_ars4b_patch_and_flash_image,
     can_ars4b_read_app,
     can_ars4b_read_keys,
     can_ars4b_read_memory,
@@ -242,6 +243,7 @@ from contitool.can.bridge import (
     BRIDGE_NATIVE_INTERFACES,
     J533CanBridge,
     bridge_bus_label,
+    bridge_bus_ok,
     j533_can_bridge,
 )
 from contitool.can.ecus import (
@@ -258,6 +260,10 @@ from contitool.can.ecus import (
     get_ecu_spec,
 )
 from contitool.can.hw_applets import (
+    J533_BRIDGE_BURST_DATA,
+    J533_BRIDGE_BURST_FAIL,
+    J533_BRIDGE_BURST_ID,
+    J533_BRIDGE_BURST_OK,
     J533_BRIDGE_DIAG_CHANNEL,
     J533_BRIDGE_END_DATA,
     J533_BRIDGE_END_ID,
@@ -486,6 +492,10 @@ __all__ = [
     "ECU_SPEC_BY_KIND",
     "EcuSpec",
     "J533CanBridge",
+    "J533_BRIDGE_BURST_DATA",
+    "J533_BRIDGE_BURST_FAIL",
+    "J533_BRIDGE_BURST_ID",
+    "J533_BRIDGE_BURST_OK",
     "J533_BRIDGE_DIAG_CHANNEL",
     "J533_BRIDGE_END_DATA",
     "J533_BRIDGE_END_ID",
@@ -496,6 +506,7 @@ __all__ = [
     "J533_BUS_CHANNELS",
     "SLAVE_ECU_SPECS",
     "bridge_bus_label",
+    "bridge_bus_ok",
     "build_j533_can_bridge_applet",
     "can_scan_bus",
     "can_uds_clear_dtc",
@@ -553,6 +564,7 @@ __all__ = [
     "Ars4bCanLink",
     "can_ars4b_flash_app",
     "can_ars4b_flash_odx",
+    "can_ars4b_patch_and_flash_image",
     "can_ars4b_read_app",
     "can_ars4b_read_keys",
     "can_ars4b_read_patch_flash",

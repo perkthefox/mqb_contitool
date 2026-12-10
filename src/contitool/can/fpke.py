@@ -52,6 +52,7 @@ from contitool.core.fpke import (
     FPKE_DFLASH_ADDR,
     FPKE_DFLASH_FBL_RSAKEY_OFFSET,
     FPKE_DFLASH_FBL_RSAKEY_SIZE,
+    FPKE_DFLASH_ICUS_OFFSET,
     FPKE_DFLASH_SIZE,
     FPKE_EXTRA_ADDR,
     FPKE_EXTRA_SIZE,
@@ -5232,7 +5233,10 @@ def fpke_read_dflash_blank_checked(
                 base_rel = rel + grp * 128
                 for w_idx in range(32):
                     w_pos = base_rel + w_idx * 4
-                    if (bits >> w_idx) & 1:
+                    if (bits >> w_idx) & 1 and not (
+                        offset + w_pos >= FPKE_DFLASH_ICUS_OFFSET
+                        and raw_slice[w_pos : w_pos + 4] == b"\xff\xff\xff\xff"
+                    ):
                         word_mask[w_pos : w_pos + 4] = b"\xff\xff\xff\xff"
                     else:
                         clean_buf[w_pos : w_pos + 4] = b"\xff\xff\xff\xff"
@@ -5279,6 +5283,14 @@ def _build_faci_block_jobs(
                 subset_match = False
 
         if same_programmed:
+            continue
+        if (
+            blk_off >= FPKE_DFLASH_ICUS_OFFSET
+            and live_clean_df[blk_off : blk_off + 64] == b"\xff" * 64
+            and target_clean_df[blk_off : blk_off + 64] == b"\xff" * 64
+        ):
+            # Top 2 KiB (0xF800..0xFFFF, above the 992-block FDL host ceiling) is reserved for ICU-S2 SHE on ICUSD
+            # units: CPU reads return 0xFF while FACI 0x71 sets BCST/protection bits, so never schedule erase/program.
             continue
         if subset_match:
             do_erase = False
@@ -5425,6 +5437,8 @@ def fpke_write_dflash_blocks_in_session(
     erased_cnt = 0
     words_cnt = 0
     busy_retries = 0
+    skipped_icus_offsets: list[int] = []
+    warned_icus = False
     reporter.reset_stage_timer()
     reporter.progress(0, len(block_jobs), unit="blk", detail="FACI DataFlash Write")
 
@@ -5466,6 +5480,19 @@ def fpke_write_dflash_blocks_in_session(
                 status, fstatr = struct.unpack_from("<II", raw_res, 0)
                 if status == 1:
                     break
+                if blk_off >= FPKE_DFLASH_ICUS_OFFSET and status in (3, 4):
+                    skipped_icus_offsets.append(blk_off)
+                    if not warned_icus:
+                        warned_icus = True
+                        reporter.warning(
+                            tr(
+                                f"Область DataFlash 0x{FPKE_DFLASH_ICUS_OFFSET:04X}..0xFFFF защищена аппаратным модулем ICU-S2 SHE "
+                                f"(FSTATR=0x{fstatr:08X}) — блоки ICU-S2 пропущены без модификации.",
+                                f"DataFlash region 0x{FPKE_DFLASH_ICUS_OFFSET:04X}..0xFFFF is hardware-locked by ICU-S2 SHE "
+                                f"(FSTATR=0x{fstatr:08X}) — skipping ICU-S2 blocks safely.",
+                            )
+                        )
+                    break
                 if status == 4 and not do_erase and attempt < attempts:
                     busy_retries += 1
                     do_erase = True
@@ -5500,18 +5527,20 @@ def fpke_write_dflash_blocks_in_session(
                     )
                 )
 
-            if do_erase:
-                erased_cnt += 1
-            words_cnt += bin(prog_mask).count("1")
+            if status == 1:
+                if do_erase:
+                    erased_cnt += 1
+                words_cnt += bin(prog_mask).count("1")
             reporter.progress(idx + 1, len(block_jobs), unit="blk", detail=f"0xFF20{blk_off:04X}")
 
     if not guard_state.get("ram_restored"):
         raise RuntimeError("Failed to restore applet RAM after DataFlash write")
     return {
-        "blocks_written": len(block_jobs),
+        "blocks_written": len(block_jobs) - len(skipped_icus_offsets),
         "blocks_erased": erased_cnt,
         "words_programmed": words_cnt,
         "busy_retries": busy_retries,
+        "skipped_icus_offsets": skipped_icus_offsets,
         "payload_sha256": hashlib.sha256(wr_payload).hexdigest(),
         "ram_restored": True,
     }
@@ -5801,7 +5830,7 @@ def can_fpke_write_dflash(
             )
             tail_diff_128_offsets = [
                 off
-                for off in range(pool_end, FPKE_DFLASH_SIZE, 128)
+                for off in range(pool_end, FPKE_DFLASH_ICUS_OFFSET, 128)
                 if ref_clean_df[off : off + 128] != cand_clean_df[off : off + 128]
                 or ref_mask[off : off + 128] != cand_mask[off : off + 128]
             ]
@@ -6070,9 +6099,12 @@ def can_fpke_write_dflash(
                     "Readback & byte-for-byte DataFlash verification",
                 ),
             )
+            skipped_icus_set = {int(x) for x in (write_stats.get("skipped_icus_offsets") or ())}
             final_jobs_by_off: dict[int, dict[str, Any]] = {}
             for j in block_jobs:
-                final_jobs_by_off[int(j["blk_off"])] = j
+                bo_j = int(j["blk_off"])
+                if bo_j not in skipped_icus_set:
+                    final_jobs_by_off[bo_j] = j
             verified_pages: set[int] = {bo & ~0x7F for bo in final_jobs_by_off}
             for page_off in sorted(verified_pages):
                 rb_slice, rb_mask = fpke_read_dflash_blank_checked(
@@ -6108,7 +6140,7 @@ def can_fpke_write_dflash(
                 link,
                 dflash_readback,
                 readback_meta,
-                cflash_bytes=cflash_bytes,
+                cflash_bytes=eff_cflash,
                 reporter=reporter,
             )
             atomic_write(readback_path, dflash_readback)
@@ -6131,7 +6163,7 @@ def can_fpke_write_dflash(
 
             # Step 6: Immediate SWRESA hardware reset so R_EEL_Startup + NvM_ReadAll loads new records into RAM
             reset_info: dict[str, Any] | None = None
-            if reset_after and block_jobs:
+            if reset_after and int(write_stats.get("blocks_written", 0)) > 0:
                 reporter.step(
                     6,
                     total_steps,

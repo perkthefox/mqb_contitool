@@ -186,6 +186,8 @@ class _Rh850Builder:
         self._emit(struct.pack("<H", 0x0240 | (imm5 & 0x1F) | ((reg & 0x1F) << 11)))
 
     def addi(self, imm16: int, src: int, dst: int) -> None:
+        if not -0x8000 <= imm16 <= 0x7FFF:
+            raise ValueError(f"addi imm16 out of range: {imm16}")
         self._emit(struct.pack("<HH", 0x0600 | (src & 0x1F) | ((dst & 0x1F) << 11), imm16 & 0xFFFF))
 
     def movhi(self, imm16: int, src: int, dst: int) -> None:
@@ -225,23 +227,23 @@ class _Rh850Builder:
         self._emit(struct.pack("<H", 0x0180 | (r1 & 0x1F) | ((r2 & 0x1F) << 11)))
 
     def ld_w(self, disp: int, base: int, dst: int) -> None:
-        if disp & 3:
-            raise ValueError(f"Unaligned ld.w disp: {disp}")
+        if disp & 3 or not -0x8000 <= disp <= 0x7FFF:
+            raise ValueError(f"Invalid ld.w disp: {disp}")
         self._emit(struct.pack("<HH", 0x0720 | (base & 0x1F) | ((dst & 0x1F) << 11), (disp & 0xFFFE) | 1))
 
     def st_w(self, src: int, disp: int, base: int) -> None:
-        if disp & 3:
-            raise ValueError(f"Unaligned st.w disp: {disp}")
+        if disp & 3 or not -0x8000 <= disp <= 0x7FFF:
+            raise ValueError(f"Invalid st.w disp: {disp}")
         self._emit(struct.pack("<HH", 0x0760 | (base & 0x1F) | ((src & 0x1F) << 11), (disp & 0xFFFE) | 1))
 
     def ld_hu(self, disp: int, base: int, dst: int) -> None:
-        if disp & 1:
-            raise ValueError(f"Unaligned ld.hu disp: {disp}")
+        if disp & 1 or not -0x8000 <= disp <= 0x7FFF:
+            raise ValueError(f"Invalid ld.hu disp: {disp}")
         self._emit(struct.pack("<HH", 0x07E0 | (base & 0x1F) | ((dst & 0x1F) << 11), (disp & 0xFFFE) | 1))
 
     def st_h(self, src: int, disp: int, base: int) -> None:
-        if disp & 1:
-            raise ValueError(f"Unaligned st.h disp: {disp}")
+        if disp & 1 or not -0x8000 <= disp <= 0x7FFF:
+            raise ValueError(f"Invalid st.h disp: {disp}")
         self._emit(struct.pack("<HH", 0x0760 | (base & 0x1F) | ((src & 0x1F) << 11), disp & 0xFFFE))
 
     def ld_bu_0(self, base: int, dst: int) -> None:
@@ -250,12 +252,14 @@ class _Rh850Builder:
         self._emit(struct.pack("<HH", 0x0780 | (base & 0x1F) | ((dst & 0x1F) << 11), 0x0001))
 
     def ld_bu(self, disp: int, base: int, dst: int) -> None:
-        if not 1 <= dst <= 31:
-            raise ValueError("ld.bu destination cannot be r0")
+        if not 1 <= dst <= 31 or not -0x8000 <= disp <= 0x7FFF:
+            raise ValueError(f"Invalid ld.bu(disp={disp}, r{dst})")
         op_low = (disp & 1) << 5
         self._emit(struct.pack("<HH", 0x0780 | op_low | (base & 0x1F) | ((dst & 0x1F) << 11), (disp & 0xFFFE) | 1))
 
     def st_b(self, src: int, disp: int, base: int) -> None:
+        if not -0x8000 <= disp <= 0x7FFF:
+            raise ValueError(f"Invalid st.b disp: {disp}")
         self._emit(struct.pack("<HH", 0x0740 | (base & 0x1F) | ((src & 0x1F) << 11), disp & 0xFFFF))
 
     def stsr(self, reg_id: int, dst: int, sel_id: int) -> None:
@@ -1386,7 +1390,10 @@ J533_BRIDGE_BURST_GAP_LOOPS = 2400
 J533_BRIDGE_BURST_GAP_MAX_LOOPS = 100_000
 
 # Port registers for CAN0..CAN5 TX/RX alternate functions, active-low transceiver STB pins, and P18_3 rail enable
-# (3Q0 907 530 Port_Config @ 0x0C5B4, EcuM_GoSleep @ 0x083F5A)
+# (3Q0 907 530 Port_GstConfiguration @ 0x0000C62C..0x0000C7DB, Port_Init @ 0x0002C5E2, EcuM_GoSleep @ 0x083F5A;
+#  NOTE: CAN2TX for ch2 Extended CAN is wired to P12_0 [PMC12.0=1, PFC12.0=0, PFCE12.0=0, PM12.0=0], NOT P0_4!)
+_PORT_BASE = 0xFFC10000
+
 _P0 = 0xFFC10000
 _PM0 = 0xFFC10300
 _PMC0 = 0xFFC10400
@@ -1407,14 +1414,45 @@ _PIS1 = 0xFFC14704
 _P8 = 0xFFC10020
 _PM8 = 0xFFC10320
 _PMC8 = 0xFFC10420
+_PFC8 = 0xFFC10520
+_PFCE8 = 0xFFC10620
+_PIBC8 = 0xFFC14020
+
+_P9 = 0xFFC10024
+_PM9 = 0xFFC10324
+_PMC9 = 0xFFC10424
+_PFC9 = 0xFFC10524
+_PFCE9 = 0xFFC10624
+_PIBC9 = 0xFFC14024
 
 _P11 = 0xFFC1002C
 _PM11 = 0xFFC1032C
 _PMC11 = 0xFFC1042C
+_PFC11 = 0xFFC1052C
+_PFCE11 = 0xFFC1062C
+_PFCAE11 = 0xFFC10A2C
+_PIBC11 = 0xFFC1402C
+_PIS11 = 0xFFC1472C
+
+_P12 = 0xFFC10030
+_PM12 = 0xFFC10330
+_PMC12 = 0xFFC10430
+_PFC12 = 0xFFC10530
+_PFCE12 = 0xFFC10630
+_PIBC12 = 0xFFC14030
+_PIS12 = 0xFFC14730
 
 _P18 = 0xFFC10048
 _PM18 = 0xFFC10348
 _PMC18 = 0xFFC10448
+_PFC18 = 0xFFC10548
+
+_P20 = 0xFFC10050
+_PM20 = 0xFFC10350
+_PMC20 = 0xFFC10450
+_PFC20 = 0xFFC10550
+_PIBC20 = 0xFFC14050
+_PIS20 = 0xFFC14750
 
 
 def build_j533_can_bridge_applet(
@@ -1428,9 +1466,10 @@ def build_j533_can_bridge_applet(
     """Build RH850/F1L RAM-loader applet that transparently bridges Diagnosis CAN (`ch3`) <-> `target_channel`.
 
     Verified against Continental 3Q0 907 530 (`R7F7010543` / `R7F7010563`) `Uflash` + `Cflash`:
-      - Configures Port 0/1/8/11/18 alternate CAN pins, `PIS0`/`PIS1` Schmitt4 input thresholds, and `P18_3` (`DIO 42`)
-        HIGH identically to `Port_GstConfiguration` (`0x0C5B4`), and drives the active-low CAN transceiver `STB` pin
-        LOW only for `ch3` (`P8_10`) and `target_channel`
+      - Replays the complete stock `Port_Init` (`0x0000C62C..0x0000C7D8`, `Port_GstConfiguration` @ `0x0C5B4`) across
+        Ports `0, 1, 8, 9, 11, 12, 18, 20` — including `P12_0` (`CAN2TX` for `ch2` Extended CAN, `#309`),
+        `PIS0`/`PIS1`/`PIS11`/`PIS12` Schmitt4 input thresholds, and `P18_3` (`DIO 42`) HIGH — and drives the
+        active-low CAN transceiver `STB` pin LOW only for `ch3` (`P8_10`) and `target_channel`
         (`ch0: P11_12`, `ch1: P11_13`, `ch2: P0_6`, `ch4: P0_8`, `ch5: P8_2`).
       - Copies FBL's live 500 kbit/s bit-timing from `C3CFG` (`0xFFD00030`) to `CtargetCFG` without touching `GCFG`.
       - Sets wildcard `GAFL` receive rules (`GAFLID=0, GAFLM=0`, matching ALL 11-bit and 29-bit frames) into
@@ -1518,10 +1557,16 @@ def build_j533_can_bridge_applet(
     stb_p8 = 0 if target_channel == 5 else 0x0004  # P8_10 stays 0 (Diag CAN active)
     stb_p11 = (0 if target_channel == 0 else 0x1000) | (0 if target_channel == 1 else 0x2000)
 
-    def _wr_h(b_ref: _Rh850Builder, addr: int, val16: int) -> None:
-        b_ref.mov_imm(addr, 6)
-        b_ref.mov_u16(val16 & 0xFFFF, 7)
-        b_ref.st_h(7, 0, 6)
+    def _wr_port16(b_ref: _Rh850Builder, addr: int, val16: int) -> None:
+        disp = addr - _PORT_BASE
+        if not 0 <= disp <= 0x7FFF:
+            raise ValueError(f"Port displacement out of range: 0x{disp:X}")
+        v = val16 & 0xFFFF
+        if v == 0:
+            b_ref.st_h(0, disp, 6)
+        else:
+            b_ref.mov_u16(v, 7)
+            b_ref.st_h(7, disp, 6)
 
     def _poll_rscan_mode(b_ref: _Rh850Builder, sts_off: int, want: int, tag: str) -> None:
         b_ref.mov_imm(200_000, 10)
@@ -1541,35 +1586,77 @@ def build_j533_can_bridge_applet(
     b.synci()
     b.jarl("SUB_WDT")
 
-    # 1. Configure Port 0 / Port 1 CAN pins + transceiver STB GPIOs + P18_3 transceiver supply enable
-    #    (exact 3Q0 907 530 Port_Config @ 0x0C5B4; after SWRESA into FBL, PIS0/PIS1 and P18_3 reset to 0)
-    _mod_port16(b, _P0, ~0x0140 & 0xFFFF, stb_p0)
-    _wr_h(b, _PIS0, 0x5FEF)
-    _wr_h(b, _PIBC0, 0x2236)
-    _wr_h(b, _PFC0, 0x009F)
-    _wr_h(b, _PFCE0, 0x0000)
-    _wr_h(b, _PFCAE0, 0x6600)
-    _wr_h(b, _PMC0, 0x66BF)
-    _wr_h(b, _PM0, 0xA236)
+    # 1. Replay complete stock 3Q0 907 530 Port_Init (0x0000C62C..0x0000C7D8, Port_Config @ 0x0C5B4):
+    #    Ports 0, 1, 8, 9, 11, 12 (P12_0 = CAN2TX for ch2 Extended CAN!), 18 (P18_3 = 5 V trcv supply), 20.
+    b.movhi(0xFFC1, 0, 6)
 
-    _wr_h(b, _PIS1, 0x0AAA)
-    _wr_h(b, _PIBC1, 0x0115)
-    _wr_h(b, _PFC1, 0x0000)
-    _wr_h(b, _PFCE1, 0x0000)
-    _wr_h(b, _PMC1, 0x031F)
-    _wr_h(b, _PM1, 0xF115)
+    # Port 0: CAN0/2/3/4/5 pins + ch2 (P0_6) & ch4 (P0_8) active-low STB
+    _wr_port16(b, _P0, stb_p0)
+    _wr_port16(b, _PIS0, 0x5FEF)
+    _wr_port16(b, _PIBC0, 0x2236)
+    _wr_port16(b, _PFC0, 0x009F)
+    _wr_port16(b, _PFCE0, 0x0000)
+    _wr_port16(b, _PFCAE0, 0x6600)
+    _wr_port16(b, _PMC0, 0x66BF)
+    _wr_port16(b, _PM0, 0xA236)
 
-    _mod_port16(b, _PMC8, ~0x0404 & 0xFFFF, 0)
-    _mod_port16(b, _P8, ~0x0404 & 0xFFFF, stb_p8)
-    _mod_port16(b, _PM8, ~0x0404 & 0xFFFF, 0)
+    # Port 1: CAN1TX/RX (P1_3/P1_2)
+    _wr_port16(b, _P1, 0x0000)
+    _wr_port16(b, _PIS1, 0x0AAA)
+    _wr_port16(b, _PIBC1, 0x0115)
+    _wr_port16(b, _PFC1, 0x0000)
+    _wr_port16(b, _PFCE1, 0x0000)
+    _wr_port16(b, _PMC1, 0x031F)
+    _wr_port16(b, _PM1, 0xF115)
 
-    _mod_port16(b, _PMC11, ~0x3000 & 0xFFFF, 0)
-    _mod_port16(b, _P11, ~0x3000 & 0xFFFF, stb_p11)
-    _mod_port16(b, _PM11, ~0x3000 & 0xFFFF, 0)
+    # Port 8: ch5 (P8_2) & ch3 Diag CAN (P8_10 = 0) active-low STB
+    _wr_port16(b, _P8, stb_p8)
+    _wr_port16(b, _PIBC8, 0x0000)
+    _wr_port16(b, _PFC8, 0x0000)
+    _wr_port16(b, _PFCE8, 0x0000)
+    _wr_port16(b, _PMC8, 0x0000)
+    _wr_port16(b, _PM8, 0xE000)
 
-    _mod_port16(b, _PMC18, ~0x0008 & 0xFFFF, 0)
-    _mod_port16(b, _P18, ~0x0008 & 0xFFFF, 0x0008)
-    _mod_port16(b, _PM18, ~0x0008 & 0xFFFF, 0)
+    # Port 9
+    _wr_port16(b, _P9, 0x0000)
+    _wr_port16(b, _PIBC9, 0x0000)
+    _wr_port16(b, _PFC9, 0x0000)
+    _wr_port16(b, _PFCE9, 0x0000)
+    _wr_port16(b, _PMC9, 0x0000)
+    _wr_port16(b, _PM9, 0xFF80)
+
+    # Port 11: ch0 (P11_12) & ch1 (P11_13) active-low STB
+    _wr_port16(b, _P11, stb_p11)
+    _wr_port16(b, _PIS11, 0xF7E3)
+    _wr_port16(b, _PIBC11, 0x0000)
+    _wr_port16(b, _PFC11, 0x0000)
+    _wr_port16(b, _PFCE11, 0x0000)
+    _wr_port16(b, _PFCAE11, 0x0000)
+    _wr_port16(b, _PMC11, 0x0000)
+    _wr_port16(b, _PM11, 0x0000)
+
+    # Port 12: P12_0 = CAN2TX (Alt-1 output: PMC12=0x0001, PFC12=0, PFCE12=0, PM12=0xFFF8, PIS12=0x0005)
+    _wr_port16(b, _P12, 0x0000)
+    _wr_port16(b, _PIS12, 0x0005)
+    _wr_port16(b, _PIBC12, 0x0000)
+    _wr_port16(b, _PFC12, 0x0000)
+    _wr_port16(b, _PFCE12, 0x0000)
+    _wr_port16(b, _PMC12, 0x0001)
+    _wr_port16(b, _PM12, 0xFFF8)
+
+    # Port 18: P18_3 (DIO 42) = 1 (5 V CAN transceiver supply enable)
+    _wr_port16(b, _P18, 0x0008)
+    _wr_port16(b, _PFC18, 0x0000)
+    _wr_port16(b, _PMC18, 0x0000)
+    _wr_port16(b, _PM18, 0xFFF0)
+
+    # Port 20
+    _wr_port16(b, _P20, 0x0000)
+    _wr_port16(b, _PIS20, 0x0000)
+    _wr_port16(b, _PIBC20, 0x0000)
+    _wr_port16(b, _PFC20, 0x0000)
+    _wr_port16(b, _PMC20, 0x0000)
+    _wr_port16(b, _PM20, 0xFFCF)
 
     # Allow 5 V transceiver rail (P18_3) and newly awakened active-low STB pins (~4-5 ms at 80 MHz)
     # to stabilize before entering RSCAN0 Communication Mode and emitting J533BRDG.

@@ -341,6 +341,52 @@ def test_read_app_rejects_a_foreign_descriptor(tmp_path: Path, monkeypatch) -> N
     with pytest.raises(RuntimeError):
         can_ars4b_read_app("port", session_dir=tmp_path, with_dflash=False)
 
+
+
+# ── CP automaton fault-code suppression ──────────────────────────────────────
+def _image_with_cp_event_sites() -> bytearray:
+    """Profile-consistent image plus the five CP event raise sites, injected away from the patch area."""
+    image = _synthetic_profile_image(ars4b.ARS4B_SW_PROFILES["X390"])
+    base_off = 0x100000
+    image[base_off : base_off + 10] = bytes.fromhex("e206706000ed4814")
+    image[base_off + 0x40 : base_off + 0x48] = bytes.fromhex("706000ee4814")
+    image[base_off + 0x80 : base_off + 0x88] = bytes.fromhex("706000ef4814")
+    image[base_off + 0xC0 : base_off + 0xC8] = bytes.fromhex("706000f04814")
+    image[base_off + 0x100 : base_off + 0x104] = bytes.fromhex("706000f1")
+    image[base_off + 0x106 : base_off + 0x10A] = bytes.fromhex("7c840034")
+    return image
+
+
+def test_cp_error_sites_are_reported_stock() -> None:
+    sites = ars4b.locate_ars4b_cp_error_sites(bytes(_image_with_cp_event_sites()))
+    assert all(site["found"] and site["state"] == "stock" for site in sites.values())
+
+
+def test_cp_error_sites_missing_in_a_foreign_build() -> None:
+    sites = ars4b.locate_ars4b_cp_error_sites(bytes(_synthetic_profile_image(ars4b.ARS4B_SW_PROFILES["X390"])))
+    assert all(not site["found"] for site in sites.values())
+
+
+def test_cp_error_sites_report_patched_after_suppression() -> None:
+    """Applying the reported targets must leave every site in the `patched` state with nothing left to do."""
+    image = _image_with_cp_event_sites()
+    sites = ars4b.locate_ars4b_cp_error_sites(bytes(image))
+    patched = bytearray(image)
+    for site in sites.values():
+        data = bytes.fromhex(site["patched"])
+        for va in site["targets"] or [site["va"]]:
+            off = ars4b.app_offset(int(va))
+            patched[off : off + len(data)] = data
+    after = ars4b.locate_ars4b_cp_error_sites(bytes(patched))
+    assert all(site["state"] == "patched" for site in after.values())
+    assert all(not site["targets"] for site in after.values())
+
+
+def test_suppress_cp_errors_refuses_a_build_without_the_sites() -> None:
+    image = _synthetic_profile_image(ars4b.ARS4B_SW_PROFILES["X390"])
+    with pytest.raises(ValueError):
+        ars4b.apply_app_patch(bytes(image), suppress_cp_errors=True)
+
 def test_program_image_requires_aligned_chunk() -> None:
     link = _link(_FakeXcp(), in_fbl=True)
     with pytest.raises(ValueError):
@@ -2934,6 +2980,165 @@ def test_issue_305_cold_sleeping_ars4b_wakes_via_sustained_nmh_burst_and_refresh
         nmh_before = cold_bus.nmh_rx_after_boot
         assert link.xcp_connect()[0] == 0xFF
         assert cold_bus.nmh_rx_after_boot > nmh_before
+
+
+def test_ars4b_0401_profile_scoped_cp_error_sites_and_write_keys_7f2e21_live_unstick(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify SW 0401 profile, CP-module-scoped DTC site lookup ignoring unrelated 0xF0/0xF1 instructions,
+    and automatic XCP RAM unstick when UDS 2E 00BE/00BD returns NRC 0x21 (7F 2E 21) on legacy CP-OFF units."""
+    from contitool.can.ars4b import can_ars4b_write_keys
+    from contitool.core.bcm import bcm_aes128_ecb_encrypt
+
+    # 1. SW 0401 profile detection + CP error site scoping with decoy hits outside CP module
+    prof_401 = ars4b.ARS4B_SW_PROFILES["0401"]
+    img_401 = _synthetic_profile_image(prof_401)
+    # Inject unrelated decoy `e_li r3, 0xF0` and `e_li r3, 0xF1` far outside CP module (as seen in real 0372/0397/0401)
+    decoy_off = ars4b.app_offset(0x010563DE)
+    img_401[decoy_off : decoy_off + 6] = ((0x706000F0).to_bytes(4, "big")) + b"\x12\x34"
+    img_401[decoy_off + 16 : decoy_off + 20] = (0x706000F1).to_bytes(4, "big")
+    # Place real 5 CP Dem event raises inside [cp_main_va .. cp_main_va + 0x3800]
+    cm_off = ars4b.app_offset(prof_401.cp_main_va) + 0x900
+    for idx, (_name, pat, _off, _cur, _new, _what) in enumerate(ars4b._ARS4B_CP_EVENT_PATCHES):
+        slot = cm_off + idx * 0x40
+        img_401[slot : slot + len(pat)] = pat
+        if idx == 4:
+            img_401[slot + 6 : slot + 10] = ars4b._ARS4B_CP_EVENT_PATCHES[4][3]
+
+    assert ars4b.locate_ars4b_app_layout(img_401).sw_version == "0401"
+    sites = ars4b.locate_ars4b_cp_error_sites(img_401)
+    assert all(s["found"] and s["state"] == "stock" for s in sites.values())
+
+    # Standalone suppress_cp_errors=True (with cp_off=False, swap_level=None, bypass_self_check=False) works cleanly
+    only_dtc_patched, rep_dtc = ars4b.apply_app_patch(
+        bytes(img_401),
+        cp_off=False,
+        swap_level=None,
+        bypass_self_check=False,
+        suppress_cp_errors=True,
+    )
+    assert rep_dtc["cp_errors_suppressed"] is True
+    after_sites = ars4b.locate_ars4b_cp_error_sites(only_dtc_patched)
+    assert all(s["found"] and s["state"] == "patched" for s in after_sites.values())
+    insp_dtc = ars4b.inspect_app_patch(only_dtc_patched)
+    assert insp_dtc["cp_errors_suppressed"] is True
+    assert insp_dtc["patched_sites"] == 1
+    assert all(s["state"] != "unexpected" for s in insp_dtc["sites"])
+
+    # Corrupted byte at a CP error site inside the CP module reports "unexpected" (never masked by whole-image fallback)
+    corrupt_401 = bytearray(img_401)
+    corrupt_401[cm_off : cm_off + 2] = b"\x12\x34"
+    corrupt_sites = ars4b.locate_ars4b_cp_error_sites(corrupt_401)
+    assert corrupt_sites["ed_u110000"]["found"] is True and corrupt_sites["ed_u110000"]["state"] == "unexpected"
+
+    # Boundary safety: match at offset 0 for branch (ed_u110000) never emits negative VA below image base
+    tiny_zero = ((0x706000ED).to_bytes(4, "big")) + b"\x48\x14" + b"\xff" * 64
+    zero_sites = ars4b.locate_ars4b_cp_error_sites(tiny_zero)
+    assert zero_sites["ed_u110000"]["found"] is False
+
+    # 2. Live unstick of 7F 2E 21 (busyRepeatRequest) in can_ars4b_write_keys via XCP write_ram(cp_block_ram + 0x0C, 1),
+    #    including automatic upgrade from pure-UDS gateway link (via_gateway=True, via_bridge=False) to J533 RAM bridge!
+    prof_397 = ars4b.ARS4B_SW_PROFILES["0397"]
+    cur_ika = bytes.fromhex("00112233445566778899AABBCCDDEEFF")
+    new_ika = bytes.fromhex("102030405060708090A0B0C0D0E0F001")
+    new_gfa = bytes.fromhex("FFEEDDCCBBAA99887766554433221100")
+
+    class _StuckKsLink:
+        via_bridge = False
+
+        def __init__(self) -> None:
+            self.cp_init_flag = 0
+            self.ram: dict[int, int] = {}
+            self._write_bytes(prof_397.ram_ika, cur_ika)
+            self._write_bytes(prof_397.ram_ika_inv, bytes(b ^ 0xFF for b in cur_ika))
+            self._write_bytes(prof_397.ram_aux, bcm_aes128_ecb_encrypt(cur_ika, ars4b.ARS4B_IKA_CHECK_PLAINTEXT))
+
+        def _write_bytes(self, addr: int, data: bytes) -> None:
+            for i, b in enumerate(data):
+                self.ram[addr + i] = b
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+        def session(self, mode: int, **kw) -> bytes:
+            return bytes([0x50, mode])
+
+        def read_did(self, did: int, **kw) -> bytes:
+            return b"0397" if did == 0xF189 else b""
+
+        def login_app_level3(self) -> None:
+            pass
+
+        def enable_xcp_gate(self) -> None:
+            pass
+
+        def xcp_connect(self) -> bytes:
+            return b"\xff\x00"
+
+        def read_memory(self, address: int, length: int, **kw) -> bytes:
+            if address == prof_397.cp_block_ram + 0x0C and length == 1:
+                return bytes([self.cp_init_flag])
+            return bytes(self.ram.get(address + i, 0) for i in range(length))
+
+        def write_ram(self, address: int, data: bytes, **kw) -> None:
+            if address == prof_397.cp_block_ram + 0x0C and data == b"\x01":
+                self.cp_init_flag = 1
+            self._write_bytes(address, data)
+
+        def uds(self, payload: bytes, expected_sid: int | None = None, **kw) -> bytes:
+            if payload[0] == 0x2E and payload[1:3] in (b"\x00\xbe", b"\x00\xbd"):
+                if self.cp_init_flag == 0:
+                    raise RuntimeError("UDS negative response for 0x2E: 7f2e21")
+                return b"\x6e" + payload[1:3]
+            if payload[:1] == b"\x11":
+                return b"\x51\x02"
+            return b"\x7e\x00"
+
+    stuck_link = _StuckKsLink()
+    monkeypatch.setattr("contitool.can.ars4b.Ars4bCanLink", lambda *a, **k: stuck_link)
+    monkeypatch.setattr("contitool.can.ars4b.time.sleep", lambda *_a: None)
+    wr = can_ars4b_write_keys(
+        "COM7",
+        current_ika=cur_ika,
+        new_ika=new_ika,
+        new_gfa=new_gfa,
+        reset_after=True,
+    )
+    assert stuck_link.cp_init_flag == 1
+    assert "00BE" in wr["written"] and "00BD" in wr["written"]
+
+    # Also verify via_gateway=True upgrades from unbridged UDS to bridged XCP on 7F 2E 21
+    import contextlib
+
+    stuck_gw = _StuckKsLink()
+    managed_calls: list[tuple[bool, bool]] = []
+
+    @contextlib.contextmanager
+    def _fake_managed(*_a, **kw):
+        needs_xcp = bool(kw.get("needs_xcp"))
+        gw_br = bool(kw.get("gateway_bridge"))
+        managed_calls.append((needs_xcp, gw_br))
+        stuck_gw.via_bridge = needs_xcp and gw_br
+        yield stuck_gw
+
+    monkeypatch.setattr("contitool.can.ars4b._managed_ars4b_link", _fake_managed)
+    wr_gw = can_ars4b_write_keys(
+        "COM7",
+        current_ika=cur_ika,
+        new_ika=new_ika,
+        new_gfa=new_gfa,
+        via_gateway=True,
+        gateway_bridge=False,
+        reset_after=True,
+    )
+    assert managed_calls == [(False, False), (True, True)]
+    assert stuck_gw.cp_init_flag == 1
+    assert wr_gw["gateway_bridged"] is True
+    assert "00BE" in wr_gw["written"] and "00BD" in wr_gw["written"]
+
 
 
 

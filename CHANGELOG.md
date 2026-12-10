@@ -1,5 +1,45 @@
 # Changelog / История изменений
 
+## 2.3.0-rc25 — 2026-12-10
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc25` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc25` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc25` (поверх `2.3.0-rc24`)
+- **`19 J533` RAM-Bridge — передача на `ch2` (`Extended CAN`, радары `13 ACC`) и валидация до входа в загрузчик (#309):**
+  - В апплет `build_j533_can_bridge_applet` добавлена полная заводская инициализация `Port_GstConfiguration` для портов `P0, P1, P8, P9, P11, P12, P18, P20`, включая **`P12_0 = CAN2TX`** (`PMC12=0x0001, PM12=0xFFF8, PIS12=0x0005`), отсутствие которой переводило `RS-CAN ch2` в `B0ERR` при передаче кадров на радары `13 ACC`.
+  - В `J533CanBridge.start()` сборка апплета и проверка лимита `build_loader_packet` теперь выполняются до перевода шлюза в `FBL / RAM-Loader`.
+- **`13 ACC MRR` (Bosch Gen 1 / Gen 2) — прошивка Gen 2, быстрое чтение `0x77E` на D-PDU RawMode и `CAN Hacker` (#309):**
+  - Исправлен адрес таймштампа `sbc_last_tb_addr` внешнего сторожевого таймера Bosch SBC Window-Watchdog во всех четырёх профилях `MPC5675K` Gen 2 (`0682: 0x40016EF8`, `X720: 0x400176F0`, `0771: 0x40017C78`, `0780: 0x40017C90` — ранее смещение `+0x70` указывало на таймштамп планировщика ОС и приводило к сбросу радара на старте записи сектора).
+  - В драйвере быстрого чтения `0x77E` (`mrr_build_fast_read_ram_driver`) маскируются все 64 почтовых ящика `FlexCAN_A` (`IMASK1 = 0`, `IMASK2 = 0`), соблюдается порядок перевода `MB31.CS → TX INACTIVE` перед записью `MB31.ID` на входе и выходе, а длительность одной пачки в `Can_RxIsr` ограничена безопасным окном SBC (`24` кадра / `192 Б` на Gen 2, `48` кадров / `384 Б` на Gen 1).
+  - Разрешено быстрое чтение `0x77E` (`~25–27 КиБ/с`) на адаптерах **D-PDU в RawMode** (`every_id_raw=True`, VAS 6154A / VNCI) с ротацией TX-очереди и автоматическим откатом на `XCP SHORT_UPLOAD` при `can.CanError` / таймауте.
+  - В `CanHackerBus` размер приёмного буфера `usbser.sys` увеличен до `256 КиБ` с мгновенным дочитыванием хвоста пачки после пробуждения `read(1)`.
+- **`13 ACC ARS4B` (`2Q0 907 572`) — запись ключей `IKA / GFA` без `7F 2E 21`, профиль `0401` и подавление ошибок CP:**
+  - Добавлен проверенный профиль прошивки **`0401` (`2Q0907572AC`, `FL_2Q0907572AC_0401___S.odx`)**.
+  - Устранён отказ `UDS 7F 2E 21` (`busyRepeatRequest` при `KS_Ready = 0`) при записи `IKA (0x00BE)` и `GFA (0x00BD)` на радарах с `CP OFF`: на уже прошитых блоках `can_ars4b_write_keys` автоматически разблокирует `CP_IsInitialized` (`cp_block_ram + 0x0C = 1`) по XCP (включая автоматический подъём RAM-моста `J533` за шлюзом и выход из аппаратного `uds_session` на D-PDU) без перепрошивки, а новые патчи с `CP OFF` сразу возвращают `CP_IsInitialized() = 1` со старта.
+  - В GUI и CLI (`--suppress-cp-errors`) добавлено опциональное подавление ошибок автомата CP (`U110000`, `U110100`, `U111400`) для всех 15 версий ПО `0155..0401`, `P380`, `X371..X390`.
+- **`17 FPK_E / AID` — защита области `ICU-S2 SHE` (`0xF800..0xFFFF`) при записи DataFlash (#312):**
+  - На панелях RH850 с активным модулем `ICU-S2` (`ICUSD`, в т.ч. `83A920800B SW 4192`) верхние 2 КиБ DataFlash (`0xF800..0xFFFF`, выше потолка `992` блоков `R_FDL`) исключены из ложной маски `BCST`, `tail_diff_128_offsets` и erase-only заданий `FACI`, а при аппаратной блокировке `ERSERR / PRGERR` на `>= 0xF800` безопасно пропускаются без срыва восстановления панели.
+
+### 🇬🇧 What's New in `2.3.0-rc25` (since `2.3.0-rc24`)
+- **`19 J533` RAM-Bridge — `ch2` (`Extended CAN`, `13 ACC` radars) TX pinmux & pre-loader validation (#309):**
+  - Replays the complete stock `Port_GstConfiguration` across Ports `0, 1, 8, 9, 11, 12, 18, 20` in `build_j533_can_bridge_applet`, including **`P12_0 = CAN2TX`** (`PMC12=0x0001, PM12=0xFFF8, PIS12=0x0005`), fixing `RS-CAN ch2` `B0ERR` TX failures on `13 ACC` radars.
+  - Pre-builds and validates the bridge loader packet in `J533CanBridge.start()` before entering `FBL / RAM-Loader`.
+- **`13 ACC MRR` (Bosch Gen 1 / Gen 2) — Gen 2 flashing, D-PDU RawMode `0x77E` fast-read & `CAN Hacker` burst buffering (#309):**
+  - Corrected `sbc_last_tb_addr` to the real Bosch SBC Window-Watchdog timestamp across all four `MPC5675K` Gen 2 profiles (`0682: 0x40016EF8`, `X720: 0x400176F0`, `0771: 0x40017C78`, `0780: 0x40017C90`), preventing SBC watchdog resets during sector flashing.
+  - Hardened `mrr_build_fast_read_ram_driver` to mask all 64 `FlexCAN_A` mailboxes (`IMASK1 = 0`, `IMASK2 = 0`), deactivate `MB31.CS` before changing `MB31.ID` on both entry and restore, and cap `Can_RxIsr` burst duration (`24` frames / `192 B` on Gen 2, `48` frames / `384 B` on Gen 1) inside the SBC open window.
+  - Enabled `0x77E` fast-read (`~25–27 KiB/s`) over **D-PDU RawMode** (`every_id_raw=True`, VAS 6154A / VNCI) with TX queue recycling and automatic `SHORT_UPLOAD` fallback on `can.CanError` / timeouts, and enlarged `CanHackerBus` `usbser.sys` RX buffer to `256 KiB` with wakeup burst draining.
+- **`13 ACC ARS4B` (`2Q0 907 572`) — `IKA / GFA` writing without `7F 2E 21`, `0401` profile & CP fault suppression:**
+  - Added verified profile **`0401` (`2Q0907572AC`, `FL_2Q0907572AC_0401___S.odx`)**.
+  - Resolved `UDS 7F 2E 21` (`busyRepeatRequest`, `KS_Ready = 0`) when writing `IKA (0x00BE)` / `GFA (0x00BD)` on `CP OFF`-patched units: `can_ars4b_write_keys` automatically readies `CP_IsInitialized` (`cp_block_ram + 0x0C = 1`) live over XCP (auto-upgrading to the `J533` RAM-bridge behind a gateway or exiting D-PDU `uds_session`) without reflashing, while newly patched `CP OFF` images return `CP_IsInitialized() = 1` on boot.
+  - Added optional CP automaton fault-code suppression (`U110000`, `U110100`, `U111400`) in both GUI and CLI (`--suppress-cp-errors`) across all 15 SW builds (`0155..0401`, `P380`, `X371..X390`).
+- **`17 FPK_E / AID` — `ICU-S2 SHE` DataFlash region (`0xF800..0xFFFF`) protection (#312):**
+  - Protects the top 2 KiB of DataFlash (`0xF800..0xFFFF`, above the 992-block `R_FDL` ceiling) reserved for `ICU-S2 SHE` on `ICUSD`-enabled RH850 clusters (such as `83A920800B SW 4192`), preventing false `BCST` masking, `tail_diff_128_offsets` spillover, and `ERSERR` aborts during DataFlash backup restoration.
+
 ## 2.3.0-rc24 — 2026-12-10
 
 > [!WARNING]

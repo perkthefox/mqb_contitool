@@ -78,7 +78,7 @@
 
 1. **Базовое `XCP SHORT_UPLOAD (0xF4)` (`xcp_read_memory`):** читает по `1..7` байт на кадр; работает везде, включая D-PDU и штатную маршрутизацию `J533`.
 2. **Быстрое чтение `0x77E` (`xcp_read_fast_regions` + `mrr_build_fast_read_ram_driver`, ~25 КиБ/с):**
-   - Работает на Gen 1 (`TLB1[0x0B]`) и Gen 2 (`TLB1[0x04]`) при прямом CAN или RAM-мосте `J533` (отключено на D-PDU).
+   - Работает на Gen 1 (`TLB1[0x0B]`) и Gen 2 (`TLB1[0x04]`) при прямом CAN, RAM-мосте `J533` или D-PDU в RawMode (`every_id_raw=True`, VAS 6154A / VNCI).
    - **Изоляция Harvard L1 I-cache:** ядро `e200z7d` имеет раздельный кэш инструкций L1, который **не отслеживает** записи данных через `XCP DOWNLOAD (0xF0)`. Поэтому `fast_read_ram_driver` размещён по непересекающемуся адресу (`0x40061800` Gen 2 / `0x40038800` Gen 1), отдельно от `fast_write_ram_driver` (`0x40060100` / `0x40039900`) — чтобы после чтения не исполнились устаревшие кэшированные инструкции при запуске записи.
    - При чтении SRAM пре-хуковые байты (`xcp_synch_slot`, `ctrl_addr`, `drv_addr`) аккуратно подклеиваются обратно в буфер, чтобы дамп ОЗУ был чистым.
    - При отказе на самом первом чанке (`chunks_ok == 0`) после полного восстановления SRAM в `finally:` включается `_fast_read_failed = True` и чтение автоматически продолжается через `SHORT_UPLOAD`.
@@ -100,8 +100,8 @@
    - Внутри ЭБУ: сброс D-cache всей SRAM (`dcbf`) → выключение кэшей L1 → ремап `TLB1[0x12/0x13]` (на `DB_99ERASEROUTI`) и `TLB1[0x00]` (на `CFLASH`) → `flash_init`, `flash_unlock_all`, `flash_sector_map`, `ssd_flash_erase`, `ssd_blank_check` (с передачей `sector_driver_addr + 4` = `sbc_wd_poll` в качестве колбэка watchdog!) → приём 64-байтных батчей в `stage_buffer_addr` (`0x77E READY` ↔ `0x1BFEBA00`) → `ssd_flash_program` + `ssd_program_verify` → `flash_lock_all` → восстановление `BIU`, `FlexCAN`, `TLB1`, кэшей и `SWT`.
    - До и после прошивки сверяется 8-байтная канарейка стека (`user_stack_canary_addr`).
 3. **Пост-верификация после записи:**
-   - На прямом CAN / RAM-мосте: полное быстрое чтение `0x77E` + `BUILD_CHECKSUM` + побайтовое сравнение `SHA-256` (`verify_mode="full_readback"`).
-   - На D-PDU или при fallback: полный проход `XCP BUILD_CHECKSUM` (блоки `1 КиБ`) + точечное чтение изменённых байт + первых/последних 16 Б сектора через `SHORT_UPLOAD` (`_mrr_changed_spot_spans`, `verify_mode="xcp_build_checksum"`).
+   - На прямом CAN / RAM-мосте / D-PDU RawMode (`every_id_raw=True`): полное быстрое чтение `0x77E` + `BUILD_CHECKSUM` + побайтовое сравнение `SHA-256` (`verify_mode="full_readback"`).
+   - На D-PDU без RawMode или при fallback: полный проход `XCP BUILD_CHECKSUM` (блоки `1 КиБ`) + точечное чтение изменённых байт + первых/последних 16 Б сектора через `SHORT_UPLOAD` (`_mrr_changed_spot_spans`, `verify_mode="xcp_build_checksum"`).
 
 ---
 

@@ -285,7 +285,7 @@ class MrrCanLink(J533CanLink):
     def _is_dpdu_bus(self) -> bool:
         return (
             self.interface == "dpdu"
-            or getattr(getattr(self.bus, "__class__", None), "__name__", "") == "DPduBus"
+            or getattr(getattr(self.bus, "__class__", None), "__name__", "") in ("DPduBus", "OpenPduBus")
         )
 
     def _is_fake_bus(self) -> bool:
@@ -611,6 +611,7 @@ class MrrCanLink(J533CanLink):
         timeout: float = 2.5,
     ) -> tuple[bytes, list[bytes]]:
         raw = bytes(payload)
+        self._maybe_recycle_tx()
         self.send_frame(self.xcp_tx_id, raw, pad=0x00)
         deadline = time.monotonic() + timeout
         burst: list[bytes] = []
@@ -1366,7 +1367,9 @@ class MrrCanLink(J533CanLink):
         non_empty: list[tuple[str, int, int]],
     ) -> bool:
         """Return True when the 25 KiB/s 0x77E burst RAM reader can run safely on this link & profile."""
-        if self._fast_read_failed or self._is_dpdu_bus():
+        if self._fast_read_failed or (
+            self._is_dpdu_bus() and not bool(getattr(self.bus, "every_id_raw", False))
+        ):
             return False
         # Native J533 Application-mode routing forwards UDS (0x757/0x7C1) and 29-bit XCP (0x1BFEBA00/01),
         # but NEVER forwards 11-bit Fast CAN 0x77E from Extended CAN ch2 to Diag CAN ch3.
@@ -1459,8 +1462,16 @@ class MrrCanLink(J533CanLink):
         try:
             self.xcp_configure_sram_exec(True, profile=prof)
             self.xcp_write_ram(drv_addr, driver_code, ram_end=ram_end)
+            # Bound Can_RxIsr burst duration strictly inside the OS SBC window-watchdog margin:
+            # MPC5675K Gen 2 (180 MHz, 16 ms window, 9.92 ms OS kick): 24 frames (192 B = ~5.3 ms) -> 9.92 + 5.3 < 16 ms.
+            # MPC5674K Gen 1 (90 MHz, 32 ms window, 19.86 ms OS kick): 48 frames (384 B = ~10.6 ms) -> 19.86 + 10.6 < 32 ms.
+            max_chunk_bytes = min(
+                MRR_FAST_CAN_CHUNK_SIZE,
+                192 if str(prof.get("mcu") or "") == "MPC5675K" else 384,
+            )
+            max_burst_frames = max_chunk_bytes // 8
             first_addr, first_len = non_empty[0][1], non_empty[0][2]
-            initial_frames = min(64, (first_len + 7) // 8)
+            initial_frames = min(max_burst_frames, (first_len + 7) // 8)
             initial_ctrl = mrr_build_fast_read_control_block(
                 first_addr,
                 initial_frames * 8,
@@ -1485,7 +1496,7 @@ class MrrCanLink(J533CanLink):
                     while len(output) < reg_len:
                         reporter.check_cancelled()
                         chunk_addr = reg_addr + len(output)
-                        chunk_len = min(MRR_FAST_CAN_CHUNK_SIZE, reg_len - len(output))
+                        chunk_len = min(max_chunk_bytes, reg_len - len(output))
                         n_frames = (chunk_len + 7) // 8
                         chunk_data: bytes | None = None
                         last_chunk_err: Exception | None = None
@@ -1513,7 +1524,9 @@ class MrrCanLink(J533CanLink):
                                     expected_frames=n_frames,
                                     timeout=2.5,
                                 )
-                            except (TimeoutError, RuntimeError) as exc:
+                            except (TimeoutError, RuntimeError, can.CanError) as exc:
+                                if bool(getattr(self.bus, "spent", False)):
+                                    raise
                                 last_chunk_err = exc
                                 state["expected_addr"] = -1
                                 continue
@@ -1561,8 +1574,8 @@ class MrrCanLink(J533CanLink):
                             ]
                     results.append((name, bytes(output), calls, time.monotonic() - reg_started))
             return results
-        except (TimeoutError, RuntimeError) as exc:
-            if chunks_ok == 0:
+        except (TimeoutError, RuntimeError, can.CanError) as exc:
+            if chunks_ok == 0 and not bool(getattr(self.bus, "spent", False)):
                 fallback_err = exc
             else:
                 primary_exc = True

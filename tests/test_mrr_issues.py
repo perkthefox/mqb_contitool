@@ -581,7 +581,7 @@ def test_mrr_issue_116_gen2_0780_user_stack_layout_and_tlb1_flash_driver(tmp_pat
     # Verify MPC5675K flash sector write driver maps virtual 0x4007C000/0x4007E000 to free physical pages.
     drv_5675k = mrr_build_flash_sector_write_driver(
         mcu="MPC5675K",
-        sbc_last_tb_addr=0x40017D00,
+        sbc_last_tb_addr=0x40017C90,
         dto_buffer_addr=0x4001AA3C,
     )
     assert bytes.fromhex("7062e012") in drv_5675k
@@ -2265,6 +2265,67 @@ def test_mrr_issue_263_gen2_3c00_stub_emits_0xff_and_upgrades_legacy_4f(tmp_path
     res_rst = can_mrr_restore_swap_stock("fake", bus=bus, session_dir=tmp_path / "rst_4f")
     assert res_rst["swap_patch_state"] == "stock"
     assert res_rst["cflash_swap"]["stock_points"] == 22
+
+
+def test_mrr_gen2_sbc_last_tb_addresses_dpdu_raw_fast_read_and_mb31_deactivation() -> None:
+    """Issue #309 + Report r2:
+    1. All 4 Gen 2 MPC5675K profiles use the real SBC Window-Watchdog last_tb timestamp address (-0x70 before OS task timestamp).
+    2. D-PDU RawMode buses (every_id_raw=True) are eligible for 0x77E fast_read, while standard D-PDU without every_id_raw falls back.
+    3. fast_read masks all FlexCAN_A mailbox interrupts (IMASK1 = 0) and deactivates MB31.CS before writing MB31.ID.
+    """
+    expected_tb = {
+        "0682": 0x40016EF8,
+        "X720": 0x400176F0,
+        "0771": 0x40017C78,
+        "0780": 0x40017C90,
+    }
+    for sw, addr in expected_tb.items():
+        assert mrr_get_profile(sw)["sbc_last_tb_addr"] == addr
+
+    drv = mrr_build_fast_read_ram_driver(
+        dto_buffer_addr=0x4001AA3C,
+        driver_control_addr=MRR_GEN2_DRIVER_CONTROL,
+    )
+    # andc r0, r26, r26 -> IMASK1 = 0, followed by MB31.CS (0x270) before MB31.ID (0x274)
+    imask_zero = ((31 << 26) | (26 << 21) | (0 << 16) | (26 << 11) | (60 << 1)).to_bytes(4, "big")
+    cs_store = ((0x54 << 24) | (29 << 21) | (4 << 16) | 0x0270).to_bytes(4, "big")
+    id_store = ((0x54 << 24) | (28 << 21) | (4 << 16) | 0x0274).to_bytes(4, "big")
+    assert imask_zero in drv
+    assert drv.index(cs_store) < drv.index(id_store)
+
+    bus_raw = FakeMrrBus(sw_profile="0780", xcp_gate_open=True)
+    bus_raw.every_id_raw = True  # type: ignore[attr-defined]
+    with MrrCanLink("fake", interface="dpdu", bus=bus_raw, sw_profile="0780") as link_raw:
+        link_raw.xcp_connect_and_unlock()
+        prof = mrr_get_profile("0780")
+        assert link_raw._fast_read_eligible(prof, [("app", 0x00030000, 512)]) is True
+        res_chunks = link_raw.xcp_read_fast_regions([("app", 0x00030000, 512)], profile=prof)
+        assert link_raw.last_read_used_fast is True
+        assert res_chunks[0][2] == 3  # 512 B split into 192 + 192 + 128 B (<= 24 frames/call for Gen 2 16 ms SBC window)
+        assert res_chunks[0][1] == bytes(bus_raw.cflash[0x00030000 : 0x00030000 + 512])
+
+    # Non-RawMode D-PDU (every_id_raw=False / missing) stays on standard SHORT_UPLOAD
+    bus_std = FakeMrrBus(sw_profile="0780", xcp_gate_open=True)
+    with MrrCanLink("fake", interface="dpdu", bus=bus_std, sw_profile="0780") as link_std:
+        link_std.xcp_connect_and_unlock()
+        prof = mrr_get_profile("0780")
+        assert link_std._fast_read_eligible(prof, [("app", 0x00030000, 64)]) is False
+        res_std = link_std.xcp_read_fast_regions([("app", 0x00030000, 64)], profile=prof)
+        assert link_std.last_read_used_fast is False
+        assert res_std[0][1] == bytes(bus_std.cflash[0x00030000 : 0x00030000 + 64])
+
+    # A can.CanOperationError (e.g. dpdu.FrameError) on chunk 0 falls back cleanly to SHORT_UPLOAD instead of crashing
+    bus_err = FakeMrrBus(sw_profile="0780", xcp_gate_open=True)
+    bus_err.every_id_raw = True  # type: ignore[attr-defined]
+    with MrrCanLink("fake", interface="dpdu", bus=bus_err, sw_profile="0780") as link_err:
+        link_err.xcp_connect_and_unlock()
+        prof = mrr_get_profile("0780")
+        link_err.xcp_request_with_burst = lambda *_a, **_kw: (_ for _ in ()).throw(can.CanOperationError("FrameError"))  # type: ignore[method-assign]
+        res_fb = link_err.xcp_read_fast_regions([("app", 0x00030000, 64)], profile=prof)
+        assert link_err._fast_read_failed is True
+        assert link_err.last_read_used_fast is False
+        assert res_fb[0][1] == bytes(bus_err.cflash[0x00030000 : 0x00030000 + 64])
+
 
 
 

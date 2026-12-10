@@ -3960,6 +3960,90 @@ def test_fpke_02ee_transponder_status_and_nrc25_diagnostics() -> None:
     assert ei.value.nrc == 0x22
 
 
+def test_issue_312_fpke_icus2_dflash_top_2k_skips_erase_jobs_and_tolerates_erserr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #312 (83A920800B SW 4192):
+    On ICUSD / ICU-S2 clusters, 0xF800..0xFFFF (top 2 KiB above 992-block FDL ceiling) returns 0xFF on CPU read
+    while FACI 0x71 sets BCST/protection bits and FACI erase returns ERSERR (status=3, FSTATR=0x0000C000).
+    1. _build_faci_block_jobs must NOT schedule erase-only jobs at >= 0xF800 when both live & target bytes are 0xFF.
+    2. fpke_write_dflash_blocks_in_session must safely skip status=3/4 at >= 0xF800 while still raising < 0xF800.
+    """
+    import contextlib
+    from contitool.can import fpke as can_fpke
+    from contitool.core.fpke import FPKE_DFLASH_ICUS_OFFSET, FPKE_DFLASH_SIZE
+
+    live_clean = bytearray(b"\xff" * FPKE_DFLASH_SIZE)
+    live_mask = bytearray(FPKE_DFLASH_SIZE)
+    # Simulate real host programmed word at 0x0100 and ICU-S2 BCST mask across 0xF800..0xFFFF (with 0xFF CPU reads)
+    live_clean[0x0100:0x0104] = b"\x11\x22\x33\x44"
+    live_mask[0x0100:0x0104] = b"\xff\xff\xff\xff"
+    live_mask[FPKE_DFLASH_ICUS_OFFSET:] = b"\xff" * (FPKE_DFLASH_SIZE - FPKE_DFLASH_ICUS_OFFSET)
+
+    target_clean = bytearray(b"\xff" * FPKE_DFLASH_SIZE)
+    target_mask = bytearray(FPKE_DFLASH_SIZE)
+    target_clean[0x0100:0x0104] = b"\x55\x66\x77\x88"
+    target_mask[0x0100:0x0104] = b"\xff\xff\xff\xff"
+
+    jobs = can_fpke._build_faci_block_jobs(bytes(live_clean), live_mask, bytes(target_clean), target_mask)
+    assert [j["blk_off"] for j in jobs] == [0x0100]
+    assert all(j["blk_off"] < FPKE_DFLASH_ICUS_OFFSET for j in jobs)
+
+    # Also verify runtime defense-in-depth if an explicit job at >= 0xF800 hits ERSERR (status=3, FSTATR=0x0000C000)
+    fake_prof = {
+        "applet_entry": 0xFEDF8500,
+        "caller_return": 0x00012345,
+        "source_param": 0xFEDF8600,
+        "result_addr": 0xFEDF8700,
+        "saved_return": 0xFEDFA100,
+    }
+    monkeypatch.setattr(can_fpke, "_refine_link_profile_from_stack", lambda _lnk: fake_prof)
+    monkeypatch.setattr(can_fpke, "_resolve_link_profile", lambda _lnk: fake_prof)
+
+    @contextlib.contextmanager
+    def _fake_guard(_lnk, payload, **_kw):
+        yield {"payload": payload, "ram_restored": True}
+
+    monkeypatch.setattr(can_fpke, "_applet_ram_guard", _fake_guard)
+    last_off = {"val": 0}
+
+    def _fake_w3d(_lnk, addr: int, data: bytes) -> None:
+        if addr == fake_prof["source_param"] and len(data) >= 8:
+            last_off["val"] = struct.unpack_from("<H", data, 0)[0]
+
+    def _fake_r23(_lnk, _addr: int, _sz: int) -> bytes:
+        buf = bytearray(260)
+        buf[256:260] = b"SCAN"
+        if last_off["val"] >= FPKE_DFLASH_ICUS_OFFSET:
+            struct.pack_into("<II", buf, 0, 3, 0x0000C000)  # ERSERR
+        else:
+            struct.pack_into("<II", buf, 0, 1, 0x00008000)  # OK
+        return bytes(buf)
+
+    monkeypatch.setattr(can_fpke, "fpke_write_memory_0x3d", _fake_w3d)
+    monkeypatch.setattr(can_fpke, "fpke_read_memory_0x23", _fake_r23)
+
+    explicit_jobs = [
+        {"blk_off": 0x0100, "do_erase": True, "prog_mask": 1, "target_mask16": 1, "data": b"\x55\x66\x77\x88" + b"\xff" * 60},
+        {"blk_off": 0xF800, "do_erase": True, "prog_mask": 0, "target_mask16": 0, "data": b"\xff" * 64},
+    ]
+    stats = can_fpke.fpke_write_dflash_blocks_in_session(object(), explicit_jobs)  # type: ignore[arg-type]
+    assert stats["blocks_written"] == 1
+    assert stats["skipped_icus_offsets"] == [0xF800]
+
+    # Below 0xF800, ERSERR still raises RuntimeError immediately
+    def _fake_r23_host_fail(_lnk, _addr: int, _sz: int) -> bytes:
+        buf = bytearray(260)
+        buf[256:260] = b"SCAN"
+        struct.pack_into("<II", buf, 0, 3, 0x0000C000)
+        return bytes(buf)
+
+    monkeypatch.setattr(can_fpke, "fpke_read_memory_0x23", _fake_r23_host_fail)
+    with pytest.raises(RuntimeError, match=r"0x0100.*ERSERR"):
+        can_fpke.fpke_write_dflash_blocks_in_session(object(), [explicit_jobs[0]])  # type: ignore[arg-type]
+
+
+
 
 
 

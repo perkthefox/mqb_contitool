@@ -2521,6 +2521,7 @@ def cmd_ars4b(args: argparse.Namespace) -> int:
             ),
             swap_groups=parsed_groups,
             bypass_self_check=not bool(getattr(args, "no_self_check", False)),
+            suppress_cp_errors=bool(getattr(args, "suppress_cp_errors", False)),
         )
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_bytes(patched)
@@ -2663,6 +2664,7 @@ def cmd_ars4b(args: argparse.Namespace) -> int:
                 swap_level=None if bool(getattr(args, "no_swap", False)) else int(getattr(args, "swap_level", 3)),
                 swap_groups=parsed_groups,
                 bypass_self_check=not bool(getattr(args, "no_self_check", False)),
+                suppress_cp_errors=bool(getattr(args, "suppress_cp_errors", False)),
                 with_dflash=not bool(getattr(args, "no_dflash", False)),
                 interface=args.interface,
                 via_gateway=via_gw,
@@ -3694,6 +3696,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_ars4b.add_argument("--swap-level", type=int, default=3, help=tr("Единый уровень SWaP для patch (устаревший режим, если не задан --swap-groups)", "Uniform SWaP level for patch (legacy mode when --swap-groups is not set)"))
     p_ars4b.add_argument("--no-dflash", action="store_true", help=tr("Не считывать DataFlash при read-app / auto-patch", "Do not read DataFlash in read-app / auto-patch"))
     p_ars4b.add_argument("--no-swap", action="store_true", help=tr("Не менять уровень SWaP в auto-patch", "Do not change the SWaP level in auto-patch"))
+    p_ars4b.add_argument("--suppress-cp-errors", action="store_true", help=tr("Погасить ошибки автомата CP (U110000, U110100, U111400 и связанные) в patch / auto-patch", "Suppress CP automaton fault codes (U110000, U110100, U111400 and related) in patch / auto-patch"))
     p_ars4b.add_argument("--no-cp", action="store_true", help=tr("Не отключать защиту компонентов в patch", "Do not disable component protection in patch"))
     p_ars4b.add_argument("--no-self-check", action="store_true", help=tr("Не обходить самопроверку CRC приложения в patch", "Do not bypass the application CRC self-check in patch"))
     p_ars4b.add_argument("-y", "--yes", action="store_true", help=tr("Подтвердить запись ключей / прошивки", "Confirm live key / firmware write"))

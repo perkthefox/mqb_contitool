@@ -78,7 +78,7 @@ This document details **Bosch MQB `13 ACC / J428`** radar support in **ContiTool
 
 1. **Standard `XCP SHORT_UPLOAD (0xF4)` (`xcp_read_memory`):** reads `1..7` B per frame; works across all links including D-PDU and native J533 routing.
 2. **Fast `0x77E` burst driver (`xcp_read_fast_regions` + `mrr_build_fast_read_ram_driver`, ~25 KiB/s):**
-   - Enabled on Gen 1 (`TLB1[0x0B]`) and Gen 2 (`TLB1[0x04]`) over direct CAN or J533 bridge (disabled on D-PDU).
+   - Enabled on Gen 1 (`TLB1[0x0B]`) and Gen 2 (`TLB1[0x04]`) over direct CAN, J533 bridge, or D-PDU RawMode (`every_id_raw=True`, VAS 6154A / VNCI).
    - **Harvard L1 I-Cache Isolation:** the `e200z7d` core has a split L1 I-cache that does **not** snoop XCP `DOWNLOAD (0xF0)` writes to SRAM. Placing `fast_read_ram_driver` at a disjoint address (`0x40061800` Gen 2 / `0x40038800` Gen 1) separate from `fast_write_ram_driver` (`0x40060100` / `0x40039900`) guarantees stale fast-read instructions are never executed when fast-write is uploaded next.
    - Pre-hook SRAM bytes (`xcp_synch_slot`, `ctrl_addr`, `drv_addr`) are spliced back into SRAM dumps so captured images stay uncontaminated.
    - First-chunk failure (`chunks_ok == 0`) cleanly restores SRAM in `finally:`, sets `_fast_read_failed = True`, and automatically falls back to `SHORT_UPLOAD`.
@@ -100,8 +100,8 @@ This document details **Bosch MQB `13 ACC / J428`** radar support in **ContiTool
    - In-ECU sequence: full SRAM D-cache flush (`dcbf`) -> disable L1 caches -> remap `TLB1[0x12/0x13]` & `TLB1[0x00]` -> `flash_init`, `flash_unlock_all`, `flash_sector_map`, `ssd_flash_erase`, `ssd_blank_check` (passing `sector_driver_addr + 4` = `sbc_wd_poll` as the HIS watchdog callback) -> stream 64 B batches into `stage_buffer_addr` -> `ssd_flash_program` + `ssd_program_verify` -> `flash_lock_all` -> restore `BIU`, `FlexCAN`, `TLB1`, L1 caches, and `SWT`.
    - Verifies the 8-byte `user_stack_canary_addr` before and after flashing.
 3. **Post-flash verification:**
-   - Direct CAN / bridge: full `0x77E` fast-read + `BUILD_CHECKSUM` + exact SHA-256 comparison (`verify_mode="full_readback"`).
-   - D-PDU / fallback: full 1 KiB `XCP BUILD_CHECKSUM` pass + changed-byte & head/tail `SHORT_UPLOAD` spot-readback (`_mrr_changed_spot_spans`, `verify_mode="xcp_build_checksum"`).
+   - Direct CAN / bridge / D-PDU RawMode (`every_id_raw=True`): full `0x77E` fast-read + `BUILD_CHECKSUM` + exact SHA-256 comparison (`verify_mode="full_readback"`).
+   - Non-RawMode D-PDU / fallback: full 1 KiB `XCP BUILD_CHECKSUM` pass + changed-byte & head/tail `SHORT_UPLOAD` spot-readback (`_mrr_changed_spot_spans`, `verify_mode="xcp_build_checksum"`).
 
 ---
 
