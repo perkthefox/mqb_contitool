@@ -111,6 +111,37 @@ BCM_PROFILES: dict[str, dict[str, Any]] = {
         "job3_state_addr": 0x40004668 + 3 * 0x11,  # 0x4000469B
         "queue_slots": 11,  # 11 * 8 = 0x58 B (0x4000460C..0x40004663)
     },
+    # SW 0312: derived statically from the DH flash (5Q0937084DH/DG). Each address was translated
+    # from dd_0273 through functions matched between the two builds, then confirmed on a car
+    # (5Q0937084DH SW 0312: XCP key read OK, #164).
+    "dg_0312": {
+        "id": "dg_0312",
+        "label": "5Q0 937 084 DG / DH (SW 0312)",
+        "sw_versions": ("0312",),
+        "part_prefixes": ("5Q0937084DG", "5Q0937084DH"),
+        "xcp_tx_id": BCM_XCP_TX_ID,  # flash ID table holds 0x1BFC7600; xcp_connect also probes 0x1BFC6C00
+        "xcp_rx_id": BCM_XCP_RX_ID,
+        "r13": 0x40008004,
+        "gfa_aes_buf": 0x400131E2,  # AES ctx 0x400131D0 (setup 0xdd3c6, = DD 0x4000F844) + 0x12
+        "last_round_key_addr": 0x40013344,  # gfa_aes_buf + 0x162 (same spacing as EA/DD)
+        "gfa_working_addr": 0x4000028B,  # keymgr 0xd05e2 type 1
+        "ika_working_addr": 0x4000029B,  # keymgr 0xd05e2 type 3
+        "common_key_addr": 0x4000025B,  # K2 := ~IKA (writer 0xcfedc, byte-identical to DD 0xc1ba8)
+        "ffb_key_addr": 0x400000A4,  # 8 matched functions agree
+        "ffb_nvm_key_addr": 0x40005CC6,  # NvM 0x02 (10 matched functions agree)
+        "ffb_serials_addr": 0x40005CD6,  # NvM 0x13..0x19 (nvm_key + 0x10, as EA/DD)
+        "ffb_counters_addr": 0x40005CF2,  # NvM 0x05..0x0B (nvm_key + 0x2C, as EA/DD)
+        "ffb_syncs_addr": 0x40005D0E,  # NvM 0x0C..0x12 (nvm_key + 0x48, as EA/DD)
+        "ffb_freq_addr": 0x4000929A,  # NvM 0x1C (4 matched functions agree)
+        "wfs_rx_desc": 0x4000E0EC,
+        "wfs_rx_buf": 0x40005D86,
+        "selected_queue_addr": 0x40005F80,
+        "queue_base_addr": 0x40005F84,
+        "current_queue_addr": 0x40005FEC,
+        "job_state_base_addr": 0x40005FF0,
+        "job3_state_addr": 0x40005FF0 + 3 * 0x11,  # 0x40006023
+        "queue_slots": 13,  # 13 * 8 = 0x68 B (0x40005F84..0x40005FEB)
+    },
     "bq_0212": {
         "id": "bq_0212",
         "label": "5Q0 937 084 BQ / BC (SW 0212)",
@@ -240,6 +271,8 @@ def bcm_get_profile(profile_id: str) -> dict[str, Any]:
         return {**BCM_PROFILES["ea_0511"], "matched": True}
     if key in ("dd", "cg", "0273", "dd_0273", "5q0937084dd", "5q0937084cg", "5q0937085b"):
         return {**BCM_PROFILES["dd_0273"], "matched": True}
+    if key in ("dg", "dh", "0312", "dg_0312", "5q0937084dg", "5q0937084dh"):
+        return {**BCM_PROFILES["dg_0312"], "matched": True}
     if key in ("bq", "bc", "0212", "bq_0212", "5q0937084bq", "5q0937084bc"):
         return {**BCM_PROFILES["bq_0212"], "matched": True}
     if key in (

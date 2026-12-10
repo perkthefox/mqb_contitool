@@ -1462,6 +1462,7 @@ def build_j533_can_bridge_applet(
     burst_frames: list[tuple[int, bytes]] | None = None,
     burst_gap_loops: int = J533_BRIDGE_BURST_GAP_LOOPS,
     target_rx_filter: list[tuple[int, bool]] | tuple[tuple[int, bool], ...] | None = None,
+    full_port_init: bool = False,
 ) -> bytes:
     """Build RH850/F1L RAM-loader applet that transparently bridges Diagnosis CAN (`ch3`) <-> `target_channel`.
 
@@ -1482,6 +1483,11 @@ def build_j533_can_bridge_applet(
         unplugged bus never blocks `STOPBRDG`; auto-exits after `idle_limit` idle iterations with no `ch3` traffic.
       - On `0x6F0: STOPBRDG` (or idle timeout), replies `0x6F1: BRDG-END` and triggers `SWRESA` (`0xFFF80A04`)
         with WDTA reset fallback so the gateway boots cleanly back into its normal Application firmware.
+
+    `full_port_init` (opt-in; `J533CanBridge` enables it on ch2): additionally applies the rest of the stock
+    `Port_Init` (`0x2C7D8`, tables `0xC62C` / `0xC728` / `0xC794`) for Port 8, 9, 11, 12, 18 and 20 — the pins the
+    default applet leaves at their reset state (inputs). Among them `P12_0` is a peripheral output in the stock
+    firmware. Port 10 (SPI EEPROM) is left alone and the transceiver STB pins keep their per-target values.
 
     `burst_frames` (opt-in; without it and without `target_rx_filter` the applet is byte-identical to the verified one)
     appends a table of `(29-bit can_id, 8 data bytes)` that `0x6F0: BURST-GO` sends on the target channel back to back
@@ -1568,6 +1574,17 @@ def build_j533_can_bridge_applet(
             b_ref.mov_u16(v, 7)
             b_ref.st_h(7, disp, 6)
 
+    def _mod_port16_rel(b_ref: _Rh850Builder, addr: int, and_mask: int, or_mask: int = 0) -> None:
+        disp = addr - _PORT_BASE
+        if not 0 <= disp <= 0x7FFF:
+            raise ValueError(f"Port displacement out of range: 0x{disp:X}")
+        b_ref.ld_hu(disp, 6, 7)
+        if and_mask != 0xFFFF:
+            b_ref.andi(and_mask, 7, 7)
+        if or_mask:
+            b_ref.ori(or_mask, 7, 7)
+        b_ref.st_h(7, disp, 6)
+
     def _poll_rscan_mode(b_ref: _Rh850Builder, sts_off: int, want: int, tag: str) -> None:
         b_ref.mov_imm(200_000, 10)
         b_ref.label(f"WAIT_{tag}")
@@ -1586,77 +1603,109 @@ def build_j533_can_bridge_applet(
     b.synci()
     b.jarl("SUB_WDT")
 
-    # 1. Replay complete stock 3Q0 907 530 Port_Init (0x0000C62C..0x0000C7D8, Port_Config @ 0x0C5B4):
-    #    Ports 0, 1, 8, 9, 11, 12 (P12_0 = CAN2TX for ch2 Extended CAN!), 18 (P18_3 = 5 V trcv supply), 20.
-    b.movhi(0xFFC1, 0, 6)
+    # 1. Configure Port 0 / Port 1 CAN pins + active-low transceiver STB GPIOs + P18_3 5 V supply enable.
+    #    When `full_port_init=True` (enabled automatically on ch2 Extended CAN when the gateway's Port_Init tables
+    #    @ 0x0000C62C match 3Q0 907 530), replay the complete stock Port_GstConfiguration across Ports 0, 1, 8, 9,
+    #    11, 12 (P12_0 = CAN2TX, #309 / #315), 18, 20 using compact r6-relative `_wr_port16` writes.
+    if full_port_init:
+        b.movhi(0xFFC1, 0, 6)
 
-    # Port 0: CAN0/2/3/4/5 pins + ch2 (P0_6) & ch4 (P0_8) active-low STB
-    _wr_port16(b, _P0, stb_p0)
-    _wr_port16(b, _PIS0, 0x5FEF)
-    _wr_port16(b, _PIBC0, 0x2236)
-    _wr_port16(b, _PFC0, 0x009F)
-    _wr_port16(b, _PFCE0, 0x0000)
-    _wr_port16(b, _PFCAE0, 0x6600)
-    _wr_port16(b, _PMC0, 0x66BF)
-    _wr_port16(b, _PM0, 0xA236)
+        # Port 0: CAN0/2/3/4/5 pins + ch2 (P0_6) & ch4 (P0_8) active-low STB
+        _wr_port16(b, _P0, stb_p0)
+        _wr_port16(b, _PIS0, 0x5FEF)
+        _wr_port16(b, _PIBC0, 0x2236)
+        _wr_port16(b, _PFC0, 0x009F)
+        _wr_port16(b, _PFCE0, 0x0000)
+        _wr_port16(b, _PFCAE0, 0x6600)
+        _wr_port16(b, _PMC0, 0x66BF)
+        _wr_port16(b, _PM0, 0xA236)
 
-    # Port 1: CAN1TX/RX (P1_3/P1_2)
-    _wr_port16(b, _P1, 0x0000)
-    _wr_port16(b, _PIS1, 0x0AAA)
-    _wr_port16(b, _PIBC1, 0x0115)
-    _wr_port16(b, _PFC1, 0x0000)
-    _wr_port16(b, _PFCE1, 0x0000)
-    _wr_port16(b, _PMC1, 0x031F)
-    _wr_port16(b, _PM1, 0xF115)
+        # Port 1: CAN1TX/RX (P1_3/P1_2)
+        _wr_port16(b, _P1, 0x0000)
+        _wr_port16(b, _PIS1, 0x0AAA)
+        _wr_port16(b, _PIBC1, 0x0115)
+        _wr_port16(b, _PFC1, 0x0000)
+        _wr_port16(b, _PFCE1, 0x0000)
+        _wr_port16(b, _PMC1, 0x031F)
+        _wr_port16(b, _PM1, 0xF115)
 
-    # Port 8: ch5 (P8_2) & ch3 Diag CAN (P8_10 = 0) active-low STB
-    _wr_port16(b, _P8, stb_p8)
-    _wr_port16(b, _PIBC8, 0x0000)
-    _wr_port16(b, _PFC8, 0x0000)
-    _wr_port16(b, _PFCE8, 0x0000)
-    _wr_port16(b, _PMC8, 0x0000)
-    _wr_port16(b, _PM8, 0xE000)
+        # Port 8: ch5 (P8_2) & ch3 Diag CAN (P8_10 = 0) active-low STB
+        _wr_port16(b, _P8, stb_p8)
+        _wr_port16(b, _PIBC8, 0x0000)
+        _wr_port16(b, _PFC8, 0x0000)
+        _wr_port16(b, _PFCE8, 0x0000)
+        _wr_port16(b, _PMC8, 0x0000)
+        _wr_port16(b, _PM8, 0xE000)
 
-    # Port 9
-    _wr_port16(b, _P9, 0x0000)
-    _wr_port16(b, _PIBC9, 0x0000)
-    _wr_port16(b, _PFC9, 0x0000)
-    _wr_port16(b, _PFCE9, 0x0000)
-    _wr_port16(b, _PMC9, 0x0000)
-    _wr_port16(b, _PM9, 0xFF80)
+        # Port 9
+        _wr_port16(b, _P9, 0x0000)
+        _wr_port16(b, _PIBC9, 0x0000)
+        _wr_port16(b, _PFC9, 0x0000)
+        _wr_port16(b, _PFCE9, 0x0000)
+        _wr_port16(b, _PMC9, 0x0000)
+        _wr_port16(b, _PM9, 0xFF80)
 
-    # Port 11: ch0 (P11_12) & ch1 (P11_13) active-low STB
-    _wr_port16(b, _P11, stb_p11)
-    _wr_port16(b, _PIS11, 0xF7E3)
-    _wr_port16(b, _PIBC11, 0x0000)
-    _wr_port16(b, _PFC11, 0x0000)
-    _wr_port16(b, _PFCE11, 0x0000)
-    _wr_port16(b, _PFCAE11, 0x0000)
-    _wr_port16(b, _PMC11, 0x0000)
-    _wr_port16(b, _PM11, 0x0000)
+        # Port 11: ch0 (P11_12) & ch1 (P11_13) active-low STB
+        _wr_port16(b, _P11, stb_p11)
+        _wr_port16(b, _PIS11, 0xF7E3)
+        _wr_port16(b, _PIBC11, 0x0000)
+        _wr_port16(b, _PFC11, 0x0000)
+        _wr_port16(b, _PFCE11, 0x0000)
+        _wr_port16(b, _PFCAE11, 0x0000)
+        _wr_port16(b, _PMC11, 0x0000)
+        _wr_port16(b, _PM11, 0x0000)
 
-    # Port 12: P12_0 = CAN2TX (Alt-1 output: PMC12=0x0001, PFC12=0, PFCE12=0, PM12=0xFFF8, PIS12=0x0005)
-    _wr_port16(b, _P12, 0x0000)
-    _wr_port16(b, _PIS12, 0x0005)
-    _wr_port16(b, _PIBC12, 0x0000)
-    _wr_port16(b, _PFC12, 0x0000)
-    _wr_port16(b, _PFCE12, 0x0000)
-    _wr_port16(b, _PMC12, 0x0001)
-    _wr_port16(b, _PM12, 0xFFF8)
+        # Port 12: P12_0 = CAN2TX (Alt-1 output: PMC12=0x0001, PFC12=0, PFCE12=0, PM12=0xFFF8, PIS12=0x0005)
+        _wr_port16(b, _P12, 0x0000)
+        _wr_port16(b, _PIS12, 0x0005)
+        _wr_port16(b, _PIBC12, 0x0000)
+        _wr_port16(b, _PFC12, 0x0000)
+        _wr_port16(b, _PFCE12, 0x0000)
+        _wr_port16(b, _PMC12, 0x0001)
+        _wr_port16(b, _PM12, 0xFFF8)
 
-    # Port 18: P18_3 (DIO 42) = 1 (5 V CAN transceiver supply enable)
-    _wr_port16(b, _P18, 0x0008)
-    _wr_port16(b, _PFC18, 0x0000)
-    _wr_port16(b, _PMC18, 0x0000)
-    _wr_port16(b, _PM18, 0xFFF0)
+        # Port 18: P18_3 (DIO 42) = 1 (5 V CAN transceiver supply enable)
+        _wr_port16(b, _P18, 0x0008)
+        _wr_port16(b, _PFC18, 0x0000)
+        _wr_port16(b, _PMC18, 0x0000)
+        _wr_port16(b, _PM18, 0xFFF0)
 
-    # Port 20
-    _wr_port16(b, _P20, 0x0000)
-    _wr_port16(b, _PIS20, 0x0000)
-    _wr_port16(b, _PIBC20, 0x0000)
-    _wr_port16(b, _PFC20, 0x0000)
-    _wr_port16(b, _PMC20, 0x0000)
-    _wr_port16(b, _PM20, 0xFFCF)
+        # Port 20
+        _wr_port16(b, _P20, 0x0000)
+        _wr_port16(b, _PIS20, 0x0000)
+        _wr_port16(b, _PIBC20, 0x0000)
+        _wr_port16(b, _PFC20, 0x0000)
+        _wr_port16(b, _PMC20, 0x0000)
+        _wr_port16(b, _PM20, 0xFFCF)
+    else:
+        b.movhi(0xFFC1, 0, 6)
+        _mod_port16_rel(b, _P0, ~0x0140 & 0xFFFF, stb_p0)
+        _wr_port16(b, _PIS0, 0x5FEF)
+        _wr_port16(b, _PIBC0, 0x2236)
+        _wr_port16(b, _PFC0, 0x009F)
+        _wr_port16(b, _PFCE0, 0x0000)
+        _wr_port16(b, _PFCAE0, 0x6600)
+        _wr_port16(b, _PMC0, 0x66BF)
+        _wr_port16(b, _PM0, 0xA236)
+
+        _wr_port16(b, _PIS1, 0x0AAA)
+        _wr_port16(b, _PIBC1, 0x0115)
+        _wr_port16(b, _PFC1, 0x0000)
+        _wr_port16(b, _PFCE1, 0x0000)
+        _wr_port16(b, _PMC1, 0x031F)
+        _wr_port16(b, _PM1, 0xF115)
+
+        _mod_port16_rel(b, _PMC8, ~0x0404 & 0xFFFF, 0)
+        _mod_port16_rel(b, _P8, ~0x0404 & 0xFFFF, stb_p8)
+        _mod_port16_rel(b, _PM8, ~0x0404 & 0xFFFF, 0)
+
+        _mod_port16_rel(b, _PMC11, ~0x3000 & 0xFFFF, 0)
+        _mod_port16_rel(b, _P11, ~0x3000 & 0xFFFF, stb_p11)
+        _mod_port16_rel(b, _PM11, ~0x3000 & 0xFFFF, 0)
+
+        _mod_port16_rel(b, _PMC18, ~0x0008 & 0xFFFF, 0)
+        _mod_port16_rel(b, _P18, ~0x0008 & 0xFFFF, 0x0008)
+        _mod_port16_rel(b, _PM18, ~0x0008 & 0xFFFF, 0)
 
     # Allow 5 V transceiver rail (P18_3) and newly awakened active-low STB pins (~4-5 ms at 80 MHz)
     # to stabilize before entering RSCAN0 Communication Mode and emitting J533BRDG.
