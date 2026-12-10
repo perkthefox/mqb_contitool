@@ -399,6 +399,8 @@ class Ars4bCanLink(J533CanLink):
         self._app_block_upload_unsupported = False
         self._sw_version = None
         self._kl15_cnt = 0
+        self._nmh_cnt = 0
+        self._last_wake_refresh = 0.0
 
     def _is_dpdu_bus(self) -> bool:
         bus = getattr(self, "bus", None)
@@ -435,6 +437,7 @@ class Ars4bCanLink(J533CanLink):
         """Send MQB NMH_Gateway (`0x17F00010`), AUTOSAR NM (`0x1B000010`), and rolling KL15 (`0x3C0`) wakeup frames."""
         from contitool.can.fpke import build_fpke_drive_frame
 
+        fake_bus = self._is_fake_bus()
         for nm_id, nm_payload in (
             (ARS4B_NMH_WAKE_ID, ARS4B_NMH_WAKE_DATA_0),
             (ARS4B_NMH_WAKE_ID, ARS4B_NMH_WAKE_DATA_1),
@@ -442,16 +445,77 @@ class Ars4bCanLink(J533CanLink):
         ):
             with contextlib.suppress(Exception):
                 self.send_frame(nm_id, nm_payload, pad=None)
-                if not self._is_fake_bus():
-                    time.sleep(0.015)
+                if not fake_bus:
+                    time.sleep(0.012)
         for _ in range(2):
             cnt = int(getattr(self, "_kl15_cnt", 0))
             frame = build_fpke_drive_frame(0x3C0, cnt, kl15=True)
             self._kl15_cnt = (cnt + 1) & 0x0F
             with contextlib.suppress(Exception):
                 self.send_frame(0x3C0, frame, pad=None)
-                if not self._is_fake_bus():
-                    time.sleep(0.02)
+                if not fake_bus:
+                    time.sleep(0.015)
+        self._last_wake_refresh = time.monotonic()
+
+    def send_wake_burst(
+        self,
+        *,
+        ticks: int = 6,
+        interval: float = 0.11,
+        force_ticks: bool = False,
+    ) -> None:
+        """Pace cyclic `0x17F00010` (`NMH_Gateway`) + `0x1B000010` + `0x3C0` (`KL15`) across cold-boot + 500 ms WUP validation (#305)."""
+        from contitool.can.fpke import build_fpke_drive_frame
+
+        fake_bus = self._is_fake_bus()
+        if fake_bus and not force_ticks:
+            self.send_wake_pulse()
+            return
+        total = max(1, int(ticks))
+        for idx in range(total):
+            nmh_idx = int(getattr(self, "_nmh_cnt", 0))
+            nmh_data = ARS4B_NMH_WAKE_DATA_1 if (nmh_idx & 1) else ARS4B_NMH_WAKE_DATA_0
+            self._nmh_cnt = nmh_idx + 1
+            for nm_id, nm_payload in (
+                (ARS4B_NMH_WAKE_ID, nmh_data),
+                (ARS4B_NM_WAKE_ID, ARS4B_NM_WAKE_DATA),
+            ):
+                with contextlib.suppress(Exception):
+                    self.send_frame(nm_id, nm_payload, pad=None)
+                    if not fake_bus:
+                        time.sleep(0.004)
+            cnt = int(getattr(self, "_kl15_cnt", 0))
+            kl15_frame = build_fpke_drive_frame(0x3C0, cnt, kl15=True)
+            self._kl15_cnt = (cnt + 1) & 0x0F
+            with contextlib.suppress(Exception):
+                self.send_frame(0x3C0, kl15_frame, pad=None)
+            self._last_wake_refresh = time.monotonic()
+            if idx + 1 < total and interval > 0 and (not fake_bus or force_ticks):
+                time.sleep(interval)
+
+    def _maybe_refresh_bridge_wake(self, *, min_interval: float = 0.75) -> None:
+        """Keep `Nmh` (`T_NMH_Timeout = 1.0 s`) + `ComM` awake during multi-second XCP/UDS sessions over the J533 RAM bridge (#305)."""
+        if (
+            not bool(getattr(self, "via_bridge", False))
+            or bool(getattr(self, "_hw_uds", False))
+            or self._is_fake_bus()
+        ):
+            return
+        now = time.monotonic()
+        if (now - float(getattr(self, "_last_wake_refresh", 0.0))) < min_interval:
+            return
+        from contitool.can.fpke import build_fpke_drive_frame
+
+        nmh_idx = int(getattr(self, "_nmh_cnt", 0))
+        nmh_data = ARS4B_NMH_WAKE_DATA_1 if (nmh_idx & 1) else ARS4B_NMH_WAKE_DATA_0
+        self._nmh_cnt = nmh_idx + 1
+        cnt = int(getattr(self, "_kl15_cnt", 0))
+        kl15_frame = build_fpke_drive_frame(0x3C0, cnt, kl15=True)
+        self._kl15_cnt = (cnt + 1) & 0x0F
+        with contextlib.suppress(Exception):
+            self.send_frame(ARS4B_NMH_WAKE_ID, nmh_data, pad=None)
+            self.send_frame(0x3C0, kl15_frame, pad=None)
+        self._last_wake_refresh = time.monotonic()
 
     def _should_use_hw_uds(self) -> bool:
         if getattr(self, "_hw_uds", False):
@@ -492,6 +556,7 @@ class Ars4bCanLink(J533CanLink):
                     allow_pending=allow_pending,
                     resend=resend,
                 )
+        self._maybe_refresh_bridge_wake()
         return super().request_uds(
             uds_payload,
             expected_sid,
@@ -584,6 +649,9 @@ class Ars4bCanLink(J533CanLink):
         recycle = getattr(self, "_maybe_recycle_tx", None)
         if callable(recycle):
             recycle()
+        refresh_wake = getattr(self, "_maybe_refresh_bridge_wake", None)
+        if callable(refresh_wake):
+            refresh_wake()
         eff_timeout = self._xcp_timeout(timeout) if callable(getattr(self, "_xcp_timeout", None)) else timeout
         self.send_frame(self.xcp_tx_id, raw.ljust(8, b"\x00"), pad=None)
         msg = self.receive_frame(self.xcp_rx_id, timeout=eff_timeout)
@@ -1420,44 +1488,58 @@ def _warn_dpdu_29bit_ars4b(reporter: OperationReporter) -> None:
 
 
 def _probe_ars4b_bridge_alive(link: Ars4bCanLink, *, attempts: int = 4) -> bool:
-    """Wake the bridged J533 sub-bus (`NMH` + `NM` + `0x3C0` KL15) and probe `0x757 -> 0x7C1` (safe in App & VFBL)."""
+    """Wake the bridged J533 sub-bus (`NMH` + `NM` + `0x3C0` KL15 across cold-boot + WUP validation) and probe `0x757 -> 0x7C1` (#305)."""
     fake_fn = getattr(link, "_is_fake_bus", None)
     fake_bus = fake_fn() if callable(fake_fn) else True
+    burst_fn = getattr(link, "send_wake_burst", None)
     wake_fn = getattr(link, "send_wake_pulse", None)
-    if callable(wake_fn):
+    if callable(burst_fn):
+        burst_fn(ticks=6, interval=0.11)
+    elif callable(wake_fn):
         wake_fn()
-    if not fake_bus:
-        time.sleep(0.15)
+        if not fake_bus:
+            time.sleep(0.15)
     req_fn = getattr(link, "request_uds", None) or getattr(link, "uds", None)
     read_did_fn = getattr(link, "read_did", None)
-    for attempt in range(max(1, int(attempts))):
+    total_attempts = max(1, int(attempts))
+    for attempt in range(total_attempts):
         if callable(req_fn):
-            try:
-                req_fn(b"\x3e\x00", 0x7E, timeout=0.6)
-                return True
-            except UdsNegativeResponse:
-                return True
-            except (*TRANSPORT_ERRORS, UnexpectedUdsResponse):
-                pass
-        if callable(read_did_fn):
-            try:
-                read_did_fn(0xF186, timeout=0.7)
-                return True
-            except UdsNegativeResponse:
-                return True
-            except (*TRANSPORT_ERRORS, UnexpectedUdsResponse):
-                if getattr(getattr(link, "bus", None), "spent", False):
-                    raise
-                if attempt + 1 < attempts:
-                    if callable(wake_fn):
+            for probe_req, probe_sid, probe_to in (
+                (b"\x10\x03", 0x50, 0.55),
+                (b"\x3e\x00", 0x7E, 0.45),
+            ):
+                try:
+                    req_fn(probe_req, probe_sid, timeout=probe_to)
+                    return True
+                except UdsNegativeResponse:
+                    return True
+                except (*TRANSPORT_ERRORS, UnexpectedUdsResponse):
+                    if getattr(getattr(link, "bus", None), "spent", False):
+                        raise
+                    if not fake_bus and callable(wake_fn):
                         wake_fn()
-                    if not fake_bus:
-                        time.sleep(0.20)
+        if callable(read_did_fn):
+            for probe_did in (0xF187, 0xF186):
+                try:
+                    read_did_fn(probe_did, timeout=0.55)
+                    return True
+                except UdsNegativeResponse:
+                    return True
+                except (*TRANSPORT_ERRORS, UnexpectedUdsResponse):
+                    if getattr(getattr(link, "bus", None), "spent", False):
+                        raise
+        if attempt + 1 < total_attempts:
+            if callable(burst_fn):
+                burst_fn(ticks=3, interval=0.11)
+            elif callable(wake_fn):
+                wake_fn()
+                if not fake_bus:
+                    time.sleep(0.20)
     return False
 
 
 def _wait_ars4b_gateway_routing(link: Ars4bCanLink, *, attempts: int = 4) -> bool:
-    """After a J533 RAM-bridge reboot, wait for J533's sub-bus gateway router to forward `0x757 -> 0x7C1` (#124)."""
+    """After a J533 RAM-bridge reboot, wait for J533's sub-bus gateway router to wake and forward `0x757 -> 0x7C1` (#124, #305)."""
     fake_fn = getattr(link, "_is_fake_bus", None)
     fake_bus = fake_fn() if callable(fake_fn) else True
     if not fake_bus:
@@ -1466,14 +1548,14 @@ def _wait_ars4b_gateway_routing(link: Ars4bCanLink, *, attempts: int = 4) -> boo
             link.drain_rx(max_frames=64, quick=True)
     for attempt in range(max(1, int(attempts))):
         try:
-            link.request_uds(b"\x3e\x00", 0x7E, timeout=0.75)
+            link.request_uds(b"\x10\x03", 0x50, timeout=0.75)
             return True
         except UdsNegativeResponse:
             return True
         except (*TRANSPORT_ERRORS, UnexpectedUdsResponse):
             pass
         try:
-            link.read_did(0xF186, timeout=0.8)
+            link.read_did(0xF187, timeout=0.8)
             return True
         except UdsNegativeResponse:
             return True
@@ -1949,7 +2031,25 @@ def can_ars4b_status(
     gateway_channel: int = 2,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
-    """Passport, DTC list and, when XCP is reachable, the CP/SWaP/IKA/GFA state."""
+    """Passport, DTC list and, when XCP is reachable, the CP/SWaP/IKA/GFA state.
+
+    When connected behind a J533 gateway (`via_gateway=True`), Steps 1-2 (UDS passport & DTCs) and the `2E 51CC`
+    XCP-gate probe always run over standard J533 UDS routing first (`needs_xcp=False`, zero gateway reboot).
+    The J533 RAM bridge (`needs_xcp=True`) is entered only in Step 3 when XCP is actually open (e.g. `X`-series
+    or patched firmware, or VFBL), and degrades gracefully to UDS CP/SWaP data if the bridge cannot reach XCP (#305).
+    """
+    bridged = False
+    in_vfbl_boot = False
+    passport: dict[str, Any] = {}
+    active_dtcs: list[dict[str, Any]] = []
+    stored_dtcs: list[dict[str, Any]] = []
+    dtcs: list[dict[str, Any]] = []
+    untested_count = 0
+    state: dict[str, Any] | None = None
+    gate_error: str | None = None
+    uds_prefetched_state: dict[str, Any] | None = None
+    need_gateway_bridge_xcp = False
+
     with _managed_ars4b_link(
         port,
         interface=interface,
@@ -1958,12 +2058,11 @@ def can_ars4b_status(
         via_gateway=via_gateway,
         gateway_bridge=gateway_bridge,
         gateway_channel=gateway_channel,
-        needs_xcp=bool(via_gateway and gateway_bridge),
+        needs_xcp=False,
         reporter=reporter,
     ) as link:
         bridged = bool(getattr(link, "via_bridge", False))
         _rep_call(reporter, "step", 1, 3, tr("Чтение паспорта радара (UDS 22 F187 / F189)", "Reading the radar passport (UDS 22 F187 / F189)"))
-        in_vfbl_boot = False
         try:
             link.session(0x03)
         except UdsNegativeResponse:
@@ -1994,9 +2093,6 @@ def can_ars4b_status(
         _rep_call(reporter, "step", 2, 3, tr("Чтение ошибок DTC (UDS 19 02 FF)", "Reading DTCs (UDS 19 02 FF)"))
         from contitool.core import dtc as dtc_mod
 
-        active_dtcs: list[dict[str, Any]] = []
-        stored_dtcs: list[dict[str, Any]] = []
-        untested_count = 0
         if not in_vfbl_boot:
             try:
                 resp = link.uds(b"\x19\x02\xff", 0x59, timeout=3.0)
@@ -2044,17 +2140,62 @@ def can_ars4b_status(
         else:
             reporter.info(tr("Ошибок DTC в памяти радара нет.", "No DTC faults stored in the radar."))
         _rep_call(reporter, "step", 3, 3, tr("Чтение состояния CP / SWaP / ключей", "Reading CP / SWaP / key state"))
-        state: dict[str, Any] | None = None
-        gate_error: str | None = None
         can_xcp = _link_can_xcp(link)
-        if in_vfbl_boot:
+        sw_ver = passport.get("sw_version")
+        if via_gateway and gateway_bridge and not can_xcp:
+            if in_vfbl_boot:
+                need_gateway_bridge_xcp = True
+            else:
+                uds_prefetched_state = _read_uds_cp_swap_fallback(
+                    link,
+                    dtcs,
+                    sw_version=sw_ver,
+                    xcp_gate_locked=False,
+                )
+                try:
+                    link.login_app_level3()
+                    try:
+                        link.enable_xcp_gate()
+                        need_gateway_bridge_xcp = True
+                    except UdsNegativeResponse:
+                        if is_ars4b_engineering_x_sw(sw_ver):
+                            need_gateway_bridge_xcp = True
+                        else:
+                            if uds_prefetched_state is not None:
+                                uds_prefetched_state["xcp_gate_locked"] = True
+                                state = uds_prefetched_state
+                                _rep_call(
+                                    reporter,
+                                    "info",
+                                    tr(
+                                        f"Стоковое серийное ПО {sw_txt} (не-X): XCP закрыт заводом (0x2345) — статус CP и лицензии SWaP/FeC считаны по UDS (22 3C00 / 3C0A) без перезапуска шлюза.",
+                                        f"Stock series SW {sw_txt} (non-X): XCP is factory-locked (0x2345) — CP state and SWaP/FeC licenses read via UDS (22 3C00 / 3C0A) without rebooting the gateway.",
+                                    ),
+                                )
+                                _log_live_state_summary(state, passport, reporter)
+                except Exception as exc:  # noqa: BLE001
+                    gate_error = str(exc)
+                    if uds_prefetched_state is not None:
+                        state = uds_prefetched_state
+                        _rep_call(
+                            reporter,
+                            "warning",
+                            tr(
+                                f"Не удалось открыть шлюз XCP ({exc}) — статус CP и лицензии SWaP/FeC считаны по UDS (22 3C00 / 3C0A).",
+                                f"Could not unlock XCP gate ({exc}) — CP state and SWaP/FeC licenses read via UDS (22 3C00 / 3C0A).",
+                            ),
+                        )
+                        _log_live_state_summary(state, passport, reporter)
+                    else:
+                        _rep_call(reporter, "warning", tr(f"Состояние CP/SWaP не прочитано: {exc}", f"CP/SWaP state not read: {exc}"))
+        elif in_vfbl_boot:
             if can_xcp:
                 try:
                     link.in_fbl = True
                     link.xcp_connect()
                     vfbl_keys = getattr(link, "read_keys_state_vfbl", None)
                     if callable(vfbl_keys):
-                        state = vfbl_keys(sw_version=passport.get("sw_version"), reporter=reporter)
+                        state = vfbl_keys(sw_version=sw_ver, reporter=reporter)
                         state["in_vfbl"] = True
                         _log_live_state_summary(state, passport, reporter)
                 except Exception as exc:  # noqa: BLE001
@@ -2073,7 +2214,7 @@ def can_ars4b_status(
             uds_state = _read_uds_cp_swap_fallback(
                 link,
                 dtcs,
-                sw_version=passport.get("sw_version"),
+                sw_version=sw_ver,
                 xcp_gate_locked=False,
             )
             if uds_state is not None:
@@ -2089,7 +2230,7 @@ def can_ars4b_status(
                 _log_live_state_summary(state, passport, reporter)
         else:
             try:
-                _connect_app_xcp(link, sw_version=passport.get("sw_version"))
+                _connect_app_xcp(link, sw_version=sw_ver)
                 state = link.read_keys_state()
                 _warn_unverified_ram_layout(state, passport, reporter)
                 if state.get("ram_layout_valid", True):
@@ -2099,7 +2240,7 @@ def can_ars4b_status(
                 uds_state = _read_uds_cp_swap_fallback(
                     link,
                     dtcs,
-                    sw_version=passport.get("sw_version"),
+                    sw_version=sw_ver,
                     xcp_gate_locked=is_fw_locked,
                 )
                 if not is_fw_locked:
@@ -2128,6 +2269,70 @@ def can_ars4b_status(
                 else:
                     gate_error = str(exc)
                     _rep_call(reporter, "warning", tr(f"Состояние CP/SWaP не прочитано: {exc}", f"CP/SWaP state not read: {exc}"))
+
+    if need_gateway_bridge_xcp:
+        sw_ver = passport.get("sw_version")
+        sw_txt = sw_ver or "—"
+        try:
+            with _managed_ars4b_link(
+                port,
+                interface=interface,
+                bus=bus,
+                log_path=log_path,
+                via_gateway=via_gateway,
+                gateway_bridge=gateway_bridge,
+                gateway_channel=gateway_channel,
+                needs_xcp=True,
+                reporter=reporter,
+            ) as bridge_link:
+                bridged = bool(getattr(bridge_link, "via_bridge", False))
+                with contextlib.suppress(AttributeError):
+                    bridge_link._sw_version = sw_ver
+                if in_vfbl_boot:
+                    bridge_link.in_fbl = True
+                    bridge_link.xcp_connect()
+                    vfbl_keys = getattr(bridge_link, "read_keys_state_vfbl", None)
+                    if callable(vfbl_keys):
+                        state = vfbl_keys(sw_version=sw_ver, reporter=reporter)
+                        state["in_vfbl"] = True
+                        _log_live_state_summary(state, passport, reporter)
+                else:
+                    with contextlib.suppress(Exception):
+                        bridge_link.session(0x03)
+                    _connect_app_xcp(bridge_link, sw_version=sw_ver)
+                    state = bridge_link.read_keys_state()
+                    _warn_unverified_ram_layout(state, passport, reporter)
+                    if state.get("ram_layout_valid", True):
+                        _log_live_state_summary(state, passport, reporter)
+        except Exception as exc:  # noqa: BLE001 - keep UDS passport/DTCs/SWaP so Ars4bScreen still opens (#305)
+            is_fw_locked = isinstance(exc, Ars4bXcpLockedError)
+            if not is_fw_locked:
+                gate_error = str(exc)
+            if uds_prefetched_state is not None:
+                uds_prefetched_state["xcp_gate_locked"] = bool(is_fw_locked)
+                state = uds_prefetched_state
+                if is_fw_locked:
+                    _rep_call(
+                        reporter,
+                        "info",
+                        tr(
+                            f"Стоковое серийное ПО {sw_txt} (не-X): XCP закрыт заводом (0x2345) — статус CP и лицензии SWaP/FeC считаны по UDS (22 3C00 / 3C0A).",
+                            f"Stock series SW {sw_txt} (non-X): XCP is factory-locked (0x2345) — CP state and SWaP/FeC licenses read via UDS (22 3C00 / 3C0A).",
+                        ),
+                    )
+                else:
+                    _rep_call(
+                        reporter,
+                        "warning",
+                        tr(
+                            f"29-битный XCP через RAM-мост J533 недоступен ({exc}) — паспорт, DTC и статус CP/SWaP открыты по UDS.",
+                            f"29-bit XCP via J533 RAM bridge unavailable ({exc}) — passport, DTCs, and CP/SWaP state opened via UDS.",
+                        ),
+                    )
+                _log_live_state_summary(state, passport, reporter)
+            else:
+                gate_error = str(exc)
+                _rep_call(reporter, "warning", tr(f"VFBL/XCP через RAM-мост J533 не ответил: {exc}", f"VFBL/XCP via J533 RAM bridge did not respond: {exc}"))
     return {
         "ecu": "13_ARS4B",
         "ecu_kind": "ars4b",

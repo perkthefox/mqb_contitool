@@ -2610,4 +2610,331 @@ def test_vnci_dpdu_hardware_isotp_and_j533_ram_bridge_end_to_end(
     assert fail_once["cleared"] == 1
 
 
+def test_issue_305_gateway_status_on_stock_0233_skips_ram_bridge_and_opens_uds_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #305: [13] 2Q0907572M (SW 0233) behind J533 3Q0907530AR must read passport/DTCs/SWaP via UDS without entering RAM bridge."""
+    from contitool.can.ars4b import can_ars4b_status
+    from contitool.can.transport import UdsNegativeResponse
+
+    bridge_calls: list[dict[str, object]] = []
+
+    def _forbid_bridge(*args, **kwargs):
+        bridge_calls.append({"args": args, "kwargs": kwargs})
+        raise AssertionError("J533 RAM bridge must not be entered on factory-locked stock SW 0233 during Read ECU")
+
+    class _GatewayRouted0233Link:
+        def __init__(self, *args, via_gateway: bool = False, via_bridge: bool = False, **kwargs) -> None:
+            self.via_gateway = via_gateway
+            self.via_bridge = via_bridge
+            self.bus = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+        def _is_fake_bus(self) -> bool:
+            return True
+
+        def session(self, mode: int, **kw) -> bytes:
+            return bytes([0x50, mode])
+
+        def read_passport(self) -> dict[str, str]:
+            return {
+                "part_number": "2Q0907572M",
+                "hw_part_number": "2Q0907572B",
+                "sw_version": "0233",
+                "hw_version": "H02",
+                "system_name": "ACCCONTIMQB",
+                "asam_odx": "EV_ACCMRRCONTIVW376",
+                "coding_hex": "2A00604150FF8728749C8145604087",
+            }
+
+        def uds(self, payload: bytes, expected_sid: int | None = None, **kw) -> bytes:
+            if payload == b"\x19\x02\xff":
+                return bytes.fromhex("5902ffd011002f")
+            raise AssertionError(f"Unexpected UDS request: {payload.hex()}")
+
+        def read_did(self, did: int, **kw) -> bytes:
+            if did == 0xF186:
+                return b"\x01"
+            if did == ars4b.ARS4B_DID_SWAP_FSID_LIST:
+                return bytes.fromhex("10009003001000920300")
+            if did == ars4b.ARS4B_DID_SWAP_VCRN:
+                return bytes.fromhex("1122334455")
+            return b""
+
+        def login_app_level3(self) -> None:
+            return None
+
+        def enable_xcp_gate(self) -> None:
+            raise UdsNegativeResponse(0x2E, 0x22, bytes.fromhex("7f2e22"))
+
+    monkeypatch.setattr("contitool.can.ars4b.j533_can_bridge", _forbid_bridge)
+    monkeypatch.setattr("contitool.can.ars4b.Ars4bCanLink", _GatewayRouted0233Link)
+
+    warnings: list[str] = []
+
+    class _Rep:
+        def step(self, *a, **k) -> None:
+            pass
+
+        def info(self, msg: str) -> None:
+            pass
+
+        def success(self, msg: str) -> None:
+            pass
+
+        def warning(self, msg: str) -> None:
+            warnings.append(msg)
+
+    res = can_ars4b_status(
+        "COM7",
+        interface="slcan",
+        via_gateway=True,
+        gateway_bridge=True,
+        gateway_channel=2,
+        reporter=_Rep(),  # type: ignore[arg-type]
+    )
+    assert bridge_calls == []
+    assert warnings == []
+    assert res["via_gateway"] is True
+    assert res["gateway_bridged"] is False
+    assert res["gate_error"] is None
+    assert res["passport"]["part_number"] == "2Q0907572M"
+    assert res["passport"]["sw_version"] == "0233"
+    assert res["active_dtc_count"] == 1
+    assert res["state"]["state_source"] == "uds"
+    assert res["state"]["xcp_gate_locked"] is True
+    assert res["state"]["cp_active"] is True
+    assert res["state"]["vcrn_hex"] == "1122334455"
+
+
+def test_issue_305_gateway_status_uses_bridge_when_xcp_unlocked_and_degrades_gracefully_on_bridge_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #305: When 51CC is open behind J533, Stage 2 enters RAM bridge for XCP keys, or degrades to UDS if bridge fails."""
+    from contitool.can.ars4b import can_ars4b_status
+
+    bridge_ShouldFail = {"fail": False}
+    bridge_entries: list[int] = []
+
+    class _FakeBridgeCtx:
+        def __init__(self, port: str, **kw) -> None:
+            bridge_entries.append(int(kw.get("target_channel", 2)))
+            if bridge_ShouldFail["fail"]:
+                raise TimeoutError("ARS4B radar (0x757 -> 0x7C1) did not respond through the J533 RAM bridge")
+            self.bus = "bridged_bus"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+    class _DualRouteX390Link:
+        def __init__(self, *args, via_gateway: bool = False, via_bridge: bool = False, **kwargs) -> None:
+            self.via_gateway = via_gateway
+            self.via_bridge = via_bridge
+            self.bus = kwargs.get("bus")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+        def _is_fake_bus(self) -> bool:
+            return True
+
+        def send_wake_burst(self, **kw) -> None:
+            return None
+
+        def send_wake_pulse(self) -> None:
+            return None
+
+        def request_uds(self, payload: bytes, expected_sid: int | None = None, **kw) -> bytes:
+            return bytes([(payload[0] + 0x40) & 0xFF, 0x00])
+
+        def session(self, mode: int, **kw) -> bytes:
+            return bytes([0x50, mode])
+
+        def read_passport(self) -> dict[str, str]:
+            return {"part_number": "2Q0907572AA", "sw_version": "X390", "hw_version": "H07"}
+
+        def uds(self, payload: bytes, expected_sid: int | None = None, **kw) -> bytes:
+            if payload == b"\x19\x02\xff":
+                return b"\x59\x02\xff"
+            return b""
+
+        def read_did(self, did: int, **kw) -> bytes:
+            if did == 0xF186:
+                return b"\x01"
+            if did == ars4b.ARS4B_DID_SWAP_FSID_LIST:
+                return bytes.fromhex("10009008001000920500")
+            return b""
+
+        def login_app_level3(self) -> None:
+            return None
+
+        def enable_xcp_gate(self) -> None:
+            return None
+
+        def xcp_connect(self) -> bytes:
+            assert self.via_bridge is True
+            return b"\xff\x15\x80\x08\x08\x00\x01\x01"
+
+        def read_keys_state(self) -> dict[str, object]:
+            assert self.via_bridge is True
+            return {
+                "sw_profile": "X390",
+                "ram_layout_valid": True,
+                "ika_hex": "AA" * 16,
+                "gfa_hex": "BB" * 16,
+                "cp_active": False,
+                "cp_counter": 0,
+                "swap_table": [{"code": 0x10009008, "licensed": True, "level": 8}],
+            }
+
+    monkeypatch.setattr("contitool.can.ars4b.j533_can_bridge", _FakeBridgeCtx)
+    monkeypatch.setattr("contitool.can.ars4b._hold_ars4b_s3_via_gateway", lambda *a, **k: None)
+    monkeypatch.setattr("contitool.can.ars4b.Ars4bCanLink", _DualRouteX390Link)
+
+    # 1) Unlocked X390: Stage 1 reads UDS passport/DTCs, Stage 2 enters J533 RAM bridge and reads live RAM keys!
+    ok_res = can_ars4b_status("COM7", via_gateway=True, gateway_bridge=True, gateway_channel=2)
+    assert bridge_entries == [2]
+    assert ok_res["gateway_bridged"] is True
+    assert ok_res["gate_error"] is None
+    assert ok_res["state"]["ika_hex"] == "AA" * 16
+
+    # 2) If J533 RAM bridge fails in Stage 2, can_ars4b_status degrades cleanly to UDS state so Ars4bScreen still opens!
+    bridge_ShouldFail["fail"] = True
+    warnings: list[str] = []
+
+    class _Rep:
+        def step(self, *a, **k) -> None:
+            pass
+
+        def info(self, msg: str) -> None:
+            pass
+
+        def success(self, msg: str) -> None:
+            pass
+
+        def warning(self, msg: str) -> None:
+            warnings.append(msg)
+
+    deg_res = can_ars4b_status(
+        "COM7",
+        via_gateway=True,
+        gateway_bridge=True,
+        gateway_channel=2,
+        reporter=_Rep(),  # type: ignore[arg-type]
+    )
+    assert deg_res["passport"]["part_number"] == "2Q0907572AA"
+    assert deg_res["state"] is not None
+    assert deg_res["state"]["state_source"] == "uds"
+    assert deg_res["gate_error"] is not None
+    assert any("29-bit XCP" in w or "RAM" in w for w in warnings)
+
+
+def test_issue_305_cold_sleeping_ars4b_wakes_via_sustained_nmh_burst_and_refreshes_keepalive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #305: Cold-sleeping ARS4B (380 ms WUP boot + 500 ms NMH validation + 1.0 s T_NMH_Timeout) wakes on 1st attempt."""
+    import collections
+    import can
+    from contitool.can.ars4b import ARS4B_NMH_WAKE_ID, Ars4bCanLink, _probe_ars4b_bridge_alive
+
+    sim_clock = {"t": 100.0}
+
+    def _advance_sleep(dt: float) -> None:
+        sim_clock["t"] += max(0.0, float(dt))
+
+    monkeypatch.setattr("contitool.can.ars4b.time.sleep", _advance_sleep)
+    monkeypatch.setattr("contitool.can.ars4b.time.monotonic", lambda: sim_clock["t"])
+    monkeypatch.setattr("contitool.can.transport.time.monotonic", lambda: sim_clock["t"])
+
+    class _ColdSleepingArs4bBus:
+        """Models S32R274 + CanTrcv/Nmh cold Bus-Sleep: 380 ms boot after WUP, 500 ms WUP validation, 1.0 s NMH timeout."""
+
+        __module__ = "can.interfaces.slcan"
+
+        def __init__(self) -> None:
+            self.spent = False
+            self._rx: collections.deque[can.Message] = collections.deque()
+            self.wup_at: float | None = None
+            self.nmh_validated = False
+            self.last_nmh_at: float = -1e9
+            self.nmh_rx_after_boot = 0
+            self.kl15_rx_after_boot = 0
+
+        def _check_sleep_timers(self, now: float) -> None:
+            if self.wup_at is None:
+                return
+            boot_ready_at = self.wup_at + 0.38
+            if now < boot_ready_at:
+                return
+            if not self.nmh_validated and (now - boot_ready_at) > 0.50:
+                # EcuM WakeupValidation expired with no NMH received -> shut back down into Bus-Sleep!
+                self.wup_at = None
+                return
+            if self.nmh_validated and (now - self.last_nmh_at) > 1.0:
+                # T_NMH_Timeout expired -> ComM/CanSM TX offline & Bus-Sleep!
+                self.wup_at = None
+                self.nmh_validated = False
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            now = sim_clock["t"]
+            self._check_sleep_timers(now)
+            if self.wup_at is None:
+                # Sleeping transceiver sees WUP pulse, starts powering up S32R274 (frame itself is not received by FlexCAN)
+                self.wup_at = now
+                return
+            if now < self.wup_at + 0.38:
+                # S32R274 BRES -> VFBL -> APPL -> StartOS still booting: FlexCAN not initialized yet
+                return
+            if msg.arbitration_id == ARS4B_NMH_WAKE_ID and msg.is_extended_id:
+                self.nmh_validated = True
+                self.last_nmh_at = now
+                self.nmh_rx_after_boot += 1
+                return
+            if msg.arbitration_id == 0x3C0 and not msg.is_extended_id:
+                self.kl15_rx_after_boot += 1
+                return
+            # CanIf TX is ONLINE only after Nmh validated the wakeup
+            if not self.nmh_validated:
+                return
+            if msg.arbitration_id == 0x757 and bytes(msg.data[:3]) == b"\x02\x10\x03":
+                self._rx.append(can.Message(arbitration_id=0x7C1, is_extended_id=False, data=b"\x06\x50\x03\x00\x32\x01\xf4\xaa"))
+            elif msg.arbitration_id == 0x1BFEBA00 and msg.is_extended_id and msg.data[0] == 0xFF:
+                self._rx.append(can.Message(arbitration_id=0x1BFEBA01, is_extended_id=True, data=b"\xff\x15\x80\x08\x08\x00\x01\x01"))
+
+        def recv(self, timeout: float | None = None) -> can.Message | None:
+            if self._rx:
+                return self._rx.popleft()
+            _advance_sleep(min(0.05, float(timeout or 0.0)))
+            return None
+
+        def shutdown(self) -> None:
+            pass
+
+    cold_bus = _ColdSleepingArs4bBus()
+    with Ars4bCanLink("COM7", interface="slcan", bus=cold_bus, via_gateway=False, via_bridge=True) as link:
+        assert link._is_fake_bus() is False
+        assert _probe_ars4b_bridge_alive(link) is True
+        assert cold_bus.nmh_validated is True
+        assert cold_bus.nmh_rx_after_boot >= 2
+        assert cold_bus.kl15_rx_after_boot >= 2
+
+        # Advance 0.85 s (past _maybe_refresh_bridge_wake's 0.75 s threshold, before 1.0 s T_NMH_Timeout)
+        _advance_sleep(0.85)
+        nmh_before = cold_bus.nmh_rx_after_boot
+        assert link.xcp_connect()[0] == 0xFF
+        assert cold_bus.nmh_rx_after_boot > nmh_before
+
+
+
 

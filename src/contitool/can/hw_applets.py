@@ -1753,25 +1753,27 @@ def build_j533_can_bridge_applet(
 
     b.label("FWD_TO_TGT")
     b.mov_imm5(0, 21)      # reset idle counter on live ch3 activity
-    # Wait for target TX buffer to become free (bounded ~5-10 ms with WDT refresh; abort if sub-bus has no ACK)
+    # Wait for target TX buffer to become free (TMTRM | TMTSTS == 0 per RH850/F1L 19.3.47 & 19.3.53;
+    # TMTSTS bit 0 clears between ACK-error retries while TMTRM bit 3 stays 1 and blocks TMID writes!)
     b.mov_imm(60_000, 10)
     b.label("WAIT_TGT_TX")
     b.jarl("SUB_WDT")
     b.ld_bu_0(27, 23)      # TMSTStgt
-    b.andi(0x0001, 23, 23) # TMTSTS
+    b.andi(0x0009, 23, 23) # TMTRM (0x08) | TMTSTS (0x01)
     b.cmp_imm5(0, 23)
     b.be("TGT_TX_FREE")
     b.add_imm5(-1, 10)
     b.cmp_imm5(0, 10)
     b.bne("WAIT_TGT_TX")
-    # Sub-bus TX stalled (no ACK): abort pending TX so bridge stays responsive
-    b.mov_imm5(2, 23)
-    b.st_b(23, 0, 26)      # TMCtgt = 2 (TMTAR abort)
+    # Sub-bus TX stalled (no ACK while target ECU wakes from sleep): re-assert TMTAR across error boundary
+    # (RSCAN0 clears TMTAR on bus error, 19.3.46) until both TMTRM and TMTSTS clear.
     b.mov_u16(2000, 10)
     b.label("WAIT_TGT_ABT")
+    b.mov_imm5(2, 23)
+    b.st_b(23, 0, 26)      # TMCtgt = 2 (TMTAR abort)
     b.jarl("SUB_WDT")
     b.ld_bu_0(27, 23)
-    b.andi(0x0001, 23, 23)
+    b.andi(0x0009, 23, 23) # TMTRM | TMTSTS == 0
     b.cmp_imm5(0, 23)
     b.be("TGT_TX_FREE")
     b.add_imm5(-1, 10)
@@ -1799,7 +1801,7 @@ def build_j533_can_bridge_applet(
     b.bne("CHECK_IDLE")
 
     b.ld_bu_0(29, 23)      # TMSTS48
-    b.andi(0x0001, 23, 23) # TMTSTS == 0?
+    b.andi(0x0009, 23, 23) # TMTRM | TMTSTS == 0?
     b.cmp_imm5(0, 23)
     b.bne("CHECK_IDLE")    # leave frame queued in 32-deep FIFO 1 until ch3 TX finishes
 
@@ -1830,18 +1832,18 @@ def build_j533_can_bridge_applet(
     b.label("WAIT_END_FREE")
     b.jarl("SUB_WDT")
     b.ld_bu_0(29, 6)
-    b.andi(0x0001, 6, 6)
+    b.andi(0x0009, 6, 6)
     b.cmp_imm5(0, 6)
     b.be("SEND_END_FRAME")
     b.add_imm5(-1, 10)
     b.cmp_imm5(0, 10)
     b.bne("WAIT_END_FREE")
-    b.mov_imm5(2, 6)
-    b.st_b(6, 0, 28)  # abort stuck ch3 TX before sending BRDG-END
     b.mov_u16(1000, 10)
     b.label("WAIT_END_ABT")
+    b.mov_imm5(2, 6)
+    b.st_b(6, 0, 28)  # abort stuck ch3 TX before sending BRDG-END
     b.ld_bu_0(29, 6)
-    b.andi(0x0001, 6, 6)
+    b.andi(0x0009, 6, 6)
     b.cmp_imm5(0, 6)
     b.be("SEND_END_FRAME")
     b.add_imm5(-1, 10)
@@ -1907,12 +1909,12 @@ def _emit_bridge_burst(b: _Rh850Builder, count: int, gap_loops: int) -> None:
     b.mov_imm(count, 9)
 
     b.label("BURST_NEXT")
-    # Previous frame (or the bridge's last forward) must be off the buffer: TMTSTS == 0
+    # Previous frame (or the bridge's last forward) must be off the buffer: TMTRM | TMTSTS == 0
     b.mov_imm(60_000, 10)
     b.label("BURST_WAIT_FREE")
     b.jarl("SUB_WDT")
     b.ld_bu_0(27, 23)
-    b.andi(0x0001, 23, 23)
+    b.andi(0x0009, 23, 23)
     b.cmp_imm5(0, 23)
     b.be("BURST_FREE")
     b.add_imm5(-1, 10)
@@ -1962,13 +1964,13 @@ def _emit_bridge_burst(b: _Rh850Builder, count: int, gap_loops: int) -> None:
 
     # No ACK on the sub-bus: abort the pending frame, drop the rest of the table (a partial stream is never resumed)
     b.label("BURST_STALL")
-    b.mov_imm5(2, 23)
-    b.st_b(23, 0, 26)      # TMCtgt = 2 (TMTAR abort)
     b.mov_u16(2000, 10)
     b.label("BURST_WAIT_ABT")
+    b.mov_imm5(2, 23)
+    b.st_b(23, 0, 26)      # TMCtgt = 2 (TMTAR abort)
     b.jarl("SUB_WDT")
     b.ld_bu_0(27, 23)
-    b.andi(0x0001, 23, 23)
+    b.andi(0x0009, 23, 23)
     b.cmp_imm5(0, 23)
     b.be("BURST_ABORTED")
     b.add_imm5(-1, 10)
@@ -1984,18 +1986,18 @@ def _emit_bridge_burst(b: _Rh850Builder, count: int, gap_loops: int) -> None:
     b.label("BURST_WAIT_TM48")
     b.jarl("SUB_WDT")
     b.ld_bu_0(29, 23)
-    b.andi(0x0001, 23, 23)
+    b.andi(0x0009, 23, 23)
     b.cmp_imm5(0, 23)
     b.be("BURST_TM48_FREE")
     b.add_imm5(-1, 10)
     b.cmp_imm5(0, 10)
     b.bne("BURST_WAIT_TM48")
-    b.mov_imm5(2, 23)
-    b.st_b(23, 0, 28)      # TMC48 = 2: abort the stuck ch3 frame before overwriting it, as EXIT_BRIDGE does
     b.mov_u16(1000, 10)
     b.label("BURST_WAIT_TM48_ABT")
+    b.mov_imm5(2, 23)
+    b.st_b(23, 0, 28)      # TMC48 = 2: abort the stuck ch3 frame before overwriting it, as EXIT_BRIDGE does
     b.ld_bu_0(29, 23)
-    b.andi(0x0001, 23, 23)
+    b.andi(0x0009, 23, 23)
     b.cmp_imm5(0, 23)
     b.be("BURST_TM48_FREE")
     b.add_imm5(-1, 10)

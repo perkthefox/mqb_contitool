@@ -1,4 +1,4 @@
-"""Regression tests for real-world 17 Kombi VDD (V850E2 / SL 7) GitHub issues (#120, #122, #125, #138, #150, #157, #192)."""
+"""Regression tests for real-world 17 Kombi VDD (V850E2 / SL 7) GitHub issues (#120, #122, #125, #138, #150, #157, #192, #303)."""
 
 from __future__ import annotations
 
@@ -1439,3 +1439,587 @@ def test_issue_192_authenticate_fd11_rejects_locked_ff23_placeholder(
     saved_link = _AlwaysLockedChallengeLink()
     assert _authenticate_fd11_from_saved_sessions(saved_link) is None  # type: ignore[arg-type]
     assert saved_link.calls_04 == 0
+
+
+# ───────────────────────── Issue #303 (5F0920861 SW 2210: KL15=OFF 2E FD E3 guard, fast-fail 7F 3D 10 & virgin 0x0063 recovery) ─────────────────────────
+
+
+class _Issue303Kombi2210Link:
+    """Firmware-faithful V850E2 5F0920861 SW 2210 (130 blocks, 8,321 B, nvm_block_delta=-1) + J533 0x710 mock."""
+
+    def __init__(
+        self,
+        records: dict[int, bytes],
+        *,
+        via_gateway: bool = True,
+        j533_1003_nrc: int | None = None,
+        j533_u140500_status: int | None = None,
+        eel_suspended_nrc10: bool = False,
+    ) -> None:
+        from contitool.core.kombi import (
+            EEL_KOMBI_2210_IDS,
+            KOMBI_2210_RAM_EEL_PHYS_TABLE_ADDR,
+            KOMBI_2210_RAM_STAGING_ADDR,
+            KOMBI_VIRGIN_ROM_FD11_ID,
+            KOMBI_VIRGIN_ROM_SL6_KEY,
+            KOMBI_VIRGIN_ROM_SL7_KEY,
+            kombi_derive_secdata_addresses,
+        )
+
+        self.ecu_kind = "kombi"
+        self.via_gateway = via_gateway
+        self.level8_active = False
+        self.records: dict[int, bytes] = dict(records)
+        self.eel_ids = dict(EEL_KOMBI_2210_IDS)
+        self.sec = kombi_derive_secdata_addresses(KOMBI_2210_RAM_EEL_PHYS_TABLE_ADDR, self.eel_ids)
+        self.staging_addr = KOMBI_2210_RAM_STAGING_ADDR
+        self.phys_table_addr = KOMBI_2210_RAM_EEL_PHYS_TABLE_ADDR
+        self.ram_immo_addr = int(self.sec["ram_immo_mode_addr"])
+        self.ram_fd11_state_addr = int(self.sec["ram_fd11_state_addr"])
+        self.rom_virgin_id = KOMBI_VIRGIN_ROM_FD11_ID
+        self.rom_virgin_sl6 = KOMBI_VIRGIN_ROM_SL6_KEY
+        self.rom_virgin_sl7 = KOMBI_VIRGIN_ROM_SL7_KEY
+
+        self.session = 0x01
+        self.sl_level = 1
+        self.sa1_unlocked = False
+        self.seed = 0x1A2B3C4D
+        self.ram_staging = bytearray(b"\xff" * 256)
+        self.ram_immo_mode = self.records[0x0068][0x4B]
+        # Boot FD11 state mirror (FUN_ram_00180e32): byte +4 == 0x5A ('Z') when personalized
+        self.fd11_state_ram = bytearray(self.records[0x0065][2:14])
+        self.last_ch = b""
+        self.last_t16 = b""
+        self.last_t8 = b""
+        self.last_req_level = 7
+
+        self.j533_1003_nrc = j533_1003_nrc
+        self.j533_u140500_status = j533_u140500_status
+        self.eel_suspended_nrc10 = eel_suspended_nrc10
+        self.fde3_calls = 0
+        self.writes_3d_ef00 = 0
+        self.j533_queries: list[bytes] = []
+        self.nvm_to_eel = {
+            (nvm_id - 1): (eid, (self.eel_ids[eid] - 2) if eid != 0x0068 else 75)
+            for eid, (nvm_id, _plen) in KOMBI_NVM_STAGED_EEL_MAP.items()
+        }
+
+    def save_can_log(self, _path: Path) -> None:
+        return None
+
+    def simulate_fde3_wipe(self, *, reboot_after: bool) -> None:
+        """Apply exact V850E2 `2E FD E3` DataFlash wipe (`FUN_ram_000890ea` + stages 2..5) and optional reboot (`FUN_ram_00180e32`)."""
+        r63 = bytearray(self.records[0x0063])
+        r63[0x02:0x3E] = b"\xff" * 60
+        r63[0x76:0x7E] = b"\xff" * 8
+        self.records[0x0063] = bytes(r63)
+
+        r65 = bytearray(self.records[0x0065])
+        r65[2:7] = b"\xff" * 5  # FUN_ram_000890ea wipes first 5 payload bytes (including 'Z' @ +4), leaving tail intact
+        self.records[0x0065] = bytes(r65)
+
+        for eid in (0x0066, 0x0067, 0x0068, 0x0069, 0x006A):
+            sz = self.eel_ids[eid]
+            r_cur = bytearray(self.records[eid])
+            plen = 75 if eid == 0x0068 else (sz - 2)
+            r_cur[2 : 2 + plen] = b"\x00" * plen
+            self.records[eid] = bytes(r_cur)
+
+        r6b = bytearray(self.records[0x006B])
+        r6b[0x12:0x32] = b"\x00" * 32
+        self.records[0x006B] = bytes(r6b)
+
+        self.ram_immo_mode = 0x00
+        if reboot_after:
+            self.session = 0x01
+            self.sl_level = 1
+            self.sa1_unlocked = False
+            self.fd11_state_ram[:] = self.records[0x0065][2:14]
+
+    def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+        tx_id = getattr(self, "UDS_TX_ID", 0x714)
+        if tx_id == 0x710:
+            self.j533_queries.append(bytes(req))
+            if req == b"\x10\x03":
+                if self.j533_1003_nrc is not None:
+                    raise UdsNegativeResponse(0x10, self.j533_1003_nrc, bytes([0x7F, 0x10, self.j533_1003_nrc]))
+                return b"\x50\x03\x00\x32\x01\xf4"
+            if req == b"\x19\x02\xff":
+                body = bytearray(b"\x59\x02\xff")
+                if self.j533_u140500_status is not None:
+                    body.extend(bytes([0x00, 0x02, 0x01, self.j533_u140500_status & 0xFF]))
+                return bytes(body)
+            if req == b"\x3e\x00":
+                return b"\x7e\x00"
+            raise UdsNegativeResponse(req[0], 0x11, b"\x7f")
+
+        resp = self._kombi_uds(req)
+        if resp and resp[0] == 0x7F and len(resp) >= 3:
+            raise UdsNegativeResponse(resp[1], resp[2], resp)
+        if expected_first_byte is not None and (not resp or resp[0] != expected_first_byte):
+            raise RuntimeError(f"Unexpected response: {resp.hex()}")
+        return resp
+
+    def _kombi_uds(self, req: bytes) -> bytes:
+        if req == b"\x22\xf1\x87":
+            return b"\x62\xf1\x875F0920861   "
+        if req == b"\x22\xf1\x89":
+            return b"\x62\xf1\x892210"
+        if req == b"\x22\xf1\x90":
+            return b"\x62\xf1\x90" + self.records[0x0068][0x17:0x28]
+        if req == b"\x22\xfe\x30":
+            # desc_table_addr=0x00015320, n_blocks=130, pad, phys_table_addr=0xFEDC8B0C
+            return (
+                b"\x62\xfe\x30"
+                + (0x00015320).to_bytes(4, "big")
+                + (130).to_bytes(2, "big")
+                + (b"\x00" * 6)
+                + self.phys_table_addr.to_bytes(4, "big")
+                + b"\x00\x00"
+            )
+        if req == b"\x22\x22\x03":
+            half_km = struct.unpack_from("<I", self.records[0x0060], 4)[0]
+            return b"\x62\x22\x03" + int(half_km * 2).to_bytes(3, "big")
+        if req == b"\x3e\x00":
+            return b"\x7e\x00"
+        if req == b"\x11\x02":
+            self.session = 0x01
+            self.sl_level = 1
+            self.sa1_unlocked = False
+            self.fd11_state_ram[:] = self.records[0x0065][2:14]
+            self.ram_immo_mode = self.records[0x0068][0x4B]
+            return b"\x51\x02"
+        if req in (b"\x10\x01", b"\x10\x03", b"\x10\x4f", b"\x10\x60"):
+            prev_sess = self.session
+            self.session = req[1]
+            self.sa1_unlocked = False
+            if self.session != 0x60:
+                self.sl_level = 1
+            elif prev_sess != 0x60 and self.sl_level >= 7:
+                self.sl_level = 1
+            return bytes([0x50, req[1], 0x00, 0x32, 0x01, 0xF4])
+        if req == b"\x27\x03":
+            if self.session != 0x4F:
+                return b"\x7f\x27\x7f"
+            return b"\x67\x03" + self.seed.to_bytes(4, "big")
+        if req[:2] == b"\x27\x04" and len(req) == 6:
+            if self.session != 0x4F:
+                return b"\x7f\x27\x7f"
+            got = int.from_bytes(req[2:6], "big")
+            if got != ((self.seed + KOMBI_2220_SA1_DELTA) & 0xFFFFFFFF):
+                return b"\x7f\x27\x35"
+            self.sa1_unlocked = True
+            self.ram_staging[0:17] = b"\x00" * 17
+            return b"\x67\x04"
+        if req == b"\x2e\xfd\x11\x01":
+            if self.session != 0x60:
+                return b"\x7f\x2e\x7f"
+            return bytes([0x6E, 0xFD, 0x11, self.sl_level])
+        if req == b"\x2e\xfd\x11\x0e":
+            if self.session != 0x60:
+                return b"\x7f\x2e\x7f"
+            return b"\x6e\xfd\x11\x00\x00\x00"
+        if req[:4] == b"\x2e\xfd\x11\x03" and len(req) == 29:
+            if self.session != 0x60:
+                return b"\x7f\x2e\x7f"
+            self.last_t16 = req[4:20]
+            self.last_t8 = req[20:28]
+            self.last_req_level = min(7, req[28])
+            ch_8b = bytes.fromhex("1122334455667788")
+            # Exact FUN_ram_00180f48 case 3: checks DAT_ram_fedc929d ('Z' @ fd11_state_ram[4])
+            if self.fd11_state_ram[4] == ord("Z"):
+                self.ram_staging[0:20] = self.records[0x0063][0x02:0x16]
+                id_15b = self.records[0x0063][0x02:0x11]
+            else:
+                id_15b = self.rom_virgin_id
+            self.last_ch = b"\x6e\xfd\x11" + ch_8b + id_15b
+            return self.last_ch
+        if req[:4] == b"\x2e\xfd\x11\x04" and len(req) == 36:
+            if self.session != 0x60:
+                return b"\x7f\x2e\x7f"
+            # Exact FUN_ram_00180f48 case 4
+            if self.fd11_state_ram[4] == ord("Z"):
+                r63 = self.records[0x0063]
+                self.ram_staging[0:60] = r63[0x02:0x3E]
+                key_use = r63[0x2A:0x3A] if self.last_req_level == 7 else r63[0x16:0x26]
+            else:
+                key_use = self.rom_virgin_sl7 if self.last_req_level == 7 else self.rom_virgin_sl6
+            exp = build_fd11_proof(self.last_ch, key_use, t16=self.last_t16, t8=self.last_t8)
+            if req[4:36] == exp:
+                self.sl_level = self.last_req_level
+            return b"\x6e\xfd\x11"
+        if req == b"\x2e\xfd\x11\x08\x00":
+            return b"\x7f\x2e\x13"  # SW 2210/2220 case 8 expects 18 B write payload; case 10 idx 0 reads 0x0063+0x02
+        if req[:4] == b"\x2e\xfd\x11\x0a" and len(req) == 5:
+            if self.session != 0x60 or self.sl_level < 6:
+                return b"\x7f\x2e\x33"
+            idx = req[4]
+            r63 = self.records[0x0063]
+            r64 = self.records[0x0064]
+            mapping = {
+                0: r63[0x02:0x16],
+                1: r63[0x16:0x2A],
+                2: r63[0x2A:0x3E],
+                3: r63[0x3E:0x52],
+                4: r63[0x76:0x7E],
+                5: r64[0x02:0x16],
+                6: r64[0x16:0x2A],
+            }
+            sub = mapping[idx]
+            self.ram_staging[: len(sub)] = sub
+            crc_ok = 1 if (zlib.crc32(sub[:-4]) & 0xFFFFFFFF) == int.from_bytes(sub[-4:], "little") else 0
+            if self.sl_level == 7:
+                return bytes([0x6E, 0xFD, 0x11, crc_ok, len(sub) + 2]) + sub
+            return bytes([0x6E, 0xFD, 0x11, crc_ok, 6]) + sub[-4:]
+        if req == b"\x2e\xfd\x11\x06":
+            if self.session != 0x60 or self.sl_level < 7:
+                return b"\x7f\x2e\x33"
+            sub = self.records[0x0063][0x52:0x76]
+            self.ram_staging[: len(sub)] = sub
+            return b"\x6e\xfd\x11" + sub
+        if req == b"\x2e\xfd\xe3":
+            if self.session != 0x60 or self.sl_level < 6:
+                return b"\x7f\x2e\x33"
+            self.fde3_calls += 1
+            self.simulate_fde3_wipe(reboot_after=False)
+            return b"\x6e\xfd\xe3"
+        if req[:3] == b"\x2e\xfd\x3a" and len(req) == 5:
+            if self.session != 0x60 or self.sl_level < 6:
+                return b"\x7f\x2e\x33"
+            nvm_blk = int.from_bytes(req[3:5], "big")
+            if nvm_blk in self.nvm_to_eel:
+                eid, plen = self.nvm_to_eel[nvm_blk]
+                self.ram_staging[:plen] = self.records[eid][2 : 2 + plen]
+                if eid == 0x0068:
+                    self.ram_immo_mode = self.records[0x0068][0x4B]
+            return b"\x6e\xfd\x3a\x01"
+        if req[:2] == b"\x23\x44" and len(req) == 10:
+            if self.session not in (0x4F, 0x60):
+                return b"\x7f\x23\x7f"
+            addr, sz = struct.unpack(">II", req[2:10])
+            desc_tbl = b"".join(struct.pack("<HH", eid, esz) for eid, esz in sorted(self.eel_ids.items()))
+            if 0x00015320 <= addr and addr + sz <= 0x00015320 + len(desc_tbl):
+                off = addr - 0x00015320
+                return b"\x63" + desc_tbl[off : off + sz]
+            if addr == self.ram_immo_addr and sz == 1:
+                if self.sl_level < 7:
+                    return b"\x7f\x23\x33"
+                return bytes([0x63, self.ram_immo_mode & 0xFF])
+            if self.staging_addr <= addr < self.staging_addr + 256:
+                if not self.sa1_unlocked and self.sl_level < 6:
+                    return b"\x7f\x23\x33"
+                off = addr - self.staging_addr
+                return b"\x63" + bytes(self.ram_staging[off : off + sz])
+            if addr == self.phys_table_addr:
+                return b"\x63" + (b"\x20\x00" * (sz // 2))
+            if (addr >> 16) == 0xEF00:
+                if self.eel_suspended_nrc10:
+                    self.session = 0x01
+                    self.sl_level = 1
+                    return b"\x7f\x23\x10"
+                if 0xEF006300 <= addr <= 0xEF007001 and self.ram_immo_mode != 0 and self.sl_level < 8:
+                    return b"\x7f\x23\x33"
+                blk = (addr >> 8) & 0xFF
+                off = addr & 0xFF
+                return b"\x63" + bytes(self.records[blk][off : off + sz])
+            return b"\x7f\x23\x31"
+        if req[:2] == b"\x3d\x44" and len(req) > 10:
+            if self.session != 0x60:
+                return b"\x7f\x3d\x7f"
+            addr, sz = struct.unpack(">II", req[2:10])
+            payload = req[10:]
+            if len(payload) != sz:
+                return b"\x7f\x3d\x13"
+            if (addr >> 16) == 0xEF00:
+                self.writes_3d_ef00 += 1
+                if self.eel_suspended_nrc10:
+                    # Exact Vector Desc behavior after 13 x 0x78 (26 s): aborts with 7F 3D 10 and drops 10 60 -> 10 01
+                    self.session = 0x01
+                    self.sl_level = 1
+                    return b"\x7f\x3d\x10"
+                if self.ram_immo_mode != 0:
+                    blk_chk = (addr >> 8) & 0xFF
+                    if blk_chk in KOMBI_2220_WR_PRIVILEGED_EEL_IDS and self.sl_level < 8:
+                        return b"\x7f\x3d\x33"
+                if self.sl_level < 6:
+                    return b"\x7f\x3d\x33"
+                blk = (addr >> 8) & 0xFF
+                off = addr & 0xFF
+                rec_mut = bytearray(self.records[blk])
+                rec_mut[off : off + sz] = payload
+                self.records[blk] = bytes(rec_mut)
+                return b"\x7d"
+            if addr == self.ram_fd11_state_addr and sz == 12:
+                if self.ram_immo_mode != 0 and self.sl_level < 8:
+                    return b"\x7f\x3d\x33"
+                self.fd11_state_ram[:] = payload
+                return b"\x7d"
+            if self.sl_level >= 6 and self.ram_immo_mode == 0:
+                return b"\x7d"
+            return b"\x7f\x3d\x33"
+        return bytes([0x7F, req[0], 0x11])
+
+
+def _build_issue_303_5f0920861_records() -> tuple[dict[int, bytes], bytes, bytes]:
+    from contitool.core.kombi import EEL_KOMBI_2210_IDS
+
+    fd11_id = bytes.fromhex("100e100606003f0019021402485541")
+    sl6_key = bytes.fromhex("8268dcf2746cf6479f7e6fb4633f4ca0")
+    sl7_key = bytes.fromhex("3b5d9a1c74e208f16a4c92d85e107b34")
+    recs = _build_records_for_table(
+        EEL_KOMBI_2210_IDS,
+        vin="VSSZZZ5FZER012345",
+        part_number="5F0920861   ",
+        sw_version="2210",
+        fd11_id=fd11_id,
+        sl6_key=sl6_key,
+        sl7_key=sl7_key,
+        coding_crc16=False,
+    )
+    # Valid personalized EEL 0x0065: byte +4 in payload (rec[6]) == 'Z' (0x5A) + CRC32 over 8 B
+    r65_body = bytes([0x01, 0x00, 0x00, 0x01, ord("Z"), 0x03, 0x00, 0x00])
+    recs[0x0065] = struct.pack("<H", 14) + _pack_crc32(r65_body)
+    return recs, fd11_id, sl7_key
+
+
+def test_issue_303_5f0920861_verified_profile_and_pre_fde3_j533_kl15_guard(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #303 prevention:
+    1) 5F0920861 SW 2210 is officially verified (no unverified-unit warning).
+    2) Behind J533 (`via_gateway=True`), active `U140500` (`0x000201` with `status & 0x01`) or `7F 10 22` stops
+       `can_kombi_write_dflash` BEFORE `2E FD E3` erases EEL 0x0063..0x006B.
+    3) Historical/stored `U140500` (`status = 0x08`, `status & 0x01 == 0`) does NOT block writes once KL15 is ON."""
+    from contitool.core.kombi import kombi_support_info
+
+    ident_303 = [
+        {"did": "F187", "value": "5F0920861"},
+        {"did": "F189", "value": "2210"},
+        {"did": "F19E", "value": "EV_DashBoardVDDMQBAB"},
+    ]
+    sup = kombi_support_info(ident_303)
+    assert sup["verified"] is True
+    assert sup["warning"] is None
+    prof = get_kombi_sw_profile(sw_version="2210", part_number="5F0920861")
+    assert prof["platform"] == "V850E2-KOMBI-2210"
+    assert "5F0920861" in prof["target_label"]
+
+    recs, _fd11_id, _sl7_key = _build_issue_303_5f0920861_records()
+    base_df = build_kombi_eel_dflash(recs, eel_ids=recs and get_kombi_sw_profile("2210", "5F0920861")["eel_ids"])
+    cand_df = apply_kombi_dflash_edits(base_df, odometer_km=3464)
+
+    # Case A: J533 has active U140500 (status=0x09 -> testFailed=1) -> must abort BEFORE 2E FD E3!
+    link_u140500 = _Issue303Kombi2210Link(dict(recs), via_gateway=True, j533_u140500_status=0x09)
+
+    @contextlib.contextmanager
+    def _sess_a(*_a: Any, **_kw: Any) -> Any:
+        yield link_u140500
+
+    monkeypatch.setattr(can_kombi_mod, "_managed_kombi_session", _sess_a)
+    with pytest.raises(RuntimeError) as exc_u140500:
+        can_kombi_write_dflash(
+            "MOCK",
+            cand_df,
+            base_dflash=base_df,
+            session_dir=tmp_path / "kl15_off_u140500",
+            wake_seconds=0.0,
+            via_gateway=True,
+            reset_after=False,
+        )
+    assert "U140500" in str(exc_u140500.value)
+    assert "Pin 14" in str(exc_u140500.value)
+    assert link_u140500.fde3_calls == 0
+    assert link_u140500.records[0x0063] == recs[0x0063]
+
+    # Case B: J533 rejects 10 03 with 7F 10 22 -> must abort BEFORE 2E FD E3!
+    link_nrc22 = _Issue303Kombi2210Link(dict(recs), via_gateway=True, j533_1003_nrc=0x22)
+
+    @contextlib.contextmanager
+    def _sess_b(*_a: Any, **_kw: Any) -> Any:
+        yield link_nrc22
+
+    monkeypatch.setattr(can_kombi_mod, "_managed_kombi_session", _sess_b)
+    with pytest.raises(RuntimeError) as exc_nrc22:
+        can_kombi_write_dflash(
+            "MOCK",
+            cand_df,
+            base_dflash=base_df,
+            session_dir=tmp_path / "kl15_off_nrc22",
+            wake_seconds=0.0,
+            via_gateway=True,
+            reset_after=False,
+        )
+    assert "0x22" in str(exc_nrc22.value)
+    assert link_nrc22.fde3_calls == 0
+
+    # Case C: Stored/passive U140500 (status=0x08 -> testFailed=0, KL15 now ON) -> succeeds cleanly!
+    link_stored = _Issue303Kombi2210Link(dict(recs), via_gateway=True, j533_u140500_status=0x08)
+
+    @contextlib.contextmanager
+    def _sess_c(*_a: Any, **_kw: Any) -> Any:
+        yield link_stored
+
+    monkeypatch.setattr(can_kombi_mod, "_managed_kombi_session", _sess_c)
+    rep_ok = can_kombi_write_dflash(
+        "MOCK",
+        cand_df,
+        base_dflash=base_df,
+        session_dir=tmp_path / "kl15_on_stored_u140500",
+        wake_seconds=0.0,
+        via_gateway=True,
+        reset_after=True,
+    )
+    assert rep_ok["ok"] is True
+    assert link_stored.fde3_calls == 1
+    assert link_stored.records[0x0063] == recs[0x0063]
+    assert link_stored.records[0x0068][0x4B] == 0x01
+    assert rep_ok["secrets"]["metadata"]["odometer_km"] == 3464
+
+
+def test_issue_303_fast_fail_on_7f3d10_and_0x3d_session_drop_reauth(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """1) If KL15 drops right as `2E FD E3` runs so `0x3D` returns `7F 3D 10`, fail fast (<= 2 `0x3D` attempts,
+          never 25 x 26 s = 11 min) with explicit KL15 recovery instructions.
+    2) If `10 60` drops (`7F 3D 7F`) on a personalized Kombi, `fpke_write_memory_0x3d` re-authenticates `SL 7`."""
+    from contitool.can.fpke import fpke_write_memory_0x3d
+
+    recs, _fd11_id, sl7_key = _build_issue_303_5f0920861_records()
+    eel_ids = get_kombi_sw_profile("2210", "5F0920861")["eel_ids"]
+    base_df = build_kombi_eel_dflash(recs, eel_ids=eel_ids)
+    cand_df = apply_kombi_dflash_edits(base_df, odometer_km=5000)
+
+    # 1) KL15 drops right at 2E FD E3 (J533 pre-check passed, then EEL suspends with 7F 3D 10)
+    class _MidDropKl15Link(_Issue303Kombi2210Link):
+        def _kombi_uds(self, req: bytes) -> bytes:
+            resp = super()._kombi_uds(req)
+            if req == b"\x2e\xfd\xe3" and resp == b"\x6e\xfd\xe3":
+                self.eel_suspended_nrc10 = True
+            return resp
+
+    drop_link = _MidDropKl15Link(dict(recs), via_gateway=True)
+
+    @contextlib.contextmanager
+    def _sess_drop(*_a: Any, **_kw: Any) -> Any:
+        yield drop_link
+
+    monkeypatch.setattr(can_kombi_mod, "_managed_kombi_session", _sess_drop)
+    with pytest.raises(RuntimeError) as exc_10:
+        can_kombi_write_dflash(
+            "MOCK",
+            cand_df,
+            base_dflash=base_df,
+            session_dir=tmp_path / "mid_drop_kl15",
+            wake_seconds=0.0,
+            via_gateway=True,
+            reset_after=False,
+        )
+    msg = str(exc_10.value)
+    assert "7F 3D 10" in msg
+    assert "KL15" in msg
+    assert "Dflash_before.bin" in msg
+    assert (tmp_path / "mid_drop_kl15" / "Dflash_before.bin").is_file()
+    # Fast-fail: at most 2 0x3D attempts on 0xEF00xxxx instead of 25 attempts!
+    assert drop_link.writes_3d_ef00 <= 2
+
+    # 2) Personalized Kombi session drop (10 60 -> 10 01 -> 7F 3D 7F) auto-reauthenticates SL 7
+    s3_link = _Issue303Kombi2210Link(dict(recs), via_gateway=False)
+    kombi_authenticate_fd11(s3_link, sl7_key, level=7)  # type: ignore[arg-type]
+    s3_link.ram_immo_mode = 0x00
+    # Simulate S3 timeout dropping session to 10 01 and SL level to 1
+    s3_link.session = 0x01
+    s3_link.sl_level = 1
+    new_odo_payload = struct.pack("<3I", 1234, 1234, 1234)
+    fpke_write_memory_0x3d(s3_link, 0xEF006004, new_odo_payload)  # type: ignore[arg-type]
+    assert s3_link.session == 0x60
+    assert s3_link.sl_level == 7
+    assert s3_link.records[0x0060][4:16] == new_odo_payload
+
+
+@pytest.mark.parametrize("reboot_after_wipe", [False, True])
+@pytest.mark.parametrize("use_base_dflash", [True, False])
+def test_issue_303_full_recovery_of_wiped_eel_0063_cluster_before_and_after_reboot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reboot_after_wipe: bool,
+    use_base_dflash: bool,
+) -> None:
+    """End-to-end recovery of `@aigortt`'s `5F0920861 SW 2210` cluster after `2E FD E3` wiped `EEL 0x0063` & `0x0065..0x006B`:
+    - `reboot_after_wipe=False`: pre-reboot state (`fd11_state_ram[4] == 'Z'`, `2E FD 11 03` returns `FF*15`, key `FF*16`, `0xFEDD28A0` has `CRC32=0xFFFFFFFF`).
+    - `reboot_after_wipe=True`: post-reboot state (`fd11_state_ram[4] == 0xFF`, `2E FD 11 03` returns ROM virgin ID `0300000007013f003110090008d004` + ROM virgin SL 7 key).
+    - `use_base_dflash=True`: GUI “Write to ECU (SL 7)” with original read + 1 edited block (`0x0060` odometer = 3464 km).
+    - `use_base_dflash=False`: GUI “Write backup…” (`base_dflash=None`)."""
+    from contitool.can.kombi import can_kombi_full_read
+    from contitool.core.kombi import KOMBI_2220_FDE3_AFFECTED_EEL_IDS
+
+    orig_recs, orig_fd11_id, orig_sl7_key = _build_issue_303_5f0920861_records()
+    eel_ids = get_kombi_sw_profile("2210", "5F0920861")["eel_ids"]
+    orig_backup_df = build_kombi_eel_dflash(orig_recs, eel_ids=eel_ids)
+    edited_cand_df = apply_kombi_dflash_edits(orig_backup_df, odometer_km=3464)
+
+    wiped_link = _Issue303Kombi2210Link(dict(orig_recs), via_gateway=True)
+    wiped_link.simulate_fde3_wipe(reboot_after=reboot_after_wipe)
+
+    @contextlib.contextmanager
+    def _sess_wiped(*_a: Any, **_kw: Any) -> Any:
+        yield wiped_link
+
+    monkeypatch.setattr(can_kombi_mod, "_managed_kombi_session", _sess_wiped)
+
+    # 1) Diagnostic read on wiped cluster succeeds at SL 7 (instead of crashing with CRC32=0xFFFFFFFF) and flags wiped_eel_0063
+    read_dir = tmp_path / f"wiped_read_{int(reboot_after_wipe)}_{int(use_base_dflash)}"
+    rep_read = can_kombi_full_read(
+        "MOCK",
+        session_dir=read_dir,
+        wake_seconds=0.0,
+        via_gateway=True,
+    )
+    assert rep_read["wiped_eel_0063"] is True
+    assert rep_read["support_warning"]
+
+    # Attempting to write the wiped snapshot itself back onto the wiped cluster is blocked with clear instructions
+    wiped_snapshot_df = (read_dir / "Dflash.bin").read_bytes()
+    with pytest.raises(RuntimeError) as exc_blank_cand:
+        can_kombi_write_dflash(
+            "MOCK",
+            wiped_snapshot_df,
+            session_dir=tmp_path / f"reject_blank_{int(reboot_after_wipe)}_{int(use_base_dflash)}",
+            wake_seconds=0.0,
+            via_gateway=True,
+            reset_after=False,
+        )
+    assert "0x0063" in str(exc_blank_cand.value) or "FD11" in str(exc_blank_cand.value)
+
+    # 2) Writing the saved pre-wipe backup (either with base_dflash+edits or direct backup restore) restores ALL 8 FDE3 blocks!
+    rec_dir = tmp_path / f"recover_{int(reboot_after_wipe)}_{int(use_base_dflash)}"
+    rep_rec = can_kombi_write_dflash(
+        "MOCK",
+        edited_cand_df,
+        base_dflash=orig_backup_df if use_base_dflash else None,
+        session_dir=rec_dir,
+        wake_seconds=0.0,
+        via_gateway=True,
+        reset_after=True,
+    )
+    assert rep_rec["ok"] is True
+    assert wiped_link.fde3_calls == 0  # Live cluster was already immo_mode == 0; no redundant 2E FD E3!
+
+    # Every single FDE3 security block (0x0063, 0x0065..0x006B) + edited 0x0060 is restored on the cluster
+    for afeid in KOMBI_2220_FDE3_AFFECTED_EEL_IDS:
+        if afeid == 0x0068:
+            assert wiped_link.records[afeid][:2 + 75] == orig_recs[afeid][:2 + 75]
+        else:
+            assert wiped_link.records[afeid] == orig_recs[afeid]
+    assert wiped_link.records[0x0068][0x4B] == 0x01
+    assert wiped_link.ram_immo_mode == 0x01
+    assert wiped_link.fd11_state_ram[4] == ord("Z")
+    assert rep_rec["secrets"]["fd11_identifier"] == orig_fd11_id.hex()
+    assert rep_rec["secrets"]["metadata"]["vin"] == "VSSZZZ5FZER012345"
+    assert rep_rec["secrets"]["metadata"]["odometer_km"] == 3464
+
+    # 3) After recovery + 11 02 reboot, normal personalized FD11 SL 7 authentication works with the original cluster key!
+    auth_id = kombi_authenticate_fd11(wiped_link, orig_sl7_key, level=7)  # type: ignore[arg-type]
+    assert auth_id == orig_fd11_id.hex()
+

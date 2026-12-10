@@ -25,6 +25,7 @@ from contitool.can.kombi import can_kombi_full_read, can_kombi_write_dflash
 from contitool.core.fpke import detect_fpke_files, extract_fpke_immo_passport, is_fpke_dflash
 from contitool.core.kombi import (
     KOMBI_DFLASH_POOL_SIZE,
+    KOMBI_EEL_2210_LOGICAL_SIZE,
     KOMBI_EEL_2220_LOGICAL_SIZE,
     KOMBI_EEL_LOGICAL_SIZE,
     analyze_kombi_dflash,
@@ -669,9 +670,10 @@ class KombiScreen(FpkeScreen):
                 tr("Некорректный файл DataFlash Kombi", "Invalid Kombi DataFlash file"),
                 tr(
                     f"Файл «{path.name}» ({len(raw)} Б) не является валидным дампом DataFlash Kombi "
-                    "(65 536 Б, 32 768 Б, 9 533 Б или 8 334 Б).",
+                    "(65 536 Б, 32 768 Б, 9 533 Б, 8 334 Б или 8 321 Б).",
                     f"File “{path.name}” ({len(raw)} B) is not a valid Kombi DataFlash dump "
-                    f"(65,536 B, {KOMBI_DFLASH_POOL_SIZE:,} B, {KOMBI_EEL_LOGICAL_SIZE:,} B, or {KOMBI_EEL_2220_LOGICAL_SIZE:,} B).",
+                    f"(65,536 B, {KOMBI_DFLASH_POOL_SIZE:,} B, {KOMBI_EEL_LOGICAL_SIZE:,} B, "
+                    f"{KOMBI_EEL_2220_LOGICAL_SIZE:,} B, or {KOMBI_EEL_2210_LOGICAL_SIZE:,} B).",
                 ),
             )
             return

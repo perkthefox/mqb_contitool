@@ -125,6 +125,12 @@ KOMBI_SA1_DELTA = 0xB80B  # *(uint16_t *)(0x00253ADE + 15 * 2) = 0xB80B
 KOMBI_SA1_LOCKOUT_RESET_DELTA = 0x62EF  # Built-in SA1 lockout clear key (25327): 0x001A0584 (SW 0310) & 0x00180B5C (SW 2220)
 KOMBI_REQUIRED_SL = 7
 
+# Built-in Continental ROM fallback FD11 keys & 15-byte ID used by FUN_ram_00180f48 when EEL 0x0065+0x06 != 'Z'
+# (factory-virgin state or post-reboot after 2E FD E3 wiped EEL 0x0065[0..4] to 0xFF; verified across V850E2 & FPK_E ROMs)
+KOMBI_VIRGIN_ROM_SL6_KEY = bytes.fromhex("b106695ffcf970c572d542a2a195e567")
+KOMBI_VIRGIN_ROM_SL7_KEY = bytes.fromhex("b95b9691441d52a7bc9d8aa24789c208")
+KOMBI_VIRGIN_ROM_FD11_ID = bytes.fromhex("0300000007013f003110090008d004")
+
 # EEL blocks protected by big-endian CRC-16/CCITT-FALSE at rec[-2:] over rec[2:-2] (table @ 0x001F3CF0)
 KOMBI_CRC16_EEL_IDS: frozenset[int] = frozenset({0x0030, 0x0038, 0x003E, 0x0043})
 
@@ -285,6 +291,7 @@ KOMBI_VERIFIED_PART_NUMBERS: tuple[str, ...] = (
     "5NA920850B",
     "5F0920750E",
     "5F0920759E",
+    "5F0920861",
     "5E0920861B",
     "8V0920860E",
     "5G1920958A",
@@ -356,12 +363,17 @@ def get_kombi_sw_profile(
     """Return the verified V850E2 Kombi firmware profile (`0310` for `5NA 920 740 B`, `5F0 920 750/759 E` or `2220` for `8V0 920 860 E`)."""
     sw_norm = "".join((sw_version or "").split()).upper()
     pn_norm = "".join((part_number or "").split()).upper()
-    if sw_norm == "2210" or pn_norm.startswith("5E0920861"):
+    if sw_norm == "2210" or pn_norm.startswith(("5E0920861", "5F0920861")):
         sec2210 = kombi_derive_secdata_addresses(KOMBI_2210_RAM_EEL_PHYS_TABLE_ADDR, EEL_KOMBI_2210_IDS)
+        lbl_2210 = (
+            f"SEAT Kombi MQB V850E2 SW {sw_norm or '2210'} ({pn_norm})"
+            if pn_norm.startswith("5F0920861")
+            else "Škoda Kombi MQB V850E2 SW 2210 (5E0920861B)"
+        )
         return {
             "sw_profile": "2220",
             "platform": "V850E2-KOMBI-2210",
-            "target_label": "Škoda Kombi MQB V850E2 SW 2210 (5E0920861B)",
+            "target_label": lbl_2210,
             "sa1_delta": KOMBI_2220_SA1_DELTA,
             "sa1_lockout_reset_delta": KOMBI_SA1_LOCKOUT_RESET_DELTA,
             "ram_staging_addr": KOMBI_2210_RAM_STAGING_ADDR,
@@ -2611,6 +2623,9 @@ __all__ = [
     "KOMBI_UDS_TX_ID",
     "KOMBI_VERIFIED_PART_NUMBERS",
     "KOMBI_VERIFIED_SW_VERSIONS",
+    "KOMBI_VIRGIN_ROM_FD11_ID",
+    "KOMBI_VIRGIN_ROM_SL6_KEY",
+    "KOMBI_VIRGIN_ROM_SL7_KEY",
     "KOMBI_WR_PRIVILEGED_EEL_IDS",
     "analyze_kombi_dflash",
     "apply_kombi_dflash_edits",

@@ -1,5 +1,34 @@
 # Changelog / История изменений
 
+## 2.3.0-rc24 — 2026-12-10
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc24` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc24` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc24` (поверх `2.3.0-rc23`)
+- **`13 ACC ARS4B` и `19 J533` RAM-Bridge — опрос радара за шлюзом и холодное пробуждение с Bus-Sleep (#305):**
+  - В `can_ars4b_status` при работе через шлюз `J533` паспорт (`22 F187 / F189 / 0600`), ошибки DTC (`19 02 FF`), статус `CP / SWaP / VCRN` (`22 3C00 / 3C0A`) и проверка шлюза XCP (`27 03/04 → 2E 51CC 01`) теперь всегда выполняются сначала по штатной UDS-маршрутизации `J533` без перезапуска шлюза. На стоковых серийных (`не-X`) прошивках (`0233`, `0397` и др., где XCP закрыт заводом `0x2345`) RAM-мост при открытии карточки радара не запускается, а при открытом XCP (`X390` или патченное ПО) любая ошибка моста мягко деградирует до UDS-данных и всё равно открывает карточку радара.
+  - В апплете прозрачного RAM-моста `build_j533_can_bridge_applet` (RH850/F1L `RSCAN0`) исправлена проверка готовности TX-буферов (`TMSTSp & 0x09` = `TMTRM | TMTSTS == 0` вместо только `TMTSTS`) и повторная подача `TMTAR` (`TMCp = 2`) через границу ACK-ошибки, благодаря чему кадры пробуждения больше не отбрасываются в паузах между повторами, пока одиночный спящий блок на подшине холодно стартует без `ACK`.
+  - Добавлены пакетное пробуждение `send_wake_burst()` (`~660 мс` циклических `0x17F00010` `NMH_Gateway` + `0x1B000010` + `0x3C0` `KL15`, перекрывающих холодный старт `S32R274` и `500 мс` окно `EcuM WakeupValidation`), опрос `10 03` / `22 F187` и периодическая синхронная подпитка `NMH` раз в `0,75 с` во время сеансов через RAM-мост.
+- **`17 Kombi VDD` — защита `KL15` перед `2E FD E3`, восстановление стертого `EEL 0x0063` и профиль `5F0920861` (#303):**
+  - Добавлена обязательная проверка `KL15=ON` перед любым `2E FD E3` (запуск `0x3C0` keepalive на прямом CAN и предпроверка активной ошибки `U140500` на `19 J533` при работе за шлюзом), барьер готовности миграции сектора EEL (`0xEF000100`) после `2E FD E3` и быстрый выход из `7F 3D 10` (`≤ 2` попыток вместо 11-минутного цикла) с пошаговой инструкцией по `KL15`.
+  - Реализовано автоматическое восстановление панелей с обнулённым/стёртым блоком ключей `EEL 0x0063` как до перезагрузки (`FF×16`), так и после перезагрузки на резервных ROM-ключах `SL6 / SL7` (`FD11 ID 0300000007013f003110090008d004`) с прямой записью `EEL` через `2E FD11 0A 00` и повторной авторизацией `SL 7` при сбросе сессии `10 60`.
+  - В список проверенных панелей добавлена **`5F0920861` (`SEAT Kombi MQB V850E2 ПО 2210`, дамп `8 321 Б`)**.
+
+### 🇬🇧 What's New in `2.3.0-rc24` (since `2.3.0-rc23`)
+- **`13 ACC ARS4B` & `19 J533` RAM-Bridge — gateway status routing & cold Bus-Sleep wakeup (#305):**
+  - `can_ars4b_status` behind a `J533` gateway now reads the UDS passport (`22 F187 / F189 / 0600`), DTCs (`19 02 FF`), `CP / SWaP / VCRN` (`22 3C00 / 3C0A`), and probes the `2E 51CC 01` XCP gate over native `J533` UDS routing first without rebooting the gateway. Factory XCP-locked stock series (`non-X`) firmwares (`0233`, `0397`, etc.) skip the RAM-bridge completely during **Read ECU**, while unlocked/patched units enter the bridge only for Step 3 and degrade gracefully to UDS data if 29-bit XCP cannot be reached.
+  - Fixed RH850/F1L `RSCAN0` TX-buffer readiness polling in `build_j533_can_bridge_applet` (`TMSTSp & 0x09` = `TMTRM | TMTSTS == 0` instead of `TMTSTS` bit 0 alone) and re-asserted `TMTAR` (`TMCp = 2`) across ACK-error boundaries so wakeup frames are never dropped while a solo sleeping sub-bus ECU cold-boots without ACKing.
+  - Added `send_wake_burst()` (`~660 ms` of paced `0x17F00010` `NMH_Gateway` + `0x1B000010` + `0x3C0` `KL15` frames covering `S32R274` cold-boot and the `500 ms` `EcuM WakeupValidation` window), `10 03` / `22 F187` bridge probing, and `0.75 s` synchronous `NMH` keepalive refresh across bridged XCP/UDS sessions.
+- **`17 Kombi VDD` — pre-`2E FD E3` `KL15` guard, wiped-`EEL 0x0063` virgin ROM-key recovery & `5F0920861` support (#303):**
+  - Enforces `KL15=ON` before issuing `2E FD E3` (`0x3C0` keepalive on direct CAN, active `U140500` check on `19 J533` behind a gateway), waits for EEL sector-migration idle (`0xEF000100`) after `2E FD E3`, and fails fast on repeated `7F 3D 10` (`≤ 2` retries instead of 11 min) with clear `KL15` recovery steps.
+  - Automatically recovers clusters with wiped `EEL 0x0063` both pre-reboot (`FF×16`) and post-reboot on virgin ROM `SL6 / SL7` fallback keys (`FD11 ID 0300000007013f003110090008d004`), writing `EEL` blocks via `2E FD11 0A 00` and re-authenticating `SL 7` after `10 60` session drops.
+  - Added **`5F0920861` (`SEAT Kombi MQB V850E2 SW 2210`, `8,321 B` dump)** to verified profiles.
+
 ## 2.3.0-rc23 — 2026-12-10
 
 > [!WARNING]

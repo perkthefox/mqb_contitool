@@ -2408,6 +2408,19 @@ def can_fpke_run_level8_action(
 # ────────────────────────────── Protocol Primitives (Level 8, FD11, 0x23, 0x3D) ──────────────────────────────
 
 
+def _reenter_session_1060(link: FpkeCanLink) -> None:
+    """Re-enter vendor session `10 60` after an `S3` timeout (`NRC 0x7F`), re-authenticating Kombi `FD11 SL 7` if cached."""
+    link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
+    link.request_uds(b"\x10\x60", 0x50, timeout=1.5)
+    if getattr(link, "ecu_kind", "") == "kombi":
+        sl7_key = getattr(link, "_kombi_sl7_key", None)
+        if isinstance(sl7_key, bytes) and len(sl7_key) == 16:
+            with contextlib.suppress(Exception):
+                from contitool.can.kombi import kombi_authenticate_fd11
+
+                kombi_authenticate_fd11(link, sl7_key, level=7, allow_virgin_fallback=True)
+
+
 def fpke_read_memory_0x23(link: FpkeCanLink, address: int, size: int, *, timeout: float = 4.0) -> bytes:
     """Read `size` bytes at `address` via UDS `23 44 <addr:4BE> <size:4BE>`, verifying SID `0x63` and exact length."""
     req = b"\x23\x44" + address.to_bytes(4, "big") + size.to_bytes(4, "big")
@@ -2417,8 +2430,7 @@ def fpke_read_memory_0x23(link: FpkeCanLink, address: int, size: int, *, timeout
         if exc.nrc != 0x7F:
             raise
         try:
-            link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
-            link.request_uds(b"\x10\x60", 0x50, timeout=1.5)
+            _reenter_session_1060(link)
         except Exception:
             raise exc from None
         resp = link.request_uds(req, 0x63, timeout=timeout)
@@ -2437,8 +2449,7 @@ def fpke_write_memory_0x3d(link: FpkeCanLink, address: int, data: bytes, *, time
         if exc.nrc != 0x7F:
             raise
         try:
-            link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
-            link.request_uds(b"\x10\x60", 0x50, timeout=1.5)
+            _reenter_session_1060(link)
         except Exception:
             raise exc from None
         link.request_uds(req, 0x7D, timeout=timeout)

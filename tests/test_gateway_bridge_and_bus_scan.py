@@ -290,11 +290,11 @@ def test_fpke_memory_pages_check_the_selected_adapter_and_the_gateway_separately
 
 # sha256 of the hardware-verified bridge applet per target channel: the burst variant must never change these
 VERIFIED_BRIDGE_APPLETS = {
-    0: "7c91629dc4ecc693dbb2fe39a1addc640d32278e7ae89197667eed3e3ff2552d",
-    1: "877112c89ca508f750c1ab4b5577af507f9c1790268bcd51dfc325c8ddc1cf93",
-    2: "9389317d325b00e02040af1d5a41babadbb25efa39a822ffd0bc8745ce83c41d",
-    4: "7ee7401632a8560167a7c26788d329dc1ba0ed0e3e0cd15e11274ffe014faa00",
-    5: "501eb5c29b7e3a5336c0c2f99efa712c63ae0f3d21c54ec22f271259d52a10f7",
+    0: "be75c9f58a18c0a2d4c2cdb1ca5a6525cb125cd7cd4eea8310f92c8a25e5b1d6",
+    1: "ea6e187b3b53b65d9fb276b06426a55ecd2ffc2eb2ab3d4bfb8c8de13c6108de",
+    2: "d8821dc6a5202a4b713b375ac444a4e04b8c31730b67d2950a35aa5ed7a83058",
+    4: "cb618d85d6578db8e46933a42e2d5a885c2ff83233e8c8a0988650fff55a0b12",
+    5: "b296833a63954121021356b7b27fdbe1061580ed519dc099ed15d4521c9fc983",
 }
 
 
@@ -315,6 +315,7 @@ def test_the_bridge_applet_without_a_burst_stays_byte_identical() -> None:
         assert struct.pack("<HH", 0x3E80, 0x0AAA) in blob  # ori 0x0AAA, r0, r7 (PIS1)
         assert struct.pack("<HH", 0x3E87, 0x0008) in blob  # ori 0x0008, r7, r7 (P18_3 = 1)
         assert struct.pack("<HI", 0x062A, 10_000) in blob  # mov 10000, r10 (WAIT_TRCV_SETTLE)
+        assert struct.pack("<HH", 0xBED7, 0x0009) in blob  # andi 0x0009, r23, r23 (TMTRM | TMTSTS == 0, #305)
 
 
 def test_the_burst_table_rides_at_the_end_of_the_applet_as_tmid_plus_data() -> None:
