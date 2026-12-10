@@ -1,4 +1,4 @@
-"""VAG MQB 13 ACC Radar / J428 (Bosch MRR1Plus 3Q0 & MRRevo14F 5Q0/3QF) live CAN/UDS/XCP workflows."""
+"""VAG MQB 13 ACC Radar / J428 (Bosch MRRevo14F Gen1 3Q0 & Gen2 5Q0/3QF) live CAN/UDS/XCP workflows."""
 
 from __future__ import annotations
 
@@ -2280,13 +2280,13 @@ def _require_bosch_mrr_platform(passport: dict[str, Any], sup: dict[str, Any]) -
     meta_str = f" [{', '.join(meta_parts)}]" if meta_parts else ""
     raise RuntimeError(
         tr(
-            f"Радар 13 ACC {unit_ru}{meta_str} относится к неподдерживаемой платформе (не Bosch MRR1Plus / MRRevo14F). "
+            f"Радар 13 ACC {unit_ru}{meta_str} относится к неподдерживаемой платформе (не Bosch MRRevo14F Gen1 / Gen2). "
             "XCP (0x1BFEBA00), активация XcpGate (Login 24085), чтение памяти и патчи CP/SWaP Bosch MRR "
-            "применимы только к радарам Bosch MRR1Plus (3Q0) и MRRevo14F (5Q0 / 3QF) на MPC5674K / MPC5675K. "
+            "применимы только к радарам Bosch MRRevo14F Gen1 (3Q0) и Gen2 (5Q0 / 3QF) на MPC5674K / MPC5675K. "
             "Для этого блока доступно только чтение паспорта, статуса и DTC по UDS.",
-            f"13 ACC Radar {unit_en}{meta_str} belongs to an unsupported radar platform (not Bosch MRR1Plus / MRRevo14F). "
+            f"13 ACC Radar {unit_en}{meta_str} belongs to an unsupported radar platform (not Bosch MRRevo14F Gen1 / Gen2). "
             "Bosch MRR XCP (0x1BFEBA00), XcpGate activation (Login 24085), memory reads, and CP/SWaP patching "
-            "apply only to Bosch MRR1Plus (3Q0) and MRRevo14F (5Q0 / 3QF) on MPC5674K / MPC5675K. "
+            "apply only to Bosch MRRevo14F Gen1 (3Q0) and Gen2 (5Q0 / 3QF) on MPC5674K / MPC5675K. "
             "Only UDS passport, status, and DTC reading is available for this unit.",
         )
     )

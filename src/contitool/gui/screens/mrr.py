@@ -1,4 +1,4 @@
-"""Working screen for VAG MQB 13 ACC Radar / J428 (Bosch MRR1Plus 3Q0 & MRRevo14F 5Q0/3QF)."""
+"""Working screen for VAG MQB 13 ACC Radar / J428 (Bosch MRRevo14F Gen1 3Q0 & Gen2 5Q0/3QF)."""
 
 from __future__ import annotations
 
@@ -516,7 +516,7 @@ class _MrrNavRow(QWidget):
 
 
 class MrrScreen(QWidget):
-    """Unified architectural workspace for 13 ACC Radar (Bosch MRR1Plus 3Q0 & MRRevo14F 5Q0/3QF)."""
+    """Unified architectural workspace for 13 ACC Radar (Bosch MRRevo14F Gen1 3Q0 & Gen2 5Q0/3QF)."""
 
     changed = Signal()
     close_requested = Signal()

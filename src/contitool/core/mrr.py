@@ -1,7 +1,8 @@
-"""MQB 13 ACC Radar / J428 (Bosch MRR1Plus 3Q0 & MRRevo14F 5Q0/3QF) offline & cryptographic core.
+"""MQB 13 ACC Radar / J428 (Bosch MRRevo14F Gen1 3Q0 & Gen2 5Q0/3QF) offline & cryptographic core.
 
 Hardware & firmware references:
-  - MRR1Plus (3Q0 907 572 A/B/C, SW 0130/0192/0194/0196): NXP MPC5674K (e200z7d VLE, 1.5 MiB CFlash, 64 KiB DFlash, 384 KiB SRAM).
+  - MRRevo14F Gen1 (3Q0 907 572 A/B/C, SW 0130/0192/0194/0196, 2015-2019 Passat / Superb; not the older
+    VW372 MRR1Plus Golf radar): NXP MPC5674K (e200z7d VLE, 1.5 MiB CFlash, 64 KiB DFlash, 384 KiB SRAM).
   - MRRevo14F (3QF 907 561 D SW 0682, 5Q0 907 572 M/R/S SW X720/0771/0780): NXP MPC5675K (2.0 MiB CFlash, 64 KiB DFlash, 512 KiB SRAM).
   - Diagnostics: UDS ISO-TP 0x757 -> 0x7C1 (Extended CAN, J533 RSCAN0 channel 2).
   - Calibration / Memory: ASAM XCP on CAN 0x1BFEBA00 -> 0x1BFEBA01 (29-bit Extended ID), Fast CAN burst 0x77E.
@@ -139,7 +140,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
     "0130": {
         "sw": "0130",
         "unit": "3Q0907572A",
-        "family": "MRR1Plus",
+        "family": "MRRevo14F Gen1",
         "mcu": "MPC5674K",
         "odx_name": "EV_ACCBOSCHVW48X",
         "cflash_size": 0x00180000,
@@ -228,7 +229,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
     "0192": {
         "sw": "0192",
         "unit": "3Q0907572B",
-        "family": "MRR1Plus",
+        "family": "MRRevo14F Gen1",
         "mcu": "MPC5674K",
         "odx_name": "EV_ACCBOSCHVW48X",
         "cflash_size": 0x00180000,
@@ -306,7 +307,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
     "0194": {
         "sw": "0194",
         "unit": "3Q0907572B",
-        "family": "MRR1Plus",
+        "family": "MRRevo14F Gen1",
         "mcu": "MPC5674K",
         "odx_name": "EV_ACCBOSCHVW48X",
         "cflash_size": 0x00180000,
@@ -384,7 +385,7 @@ MRR_PROFILES: dict[str, dict[str, Any]] = {
     "0196": {
         "sw": "0196",
         "unit": "3Q0907572C",
-        "family": "MRR1Plus",
+        "family": "MRRevo14F Gen1",
         "mcu": "MPC5674K",
         "odx_name": "EV_ACCBOSCHVW48X",
         "cflash_size": 0x00180000,
@@ -921,16 +922,21 @@ def _build_unverified_profile(
     sw: str = "UNKNOWN",
     part_number: str = "",
     is_5674k: bool = False,
+    vw372: bool = False,
 ) -> dict[str, Any]:
-    """Return a safe read-only profile descriptor for an unrecognized/unverified MRR SW version."""
+    """Return a safe read-only profile descriptor for an unrecognized/unverified MRR SW version.
+
+    `is_5674k` selects the 1.5 MiB MPC5674K layout, shared by MRRevo14F Gen1 (3Q0, EV_ACCBOSCHVW48X) and the older
+    MRR1Plus Golf radar (5Q0 907 572 A..K, EV_ACCMRRBoschVW372); `vw372` labels the latter correctly.
+    """
     cflash_size = 0x00180000 if is_5674k else 0x00200000
     sram_size = 0x00060000 if is_5674k else 0x00080000
     return {
         "sw": sw or "UNKNOWN",
         "unit": part_number or ("3Q0907572" if is_5674k else "5Q0907572"),
-        "family": "MRR1Plus" if is_5674k else "MRRevo14F",
+        "family": "MRR1Plus" if vw372 else ("MRRevo14F Gen1" if is_5674k else "MRRevo14F"),
         "mcu": "MPC5674K" if is_5674k else "MPC5675K",
-        "odx_name": "EV_ACCBOSCHVW48X" if is_5674k else "EV_ACCBOSCHVW416",
+        "odx_name": "EV_ACCMRRBoschVW372" if vw372 else ("EV_ACCBOSCHVW48X" if is_5674k else "EV_ACCBOSCHVW416"),
         "cflash_size": cflash_size,
         "boot_size": MRR_BOOT_SIZE,
         "app_base": MRR_APP_BASE,
@@ -1113,10 +1119,13 @@ def mrr_detect_profile(
                     out = dict(prof)
                     out["verified"] = True
                     return out
+        img_pn = part_number.strip().upper().replace(" ", "")
+        img_5674k = len(image_bytes) in (0x150000, 0x180000)
         return _build_unverified_profile(
             sw=sw_version.strip().upper() or "UNKNOWN",
-            part_number=part_number.strip().upper().replace(" ", ""),
-            is_5674k=len(image_bytes) in (0x150000, 0x180000),
+            part_number=img_pn,
+            is_5674k=img_5674k,
+            vw372=img_5674k and img_pn.startswith("5Q0"),
         )
 
     p = passport or {}
@@ -1144,7 +1153,9 @@ def mrr_detect_profile(
             or "VW48X" in asam_odx
             or "VW372" in asam_odx
         ) and "MRREVO14F" not in sys_name and "VW416" not in asam_odx
-        return _build_unverified_profile(sw=sw or "UNKNOWN", part_number=pn, is_5674k=is_5674k)
+        # MRR1Plus (VW372) shares the MPC5674K layout with MRRevo14F Gen1 but is not a 3Q0 / VW48X unit
+        vw372 = is_5674k and not pn.startswith("3Q0") and "VW48X" not in asam_odx
+        return _build_unverified_profile(sw=sw or "UNKNOWN", part_number=pn, is_5674k=is_5674k, vw372=vw372)
 
     # Empty/initial UI state before any ECU has been polled: provide safe display metadata (unverified)
     out = dict(MRR_PROFILES["0192"])
@@ -1737,7 +1748,7 @@ def mrr_extract_cp_affected_sectors(
 
 
 # ── CodeFlash / Application Direct SWaP / FSC Activation & Inspection ───────
-# Verified directly against Bosch MRR1Plus 0192 consumers (0x0004E463 table,
+# Verified directly against Bosch MRRevo14F Gen1 0192 consumers (0x0004E463 table,
 # 0x0015893C speed cap 0x2C72=160 vs 0x6F1C=210, 0x00158998 Basis/FTS/S&G,
 # 0x001589CC ACC enable) and official VAG MRR-Paket 1..8 definitions.
 MRR_GEN1_SWAP_PACKAGES: dict[int, dict[str, Any]] = {
@@ -1905,7 +1916,7 @@ MRR_GEN2_SWAP_PRESETS: tuple[dict[str, Any], ...] = (
 )
 
 # Extra VAG ADAS FS-IDs that may appear in UDS 22 3C 00 on other VAG radar/camera variants
-# (not present in Bosch MRR1Plus 0130..0196 or MRRevo14F 0682..0780 tables).
+# (not present in Bosch MRRevo14F Gen1 0130..0196 or Gen2 0682..0780 tables).
 _MRR_EXTRA_FSID_LABELS: dict[int, tuple[str, str]] = {
     0x10003500: ("Только CityANB (без ACC)", "CityANB only (no ACC)"),
     0x10003900: ("ACC High конс. (Basis-ACC) + Front Assist (CityANB)", "ACC High conservative (Basis-ACC) + Front Assist (CityANB)"),
@@ -4686,7 +4697,7 @@ def mrr_get_eraserouti_driver(sw_profile: str = "0192") -> bytes:
     return raw
 
 
-# ── ODIS FRF / ODX-F Flash Containers (Bosch MRR1Plus 3Q0 & MRRevo14F 5Q0/3QF) ──
+# ── ODIS FRF / ODX-F Flash Containers (Bosch MRRevo14F Gen1 3Q0 & Gen2 5Q0/3QF) ──
 MRR_FBLV_RSA_MODULUS = bytes.fromhex(
     "b9bd4d3130a92f3d7051b1e924d9d878"
     "aef2bee910ea5dac401b775903f8e178"
@@ -4868,7 +4879,7 @@ class MrrFrfBlock:
 
 @dataclasses.dataclass(frozen=True)
 class MrrFrfImage:
-    """Validated ODIS FRF / ODX-F flash container for Bosch MRR1Plus (3Q0) or MRRevo14F (5Q0/3QF)."""
+    """Validated ODIS FRF / ODX-F flash container for Bosch MRRevo14F Gen1 (3Q0) or Gen2 (5Q0/3QF)."""
 
     name: str
     kind: str  # "FRF" or "ODX"
@@ -4974,9 +4985,9 @@ def _mrr_parse_odx_root(root: ET.Element, name: str, kind: str) -> MrrFrfImage:
         hint_layers = ", ".join(layers) if layers else (flash_name or ecu_mem_name or name or kind)
         raise ValueError(
             tr(
-                f"Файл {hint_layers} не является контейнером Bosch MRR1Plus (3Q0) / MRRevo14F (5Q0/3QF) "
+                f"Файл {hint_layers} не является контейнером Bosch MRRevo14F Gen1 (3Q0) / Gen2 (5Q0/3QF) "
                 f"(ожидаются ALFID=0141 и SA2 FBLv, получено ALFID={alfid or '—'})",
-                f"File {hint_layers} is not a Bosch MRR1Plus (3Q0) / MRRevo14F (5Q0/3QF) container "
+                f"File {hint_layers} is not a Bosch MRRevo14F Gen1 (3Q0) / Gen2 (5Q0/3QF) container "
                 f"(expected ALFID=0141 and FBLv SA2, got ALFID={alfid or '—'})",
             )
         )
@@ -5070,14 +5081,14 @@ def _mrr_parse_odx_root(root: ET.Element, name: str, kind: str) -> MrrFrfImage:
     if app is None or app.block_id != 0x10 or app.uncompressed_size not in (0x150000, 0x1D0000):
         raise ValueError(
             tr(
-                f"В {kind} отсутствует приложение радара MRR1Plus/MRRevo14F (DB_10FLASHDATA, 1.5 или 2.0 МиБ, ID 0x10)",
-                f"{kind} is missing the MRR1Plus/MRRevo14F application (DB_10FLASHDATA, 1.5 or 2.0 MiB, ID 0x10)",
+                f"В {kind} отсутствует приложение радара MRRevo14F Gen1/Gen2 (DB_10FLASHDATA, 1.5 или 2.0 МиБ, ID 0x10)",
+                f"{kind} is missing the MRRevo14F Gen1/Gen2 application (DB_10FLASHDATA, 1.5 or 2.0 MiB, ID 0x10)",
             )
         )
 
     generation = 1 if app.uncompressed_size == 0x150000 else 2
     mcu = "MPC5674K" if generation == 1 else "MPC5675K"
-    family = "MRR1Plus" if generation == 1 else "MRRevo14F"
+    family = "MRRevo14F Gen1" if generation == 1 else "MRRevo14F"
     container_name = flash_name or name or (f"FL_{part_number}_{sw_version}_S" if part_number else kind)
     if not part_number or not sw_version:
         m = re.match(r"(?:FL|EMEM)_([A-Za-z0-9]+)_([A-Za-z0-9]{4})", flash_name or ecu_mem_name or container_name)
@@ -5153,8 +5164,8 @@ def _mrr_infer_target_mcu(passport: dict[str, Any]) -> tuple[str | None, str | N
     asam = str(passport.get("asam_odx") or "").strip().upper()
     if asam and not asam.startswith(("EV_ACCBOSCHVW48", "EV_ACCBOSCHVW416")):
         return None, tr(
-            f"Несовместимая платформа радара ({asam}); поддерживаются только Bosch MRR1Plus (EV_ACCBOSCHVW48X) и MRRevo14F (EV_ACCBOSCHVW416)",
-            f"Incompatible radar platform ({asam}); only Bosch MRR1Plus (EV_ACCBOSCHVW48X) and MRRevo14F (EV_ACCBOSCHVW416) are supported",
+            f"Несовместимая платформа радара ({asam}); поддерживаются только Bosch MRRevo14F Gen1 (EV_ACCBOSCHVW48X) и Gen2 (EV_ACCBOSCHVW416)",
+            f"Incompatible radar platform ({asam}); only Bosch MRRevo14F Gen1 (EV_ACCBOSCHVW48X) and Gen2 (EV_ACCBOSCHVW416) are supported",
         )
     sw = str(passport.get("sw_version") or "").strip().upper()
     if sw in MRR_PROFILES:
@@ -5182,8 +5193,8 @@ def _mrr_infer_target_mcu(passport: dict[str, Any]) -> tuple[str | None, str | N
             return "MPC5675K", None
         if suffix and suffix[0] in ("A", "B", "C", "D", "E", "F", "G", "K", "L"):
             return None, tr(
-                f"Радар {pn} относится к старому семейству PQ26/VW372 — контейнеры MRR1Plus (3Q0) / MRRevo14F несовместимы",
-                f"Radar {pn} belongs to the older PQ26/VW372 family — MRR1Plus (3Q0) / MRRevo14F containers are incompatible",
+                f"Радар {pn} относится к старому семейству MRR1Plus (PQ26/VW372) — контейнеры MRRevo14F Gen1 (3Q0) / Gen2 несовместимы",
+                f"Radar {pn} belongs to the older MRR1Plus (PQ26/VW372) family — MRRevo14F Gen1 (3Q0) / Gen2 containers are incompatible",
             )
     if pn.startswith("5Q0907561"):
         suffix = pn[9:]
@@ -5191,8 +5202,8 @@ def _mrr_infer_target_mcu(passport: dict[str, Any]) -> tuple[str | None, str | N
             return "MPC5675K", None
         if suffix and suffix[0] in ("A", "B", "C", "D", "E", "F"):
             return None, tr(
-                f"Радар {pn} относится к старому семейству PQ26/VW372 — контейнеры MRR1Plus (3Q0) / MRRevo14F несовместимы",
-                f"Radar {pn} belongs to the older PQ26/VW372 family — MRR1Plus (3Q0) / MRRevo14F containers are incompatible",
+                f"Радар {pn} относится к старому семейству MRR1Plus (PQ26/VW372) — контейнеры MRRevo14F Gen1 (3Q0) / Gen2 несовместимы",
+                f"Radar {pn} belongs to the older MRR1Plus (PQ26/VW372) family — MRRevo14F Gen1 (3Q0) / Gen2 containers are incompatible",
             )
     if sw.startswith(("01", "X1")):
         return "MPC5674K", None

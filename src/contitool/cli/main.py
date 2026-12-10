@@ -3586,8 +3586,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_mrr = _add(
         "mrr",
         tr(
-            "Работа с радаром 13 ACC / MRR1Plus & MRRevo14F (3Q0 / 5Q0 / 3QF, MPC5674K/MPC5675K): чтение памяти по XCP/0x77E, деактивация CP, активация SWaP/FSC, чтение и запись IKA/GFA",
-            "13 ACC Radar / MRR1Plus & MRRevo14F (3Q0 / 5Q0 / 3QF, MPC5674K/MPC5675K): XCP/0x77E memory read, CP deactivation, SWaP/FSC activation, read/write IKA & GFA",
+            "Работа с радаром 13 ACC / MRRevo14F Gen1 & Gen2 (3Q0 / 5Q0 / 3QF, MPC5674K/MPC5675K): чтение памяти по XCP/0x77E, деактивация CP, активация SWaP/FSC, чтение и запись IKA/GFA",
+            "13 ACC Radar / MRRevo14F Gen1 & Gen2 (3Q0 / 5Q0 / 3QF, MPC5674K/MPC5675K): XCP/0x77E memory read, CP deactivation, SWaP/FSC activation, read/write IKA & GFA",
         ),
     )
     p_mrr.add_argument(
