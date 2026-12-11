@@ -252,8 +252,17 @@ def _describe_patch_summary(patch_state: dict[str, Any] | None) -> str:
         return tr("не проверено", "not inspected")
     cp_p = bool(patch_state.get("cp_patched"))
     sw_p = bool(patch_state.get("swap_patched"))
+    sw_leg = bool(patch_state.get("swap_legacy_caller"))
     dtc_p = bool(patch_state.get("cp_errors_suppressed"))
     dtc_suffix = tr(" + ошибки CP погашены", " + CP DTCs off") if dtc_p else ""
+    if sw_leg:
+        leg_groups = patch_state.get("swap_legacy_groups") or []
+        leg_txt = f" ({', '.join(str(x) for x in leg_groups)})" if leg_groups else ""
+        cp_prefix = "CP OFF + " if cp_p else ""
+        return tr(
+            f"{cp_prefix}устаревший патч SWaP{leg_txt} (FeC в ОЗУ не активны — обновите патч){dtc_suffix}",
+            f"{cp_prefix}legacy SWaP patch{leg_txt} (RAM FeC inactive — re-apply patch){dtc_suffix}",
+        )
     groups = patch_state.get("swap_groups") or []
     grp_txt = ", ".join(str(x) for x in groups)
     if cp_p and sw_p:

@@ -904,10 +904,15 @@ def _refine_eel_ids_from_dflash(
                 bucket = votes.setdefault(ident, {})
                 bucket[hdr_len] = bucket.get(hdr_len, 0) + (2 if i + 1 < len(drps) else 1)
 
+    max_base = max(base_ids) if base_ids else 0
     refined = dict(base_ids)
     for ident, counts in votes.items():
         if ident in refined:
             best_len, best_score = max(counts.items(), key=lambda kv: (kv[1], kv[0] == refined[ident]))
+            if best_score >= 1:
+                refined[ident] = best_len
+        elif max_base > 200 and max_base < ident <= 512:
+            best_len, best_score = max(counts.items(), key=lambda kv: kv[1])
             if best_score >= 1:
                 refined[ident] = best_len
     return refined
@@ -935,7 +940,11 @@ def fpke_eel_layout(cflash: bytes | dict[str, Any] | None = None, dflash: bytes 
             while at != -1:
                 vblk, _thr, idl, _ram, n_ids = struct.unpack_from("<HHIIH", cflash, at - 0x10)
                 if 0 < vblk < 64 and 0 < n_ids < 512 and (idl & 0xFFFFFF) + 4 * n_ids <= len(cflash):
-                    return _parse_eel_desc(cflash, at - 0x10)
+                    cand = _parse_eel_desc(cflash, at - 0x10)
+                    if len(cand["ids"]) == n_ids and all(
+                        1 <= k <= 512 and 1 <= sz <= 1984 for k, sz in cand["ids"].items()
+                    ):
+                        return cand
                 at = cflash.find(magic, at + 1)
 
     chosen_ids: dict[int, int] = dict(EEL_83A_IDS)
@@ -1684,6 +1693,7 @@ def parse_fpke_immo_config(
         "EEL_0x68_present": has_68,
         "EEL_0x66_present": has_66,
         "personalized": cs_personalized,
+        "external_immo_5c": False,
         "k_ffb_hex": k_ffb_hex,
         "power_class": power_class if pc_valid else None,
         "power_class_hex": f"0x{power_class:02X}" if pc_valid and power_class is not None else None,
@@ -1835,7 +1845,32 @@ def analyze_fpke_dflash(dflash: bytes, cflash: bytes | None = None) -> dict[str,
     records: dict[int, bytes] = {}
     sources: dict[str, dict[str, Any]] = {}
     missing_ids: list[str] = []
-    for ident in (0x30, 0x31, 0x35, 0x45, 0x46, 0x60, 0x61, 0x62, 0x63, 0x64, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6B, 0x6C, 0x6D, 0x6E):
+    for ident in (
+        0x02,
+        0x30,
+        0x31,
+        0x35,
+        0x44,
+        0x45,
+        0x46,
+        0x60,
+        0x61,
+        0x62,
+        0x63,
+        0x64,
+        0x66,
+        0x67,
+        0x68,
+        0x69,
+        0x6A,
+        0x6B,
+        0x6C,
+        0x6D,
+        0x6E,
+        0x74,
+        0x7F,
+        0x90,
+    ):
         if ident not in lay["ids"]:
             continue
         try:
@@ -1964,6 +1999,12 @@ def analyze_fpke_dflash(dflash: bytes, cflash: bytes | None = None) -> dict[str,
         "A_crc32_le": r68_opt[0x38:0x3C].hex() if len(r68_opt) >= 0x3C else "",
         "B_crc32_le": r68_opt[0x3C:0x40].hex() if len(r68_opt) >= 0x40 else "",
     }
+    r74_opt = records.get(0x74, b"")
+    r90_opt = records.get(0x90, b"")
+    cp2_she_prov = bool(
+        (len(r74_opt) >= 6 and r74_opt[2:6] not in (b"\x00" * 4, b"\xff" * 4))
+        or (len(r90_opt) >= 0x20 and r90_opt[0x10:0x20] not in (b"\x00" * 16, b"\xff" * 16))
+    )
     cp_err_cnt = int.from_bytes(r6d_opt[0x02:0x04], "little") if len(r6d_opt) >= 0x04 else None
     cp_adapted = (r6d_opt[0x0B] == 1) if len(r6d_opt) >= 0x0C else None
     cp_vin_prefix = _clean_ascii(r6d_opt[0x08:0x0B]) if len(r6d_opt) >= 0x0B else ""
@@ -1971,16 +2012,18 @@ def analyze_fpke_dflash(dflash: bytes, cflash: bytes | None = None) -> dict[str,
         "prng_0": r6c_opt[0x02:0x12].hex() if len(r6c_opt) >= 0x12 else "",
         "record_2_first_10": r6d_opt[0x02:0x0C].hex() if len(r6d_opt) >= 0x0C else "",
         "error_counter": cp_err_cnt if cp_err_cnt != 0xFFFF else None,
-        "active": bool(cp_err_cnt is not None and cp_err_cnt != 0xFFFF and cp_err_cnt >= 0x1F),
-        "adapted": cp_adapted,
+        "active": bool(cp_err_cnt is not None and cp_err_cnt != 0xFFFF and cp_err_cnt >= 0x1F and not cp2_she_prov),
+        "adapted": True if cp2_she_prov and not cp_adapted else cp_adapted,
+        "cp2_she_provisioned": cp2_she_prov,
         "vin_prefix": cp_vin_prefix,
         "j533_ref_hex": r6d_opt[0x04:0x08].hex().upper() if len(r6d_opt) >= 0x08 else "",
     }
 
     immo_cfg = parse_fpke_immo_config(records.get(0x66), records.get(0x68), records.get(0x6E))
+    tp_records = parse_fpke_transponders(records.get(0x67), records.get(0x6A))
     odo_info = vote_fpke_odometer(records.get(0x60), records.get(0x35))
 
-    # Metadata from EEL 0x30 (coding), 0x45 (part number), 0x46 (dataset), 0x60 (odometer backup), 0x68 (VIN, PowerClass & immo mode)
+    # Metadata from EEL 0x02/0x44 (platform), 0x30 (coding), 0x45 (part number), 0x46 (dataset), 0x60 (odometer), 0x68 (VIN/Immo)
     meta: dict[str, Any] = {}
     if 0x68 in records and len(records[0x68]) >= 0x28:
         vin_raw = records[0x68][0x17:0x28]  # 17 bytes @ 0xFEDF52CD (DID 0xF190)
@@ -2003,6 +2046,12 @@ def analyze_fpke_dflash(dflash: bytes, cflash: bytes | None = None) -> dict[str,
         sw_tag = _clean_ascii(records[0x45][2:6])
         if sw_tag.isdigit():
             meta["sw_version_eel"] = sw_tag
+    for plat_id, sl_start, sl_end in ((0x02, 3, 9), (0x44, 34, 46)):
+        if plat_id in records and len(records[plat_id]) >= sl_end:
+            plat_txt = _clean_ascii(records[plat_id][sl_start:sl_end]).strip("_ ")
+            if len(plat_txt) >= 4 and plat_txt[:2] in ("VW", "SK", "SE", "AU"):
+                meta["vehicle_platform"] = plat_txt
+                break
     if 0x46 in records and len(records[0x46]) >= 23:
         ds_pn = _clean_ascii(records[0x46][11:22])
         if ds_pn:
@@ -2013,6 +2062,16 @@ def analyze_fpke_dflash(dflash: bytes, cflash: bytes | None = None) -> dict[str,
         meta["odometer_km"] = odo_info["odometer_km"]
         meta["odometer_unanimous"] = odo_info["unanimous"]
         meta["odometer_repair_count"] = odo_info["repair_count"]
+
+    pn_upper = str(meta.get("part_number") or "").replace(" ", "").upper()
+    plat_upper = str(meta.get("vehicle_platform") or "").upper()
+    if (
+        not immo_cfg["personalized"]
+        and immo_cfg.get("immo_mode") in (None, 0)
+        and int(tp_records.get("learned_keys") or 0) == 0
+        and (pn_upper.startswith("3G0920") or plat_upper.startswith("VW48"))
+    ):
+        immo_cfg["external_immo_5c"] = True
 
     secret_sources = {k: v for k, v in sources.items() if int(k, 16) >= 0x63}
     return {
@@ -2034,7 +2093,7 @@ def analyze_fpke_dflash(dflash: bytes, cflash: bytes | None = None) -> dict[str,
         "crc_fields": crc_fields,
         "slot_secrets": slot_secrets,
         "component_protection_state": cp_state,
-        "transponder_records": parse_fpke_transponders(records.get(0x67), records.get(0x6A)),
+        "transponder_records": tp_records,
         "fbl_rsa_key": analyze_fpke_dflash_fbl_key(dflash),
     }
 
@@ -3870,6 +3929,13 @@ def format_fpke_report(
 
         lines.append("")
         lines.append(tr("── Паспорт иммобилайзера Immo 4.0 (EEL 0x66 / 0x68 / 0x69) ──", "── Immobilizer Immo 4.0 Passport (EEL 0x66 / 0x68 / 0x69) ──"))
+        if immo_cfg.get("external_immo_5c"):
+            lines.append(
+                tr(
+                    "  Архитектура VW48x (3G0)  : WFS5c находится в 05/25 KESSY (3Q0 959 435); щиток хранит только CP и пробег",
+                    "  VW48x (3G0) Architecture : WFS5c resides in 05/25 KESSY (3Q0 959 435); cluster stores CP & odometer only",
+                )
+            )
         if "kc" in by_id:
             lines.append(f"  {'CS / K_c (0x68+0x28)':<28} : {by_id['kc']['hex'].upper()}")
         if immo_cfg.get("k_ffb_hex"):

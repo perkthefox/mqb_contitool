@@ -3140,6 +3140,67 @@ def test_ars4b_0401_profile_scoped_cp_error_sites_and_write_keys_7f2e21_live_uns
     assert "00BE" in wr_gw["written"] and "00BD" in wr_gw["written"]
 
 
+def test_swap_ram_activation_caller_r3_1_bounds_checked_stub_and_legacy_upgrade() -> None:
+    """Regression for FSAT_CODING2SWAP U101400: swap_caller returns 1, stub bounds-checks 0x90..0x93, and legacy rc26 upgrades."""
+    from contitool.can.ars4b import _describe_patch_summary
+
+    for sw in ("0231", "0396", "0401", "X390"):
+        prof = ars4b.ARS4B_SW_PROFILES[sw]
+        stock = _synthetic_profile_image(prof)
+        sg_off = ars4b.app_offset(prof.swap_gate_va)
+        alloc_va = prof.swap_stub_va - (156 if prof.cp_block_ram < 0x40100000 else 148)
+        a_off = ars4b.app_offset(alloc_va)
+        stock[sg_off - 8 : sg_off - 4] = ars4b._encode_vle_e_bl(prof.swap_gate_va - 8, alloc_va)
+        stock[a_off : a_off + 6] = (0x182106F00080).to_bytes(6, "big")
+        stock[a_off + 22 : a_off + 24] = ars4b._encode_vle_se_branch(0xE2, 56)
+        stock[a_off + 38 : a_off + 40] = ars4b._encode_vle_se_branch(0xE2, 36)
+        stock[a_off + 50 : a_off + 54] = ars4b._encode_vle_e_li(4, 0xB0)
+        stock[a_off + 94 : a_off + 96] = (0x0143).to_bytes(2, "big")
+        crc = ars4b.block_crc32(stock, ars4b.ARS4B_APP_CRC_FIELD_OFFSET)
+        struct.pack_into(">I", stock, ars4b.ARS4B_APP_CRC_FIELD_OFFSET, crc)
+
+        st_stock = ars4b.inspect_app_patch(stock)
+        assert st_stock["swap_table_sync_state"] == "stock"
+
+        patched, rep = ars4b.apply_app_patch(stock, cp_off=True, swap_groups=(8, 3, 5, 7))
+        c_off = ars4b.app_offset(prof.swap_caller_va)
+        s_off = ars4b.app_offset(prof.swap_stub_va)
+        assert patched[c_off : c_off + 4] == ars4b._encode_vle_e_li(3, 1)
+        assert "SWaP RAM table (3C00)" in rep["applied"]
+        assert ars4b.decode_ars4b_swap_group_stub(patched[s_off : s_off + 28]) == (8, 3, 5, 7)
+
+        st_patched = ars4b.inspect_app_patch(patched)
+        assert st_patched["swap_patched"] is True
+        assert st_patched["swap_legacy_caller"] is False
+        assert st_patched["swap_table_sync_state"] == "patched"
+        assert st_patched["swap_groups"] == [8, 3, 5, 7]
+
+        # Simulate a pre-rc27 image (swap_caller == e_li r3,0 + legacy stub) -> flagged as legacy, then cleanly upgraded
+        legacy = bytearray(patched)
+        legacy[c_off : c_off + 4] = ars4b._encode_vle_e_li(3, 0)
+        legacy[s_off : s_off + 28] = ars4b._build_legacy_swap_stub_prefix(prof.swap_stub_va) + bytes((8, 3, 5, 7))
+        legacy[ars4b.ARS4B_APP_COMPENSATION_OFFSET : ars4b.ARS4B_APP_COMPENSATION_OFFSET + 4] = (
+            ars4b.solve_crc_compensation(
+                bytes(legacy),
+                crc_offset=ars4b.ARS4B_APP_CRC_FIELD_OFFSET,
+                field_offset=ars4b.ARS4B_APP_COMPENSATION_OFFSET,
+            )
+        )
+        st_leg = ars4b.inspect_app_patch(legacy)
+        assert st_leg["swap_patched"] is False
+        assert st_leg["swap_legacy_caller"] is True
+        assert st_leg["swap_state"] == "legacy"
+        assert st_leg["swap_legacy_groups"] == [8, 3, 5, 7]
+        assert "8, 3, 5, 7" in _describe_patch_summary(st_leg)
+
+        upgraded, rep_up = ars4b.apply_app_patch(legacy, cp_off=True, swap_groups=(8, 3, 5, 7))
+        assert rep_up["crc32_ok"] is True
+        st_up = ars4b.inspect_app_patch(upgraded)
+        assert st_up["swap_patched"] is True and st_up["swap_legacy_caller"] is False
+        assert upgraded[c_off : c_off + 4] == ars4b._encode_vle_e_li(3, 1)
+
+
+
 
 
 

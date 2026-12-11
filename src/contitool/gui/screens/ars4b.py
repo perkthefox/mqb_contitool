@@ -1915,7 +1915,15 @@ class Ars4bScreen(QWidget):
 
         live_cf_patch = st.get("code_flash_patch") if isinstance(st.get("code_flash_patch"), dict) else None
         if live_cf_patch is not None:
-            if live_cf_patch.get("cp_patched") and live_cf_patch.get("swap_patched"):
+            if live_cf_patch.get("swap_legacy_caller"):
+                leg_g = live_cf_patch.get("swap_legacy_groups") or []
+                leg_suffix = f" ({', '.join(str(x) for x in leg_g)})" if leg_g else ""
+                cf_kpi = tr(
+                    f"Устаревший SWaP{leg_suffix} — обновите",
+                    f"Legacy SWaP{leg_suffix} — re-flash",
+                )
+                cf_tone = "warn"
+            elif live_cf_patch.get("cp_patched") and live_cf_patch.get("swap_patched"):
                 sw_g_live = live_cf_patch.get("swap_groups") or []
                 cf_kpi = f"CP OFF + SWaP ({', '.join(str(x) for x in sw_g_live)})"
                 cf_tone = "ok"
@@ -1943,11 +1951,26 @@ class Ars4bScreen(QWidget):
                 [
                     (tr("СТАТУС CP В РАДАРЕ", "LIVE CP STATUS"), cp_kpi, cp_tone),
                     (tr("ПАТЧ В ПРОШИВКЕ РАДАРА", "LIVE CODE FLASH PATCH"), cf_kpi, cf_tone),
-                    (tr("ЛИЦЕНЗИИ FeC В NvM", "NvM FeC LICENSES"), live_sw_kpi, live_sw_tone),
+                    (tr("АКТИВНЫЕ FeC В ОЗУ (3C00)", "ACTIVE RAM FeC (3C00)"), live_sw_kpi, live_sw_tone),
                     (tr("ЦЕЛЕВОЙ НАБОР FeC", "TARGET FeC SET"), target_kpi, target_tone),
                 ]
             )
         )
+
+        if live_cf_patch is not None and live_cf_patch.get("swap_legacy_caller"):
+            leg_warn = Callout("warn")
+            leg_warn.label.setText(
+                tr(
+                    "<b>Обнаружен устаревший патч SWaP (до rc27):</b> выбранные FeC не активировались в ОЗУ радара "
+                    "(при кодировании висят ошибки <code>U101400 FSAT_CODING2SWAP</code>, а в <code>0x3C00</code> "
+                    "остаются старые заводские коды). Нажмите «Деактивировать CP / SWaP…» или «Патч и прошивка ODX…», "
+                    "чтобы обновить патч.",
+                    "<b>Legacy SWaP patch detected (pre-rc27):</b> selected FeCs did not activate in radar RAM "
+                    "(causing <code>U101400 FSAT_CODING2SWAP</code> coding faults and stale <code>0x3C00</code> codes). "
+                    "Click 'Deactivate CP / activate SWaP…' or 'Patch & flash ODX…' to update the patch.",
+                )
+            )
+            sec_patch.body.addWidget(leg_warn)
 
         if live_cf_patch is not None and live_cf_patch.get("swap_patched"):
             cf_rows = live_cf_patch.get("swap_rows") or ars4b_describe_patched_swap(live_cf_patch.get("swap_groups") or [])
@@ -2138,6 +2161,12 @@ class Ars4bScreen(QWidget):
                             f"Patched 4-group ({', '.join(str(x) for x in sw_g_src)})",
                         )
                     sw_src_tone = "ok"
+                elif src_insp.get("swap_legacy_caller"):
+                    sw_src_txt = tr(
+                        "Устаревший патч SWaP (пересохраните для активации в ОЗУ)",
+                        "Legacy SWaP patch (re-save to activate RAM FeC)",
+                    )
+                    sw_src_tone = "warn"
                 elif src_insp.get("swap_state") == "stock":
                     sw_src_txt, sw_src_tone = tr("Заводской сток", "Factory stock"), "info"
                 else:
@@ -2775,8 +2804,10 @@ class Ars4bScreen(QWidget):
         p_cnt = int(st.get("patched_sites") or 0)
         tot = int(st.get("total_sites") or 8)
         sw_g = st.get("swap_groups")
-        if p_cnt == 0:
+        if p_cnt == 0 and not st.get("swap_legacy_caller"):
             p_txt, p_tone = tr("Заводской сток", "Factory stock"), "info"
+        elif st.get("swap_legacy_caller"):
+            p_txt, p_tone = tr("Устаревший патч SWaP (обновите)", "Legacy SWaP patch (update)"), "warn"
         elif st.get("cp_patched") and isinstance(sw_g, list):
             p_txt, p_tone = f"CP OFF + SWaP ({', '.join(str(x) for x in sw_g)})", "ok"
         elif st.get("cp_patched"):

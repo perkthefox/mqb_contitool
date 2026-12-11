@@ -1387,4 +1387,44 @@ def test_ars4b_screen_x_vs_non_x_banners_vfbl_reading_and_auto_x_odx_unlock(
     win.close()
 
 
+def test_ars4b_screen_warns_when_live_radar_has_legacy_pre_rc27_swap_patch() -> None:
+    from PySide6.QtWidgets import QLabel
+
+    from contitool.gui.app import create_window
+
+    set_lang("ru")
+    app, win = create_window()
+    scr = win.ars4b_screen
+    scr.open_from_status_result(
+        {
+            "passport": {"part_number": "2Q0907572AA", "sw_version": "0396", "hw_version": "H03"},
+            "dtcs": [],
+            "state": {
+                "cp_active": False,
+                "cp_counter": 0,
+                "xcp_gate_locked": False,
+                "swap_table": [
+                    {"index": 0, "key": "100090", "level": 3, "licensed": True},
+                    {"index": 1, "key": "100092", "level": 4, "licensed": True},
+                ],
+                "code_flash_patch": {
+                    "cp_patched": True,
+                    "swap_patched": False,
+                    "swap_legacy_caller": True,
+                    "swap_legacy_groups": [8, 3, 5, 7],
+                    "swap_state": "legacy",
+                    "patched_sites": 7,
+                    "total_sites": 8,
+                },
+            },
+        }
+    )
+    app.processEvents()
+    page_text = " ".join(lbl.text() for lbl in scr.findChildren(QLabel))
+    assert "U101400" in page_text and "0x3C00" in page_text
+    assert "8, 3, 5, 7" in page_text
+    win.close()
+
+
+
 

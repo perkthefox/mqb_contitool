@@ -392,8 +392,8 @@ def test_connection_dialog_shows_canhacker_terminator_checkbox(monkeypatch, _gui
     win.close()
 
 
-def test_canhacker_sets_large_usbser_rx_buffer_and_drains_wakeup_burst(monkeypatch) -> None:
-    """Windows usbser.sys defaults to a 4 KiB RX buffer; CanHackerBus requests 256 KiB and drains burst tail on wakeup."""
+def test_canhacker_avoids_post_open_setupcomm_and_drains_wakeup_burst(monkeypatch) -> None:
+    """CanHackerBus must not call SetupComm/set_buffer_size>=64KiB after opening VCP, and drains burst tail without sleeping."""
     from contitool.can import canhacker
 
     buf_calls: list[tuple[int, int]] = []
@@ -438,7 +438,7 @@ def test_canhacker_sets_large_usbser_rx_buffer_and_drains_wakeup_burst(monkeypat
     monkeypatch.setattr(CanHackerBus, "_device_open", lambda self: None)
     monkeypatch.setattr(CanHackerBus, "_device_close", lambda self: None)
     with CanHackerBus(channel="COM8", open_channel=False) as bus:
-        assert buf_calls == [(262_144, 65_536)]
+        assert buf_calls == []
         msg = bus.recv(timeout=1.0)
         assert msg is not None and msg.arbitration_id == 0x77E and bytes(msg.data) == b"\x01\x02\x03\x04\x05\x06\x07\x08"
         assert reads[:2] == [1, len(pkt) - 1]

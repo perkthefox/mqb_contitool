@@ -1529,6 +1529,8 @@ class FpkeScreen(QWidget):
             pc_hex = immo_cfg.get("power_class_hex")
             if immo_cfg.get("personalized"):
                 set_pill(self.nav_rows["secrets"].pill, pc_hex or tr("ок", "ok"), "ok")
+            elif immo_cfg.get("external_immo_5c"):
+                set_pill(self.nav_rows["secrets"].pill, "05 KESSY", "info")
             else:
                 set_pill(self.nav_rows["secrets"].pill, tr("чистый", "blank"), "warn")
 
@@ -1916,11 +1918,35 @@ class FpkeScreen(QWidget):
             tr("Паспорт иммобилайзера", "Immobilizer passport"),
         )
         pers = bool(immo_cfg.get("personalized"))
-        st_lbl = status_readout(
-            tr("Персонализирован", "Personalized") if pers else tr("Чистый / не привязан", "Virgin / blank"),
-            "ok" if pers else "warn",
-        )
+        ext_5c = bool(immo_cfg.get("external_immo_5c"))
+        if pers:
+            st_lbl = status_readout(tr("Персонализирован", "Personalized"), "ok")
+        elif ext_5c:
+            st_lbl = status_readout(
+                tr("Immo 5c в 05 KESSY (щиток без иммо)", "Immo 5c in 05 KESSY (no cluster immo)"),
+                "info",
+            )
+        else:
+            st_lbl = status_readout(tr("Чистый / не привязан", "Virgin / blank"), "warn")
         sec_immo.head.addWidget(st_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        if ext_5c:
+            ext_box = Callout("info")
+            ext_box.label.setText(
+                tr(
+                    "<b>Платформа VW48x (Passat B8 / Arteon, щитки 3G0 920 xxx):</b> мастер иммобилайзера "
+                    "<b>WFS5c</b> находится в блоке <b>05/25 KESSY (3Q0 959 435)</b>, а не в приборной панели "
+                    "<code>17</code>. В самом щитке хранятся только <b>защита компонентов (CP / IKA)</b> и "
+                    "<b>пробег</b> — секция WFS5a (<code>EEL 0x66–0x68</code>) остаётся пустой "
+                    "(<code>Virgin / blank</code>) с завода.",
+                    "<b>VW48x platform (Passat B8 / Arteon, 3G0 920 xxx clusters):</b> the <b>WFS5c</b> "
+                    "immobilizer master resides in <b>05/25 KESSY (3Q0 959 435)</b> rather than <code>17</code> "
+                    "Instruments. Only <b>Component Protection (CP / IKA)</b> and <b>odometer</b> are stored in "
+                    "the cluster — WFS5a records (<code>EEL 0x66–0x68</code>) remain <code>Virgin / blank</code> "
+                    "from the factory.",
+                )
+            )
+            sec_immo.body.addWidget(ext_box)
 
         # Row 1: [VIN (17 chars) | Power Class (1 B) | Immo Mode | Key Reader Path]
         row1 = QHBoxLayout()

@@ -1,5 +1,36 @@
 # Changelog / История изменений
 
+## 2.3.0-rc27 — 2026-12-11
+
+> [!WARNING]
+> **🇷🇺 Релиз-кандидат `2.3.0-rc27` — тестовая сборка ветки `2.3.0`, не основной релиз.**
+> Для повседневной работы со шлюзом `19 J533` оставайтесь на стабильном **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Все изменения ветки `2.3.0` и чеклист обкатки отслеживаются в **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+>
+> **🇬🇧 Release Candidate `2.3.0-rc27` — preview build of the `2.3.0` branch, not the stable release.**
+> For daily `19 J533` gateway work, stay on stable **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)**. Full `2.3.0` tracking and stabilization checklist live in **[PR #58](https://github.com/perkthefox/mqb_contitool/pull/58)**.
+
+### 🇷🇺 Что нового в `2.3.0-rc27` (поверх `2.3.0-rc26`)
+- **`13 ACC ARS4B` (`2Q0 907 572`) — активация выбранных лицензий `SWaP / FeC` в ОЗУ (`swap_state_ram` + `UDS 22 3C00`) без ошибок `U101400` (`FSAT_CODING2SWAP_ERR_*`):**
+  - Исправлен патч точки `swap_caller` на возврат `1` (`SWaP init READY` = `0x08` в `0x010EA754`; ранее `0` переводил автомат `FSAT_SWaP_Main` в `0x0C NOT READY`, из-за чего `swap_state_ram` оставался заморожен на старых кодах из NvM и при смене кодировки под выбранный пресет `8-3-5-7` загорались `0x031201..0x031204` / `U101400`).
+  - В `swap_stub` добавлена строгая проверка границ групп `0x90..0x93` (исключает алиасинг 5-й группы `10009400` на Gen 1 `0155..X371`), а в `swap_check_or_alloc` добавлена живая синхронизация `swap_table_ram` (`row[3] = level`, статус `0xFF` / `0xB0`) на всех **15/15** версиях ПО (`0155..0401`, `P380`, `X371..X390`) — измеряемые величины ODIS (`$3C00`) и карточка ContiTool теперь сразу отображают активные пропатченные `FeC`.
+  - Добавлено распознавание радаров со старым патчем `rc26`, предупреждающая плашка в GUI и обновление прошивки в один клик без ошибки `Instruction mismatch`.
+- **`CAN Hacker` (`CanHackerBus`) — исправлена регрессия `rc25/rc26` при чтении и записи щитков `17 FPK_E` на Windows:**
+  - Убран пост-инициализационный вызов `set_buffer_size(262144, 65536)` (`Win32 SetupComm` после `SetCommState`/`PurgeComm` с размерами `>= 64 КиБ`, младшие 16 бит `0x0000`), срывавший обмен на Windows VCP-драйверах `CAN Hacker` (`stmcdc.sys` / `usbser.sys`), и возвращён проверенный цикл приёма `rc23/rc24`.
+- **`17 FPK_E / AID` — распознавание архитектуры `VW48x / WFS5c` (`3G0 920 xxx`, Passat B8 / Arteon), `CP2 / SHE` и `EEL ID > 235`:**
+  - На щитках `3G0 920 xxx` (`VW48x`: Passat B8 / Arteon), где мастер иммобилайзера `WFS5c` находится в блоке `05/25 KESSY` (`3Q0 959 435`), а в самой приборке хранятся только `CP / CP2-SHE` и пробег (`EEL 0x66–0x68` пустые с завода), вместо предупреждения `Virgin / blank` теперь отображается статус **`05 KESSY` (`Immo 5c в 05 KESSY`)** с подробным пояснением архитектуры и учётом провижининга `CP2 / SHE` (`EEL 0x74 / 0x90`).
+  - В `_refine_eel_ids_from_dflash` добавлено автообучение новых идентификаторов `EEL ID > 235` по упакованной геометрии виртуальных блоков.
+
+### 🇬🇧 What's New in `2.3.0-rc27` (since `2.3.0-rc26`)
+- **`13 ACC ARS4B` (`2Q0 907 572`) — live RAM `SWaP / FeC` activation (`swap_state_ram` + `UDS 22 3C00`) eliminating `U101400` (`FSAT_CODING2SWAP_ERR_*`):**
+  - Fixed the `swap_caller` patch site to return `1` (`SWaP init READY` = `0x08` in `0x010EA754`; previously `0` left `FSAT_SWaP_Main` in `0x0C NOT READY`, freezing `swap_state_ram` on stale NvM FeCs and raising `0x031201..0x031204` / `U101400` when coded to `8-3-5-7`).
+  - Added strict `0x90..0x93` group bounds checking to `swap_stub` (preventing 5th-group `10009400` aliasing on Gen 1 `0155..X371`) and live `swap_table_ram` synchronization (`row[3] = level`, status `0xFF` / `0xB0`) across all **15/15** firmware builds (`0155..0401`, `P380`, `X371..X390`) so ODIS `$3C00` measuring blocks and ContiTool immediately report the patched active FeCs.
+  - Added backwards-compatible detection, GUI upgrade banner, and one-click re-patching for units flashed with `rc26`.
+- **`CAN Hacker` (`CanHackerBus`) — fixed `rc25/rc26` Windows VCP regression on `17 FPK_E` read/write:**
+  - Removed post-open `set_buffer_size(262144, 65536)` (`Win32 SetupComm` after `SetCommState`/`PurgeComm` with `>= 64 KiB` zero-low16 sizes that stalled Windows `stmcdc.sys` / `usbser.sys` CAN-Hacker VCP queues) and restored the `rc23/rc24` reader loop.
+- **`17 FPK_E / AID` — `VW48x / WFS5c` (`3G0 920 xxx`, Passat B8 / Arteon) architecture detection, `CP2 / SHE`, and `EEL ID > 235`:**
+  - Detects `VW48x` (`3G0 920 xxx`) clusters where the `WFS5c` immobilizer master resides in `05/25 KESSY` (`3Q0 959 435`) and the cluster stores only `CP / CP2-SHE` and odometer (leaving `EEL 0x66–0x68` factory-blank), replacing the misleading `Virgin / blank` warning with an explicit **`05 KESSY` (`Immo 5c in 05 KESSY`)** status and `CP2 / SHE` (`EEL 0x74 / 0x90`) provisioning check.
+  - Extended `_refine_eel_ids_from_dflash` to learn `EEL ID > 235` entries from packed virtual-block geometry.
+
 ## 2.3.0-rc26 — 2026-12-10
 
 > [!WARNING]

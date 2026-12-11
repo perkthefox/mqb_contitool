@@ -4043,6 +4043,102 @@ def test_issue_312_fpke_icus2_dflash_top_2k_skips_erase_jobs_and_tolerates_erser
         can_fpke.fpke_write_dflash_blocks_in_session(object(), [explicit_jobs[0]])  # type: ignore[arg-type]
 
 
+def test_fpke_3g0_vw48x_external_immo_5c_callout_and_high_eel_id_refinement(tmp_path: Path) -> None:
+    from PySide6.QtWidgets import QApplication, QLabel
+    from contitool.core.fpke import (
+        EEL_83A_IDS,
+        EEL_MARK,
+        analyze_fpke_dflash,
+        eel_append_records,
+        eel_cs24,
+        format_fpke_report,
+        fpke_eel_layout,
+    )
+    from contitool.gui.main_window import MainWindow
+    from contitool.gui.theme import apply_theme
+
+    # 1. Build a 3G0 920 790 E (VW482 Passat B8 / Arteon) DataFlash dump:
+    #    WFS5a (0x66..0x68) stays in factory mode 0 (CS=FF..FF, VIN=---, 0 keys), while CP + CP2/SHE + odometer are present.
+    base_df = build_synthetic_fpke_dflash()
+    r02 = bytearray(b"\xff" * EEL_83A_IDS[0x02])
+    r02[:2] = struct.pack("<H", len(r02))
+    r02[3:8] = b"VW482"
+    r45 = bytearray(b"\x00" * EEL_83A_IDS[0x45])
+    r45[:2] = struct.pack("<H", len(r45))
+    r45[2:6] = b"6221"
+    r45[37:49] = b"3G0920790E  "
+    r66 = struct.pack("<H", EEL_83A_IDS[0x66]) + b"\xff" * (EEL_83A_IDS[0x66] - 2)
+    r67 = struct.pack("<H", EEL_83A_IDS[0x67]) + b"\xff" * 32 + b"\x00\x00\x00\x00\x00\xff"
+    r68 = bytearray(b"\xff" * EEL_83A_IDS[0x68])
+    r68[:2] = struct.pack("<H", len(r68))
+    r68[0x02:0x17] = bytes.fromhex("05041432") + b"\x00" * 16 + b"\x03"
+    r68[0x17:0x28] = b"-" * 17
+    r68[0x40:0x4E] = bytes.fromhex("0000030000000000000000000000")
+    r6d = bytearray(b"\x00" * EEL_83A_IDS[0x6D])
+    r6d[:2] = struct.pack("<H", len(r6d))
+    r6d[0x02:0x0C] = bytes.fromhex("22004d4d4d4d4d4d4d00")
+    r74 = bytearray(b"\x00" * EEL_83A_IDS[0x74])
+    r74[:2] = struct.pack("<H", len(r74))
+    r74[2:6] = bytes.fromhex("00038002")
+    r90 = bytearray(b"\x00" * EEL_83A_IDS[0x90])
+    r90[:2] = struct.pack("<H", len(r90))
+    r90[2] = 1
+    r90[0x10:0x20] = bytes.fromhex("c5a6484f66d2a3e23c56297f24fecd36")
+
+    df_3g0 = eel_append_records(
+        base_df,
+        {0x02: bytes(r02), 0x45: bytes(r45), 0x66: r66, 0x67: r67, 0x68: bytes(r68), 0x6D: bytes(r6d), 0x74: bytes(r74), 0x90: bytes(r90)},
+    )
+    info = analyze_fpke_dflash(df_3g0)
+    assert info["metadata"]["part_number"] == "3G0920790E"
+    assert info["metadata"]["vehicle_platform"] == "VW482"
+    assert info["immo_config"]["personalized"] is False
+    assert info["immo_config"]["external_immo_5c"] is True
+    assert info["component_protection_state"]["cp2_she_provisioned"] is True
+    assert info["component_protection_state"]["adapted"] is True
+    assert info["component_protection_state"]["active"] is False
+
+    set_lang("ru")
+    rep_txt = format_fpke_report(dflash_info=info)
+    assert "3Q0 959 435" in rep_txt and "WFS5c" in rep_txt
+
+    app = QApplication.instance() or QApplication([])
+    apply_theme(app)  # type: ignore[arg-type]
+    unit_dir = tmp_path / "vw482_3g0920790e"
+    unit_dir.mkdir()
+    (unit_dir / "Dflash.bin").write_bytes(df_3g0)
+    (unit_dir / "ExtraArea.bin").write_bytes(build_synthetic_extra_area())
+    win = MainWindow()
+    win.open_folder(str(unit_dir))
+    win.fpke_screen.select("secrets")
+    app.processEvents()
+    assert win.fpke_screen.nav_rows["secrets"].pill.text() == "05 KESSY"
+    lbl_txt = " ".join(lbl.text() for lbl in win.fpke_screen.findChildren(QLabel))
+    assert "3Q0 959 435" in lbl_txt and "WFS5c" in lbl_txt
+    win.close()
+
+    # 2. Verify _refine_eel_ids_from_dflash learns EEL IDs > 235 (e.g. ID 240, 24 B) so noisy CPU-read VBs never truncate
+    ext_lay = fpke_eel_layout(None, base_df)
+    ext_lay["ids"][240] = 24
+    ring_df = bytearray(b"\xff" * 0x10000)
+    for n in range(28):
+        b = n * 0x800
+        struct.pack_into("<I", ring_df, b + 0x04, EEL_MARK)
+        struct.pack_into("<I", ring_df, b + 0x10, eel_cs24(1))
+    struct.pack_into("<I", ring_df, 0x08, EEL_MARK)
+    struct.pack_into("<I", ring_df, 0x0C, EEL_MARK)
+    struct.pack_into("<I", ring_df, 0x14, eel_cs24(27 * 0x800 + 0x18))
+    rec_240 = struct.pack("<H", 24) + b"\x42" * 22
+    rec_60 = struct.pack("<HH3I", 16, 0xFFFF, 61500, 61500, 61500)
+    df_hi = eel_append_records(bytes(ring_df), {240: rec_240, 0x60: rec_60}, layout=ext_lay)
+    noisy_hi = bytearray(df_hi)
+    struct.pack_into("<I", noisy_hi, 20 * 0x800, 0x57555455)
+    parsed_hi = analyze_fpke_dflash(bytes(noisy_hi))
+    assert parsed_hi["pool"]["total_ids"] == 236
+    assert parsed_hi["odometer"]["odometer_km"] == 123_000
+
+
+
 
 
 

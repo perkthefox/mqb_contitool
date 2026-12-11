@@ -791,10 +791,74 @@ def _encode_vle_e_lis(reg: int, hi16: int) -> bytes:
     return word.to_bytes(4, "big")
 
 
+def _encode_vle_e_li(reg: int, imm11: int) -> bytes:
+    """Encode 32-bit PowerPC VLE `e_li rD, uimm11` (`0..2047`)."""
+    word = (0x1C << 26) | ((int(reg) & 0x1F) << 21) | (int(imm11) & 0x7FF)
+    return word.to_bytes(4, "big")
+
+
 def _encode_vle_e_add16i(rt: int, ra: int, lo16: int) -> bytes:
     """Encode 32-bit PowerPC VLE `e_add16i rT, rA, simm16`."""
     word = 0x1C000000 | ((int(rt) & 0x1F) << 21) | ((int(ra) & 0x1F) << 16) | (int(lo16) & 0xFFFF)
     return word.to_bytes(4, "big")
+
+
+def _encode_vle_e_lbz(rt: int, ra: int, disp16: int) -> bytes:
+    """Encode 32-bit PowerPC VLE `e_lbz rT, d16(rA)`."""
+    word = (0x0C << 26) | ((int(rt) & 0x1F) << 21) | ((int(ra) & 0x1F) << 16) | (int(disp16) & 0xFFFF)
+    return word.to_bytes(4, "big")
+
+
+def _encode_vle_se_blr() -> bytes:
+    return (4).to_bytes(2, "big")
+
+
+def _encode_vle_se_nop() -> bytes:
+    return (0x44 << 8).to_bytes(2, "big")
+
+
+def _encode_vle_se_add(rx: int, ry: int) -> bytes:
+    return ((0x04 << 8) | ((int(ry) & 0x0F) << 4) | (int(rx) & 0x0F)).to_bytes(2, "big")
+
+
+def _encode_vle_se_li(rx: int, ui7: int) -> bytes:
+    return ((0x48 << 8) | ((int(ui7) & 0x7F) << 4) | (int(rx) & 0x0F)).to_bytes(2, "big")
+
+
+def _encode_vle_se_cmpli(rx: int, val_1_to_32: int) -> bytes:
+    return ((0x22 << 8) | (((int(val_1_to_32) - 1) & 0x1F) << 4) | (int(rx) & 0x0F)).to_bytes(2, "big")
+
+
+def _encode_vle_se_slwi(rx: int, sh5: int) -> bytes:
+    return ((0x6C << 8) | ((int(sh5) & 0x1F) << 4) | (int(rx) & 0x0F)).to_bytes(2, "big")
+
+
+def _encode_vle_se_bseti(rx: int, bit5: int) -> bytes:
+    return ((0x64 << 8) | ((int(bit5) & 0x1F) << 4) | (int(rx) & 0x0F)).to_bytes(2, "big")
+
+
+def _encode_vle_se_lbz(rz: int, sd4: int, rx: int) -> bytes:
+    return ((0x08 << 12) | ((int(sd4) & 0x0F) << 8) | ((int(rz) & 0x0F) << 4) | (int(rx) & 0x0F)).to_bytes(2, "big")
+
+
+def _encode_vle_se_stb(rz: int, sd4: int, rx: int) -> bytes:
+    return ((0x09 << 12) | ((int(sd4) & 0x0F) << 8) | ((int(rz) & 0x0F) << 4) | (int(rx) & 0x0F)).to_bytes(2, "big")
+
+
+def _encode_vle_se_lwz(rz: int, byte_off: int, rx: int) -> bytes:
+    return ((0x0C << 12) | (((int(byte_off) // 4) & 0x0F) << 8) | ((int(rz) & 0x0F) << 4) | (int(rx) & 0x0F)).to_bytes(
+        2, "big"
+    )
+
+
+def _encode_vle_se_stw(rz: int, byte_off: int, rx: int) -> bytes:
+    return ((0x0D << 12) | (((int(byte_off) // 4) & 0x0F) << 8) | ((int(rz) & 0x0F) << 4) | (int(rx) & 0x0F)).to_bytes(
+        2, "big"
+    )
+
+
+def _encode_vle_se_branch(op_hi8: int, byte_disp: int) -> bytes:
+    return (((int(op_hi8) & 0xFF) << 8) | ((int(byte_disp) // 2) & 0xFF)).to_bytes(2, "big")
 
 
 def _encode_vle_e_bl(src_va: int, dst_va: int) -> bytes:
@@ -944,8 +1008,8 @@ class Ars4bSwProfile:
             PatchSite(
                 self.swap_caller_va,
                 self.swap_caller_stock,
-                bytes.fromhex("70600000"),
-                "SWaP caller: e_b -> e_li r3,0",
+                _encode_vle_e_li(3, 1),
+                "SWaP caller: e_bl -> e_li r3,1",
             ),
         )
 
@@ -1337,16 +1401,37 @@ ARS4B_SWAP_STUB_VA = ARS4B_DEFAULT_SW_PROFILE.swap_stub_va
 ARS4B_SWAP_STUB_STOCK = _ARS4B_STUB_STOCK_GEN2
 
 
-def _build_swap_stub_prefix(stub_va: int) -> bytes:
-    """Build the 24-byte PowerPC VLE prefix loading `&table[group]` at `stub_va + 24`."""
+def _build_legacy_swap_stub_prefix(stub_va: int) -> bytes:
+    """Return the pre-rc27 24-byte VLE prefix (kept for backwards-compatible stub decoding)."""
     table_va = (int(stub_va) + 24) & 0xFFFFFFFF
     lo16 = table_va & 0xFFFF
     hi16 = ((table_va + (0x10000 if (lo16 & 0x8000) else 0)) >> 16) & 0xFFFF
     return (
-        bytes.fromhex("300300021800c003")
+        _encode_vle_e_lbz(0, 3, 2)
+        + ((0x06 << 26) | (3 << 14) | 3).to_bytes(4, "big")
         + _encode_vle_e_lis(3, hi16)
         + _encode_vle_e_add16i(3, 3, lo16)
-        + bytes.fromhex("7c6300ae00040000")
+        + ((0x1F << 26) | (3 << 21) | (3 << 16) | (0x57 << 1)).to_bytes(4, "big")
+        + _encode_vle_se_blr()
+        + (0).to_bytes(2, "big")
+    )
+
+
+def _build_swap_stub_prefix(stub_va: int) -> bytes:
+    """Build the 24-byte bounds-checked VLE prefix loading `table[r3[2] - 0x90]` for `0x90..0x93`, else `0`."""
+    table_va = (int(stub_va) + 24) & 0xFFFFFFFF
+    lo16 = table_va & 0xFFFF
+    hi16 = ((table_va + (0x10000 if (lo16 & 0x8000) else 0)) >> 16) & 0xFFFF
+    return (
+        _encode_vle_se_lbz(0, 2, 3)
+        + _encode_vle_e_add16i(0, 0, (-0x90) & 0xFFFF)
+        + _encode_vle_se_li(3, 0)
+        + _encode_vle_se_cmpli(0, 4)
+        + _encode_vle_se_branch(0xE0, 12)
+        + _encode_vle_e_lis(3, hi16)
+        + _encode_vle_se_add(3, 0)
+        + _encode_vle_e_lbz(3, 3, lo16)
+        + _encode_vle_se_blr()
     )
 
 
@@ -1368,21 +1453,40 @@ def decode_ars4b_swap_group_stub(
     *,
     stub_va: int | None = None,
 ) -> tuple[int, int, int, int] | None:
-    """Extract `(g0, g1, g2, g3)` from a 28-byte SWaP group stub, or return `None` if not present."""
+    """Extract `(g0, g1, g2, g3)` from a 28-byte SWaP group stub (current or legacy), or return `None`."""
     b = bytes(raw)
     if len(b) != 28:
         return None
     if stub_va is not None:
-        if b[:24] != _build_swap_stub_prefix(stub_va):
+        if b[:24] not in (_build_swap_stub_prefix(stub_va), _build_legacy_swap_stub_prefix(stub_va)):
             return None
     else:
-        if b[:8] != bytes.fromhex("300300021800c003") or b[16:24] != bytes.fromhex("7c6300ae00040000"):
-            return None
-        w1 = int.from_bytes(b[8:12], "big")
-        w2 = int.from_bytes(b[12:16], "big")
-        table_va = _decode_vle_pair_addr(w1, w2, reg=3)
-        if table_va is None or not (ARS4B_APP_BASE <= table_va < ARS4B_CFLASH_BASE + ARS4B_CFLASH_SIZE):
-            return None
+        new_head = (
+            _encode_vle_se_lbz(0, 2, 3)
+            + _encode_vle_e_add16i(0, 0, (-0x90) & 0xFFFF)
+            + _encode_vle_se_li(3, 0)
+            + _encode_vle_se_cmpli(0, 4)
+            + _encode_vle_se_branch(0xE0, 12)
+        )
+        if b[:12] == new_head and b[16:18] == _encode_vle_se_add(3, 0) and b[22:24] == _encode_vle_se_blr():
+            lis = _decode_vle_e_lis(int.from_bytes(b[12:16], "big"))
+            w_lbz = int.from_bytes(b[18:22], "big")
+            if lis is None or lis[0] != 3 or ((w_lbz >> 16) & 0xFFFF) != ((0x0C << 10) | (3 << 5) | 3):
+                return None
+            lo = w_lbz & 0xFFFF
+            simm = lo - 0x10000 if (lo & 0x8000) else lo
+            table_va = ((lis[1] << 16) + simm) & 0xFFFFFFFF
+            if not (ARS4B_APP_BASE <= table_va < ARS4B_CFLASH_BASE + ARS4B_CFLASH_SIZE):
+                return None
+        else:
+            leg = _build_legacy_swap_stub_prefix(ARS4B_SWAP_STUB_VA)
+            if b[:8] != leg[:8] or b[16:24] != leg[16:24]:
+                return None
+            w1 = int.from_bytes(b[8:12], "big")
+            w2 = int.from_bytes(b[12:16], "big")
+            table_va_opt = _decode_vle_pair_addr(w1, w2, reg=3)
+            if table_va_opt is None or not (ARS4B_APP_BASE <= table_va_opt < ARS4B_CFLASH_BASE + ARS4B_CFLASH_SIZE):
+                return None
     cand = (b[24], b[25], b[26], b[27])
     try:
         return ars4b_validate_swap_groups(cand)
@@ -1575,7 +1679,7 @@ def locate_ars4b_app_layout(
         return ARS4B_DEFAULT_SW_PROFILE
     swap_caller_va = base + swap_caller_off
     caller_cur = raw[swap_caller_off : swap_caller_off + 4]
-    if caller_cur != b"\x70\x60\x00\x00":
+    if caller_cur not in (_encode_vle_e_li(3, 1), _encode_vle_e_li(3, 0)):
         swap_caller_stock = caller_cur
     else:
         pre_target_va = (sw_eval_va - (0x40 if cp_block_ram >= 0x40100000 else 0x48)) & 0xFFFFFFFF
@@ -1708,13 +1812,21 @@ def inspect_live_patch_sites(
         ):
             state = "patched"
             patched += 1
-            if site.va == prof.swap_level_va and current[:3] == b"\x70\x60\x00":
+            if site.va == prof.swap_level_va and current[:3] == _encode_vle_e_li(3, 0)[:3]:
                 swap_mode = "uniform"
                 swap_level_out = current[3]
                 swap_groups_out = [current[3]] * 4
         elif current == site.stock:
             state = "stock"
             stock += 1
+        elif site.va == prof.swap_caller_va and current == _encode_vle_e_li(3, 0):
+            state = "legacy"
+            if site_bytes.get(prof.swap_level_va, b"")[:3] == _encode_vle_e_li(3, 0)[:3]:
+                lvl_b = site_bytes[prof.swap_level_va][3]
+                if 1 <= lvl_b <= 255:
+                    swap_mode = "uniform"
+                    swap_level_out = lvl_b
+                    swap_groups_out = [lvl_b] * 4
         else:
             state = "unexpected"
             if site.va == 0x010002B8 and len(current) == 4:
@@ -1722,6 +1834,8 @@ def inspect_live_patch_sites(
         what_txt = site.what
         if site.va == prof.swap_level_va and stub_groups is not None and current == site.stock:
             what_txt = f"SWaP 4-group table @ 0x{prof.swap_stub_va:08X} -> {tuple(stub_groups)}"
+        elif site.va == prof.swap_caller_va and state == "legacy":
+            what_txt = "SWaP caller: legacy e_li r3,0 (RAM FeC inactive — re-patch to e_li r3,1)"
         state_by_va[site.va] = state
         points.append(
             {
@@ -1734,7 +1848,7 @@ def inspect_live_patch_sites(
             }
         )
 
-    if comp_index is not None and patched > 0 and (crc_ok or not crc_known):
+    if comp_index is not None and (patched > 0 or state_by_va.get(prof.swap_caller_va) == "legacy") and (crc_ok or not crc_known):
         points[comp_index]["state"] = "patched"
         state_by_va[0x010002B8] = "patched"
         patched += 1
@@ -1743,6 +1857,7 @@ def inspect_live_patch_sites(
     sw_vas = (prof.swap_gate_va, prof.swap_level_va, prof.swap_caller_va)
     cp_states = [state_by_va.get(v, "unexpected") for v in cp_vas]
     sw_states = [state_by_va.get(v, "unexpected") for v in sw_vas]
+    swap_legacy_caller = state_by_va.get(prof.swap_caller_va) == "legacy"
 
     if all(s == "patched" for s in cp_states):
         cp_state = "patched"
@@ -1755,9 +1870,11 @@ def inspect_live_patch_sites(
 
     if all(s == "patched" for s in sw_states):
         swap_state = "patched"
+    elif swap_legacy_caller and state_by_va.get(prof.swap_gate_va) == "patched" and state_by_va.get(prof.swap_level_va) == "patched":
+        swap_state = "legacy"
     elif all(s == "stock" for s in sw_states) and stub_groups is None:
         swap_state = "stock"
-    elif any(s == "patched" for s in sw_states) or stub_groups is not None:
+    elif any(s in ("patched", "legacy") for s in sw_states) or stub_groups is not None:
         swap_state = "partial"
     else:
         swap_state = "unexpected"
@@ -1775,9 +1892,11 @@ def inspect_live_patch_sites(
         "cp_state": cp_state,
         "self_check_patched": state_by_va.get(prof.self_check_va) == "patched",
         "swap_patched": swap_patched,
+        "swap_legacy_caller": swap_legacy_caller,
+        "swap_legacy_groups": swap_groups_out if swap_legacy_caller else None,
         "swap_state": swap_state,
         "swap_mode": swap_mode if swap_patched else ("stock" if swap_state == "stock" else swap_mode),
-        "swap_level": swap_level_out,
+        "swap_level": swap_level_out if swap_patched else None,
         "swap_groups": swap_groups_out if swap_patched else None,
         "swap_rows": swap_rows,
     }
@@ -1893,6 +2012,93 @@ _ARS4B_CP_EVENT_HEADS: dict[str, tuple[int, str]] = {
     "f0_ea6400": (0xF0, "status"),
     "f1_u111400": (0xF1, "fixed"),
 }
+
+
+def _build_ars4b_swap_table_sync_body(
+    alloc_va: int,
+    prof: Ars4bSwProfile,
+    *,
+    uniform_level: int | None = None,
+) -> bytes:
+    """Build the 54-byte VLE body (`alloc_va + 40 .. alloc_va + 94`) syncing `swap_table_ram` (`DID 0x3C00`)."""
+    tbl_va = int(prof.swap_table_ram) & 0xFFFFFFFF
+    lo16 = tbl_va & 0xFFFF
+    hi16 = ((tbl_va + (0x10000 if (lo16 & 0x8000) else 0)) >> 16) & 0xFFFF
+    if uniform_level is None:
+        level_insn = _encode_vle_e_bl(int(alloc_va) + 56, prof.swap_stub_va)
+    else:
+        level_insn = _encode_vle_e_li(3, int(uniform_level) & 0xFF)
+    return (
+        _encode_vle_se_lwz(0, 8, 1)
+        + _encode_vle_se_slwi(0, 4)
+        + _encode_vle_e_lis(3, hi16)
+        + _encode_vle_e_add16i(3, 3, lo16)
+        + _encode_vle_se_add(3, 0)
+        + _encode_vle_se_stw(3, 12, 1)
+        + level_insn
+        + _encode_vle_se_lwz(5, 12, 1)
+        + _encode_vle_se_stb(3, 3, 5)
+        + _encode_vle_e_li(4, 0xB0)
+        + _encode_vle_se_cmpli(3, 1)
+        + _encode_vle_se_branch(0xE4, 6)
+        + _encode_vle_e_li(4, 0xFF)
+        + _encode_vle_se_stb(4, 8, 5)
+        + _encode_vle_se_lbz(0, 9, 5)
+        + _encode_vle_se_bseti(0, 30)
+        + _encode_vle_se_stb(0, 9, 5)
+        + _encode_vle_se_branch(0xE8, 10)
+        + _encode_vle_se_nop()
+        + _encode_vle_se_nop()
+        + _encode_vle_se_li(4, 0)
+        + _encode_vle_se_branch(0xE8, 4)
+    )
+
+
+def _locate_ars4b_swap_table_sync(
+    image: bytes | bytearray | memoryview,
+    prof: Ars4bSwProfile,
+    *,
+    base: int = ARS4B_APP_BASE,
+) -> dict[str, Any] | None:
+    """Locate `swap_check_or_alloc` (called at `prof.swap_gate_va - 8`) so `swap_table_ram` mirrors patched FeCs."""
+    raw = bytes(image)
+    sg_off = app_offset(prof.swap_gate_va, base=base)
+    if sg_off < 8 or sg_off > len(raw):
+        return None
+    w_bl = int.from_bytes(raw[sg_off - 8 : sg_off - 4], "big")
+    alloc_va = _decode_vle_e_bl(prof.swap_gate_va - 8, w_bl)
+    if alloc_va is None:
+        return None
+    alloc_off = alloc_va - base
+    if alloc_off < 0 or alloc_off + 96 > len(raw):
+        return None
+    ab = raw[alloc_off : alloc_off + 96]
+    # Prologue (`+0..+6`: `e_stwu r1, -16(r1); se_mflr r0`) and epilogue handoff (`+94..+96`: `se_mr r3, r4`)
+    if (
+        int.from_bytes(ab[0:4], "big") != 0x182106F0
+        or int.from_bytes(ab[4:6], "big") != 0x0080
+        or int.from_bytes(ab[94:96], "big") != 0x0143
+    ):
+        return None
+    b22 = ab[22:24]
+    b38 = ab[38:40]
+    stock_b22 = _encode_vle_se_branch(0xE2, 56)
+    stock_b38 = _encode_vle_se_branch(0xE2, 36)
+    patched_b22 = _encode_vle_se_branch(0xE2, 18)
+    patched_b38 = _encode_vle_se_branch(0xE2, 52)
+    if b22 == stock_b22 and b38 == stock_b38 and ab[50:54] == _encode_vle_e_li(4, 0xB0):
+        st = "stock"
+    elif b22 == patched_b22 and b38 == patched_b38 and ab[64:68] == _encode_vle_e_li(4, 0xB0):
+        st = "patched"
+    else:
+        st = "unexpected"
+    return {
+        "va": alloc_va,
+        "offset": alloc_off,
+        "patched_b22": patched_b22,
+        "patched_b38": patched_b38,
+        "state": st,
+    }
 
 
 def _locate_ars4b_cp_init_getter(
@@ -2084,6 +2290,8 @@ def inspect_app_patch(image: bytes | bytearray | memoryview) -> dict[str, Any]:
     res["xcp_gate_state"] = "unlocked" if xcp_lock is None else str(xcp_lock["state"])
     cp_init = _locate_ars4b_cp_init_getter(mv, prof)
     res["cp_init_getter_state"] = "absent" if cp_init is None else str(cp_init["state"])
+    sw_sync = _locate_ars4b_swap_table_sync(mv, prof)
+    res["swap_table_sync_state"] = "absent" if sw_sync is None else str(sw_sync["state"])
     cp_sites = locate_ars4b_cp_error_sites(mv)
     res["cp_error_sites"] = cp_sites
     res["cp_errors_suppressed"] = bool(
@@ -2161,13 +2369,13 @@ def apply_app_patch(
         plans.append((prof.cp_main_va, bytes.fromhex("00040000"), "CP_Main"))
         plans.append((prof.cp_action2_va, bytes.fromhex("00040000"), "CP action 2"))
     if norm_groups is not None:
-        plans.append((prof.swap_gate_va, bytes.fromhex("70000000"), "SWaP gate"))
+        plans.append((prof.swap_gate_va, _encode_vle_e_li(0, 0), "SWaP gate"))
         plans.append((prof.swap_level_va, _encode_vle_e_bl(prof.swap_level_va, prof.swap_stub_va), "SWaP level"))
-        plans.append((prof.swap_caller_va, bytes.fromhex("70600000"), "SWaP caller"))
+        plans.append((prof.swap_caller_va, _encode_vle_e_li(3, 1), "SWaP caller"))
     elif swap_level is not None:
-        plans.append((prof.swap_gate_va, bytes.fromhex("70000000"), "SWaP gate"))
-        plans.append((prof.swap_level_va, bytes.fromhex("706000") + bytes([int(swap_level) & 0xFF]), "SWaP level"))
-        plans.append((prof.swap_caller_va, bytes.fromhex("70600000"), "SWaP caller"))
+        plans.append((prof.swap_gate_va, _encode_vle_e_li(0, 0), "SWaP gate"))
+        plans.append((prof.swap_level_va, _encode_vle_e_li(3, int(swap_level) & 0xFF), "SWaP level"))
+        plans.append((prof.swap_caller_va, _encode_vle_e_li(3, 1), "SWaP caller"))
 
     stub_off = app_offset(prof.swap_stub_va, base=desc.base)
     existing_stub = bytes(out[stub_off : min(len(out), stub_off + 28)]) if stub_off < len(out) else b""
@@ -2184,12 +2392,17 @@ def apply_app_patch(
                 )
             )
         current = bytes(out[off : off + len(site.stock)])
-        if current != site.stock and not _is_valid_patched_site_bytes(
-            va,
-            current,
-            site,
-            swap_level_va=prof.swap_level_va,
-            stub_groups=existing_stub_groups,
+        is_legacy_caller = va == prof.swap_caller_va and current == _encode_vle_e_li(3, 0)
+        if (
+            current != site.stock
+            and not is_legacy_caller
+            and not _is_valid_patched_site_bytes(
+                va,
+                current,
+                site,
+                swap_level_va=prof.swap_level_va,
+                stub_groups=existing_stub_groups,
+            )
         ):
             raise ValueError(
                 tr(
@@ -2244,6 +2457,26 @@ def apply_app_patch(
     elif swap_level is not None and existing_stub_groups is not None:
         # Cleanly restore stock stub body if downgrading from 4-group mode to legacy uniform swap_level
         out[stub_off : stub_off + 28] = prof.swap_stub_stock
+
+    if norm_groups is not None or swap_level is not None:
+        sw_sync = _locate_ars4b_swap_table_sync(out, prof, base=desc.base)
+        if sw_sync is not None:
+            if sw_sync["state"] == "unexpected":
+                raise ValueError(
+                    tr(
+                        f"Неожиданные байты в инициализации таблицы SWaP (0x{int(sw_sync['va']):08X})",
+                        f"Unexpected bytes in SWaP table allocator (0x{int(sw_sync['va']):08X})",
+                    )
+                )
+            a_off = int(sw_sync["offset"])
+            out[a_off + 22 : a_off + 24] = bytes(sw_sync["patched_b22"])
+            out[a_off + 38 : a_off + 40] = bytes(sw_sync["patched_b38"])
+            out[a_off + 40 : a_off + 94] = _build_ars4b_swap_table_sync_body(
+                int(sw_sync["va"]),
+                prof,
+                uniform_level=None if norm_groups is not None else int(swap_level),
+            )
+            applied.append("SWaP RAM table (3C00)")
 
     xcp_lock = locate_ars4b_xcp_gate_lock(out, base=desc.base) if unlock_xcp else None
     if xcp_lock is not None:
