@@ -1,0 +1,696 @@
+"""CAN panel lifecycle and events. Widget construction lives in controls."""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import weakref
+from collections.abc import Callable
+from typing import Any, ClassVar
+
+from PySide6.QtCore import QTimer, Signal
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
+from shiboken6 import isValid as _qt_valid
+
+from contitool.can.fpke import can_fpke_run_level8_action, fpke_run_procedure
+from contitool.gui.can_session import parse_hex, parse_id
+from contitool.gui.cluster import controls
+from contitool.gui.cluster.services import ClusterServices
+from contitool.gui.connection import CanConnection
+from contitool.gui.dialogs.cluster import FpkeDtcDialog
+from contitool.gui.theme import set_tone
+from contitool.gui.worker import OperationRunner
+from contitool.i18n import tr
+
+
+class ClusterCanPanel(QWidget):
+    """Structured bench console for FPK_E: KL15 & gauge generator, spatial MFL steering pad, CAN sender, and inspector procedures."""
+
+    note = Signal(str)
+    state_changed = Signal()
+    dtc_cleared = Signal(str)
+    dtc_clear_failed = Signal()
+
+    # Supplied by the concrete Qt entry point in screens.fpke.
+    services: ClassVar[Callable[[], ClusterServices]]
+
+    # Controls created by cluster.controls.
+    sw_kl15: QAbstractButton
+    sw_drive: QAbstractButton
+    lbl_kl15_title: QLabel
+    lbl_drv_title: QLabel
+    lbl_access_state: QLabel
+    sld_speed: QSlider
+    sld_rpm: QSlider
+    lbl_spd_val: QLabel
+    lbl_rpm_val: QLabel
+    btn_auto_sweep: QPushButton
+
+    cmb_preset: QComboBox
+    ed_can_id: QLineEdit
+    ed_can_data: QLineEdit
+    btn_send_pkt: QPushButton
+    strip_result: QFrame
+    lbl_status: QLabel
+    btn_dtc_details: QPushButton
+
+    def __init__(
+        self,
+        conn: CanConnection,
+        runner: OperationRunner,
+        parent: QWidget | None = None,
+        *,
+        part_number: str = "83A920700E",
+        initial_msg: str = "",
+        initial_tone: str = "muted",
+        initial_dtcs: list[dict[str, Any]] | None = None,
+        status_sink: Callable[[str, str], None] | None = None,
+        dtcs_sink: Callable[[list[dict[str, Any]]], None] | None = None,
+        via_gateway: bool = False,
+        gateway_bridge: bool = False,
+        gateway_channel: int = 0,
+        kombi_mode: bool = False,
+    ) -> None:
+        super().__init__(parent)
+        self.conn = conn
+        self.runner = runner
+        self._part_number = part_number
+        self._last_msg = initial_msg
+        self._last_tone = initial_tone
+        self._status_sink = status_sink
+        self._dtcs_sink = dtcs_sink
+        self._last_dtcs: list[dict[str, Any]] = list(initial_dtcs or [])
+        self._proc_buttons: list[QWidget] = []
+        self._mfl_buttons: list[QWidget] = []
+        self.via_gateway = bool(via_gateway)
+        self.gateway_bridge = bool(gateway_bridge)
+        self.gateway_channel = int(gateway_channel)
+        self.kombi_mode = bool(kombi_mode)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(7)
+
+        lay.addWidget(controls.build_bench_bar(self))
+
+        mid = QHBoxLayout()
+        mid.setContentsMargins(0, 0, 0, 0)
+        mid.setSpacing(7)
+        mid.addWidget(controls.build_mfl_pad(self), 0)
+        mid.addWidget(controls.build_packet_sender(self), 1)
+        lay.addLayout(mid)
+
+        lay.addWidget(controls.build_procedures_section(self))
+        lay.addWidget(self.strip_result)
+
+        self._sweep_timer = QTimer(self)
+        self._sweep_timer.setInterval(120)
+        self._sweep_timer.timeout.connect(self._sync_sweep_readouts)
+
+        panel_ref = weakref.ref(self)
+        runner_ref = self.runner
+
+        def _busy_slot(busy: bool) -> None:
+            panel = panel_ref()
+            if panel is not None and _qt_valid(panel):
+                panel._on_runner_busy(busy)
+
+        def _disconnect_busy(
+            *_a: Any, r: OperationRunner = runner_ref, s: Callable[[bool], None] = _busy_slot
+        ) -> None:
+            with contextlib.suppress(RuntimeError, TypeError):
+                r.busy_changed.disconnect(s)
+
+        self._busy_slot = _busy_slot
+        runner_ref.busy_changed.connect(_busy_slot)
+        self.destroyed.connect(_disconnect_busy)
+
+        self.sync_state()
+
+    def _on_runner_busy(self, _busy: bool) -> None:
+        self.sync_state()
+
+    def sync_state(self) -> None:
+        if not _qt_valid(self):
+            return
+        busy = self.runner.is_busy
+        for b in self._proc_buttons:
+            if _qt_valid(b):
+                b.setEnabled(not busy)
+        if _qt_valid(self.btn_send_pkt):
+            self.btn_send_pkt.setEnabled(not busy and not self.via_gateway)
+        self._refresh_ui()
+
+    def apply_external_status(self, text: str, tone: str) -> None:
+        if not _qt_valid(self) or not _qt_valid(self.lbl_status):
+            return
+        self._last_msg = text
+        self._last_tone = tone
+        self.lbl_status.setText(text)
+        set_tone(self.lbl_status, tone)
+        self.strip_result.setVisible(bool(text))
+
+    def apply_external_dtcs(self, dtcs: list[dict[str, Any]]) -> None:
+        if not _qt_valid(self) or not _qt_valid(self.btn_dtc_details):
+            return
+        self._last_dtcs = list(dtcs)
+        self.btn_dtc_details.setVisible(bool(self._last_dtcs))
+
+    def _prepare_link_params(self) -> tuple[Any | None, str, str, bool] | None:
+        """Check in-memory reusable link or validate adapter readiness on the GUI thread without blocking CAN I/O."""
+        services = self.services()
+        port = self.conn.port
+        iface = self.conn.interface or "slcan"
+        via_gw = self.via_gateway
+        existing = services.active_link(port or None, iface or None)
+        if existing is not None and existing.via_gateway == via_gw:
+            return existing, port, iface, via_gw
+        if not services.ensure_ready(self.conn, self):
+            return None
+        if not _qt_valid(self):
+            return None
+        return None, self.conn.port, self.conn.interface or "slcan", self.via_gateway
+
+    def _set_status(self, text: str, tone: str = "info") -> None:
+        self._last_msg = text
+        self._last_tone = tone
+        if self._status_sink is not None:
+            self._status_sink(text, tone)
+        if not _qt_valid(self) or not _qt_valid(self.lbl_status):
+            return
+        self.lbl_status.setText(text)
+        set_tone(self.lbl_status, tone)
+        self.strip_result.setVisible(bool(text))
+        if text:
+            self.note.emit(text)
+        self._refresh_ui()
+        self.state_changed.emit()
+
+    def _update_gauge_labels(self) -> None:
+        self.lbl_spd_val.setText(f"{self.sld_speed.value()} " + tr("км/ч", "km/h"))
+        self.lbl_rpm_val.setText(f"{self.sld_rpm.value()} " + tr("об/мин", "rpm"))
+
+    def _on_kl15_toggled(self, checked: bool) -> None:
+        services = self.services()
+        if self.runner.is_busy or self.via_gateway:
+            self._refresh_ui()
+            return
+        if not checked:
+            link = services.active_link()
+            self._sweep_timer.stop()
+            if link is None:
+                self._set_status(tr("Зажигание KL15 выключено.", "KL15 ignition turned OFF."), "muted")
+                return
+
+            def task_off(_rep: Any) -> bool:
+                link.set_kl15(False)
+                return True
+
+            self.runner.run_task(
+                tr("Выключение зажигания KL15", "Turning KL15 ignition OFF"),
+                task_off,
+                on_success=lambda _r: QTimer.singleShot(
+                    0,
+                    lambda: (
+                        _qt_valid(self)
+                        and self._set_status(tr("Зажигание KL15 выключено.", "KL15 ignition turned OFF."), "muted")
+                    ),
+                ),
+            )
+            return
+
+        params = self._prepare_link_params()
+        if params is None:
+            if _qt_valid(self):
+                self.sw_kl15.setChecked(False)
+            return
+        existing, port, iface, via_gw = params
+
+        def task_on(_rep: Any) -> bool:
+            lnk = (
+                existing if existing is not None else services.open_link(port, interface=iface, via_gateway=via_gw)
+            )
+            lnk.set_kl15(True)
+            return True
+
+        self.runner.run_task(
+            tr("Включение зажигания KL15", "Turning KL15 ignition ON"),
+            task_on,
+            on_success=lambda _r: QTimer.singleShot(
+                0,
+                lambda: (
+                    _qt_valid(self)
+                    and self._set_status(tr("Зажигание KL15 включено.", "KL15 ignition turned ON."), "ok")
+                ),
+            ),
+        )
+
+    def _on_drive_toggled(self, checked: bool) -> None:
+        services = self.services()
+        if self.runner.is_busy or self.via_gateway:
+            self._refresh_ui()
+            return
+        if not checked:
+            link = services.active_link()
+            self._sweep_timer.stop()
+            if link is None:
+                self._set_status(tr("Эмуляция движения остановлена.", "Drive simulation stopped."), "muted")
+                return
+
+            def task_stop(_rep: Any) -> bool:
+                link.stop_drive_simulation()
+                return True
+
+            self.runner.run_task(
+                tr("Остановка эмуляции движения", "Stopping drive simulation"),
+                task_stop,
+                on_success=lambda _r: QTimer.singleShot(
+                    0,
+                    lambda: (
+                        _qt_valid(self)
+                        and self._set_status(
+                            tr("Эмуляция движения остановлена.", "Drive simulation stopped."), "muted"
+                        )
+                    ),
+                ),
+            )
+            return
+
+        params = self._prepare_link_params()
+        if params is None:
+            if _qt_valid(self):
+                self.sw_drive.setChecked(False)
+            return
+        existing, port, iface, via_gw = params
+        auto = self.btn_auto_sweep.isChecked()
+        speed_val = float(self.sld_speed.value())
+        rpm_val = float(self.sld_rpm.value())
+
+        def task_start(_rep: Any) -> bool:
+            lnk = (
+                existing if existing is not None else services.open_link(port, interface=iface, via_gateway=via_gw)
+            )
+            lnk.set_drive_targets(speed_kmh=speed_val, rpm=rpm_val, auto_sweep=auto)
+            lnk.start_drive_simulation(auto_sweep=auto)
+            return True
+
+        def on_started(_r: Any) -> None:
+            if not _qt_valid(self):
+                return
+            if auto:
+                self._sweep_timer.start()
+            self._set_status(tr("Эмуляция движения запущена.", "Drive simulation started."), "ok")
+
+        self.runner.run_task(
+            tr("Запуск эмуляции движения", "Starting drive simulation"),
+            task_start,
+            on_success=lambda r: QTimer.singleShot(0, lambda res=r: on_started(res)),
+        )
+
+    def _on_manual_gauge_moved(self, _val: int) -> None:
+        services = self.services()
+        if self.btn_auto_sweep.isChecked():
+            self.btn_auto_sweep.setChecked(False)
+        self._update_gauge_labels()
+        link = services.active_link()
+        if link is not None:
+            link.set_drive_targets(
+                speed_kmh=float(self.sld_speed.value()),
+                rpm=float(self.sld_rpm.value()),
+                auto_sweep=False,
+            )
+
+    def _on_auto_sweep_clicked(self) -> None:
+        services = self.services()
+        auto = self.btn_auto_sweep.isChecked()
+        link = services.active_link()
+        if link is not None:
+            link.set_drive_targets(
+                speed_kmh=float(self.sld_speed.value()),
+                rpm=float(self.sld_rpm.value()),
+                auto_sweep=auto,
+            )
+            if link.is_drive_simulation_running() and auto:
+                self._sweep_timer.start()
+            else:
+                self._sweep_timer.stop()
+
+    def _sync_sweep_readouts(self) -> None:
+        services = self.services()
+        if not _qt_valid(self):
+            return
+        link = services.active_link()
+        if link is None or not link.is_drive_simulation_running() or not link.sim_auto_sweep:
+            self._sweep_timer.stop()
+            return
+        self.sld_speed.blockSignals(True)
+        self.sld_rpm.blockSignals(True)
+        self.sld_speed.setValue(round(link.sim_speed_kmh))
+        self.sld_rpm.setValue(round(link.sim_rpm))
+        self.sld_speed.blockSignals(False)
+        self.sld_rpm.blockSignals(False)
+        self._update_gauge_labels()
+
+    def _on_preset_selected(self, idx: int) -> None:
+        item = self.cmb_preset.itemData(idx)
+        if isinstance(item, tuple) and len(item) == 3:
+            cid, ext, hex_str = item
+            self.ed_can_id.setText(f"{cid:08X}" if ext else f"{cid:03X}")
+            self.ed_can_data.setText(hex_str)
+
+    def _send_mfl(self, code: int, event: int, title: str) -> None:
+        services = self.services()
+        if self.runner.is_busy or self.via_gateway:
+            return
+        params = self._prepare_link_params()
+        if params is None:
+            return
+        existing, port, iface, via_gw = params
+
+        def task(_rep: Any) -> bool:
+            lnk = (
+                existing if existing is not None else services.open_link(port, interface=iface, via_gateway=via_gw)
+            )
+            lnk.send_mfl_button(code, event, hold_s=0.15)
+            return True
+
+        self.runner.run_task(
+            tr(f"Кнопка руля: {title}", f"Steering button: {title}"),
+            task,
+            on_success=lambda _r: QTimer.singleShot(
+                0,
+                lambda: (
+                    _qt_valid(self)
+                    and self._set_status(
+                        tr(f"Нажата кнопка руля: {title}", f"Steering button pressed: {title}"),
+                        "ok",
+                    )
+                ),
+            ),
+        )
+
+    def _send_selected_packet(self) -> None:
+        services = self.services()
+        if self.runner.is_busy or self.via_gateway:
+            return
+        try:
+            arb_id, extended = parse_id(self.ed_can_id.text())
+            data = parse_hex(self.ed_can_data.text(), 8)
+        except Exception as exc:
+            self._set_status(str(exc), "err")
+            return
+        params = self._prepare_link_params()
+        if params is None:
+            return
+        existing, port, iface, via_gw = params
+        id_fmt = f"0x{arb_id:08X}" if extended else f"0x{arb_id:03X}"
+        hex_str = data.hex(" ").upper()
+
+        def task(_rep: Any) -> bool:
+            lnk = (
+                existing if existing is not None else services.open_link(port, interface=iface, via_gateway=via_gw)
+            )
+            lnk.send_frame(arb_id, data, extended=extended)
+            return True
+
+        self.runner.run_task(
+            tr(f"Отправка CAN {id_fmt}", f"Sending CAN {id_fmt}"),
+            task,
+            on_success=lambda _r: QTimer.singleShot(
+                0,
+                lambda: (
+                    _qt_valid(self)
+                    and self._set_status(
+                        tr(f"Отправлено {id_fmt}: {hex_str}", f"Sent {id_fmt}: {hex_str}"),
+                        "ok",
+                    )
+                ),
+            ),
+        )
+
+    def _clear_dtcs_sync(self) -> str | None:
+        """Clear cluster DTCs asynchronously via OperationRunner (never blocks the Qt main thread)."""
+        services = self.services()
+        if self.runner.is_busy:
+            self.dtc_clear_failed.emit()
+            return None
+        params = self._prepare_link_params()
+        if params is None:
+            self.dtc_clear_failed.emit()
+            return None
+        existing, port, iface, via_gw = params
+        sink = self._status_sink
+        dtcs_sink = self._dtcs_sink
+        is_kombi = self.kombi_mode
+
+        def task(rep: Any) -> dict[str, Any]:
+            if is_kombi:
+                from contitool.can.kombi import _managed_kombi_session, kombi_run_procedure
+
+                if via_gw and existing is None:
+                    with _managed_kombi_session(port, interface=iface, keep_open=False, via_gateway=True) as lnk:
+                        return kombi_run_procedure(lnk, "clear_dtc", reporter=rep)
+                lnk = (
+                    existing
+                    if existing is not None
+                    else services.open_link(port, interface=iface, via_gateway=via_gw)
+                )
+                return kombi_run_procedure(lnk, "clear_dtc", reporter=rep)
+            lnk = (
+                existing if existing is not None else services.open_link(port, interface=iface, via_gateway=via_gw)
+            )
+            return fpke_run_procedure(lnk, "clear_dtc", reporter=rep)
+
+        def done(res: dict[str, Any]) -> None:
+            msg = str(res.get("summary") or tr("Ошибки блока сброшены.", "Fault codes cleared."))
+            if dtcs_sink is not None:
+                dtcs_sink([])
+            if sink is not None:
+                sink(msg, "ok")
+            if not _qt_valid(self):
+                return
+            self._last_dtcs = []
+            if _qt_valid(self.btn_dtc_details):
+                self.btn_dtc_details.setVisible(False)
+            self._set_status(msg, "ok")
+            self.dtc_cleared.emit(msg)
+
+        self.runner.run_task(
+            tr("Сброс ошибок блока", "Clearing fault codes"),
+            task,
+            on_success=lambda res: QTimer.singleShot(0, lambda r=res: done(r)),
+        )
+        return None
+
+    def show_dtc_dialog(self) -> None:
+        services = self.services()
+        if not self._last_dtcs or not _qt_valid(self):
+            return
+        dlg = FpkeDtcDialog(
+            self._last_dtcs,
+            part_number=self._part_number,
+            clear_callback=self._clear_dtcs_sync,
+            parent=self.window(),
+        )
+
+        def _on_op_done(ok: bool, _msg: str, _path: Any) -> None:
+            if not ok:
+                dlg.reset_clear_button()
+
+        self.dtc_cleared.connect(dlg.finish_clear)
+        self.dtc_clear_failed.connect(dlg.reset_clear_button)
+        self.runner.operation_finished.connect(_on_op_done)
+        try:
+            services.run_dialog(dlg)
+        finally:
+            with contextlib.suppress(RuntimeError, TypeError):
+                self.dtc_cleared.disconnect(dlg.finish_clear)
+            with contextlib.suppress(RuntimeError, TypeError):
+                self.dtc_clear_failed.disconnect(dlg.reset_clear_button)
+            with contextlib.suppress(RuntimeError, TypeError):
+                self.runner.operation_finished.disconnect(_on_op_done)
+
+    def _run_proc(self, proc_id: str, title: str) -> None:
+        services = self.services()
+        if self.runner.is_busy:
+            return
+        if self.kombi_mode:
+            from contitool.can.kombi import can_kombi_run_sl7_action, kombi_run_procedure
+
+            if self.via_gateway and proc_id in ("ensure_sl7", "ensure_level8"):
+                if not services.ensure_ready(self.conn, self) or not _qt_valid(self):
+                    return
+                port = self.conn.port
+                iface = self.conn.interface or "slcan"
+                via_gw = self.via_gateway
+
+                def task(rep: Any) -> dict[str, Any]:
+                    return can_kombi_run_sl7_action(
+                        port,
+                        lambda lnk, r: kombi_run_procedure(lnk, proc_id, reporter=r),
+                        interface=iface,
+                        via_gateway=via_gw,
+                        reporter=rep,
+                    )
+            else:
+                params = self._prepare_link_params()
+                if params is None:
+                    return
+                existing, port, iface, via_gw = params
+
+                def task(rep: Any) -> dict[str, Any]:
+                    lnk = (
+                        existing
+                        if existing is not None
+                        else services.open_link(port, interface=iface, via_gateway=via_gw)
+                    )
+                    return kombi_run_procedure(lnk, proc_id, reporter=rep)
+        else:
+            needs_l8 = proc_id == "ensure_level8"
+            if self.via_gateway and needs_l8:
+                if not services.ensure_ready(self.conn, self) or not _qt_valid(self):
+                    return
+                port = self.conn.port
+                iface = self.conn.interface or "slcan"
+                via_gw = self.via_gateway
+                gw_br = self.gateway_bridge
+                gw_ch = self.gateway_channel
+
+                def task(rep: Any) -> dict[str, Any]:
+                    return can_fpke_run_level8_action(
+                        port,
+                        lambda lnk, r: fpke_run_procedure(lnk, proc_id, reporter=r),
+                        interface=iface,
+                        via_gateway=via_gw,
+                        gateway_bridge=gw_br,
+                        gateway_channel=gw_ch,
+                        reporter=rep,
+                    )
+            else:
+                params = self._prepare_link_params()
+                if params is None:
+                    return
+                existing, port, iface, via_gw = params
+
+                def task(rep: Any) -> dict[str, Any]:
+                    lnk = (
+                        existing
+                        if existing is not None
+                        else services.open_link(port, interface=iface, via_gateway=via_gw)
+                    )
+                    return fpke_run_procedure(lnk, proc_id, reporter=rep)
+
+        sink = self._status_sink
+        dtcs_sink = self._dtcs_sink
+
+        def done(res: dict[str, Any]) -> None:
+            summary = str(res.get("summary", title))
+            dtcs = list(res.get("dtcs") or []) if proc_id == "read_dtc" else []
+            tone = "warn" if (proc_id == "read_dtc" and dtcs) else "ok"
+            if proc_id in ("read_dtc", "clear_dtc") and dtcs_sink is not None:
+                dtcs_sink(dtcs if proc_id == "read_dtc" else [])
+            if sink is not None:
+                sink(summary, tone)
+            if not _qt_valid(self):
+                return
+            if proc_id == "read_dtc":
+                self._last_dtcs = dtcs
+                if _qt_valid(self.btn_dtc_details):
+                    self.btn_dtc_details.setVisible(bool(dtcs))
+            elif proc_id == "clear_dtc":
+                self._last_dtcs = []
+                if _qt_valid(self.btn_dtc_details):
+                    self.btn_dtc_details.setVisible(False)
+            self._set_status(summary, tone)
+            if (
+                proc_id == "read_dtc"
+                and dtcs
+                and self.window().isVisible()
+                and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
+            ):
+                self.show_dtc_dialog()
+
+        self.runner.run_task(
+            title,
+            task,
+            on_success=lambda res: QTimer.singleShot(0, lambda: done(res)),
+        )
+
+    def _refresh_ui(self) -> None:
+        services = self.services()
+        if not _qt_valid(self) or not _qt_valid(self.sw_kl15):
+            return
+        link = services.active_link()
+        direct_only = not self.via_gateway
+        gw_tip = (
+            tr(
+                "Доступно только при прямом подключении к CAN приборной панели (T18). Через шлюз J533 работают UDS-процедуры.",
+                "Available only on a direct connection to the cluster CAN bus (T18). UDS procedures work via J533 gateway.",
+            )
+            if not direct_only
+            else ""
+        )
+        for ctrl in (
+            self.sw_kl15,
+            self.sw_drive,
+            self.sld_speed,
+            self.sld_rpm,
+            self.btn_auto_sweep,
+            self.cmb_preset,
+            self.ed_can_id,
+            self.ed_can_data,
+            self.btn_send_pkt,
+            *self._mfl_buttons,
+        ):
+            if _qt_valid(ctrl):
+                ctrl.setEnabled(direct_only and not self.runner.is_busy)
+                if not direct_only:
+                    ctrl.setToolTip(gw_tip)
+
+        kl15_on = bool(direct_only and link and link.is_keepalive_running())
+        drv_on = bool(direct_only and link and link.is_drive_simulation_running())
+        lvl8_on = bool(link and link.level8_active)
+
+        self.sw_kl15.blockSignals(True)
+        self.sw_kl15.setChecked(kl15_on)
+        self.sw_kl15.blockSignals(False)
+
+        self.sw_drive.blockSignals(True)
+        self.sw_drive.setChecked(drv_on)
+        self.sw_drive.blockSignals(False)
+
+        if link is not None and drv_on and link.sim_auto_sweep and not self._sweep_timer.isActive():
+            self._sweep_timer.start()
+
+        if self.via_gateway:
+            self.lbl_access_state.setText(
+                tr("Через шлюз J533 (RAM-мост)", "Via J533 gateway (RAM-Bridge)")
+                if self.gateway_bridge
+                else tr("Через шлюз J533 (UDS)", "Via J533 gateway (UDS)")
+            )
+            set_tone(self.lbl_access_state, "ok" if self.gateway_bridge else "info")
+            self.lbl_access_state.setVisible(True)
+        elif lvl8_on:
+            self.lbl_access_state.setText(
+                tr("● Уровень SL 7", "● Level SL 7") if self.kombi_mode else tr("● Уровень 8", "● Level 8")
+            )
+            set_tone(self.lbl_access_state, "ok")
+            self.lbl_access_state.setVisible(True)
+        elif link is not None:
+            self.lbl_access_state.setText(tr("● Подключено", "● Connected"))
+            set_tone(self.lbl_access_state, "info")
+            self.lbl_access_state.setVisible(True)
+        else:
+            self.lbl_access_state.setText("")
+            self.lbl_access_state.setVisible(False)

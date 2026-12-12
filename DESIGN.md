@@ -190,12 +190,26 @@ The shared code lives under `src/contitool/gui/`.
 | Target names, addresses and selection | `targets.py`, `screens/start.py` and `widgets/vehicle_map.py` |
 | Scan results | `screens/bus.py` and `widgets/topology.py` |
 | ECU identity, navigation and summary | `widgets/unit_screen.py` and `assets/workspace.qss` |
-| 2Q0 radar data and pending settings | `screens/ars4b_overview.py` renders only observed data. `screens/ars4b.py` owns the draft and file views. |
+| 2Q0 radar data and pending settings | `screens/ars4b_overview.py` renders observed data. `ars4b/pages/settings.py` edits a separate draft. |
 | Forms and command rows | `widgets/fields.py`, `widgets/action_row.py`, `widgets/commands.py` and `widgets/page.py` |
 | Paths and multiline checkboxes | `widgets/labels.py` |
 | Search in logs and reports | `widgets/find_bar.py` |
 | Transitions and reduced motion | `motion.py` |
 
-Run `QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_gui_reskin.py` for focused checks.
+### Cluster and radar workspaces
+
+`screens/fpke.py`, `screens/kombi.py` and `screens/ars4b.py` are the Qt entry points. They connect the window, the runner and the active page. Existing imports and command signatures stay stable. Kombi inherits the common cluster controls and overrides its own pages and file handling.
+
+| Responsibility | FPK_E and Kombi | 2Q0 radar |
+| --- | --- | --- |
+| Document, pending values and retained choices | `cluster/state.py` | `ars4b/state.py` |
+| Identity and sidebar | `cluster/navigation.py` | `ars4b/navigation.py` |
+| Form layout and widget bindings | `cluster/pages/` | `ars4b/pages/` |
+| Commands and worker callbacks | `cluster/actions/` | `ars4b/actions/` |
+| Dialogs | `dialogs/cluster.py`, `dialogs/cluster_learning.py` | `dialogs/ars4b.py` |
+
+Page builders can run again on a language change. Keep form values in the owning document or draft, and keep long-running tasks on the worker. Before applying an asynchronous result, check the session that requested it. The document determines which files are available to the problem report dialog. The user chooses which ones to attach.
+
+Run `QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_gui_reskin.py tests/test_gui_documents.py` for focused checks.
 Review both languages at 940 × 640 and 1180 × 840 with the journal open and closed.
 Keep keyboard focus distinct from selection. Provide a text or symbol cue when a state changes.

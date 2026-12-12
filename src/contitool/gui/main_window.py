@@ -172,8 +172,7 @@ class MainWindow(QMainWindow):
             self.runner,
             cluster_provider=self._provide_fpke_cluster_material,
         )
-        self._screens = {
-            "j533": self.ecu_screen,
+        units = {
             "fpke": self.fpke_screen,
             "kombi": self.kombi_screen,
             "bcm": self.bcm_screen,
@@ -182,7 +181,8 @@ class MainWindow(QMainWindow):
             "elv": self.elv_screen,
         }
         # The gateway keeps its document in Workspace. Other screens own their state.
-        self._documents = {**self._screens, "j533": self.ws}
+        self._screens = {"j533": self.ecu_screen, **units}
+        self._documents = {"j533": self.ws, **units}
         self.stack.addWidget(self.start_screen)
         self.stack.addWidget(self.bus_screen)
         for screen in self._screens.values():
@@ -407,8 +407,8 @@ class MainWindow(QMainWindow):
             scr = self.kombi_screen
         if scr is None:
             return None
-        df_bytes = scr._working_dflash_bytes
-        cf_bytes = scr._cflash_bytes
+        df_bytes = scr.document.working_dflash_bytes
+        cf_bytes = scr.document.cflash_bytes
         if df_bytes is not None:
             return {
                 "dflash_bytes": df_bytes,
@@ -416,7 +416,7 @@ class MainWindow(QMainWindow):
                 "s0_hex": str(getattr(scr, "_cached_s0_hex", "") or ""),
                 "s1_hex": str(getattr(scr, "_cached_s1_hex", "") or ""),
             }
-        df_path = scr._working_dflash_path or scr.files.get("dflash")
+        df_path = scr.document.working_dflash_path or scr.files.get("dflash")
         if df_path is None or not df_path.is_file():
             return None
         cf_path = scr.files.get("cflash")
@@ -459,12 +459,14 @@ class MainWindow(QMainWindow):
             radar = self.mrr_screen
             return bool(radar._passport or radar._status or radar._ika_hex or radar._gfa_hex)
         if unit == "ars4b":
-            radar = self.ars4b_screen
-            return bool(radar._passport or radar._status or radar._keys)
+            session = self.ars4b_screen.session
+            return bool(session.passport or session.status or session.keys)
         if unit == "bcm":
             return bool(self.bcm_screen._ika_hex or self.bcm_screen._gfa_hex or self.bcm_screen._status)
-        if unit in ("fpke", "kombi"):
-            return bool(self._screens[unit].files)
+        if unit == "fpke":
+            return bool(self.fpke_screen.files)
+        if unit == "kombi":
+            return bool(self.kombi_screen.files)
         return self.ws.is_open
 
 
@@ -991,8 +993,8 @@ class MainWindow(QMainWindow):
                     )
             elif ecu.kind == "ars4b" and self.ars4b_screen.is_open:
                 ars_pn = (
-                    self.ars4b_screen._passport.get("part_number")
-                    or self.ars4b_screen._passport.get("hw_part_number")
+                    self.ars4b_screen.session.passport.get("part_number")
+                    or self.ars4b_screen.session.passport.get("hw_part_number")
                     or ""
                 ).replace(" ", "").upper()
                 if not ars_pn or not ecu_pn or ars_pn == ecu_pn:
@@ -2017,38 +2019,11 @@ class MainWindow(QMainWindow):
         """Non-blocking: the log and the screen stay usable while the offer is open; a newer failure replaces it."""
         if self._report_dlg is not None:
             self._report_dlg.close()
+        dumps: dict[str, Path]
         if self._is_kombi_active():
-            dumps: dict[str, Path] = {}
-            orig_df = self.kombi_screen._orig_dflash_path
-            if orig_df is not None and orig_df.is_file():
-                dumps[f"loaded/{orig_df.name}"] = orig_df
-            for kind, p in self.kombi_screen.files.items():
-                if kind == "dflash" and orig_df is not None:
-                    continue
-                if p is not None and p.is_file():
-                    dumps[f"loaded/{p.name}"] = p
-            work_df = self.kombi_screen._working_dflash_path
-            if self.kombi_screen.is_dflash_modified and work_df is not None and work_df.is_file():
-                dumps[f"edited/{work_df.name}"] = work_df
+            dumps = self.kombi_screen.document.report_files(include_code_edits=False)
         elif self._is_fpke_active():
-            dumps = {}
-            orig_df = self.fpke_screen._orig_dflash_path
-            orig_cf = self.fpke_screen._orig_cflash_path
-            if orig_df is not None and orig_df.is_file():
-                dumps[f"loaded/{orig_df.name}"] = orig_df
-            if orig_cf is not None and orig_cf.is_file():
-                dumps[f"loaded/{orig_cf.name}"] = orig_cf
-            for kind, p in self.fpke_screen.files.items():
-                if (kind == "dflash" and orig_df is not None) or (kind == "cflash" and orig_cf is not None):
-                    continue
-                if p is not None and p.is_file():
-                    dumps[f"loaded/{p.name}"] = p
-            work_df = self.fpke_screen._working_dflash_path
-            if self.fpke_screen.is_dflash_modified and work_df is not None and work_df.is_file():
-                dumps[f"edited/{work_df.name}"] = work_df
-            work_cf = self.fpke_screen._working_cflash_path
-            if self.fpke_screen.is_cflash_modified and work_cf is not None and work_cf.is_file():
-                dumps[f"edited/{work_cf.name}"] = work_cf
+            dumps = self.fpke_screen.document.report_files(include_code_edits=True)
         elif self._is_bcm_active():
             dumps = {}
         elif self._is_mrr_active():
@@ -2068,12 +2043,7 @@ class MainWindow(QMainWindow):
                         if cand.is_file():
                             dumps.setdefault(f"loaded/{cand.name}", cand)
         elif self._is_ars4b_active():
-            dumps = {}
-            for p in (self.ars4b_screen._last_mem_report.get("file"),):
-                if p:
-                    p_path = Path(str(p))
-                    if p_path.is_file():
-                        dumps[f"loaded/{p_path.name}"] = p_path
+            dumps = self.ars4b_screen.session.report_files()
         elif self._is_elv_active():
             dumps = {}
             df_path = self.elv_screen._dflash_path
