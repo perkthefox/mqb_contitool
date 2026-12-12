@@ -127,6 +127,9 @@ def build() -> None:
         "--hidden-import=usb",
         "--hidden-import=gs_usb",
     ]
+    for pattern in ("*.qss", "*.svg", "*.webp"):
+        source = SRC_DIR / "contitool/gui/assets" / pattern
+        pyi_args.append(f"--add-data={source}{os.pathsep}contitool/gui/assets")
     # inside the bundle, so they are part of what PyInstaller signs on macOS
     pyi_args += [f"--add-data={ROOT_DIR / name}{os.pathsep}{name if name == 'LICENSES' else '.'}" for name in LEGAL_FILES]
     if sys_name == "Darwin":

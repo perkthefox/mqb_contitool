@@ -21,17 +21,19 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QTableView,
     QVBoxLayout,
     QWidget,
 )
 
-from contitool.gui import theme
+from contitool.gui import icons, theme
 from contitool.gui.can_session import CanSession, TraceRow, parse_hex, parse_id
-from contitool.gui.connection import CanConnection, ConnectionDialog, ensure_ready
+from contitool.gui.connection import CanConnection, ensure_ready
 from contitool.gui.theme import mono_font, set_tone
-from contitool.gui.widgets.page import Section, button, hint, run_dialog, vdivider
+from contitool.gui.widgets.labels import PathLabel
+from contitool.gui.widgets.page import Section, button, hint
 from contitool.gui.worker import OperationRunner
 from contitool.i18n import subscribe_lang_change, tr
 from contitool.report import Failure
@@ -185,6 +187,7 @@ class TerminalScreen(QWidget):
     """Connection bar, live trace, and a send line for raw frames or UDS requests."""
 
     problem = Signal(object)  # Failure: the link closed with an error
+    adapter_in_use = Signal(bool)
 
     def __init__(self, conn: CanConnection, runner: OperationRunner, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -197,7 +200,7 @@ class TerminalScreen(QWidget):
         self._rx = self._tx = 0
 
         body = QVBoxLayout(self)
-        body.setContentsMargins(28, 20, 28, 20)
+        body.setContentsMargins(24, 16, 24, 16)
         body.setSpacing(14)
         body.addWidget(self._build_link_bar())
         body.addWidget(self._build_trace(), 1)
@@ -214,14 +217,12 @@ class TerminalScreen(QWidget):
 
     # ────────────────────────────── layout ──────────────────────────────
     def _build_link_bar(self) -> QWidget:
-        sec = Section()
-        sec.hide_head()
-        sec.body.setContentsMargins(14, 10, 14, 10)
-        row = QHBoxLayout()
-        row.setSpacing(10)
+        bar = QWidget()
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(12)
         self.btn_connect = button("", "PrimaryBtn", slot=self._on_connect_clicked)
-        self.btn_connect.setMinimumWidth(120)
-        self.lbl_link = QLabel()
+        self.lbl_link = PathLabel()
         self.lbl_link.setObjectName("FieldLabel")
         self.cmb_bitrate = QComboBox()
         saved = int(QSettings().value("terminal/bitrate", 500_000))
@@ -231,24 +232,18 @@ class TerminalScreen(QWidget):
         self.cmb_bitrate.currentIndexChanged.connect(
             lambda _i: QSettings().setValue("terminal/bitrate", self.cmb_bitrate.currentData())
         )
-        self.btn_settings = button("", "InlineBtn", slot=lambda: run_dialog(ConnectionDialog(self.conn, self)))
         self.lbl_state = QLabel()
         self.lbl_state.setObjectName("StatusReadout")
-        sep = vdivider()
-        sep.setFixedHeight(14)
         self.lbl_counts = QLabel()
-        self.lbl_counts.setFont(mono_font(12))
+        self.lbl_counts.setFont(mono_font(13))
         set_tone(self.lbl_counts, "muted")
-        for w in (self.btn_connect, self.lbl_link, self.cmb_bitrate, self.btn_settings):
-            row.addWidget(w, 0, Qt.AlignmentFlag.AlignVCenter)
-        row.addStretch(1)
-        row.addWidget(self.lbl_state, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(self.lbl_state)
+        row.addWidget(self.lbl_link, 1)
+        row.addWidget(self.lbl_counts)
         row.addSpacing(8)
-        row.addWidget(sep, 0, Qt.AlignmentFlag.AlignVCenter)
-        row.addSpacing(8)
-        row.addWidget(self.lbl_counts, 0, Qt.AlignmentFlag.AlignVCenter)
-        sec.body.addLayout(row)
-        return sec
+        row.addWidget(self.cmb_bitrate)
+        row.addWidget(self.btn_connect)
+        return bar
 
     def _build_trace(self) -> QWidget:
         self.sec_trace = Section()
@@ -258,13 +253,15 @@ class TerminalScreen(QWidget):
         self.lbl_filter.setObjectName("Hint")
         set_tone(self.lbl_filter, "muted")
         self.ed_filter = QLineEdit()
-        self.ed_filter.setFixedWidth(220)
+        self.ed_filter.setFixedWidth(190)
+        self.lbl_filter.setBuddy(self.ed_filter)
         self.ed_filter.setClearButtonEnabled(True)
         self.ed_filter.textChanged.connect(self._apply_filter)
         self.btn_pause = button("", "GhostBtn")
         self.btn_pause.setCheckable(True)
-        self.btn_clear = button("", "GhostBtn", slot=self._clear)
-        self.btn_save = button("", "GhostBtn", slot=self._save)
+        self.btn_pause.toggled.connect(self._refresh_pause)
+        self.btn_clear = button("", "GhostBtn", slot=self._clear, symbol="trash")
+        self.btn_save = button("", "GhostBtn", slot=self._save, symbol="save")
         for w in (self.lbl_filter, self.ed_filter, self.btn_pause, self.btn_clear, self.btn_save):
             self.sec_trace.head.addWidget(w, 0, Qt.AlignmentFlag.AlignVCenter)
 
@@ -277,7 +274,7 @@ class TerminalScreen(QWidget):
         self.table.setFont(mono_font(12))
         self.table.horizontalHeader().setFont(QApplication.font())
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(22)
+        self.table.verticalHeader().setDefaultSectionSize(26)
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)
         self.table.setWordWrap(False)
@@ -285,7 +282,7 @@ class TerminalScreen(QWidget):
         hdr = self.table.horizontalHeader()
         hdr.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         hdr.setStretchLastSection(True)
-        for col, width in enumerate((84, 70, 84, 44, 330)):
+        for col, width in enumerate((96, 80, 96, 60, 300)):
             self.table.setColumnWidth(col, width)
         hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         copy = QAction(self.table)
@@ -296,7 +293,27 @@ class TerminalScreen(QWidget):
         self.act_hide_id.triggered.connect(self._hide_selected_id)
         self.table.addAction(self.act_hide_id)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
+        self.sec_trace.body.setContentsMargins(12, 0, 12, 12)
         self.sec_trace.body.addWidget(self.table, 1)
+        self.empty_trace = QWidget(self.table.viewport())
+        self.empty_trace.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        center = QVBoxLayout(self.table.viewport())
+        center.addWidget(self.empty_trace, 0, Qt.AlignmentFlag.AlignCenter)
+        empty = QVBoxLayout(self.empty_trace)
+        empty.setSpacing(8)
+        graphic = QLabel()
+        graphic.setPixmap(icons.pixmap("wave", theme.INFO, 35))
+        self.empty_title = QLabel()
+        self.empty_title.setObjectName("SectionTitle")
+        self.empty_hint = QLabel()
+        self.empty_hint.setObjectName("Hint")
+        for label in (graphic, self.empty_title, self.empty_hint):
+            empty.addWidget(label, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.proxy.rowsInserted.connect(self._refresh_empty)
+        self.proxy.rowsRemoved.connect(self._refresh_empty)
+        self.proxy.modelReset.connect(self._refresh_empty)
+        self.model.rowsInserted.connect(self._refresh_empty)
+        self.model.modelReset.connect(self._refresh_empty)
         return self.sec_trace
 
     def _build_send(self) -> QWidget:
@@ -305,6 +322,8 @@ class TerminalScreen(QWidget):
         row = QHBoxLayout()
         row.setSpacing(8)
 
+        modes = QHBoxLayout()
+        modes.setSpacing(0)
         self.btn_mode_frame = QPushButton()
         self.btn_mode_uds = QPushButton()
         group = QButtonGroup(self)
@@ -313,8 +332,8 @@ class TerminalScreen(QWidget):
             b.setProperty("pos", pos)
             b.setCheckable(True)
             group.addButton(b)
-            row.addWidget(b)
-        row.addSpacing(8)
+            modes.addWidget(b)
+        self.sec_send.head.addLayout(modes)
 
         self.pages = QStackedWidget()
         # raw frame: ID + up to 8 bytes
@@ -323,7 +342,7 @@ class TerminalScreen(QWidget):
         self.cmb_frame.activated.connect(self._on_frame_preset_activated)
         self.lbl_id = QLabel()
         self.lbl_data_frame = QLabel()
-        self.pages.addWidget(self._fields(self.lbl_id, self.ed_id, self.lbl_data_frame, self.cmb_frame))
+        self.pages.addWidget(self._fields((self.lbl_id, self.ed_id), (self.lbl_data_frame, self.cmb_frame)))
         # UDS request over ISO-TP: target preset, request ID, response ID, service bytes
         self.cmb_target = QComboBox()
         self.cmb_target.addItem("", ("710", "77A"))
@@ -335,15 +354,19 @@ class TerminalScreen(QWidget):
         self.ed_tx = self._id_edit("710")
         self.ed_rx = self._id_edit("77A")
         self.cmb_uds = self._data_combo()
+        self.lbl_target = QLabel()
         self.lbl_tx, self.lbl_rx, self.lbl_data_uds = QLabel(), QLabel(), QLabel()
         self.pages.addWidget(
-            self._fields(self.cmb_target, self.lbl_tx, self.ed_tx, self.lbl_rx, self.ed_rx, self.lbl_data_uds, self.cmb_uds)
+            self._fields(
+                (self.lbl_target, self.cmb_target), (self.lbl_tx, self.ed_tx),
+                (self.lbl_rx, self.ed_rx), (self.lbl_data_uds, self.cmb_uds),
+            )
         )
         row.addWidget(self.pages, 1)
 
-        self.btn_send = button("", "PrimaryBtn", slot=self._send)
+        self.btn_send = button("", "PrimaryBtn", slot=self._send, symbol="send")
         self.btn_send.setMinimumWidth(110)
-        row.addWidget(self.btn_send)
+        row.addWidget(self.btn_send, 0, Qt.AlignmentFlag.AlignBottom)
         self.sec_send.body.addLayout(row)
 
         self.lbl_msg = hint()
@@ -390,27 +413,73 @@ class TerminalScreen(QWidget):
         cmb.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         cmb.setFont(mono_font(13))
         cmb.setMaxVisibleItems(16)
+        cmb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        cmb.setMinimumWidth(146)
         cmb.lineEdit().returnPressed.connect(self._send)
         return cmb
 
     @staticmethod
-    def _fields(*items: QWidget) -> QWidget:
+    def _fields(*fields: tuple[QLabel, QWidget]) -> QWidget:
         w = QWidget()
-        lay = QHBoxLayout(w)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
-        for it in items:
-            stretch = 1 if (isinstance(it, QComboBox) and it.isEditable()) else 0
-            lay.addWidget(it, stretch)
+        layout = QHBoxLayout(w)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        for label, field in fields:
+            column = QVBoxLayout()
+            column.setSpacing(5)
+            label.setObjectName("FieldKey")
+            label.setBuddy(field)
+            column.addWidget(label)
+            column.addWidget(field)
+            stretch = int(isinstance(field, QComboBox) and field.isEditable())
+            layout.addLayout(column, stretch)
         return w
+
+    def _refresh_pause(self) -> None:
+        paused = self.btn_pause.isChecked()
+        self.btn_pause.setText(tr("Продолжить", "Resume") if paused else tr("Пауза", "Pause"))
+        icons.decorate(self.btn_pause, "play" if paused else "pause")
+        self._refresh_empty()
+
+    def _refresh_empty(self) -> None:
+        if self.proxy.rowCount():
+            self.empty_trace.hide()
+            return
+        if self.model.rows:
+            title = tr("Нет совпадений", "No matching frames")
+            hint_text = tr("Измените фильтр ID или очистите его.", "Change or clear the ID filter.")
+        elif self.btn_pause.isChecked():
+            title = tr("Отображение приостановлено", "Display paused")
+            hint_text = tr("Нажмите «Продолжить», чтобы видеть новые кадры.", "Resume to see new frames.")
+        elif self._state == "on":
+            title = tr("Ожидание кадров", "Waiting for frames")
+            hint_text = tr("Адаптер подключён. Здесь появятся данные шины.", "The adapter is connected. Bus traffic will appear here.")
+        elif self._state == "connecting":
+            title = tr("Подключение…", "Connecting…")
+            hint_text = tr("Открываем канал адаптера.", "Opening the adapter channel.")
+        elif self._state == "err":
+            title = tr("Нет связи с адаптером", "Adapter unavailable")
+            hint_text = tr("Проверьте адаптер и скорость шины.", "Check the adapter and the bus speed.")
+        else:
+            title = tr("Нет данных CAN", "No CAN traffic yet")
+            if self.conn.ready:
+                hint_text = tr("Нажмите «Подключиться», чтобы увидеть кадры.", "Click Connect to start receiving frames.")
+            elif self.conn.port or self.conn.title:
+                hint_text = tr("Подтвердите параметры подключения адаптера.", "Confirm the adapter settings.")
+            else:
+                hint_text = tr("Выберите адаптер и нажмите «Подключиться».", "Select an adapter and click Connect.")
+        self.empty_title.setText(title)
+        self.empty_hint.setText(hint_text)
+        self.empty_trace.show()
 
     # ────────────────────────────── text & state ──────────────────────────────
     def retranslate_ui(self) -> None:
-        self.btn_settings.setText(tr("Адаптер…", "Adapter…"))
+        self.lbl_target.setText(tr("Блок", "ECU"))
+        self.cmb_bitrate.setAccessibleName(tr("Скорость шины", "Bus speed"))
         for i, br in enumerate(BITRATES):
             self.cmb_bitrate.setItemText(i, tr(f"{br // 1000} кбит/с", f"{br // 1000} kbit/s"))
         self.sec_trace.set_text(tr("Трафик", "Traffic"))
-        self.lbl_filter.setText(tr("Фильтр ID:", "Filter ID:"))
+        self.lbl_filter.setText(tr("Фильтр по ID", "Filter by ID"))
         self.ed_filter.setPlaceholderText(tr("710, 77A или -17F00010", "710, 77A or -17F00010"))
         self.ed_filter.setToolTip(
             tr(
@@ -421,9 +490,9 @@ class TerminalScreen(QWidget):
             )
         )
         self.act_hide_id.setText(tr("Скрыть этот ID", "Hide this ID"))
-        self.btn_pause.setText(tr("Пауза", "Pause"))
+        self._refresh_pause()
         self.btn_pause.setToolTip(tr("Не показывать новые кадры; ответы UDS по-прежнему видны", "Stop showing new frames; UDS replies still appear"))
-        self.btn_clear.setText(tr("Очистить", "Clear"))
+        self.btn_clear.setText(tr("Очистить список", "Clear list"))
         self.btn_save.setText(tr("Сохранить…", "Save…"))
         self.sec_send.set_text(tr("Отправка", "Send"))
         self.btn_mode_frame.setText(tr("CAN-кадр", "CAN frame"))
@@ -450,10 +519,11 @@ class TerminalScreen(QWidget):
             self._show_mode_hint()
 
     def _refresh_link(self) -> None:
-        if self.conn.port or self.conn.title:
-            self.lbl_link.setText(self.conn.display())
-        else:
-            self.lbl_link.setText(tr("Адаптер не настроен", "Adapter not set up"))
+        configured = self.conn.port or self.conn.title or self.conn.ready
+        self.lbl_link.set_path(self.conn.interface.upper() if configured else tr("Адаптер не настроен", "Adapter not set up"))
+        if configured:
+            self.lbl_link.setToolTip(self.conn.display())
+        self._refresh_empty()
 
     def _apply_state(self) -> None:
         tone, text = {
@@ -470,8 +540,10 @@ class TerminalScreen(QWidget):
         self.btn_connect.setObjectName("" if live else "PrimaryBtn")
         self.btn_connect.style().unpolish(self.btn_connect)
         self.btn_connect.style().polish(self.btn_connect)
+        icons.decorate(self.btn_connect, "plug")
+        self._refresh_empty()
         self.cmb_bitrate.setEnabled(not live)
-        self.btn_settings.setEnabled(not live)
+        self.adapter_in_use.emit(live)
         self.btn_send.setEnabled(self._state == "on")
         self.btn_send.setToolTip("" if self._state == "on" else tr("Сначала подключитесь к адаптеру", "Connect to the adapter first"))
         self._refresh_counts()
@@ -487,14 +559,14 @@ class TerminalScreen(QWidget):
         if self.btn_mode_uds.isChecked():
             self._say(
                 tr(
-                    "ISO-TP: ответ собирается целиком, ожидание 7F xx 78 обрабатывается автоматически. Комментарий — после #.",
-                    "ISO-TP: replies are reassembled and 7F xx 78 pending is handled automatically. Use # for comments.",
+                    "Ответ ISO-TP собирается автоматически. Если блок отвечает 7F xx 78, дождитесь результата. После # можно добавить комментарий.",
+                    "ISO-TP replies are assembled automatically. If you see 7F xx 78, wait for the final reply. Use # for comments.",
                 )
             )
         else:
             self._say(
                 tr(
-                    "До 8 байт данных. ID длиннее 3 знаков или > 7FF отправляется как 29-битный.",
+                    "Введите до 8 байт. Для ID длиннее трёх знаков или больше 7FF используется 29-битный формат.",
                     "Up to 8 data bytes. IDs > 3 hex digits or > 7FF are sent as 29-bit.",
                 )
             )
@@ -670,6 +742,8 @@ class TerminalScreen(QWidget):
             return
         set_tone(self.ed_filter, "")
         self.proxy.set_ids(show, hide)
+        if hasattr(self, "empty_trace"):
+            self._refresh_empty()
         QSettings().setValue("terminal/filter", text)
 
     def _hide_selected_id(self) -> None:

@@ -1,0 +1,513 @@
+"""Interaction contracts for the desktop shell. No adapters or user documents are used."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+from PySide6.QtCore import QAbstractAnimation, QSettings, Qt
+from PySide6.QtGui import QImage
+from PySide6.QtTest import QTest
+
+from contitool.can import FoundAdapter
+from contitool.gui import connection, motion, theme
+from contitool.gui.app import create_window
+from contitool.gui.can_session import TraceRow
+from contitool.gui.dialogs.settings import SettingsDialog
+from contitool.gui.widgets.page import TextResultDialog
+from contitool.i18n import get_lang, set_lang
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+
+@pytest.fixture
+def desktop(monkeypatch):
+    old_language = get_lang()
+    set_lang("en")
+    app, win = create_window()
+    prefs = QSettings()
+    saved = {k: prefs.value(k) for k in (motion.SETTING, "terminal/filter", "log/detailed")}
+    prefs.setValue(motion.SETTING, True)
+    monkeypatch.setattr(motion, "reduced_motion", lambda: False)
+    win.resize(940, 640)
+    win.show()
+    app.processEvents()
+    yield app, win
+    win.close()
+    for key, value in saved.items():
+        if value is None:
+            prefs.remove(key)
+        else:
+            prefs.setValue(key, value)
+    set_lang(old_language)
+
+
+def _finish(animation: QAbstractAnimation) -> None:
+    animation.setCurrentTime(animation.duration())
+
+
+def test_vehicle_and_keyboard_select_the_same_target_without_accessing_the_bus(desktop) -> None:
+    app, win = desktop
+    start = win.start_screen
+    calls = []
+    start.scan_bus_requested.connect(calls.append)
+    start.read_can_requested.connect(lambda: calls.append("read"))
+    assert not QImage(str(theme.ASSETS / "vehicle.webp")).isNull()
+    assert start.vehicle._vehicle.hasAlphaChannel()
+    for code, marker in start.vehicle._buttons.items():
+        QTest.mouseClick(marker, Qt.MouseButton.LeftButton)
+        app.processEvents()
+        assert start.selected_target_kind() == code
+        assert start._target_cards[code].isChecked()
+        assert start.btn_read.isVisible() and not start.btn_scan.isVisible()
+        assert start.btn_restore.isVisible() == (code == "j533")
+        QTest.mouseClick(start.vehicle._focus_label, Qt.MouseButton.LeftButton)
+        assert start.selected_target_kind() == "all"
+        assert start.btn_scan.isVisible()
+    start._target_cards["all"].setFocus()
+    QTest.keyClick(start._target_cards["all"], Qt.Key.Key_Down)
+    assert start.selected_target_kind() == "j533"
+    assert calls == [] and not win.runner.is_busy
+
+
+def test_last_selection_wins_mid_transition_and_survives_language_and_resize(desktop) -> None:
+    app, win = desktop
+    start = win.start_screen
+    start.set_target_kind("elv")
+    slide = start.selection.animation
+    assert slide.state() == QAbstractAnimation.State.Running
+    # The moving outline must stay outside the address, even on the first frame.
+    option = start._target_cards["elv"]
+    assert slide.startValue().right() > option.x() + option.address.geometry().right()
+    slide.setCurrentTime(60)
+    # A distant address must never look selected on the way to the new one.
+    assert start._target_cards["elv"].geometry().contains(start.selection.geometry())
+    start.set_target_kind("fpke")
+    assert start._target_cards["fpke"].geometry().contains(start.selection.geometry())
+    _finish(slide)
+    set_lang("ru")
+    win.resize(1280, 800)
+    app.processEvents()
+    assert start.selection.geometry() == start._target_cards["fpke"].geometry()
+    assert start.selected_target_kind() == "fpke"
+    assert "Панель" in start._target_cards["fpke"].lbl_name.text()
+    assert not start.btn_restore.isVisible()
+
+
+@pytest.mark.parametrize("language", ["ru", "en"])
+def test_narrow_picker_and_terminal_have_reachable_actions(desktop, language) -> None:
+    app, win = desktop
+    set_lang(language)
+    start = win.start_screen
+    for code, option in start._target_cards.items():
+        start.set_target_kind(code)
+        app.processEvents()
+        assert start.scroll.horizontalScrollBar().maximum() == 0
+        assert option.accessibleName() and option.lbl_name.width() >= option.lbl_name.minimumSizeHint().width()
+        action = start.btn_scan if code == "all" else start.btn_read
+        assert action.width() >= action.sizeHint().width()
+    win.set_mode("terminal")
+    terminal = win.terminal
+    terminal.btn_mode_uds.setChecked(True)
+    app.processEvents()
+    assert terminal.minimumSizeHint().width() <= terminal.width()
+    assert terminal.cmb_uds.width() >= 146
+    assert terminal.btn_send.width() >= terminal.btn_send.sizeHint().width()
+    assert not terminal.btn_send.isEnabled()
+
+
+def test_terminal_differentiates_idle_filtered_and_paused(desktop) -> None:
+    app, win = desktop
+    win.set_mode("terminal")
+    terminal = win.terminal
+    win.conn.title, win.conn.port, win.conn.wiring_confirmed = "Test adapter", "COM5", True
+    win.conn.changed.emit()
+    assert "Select an adapter" not in terminal.empty_hint.text()
+    assert "Connect" in terminal.empty_hint.text()
+    terminal.ed_filter.setText("123")
+    terminal.model.append([TraceRow(0, "rx", 0x321)])
+    app.processEvents()
+    assert terminal.empty_trace.isVisible()
+    assert "matching" in terminal.empty_title.text()
+    terminal.ed_filter.clear()
+    app.processEvents()
+    assert not terminal.empty_trace.isVisible()
+    terminal._clear()
+    terminal.btn_pause.click()
+    assert "paused" in terminal.empty_title.text()
+    assert terminal.btn_pause.text() == "Resume"
+
+
+def test_reduced_motion_does_not_delay_or_change_navigation(desktop, monkeypatch) -> None:
+    app, win = desktop
+    monkeypatch.setattr(motion, "reduced_motion", lambda: True)
+    start = win.start_screen
+    start.set_target_kind("mrr")
+    assert start.selection.animation.state() == QAbstractAnimation.State.Stopped
+    assert start.selection.geometry() == start._target_cards["mrr"].geometry()
+    assert start.vehicle.trace.state() == QAbstractAnimation.State.Stopped
+    win._set_console_visible(True)
+    app.processEvents()
+    assert win.console.isVisible()
+    win._set_console_visible(False)
+    assert win.console.isHidden()
+    settings = SettingsDialog(win)
+    assert not settings.animations.isEnabled()
+    settings.reject()
+
+
+def test_independent_motion_setting_commits_only_on_save(desktop) -> None:
+    _, win = desktop
+    settings = SettingsDialog(win)
+    settings.animations.setChecked(False)
+    settings.reject()
+    assert motion.enabled(win)
+    settings = SettingsDialog(win)
+    settings.animations.setChecked(False)
+    settings.btn_save.click()
+    assert not motion.enabled(win)
+
+
+def test_log_reopens_without_losing_its_height_or_search(desktop) -> None:
+    app, win = desktop
+    panel = win.console
+    panel.note("one two one")
+    panel.btn_short.setChecked(True)
+    panel.btn_toggle_log.click()
+    slide = win._journal_slide._animation
+    _finish(slide)
+    app.processEvents()
+    initial = win.splitter.sizes()[1]
+    panel.btn_toggle_log.click()
+    slide.setCurrentTime(60)
+    panel.btn_toggle_log.click()
+    _finish(slide)
+    assert win.splitter.sizes()[1] == initial
+    assert panel.isVisible() and panel.btn_toggle_log.isChecked() and win.act_log.isChecked()
+    search = panel.find_bar
+    search.trigger.click()
+    QTest.keyClicks(search.query, "one")
+    assert panel.txt_short.textCursor().selectedText() == "one"
+    first = panel.txt_short.textCursor().position()
+    search.next.click()
+    assert panel.txt_short.textCursor().position() > first
+    search.next.click()
+    assert panel.txt_short.textCursor().position() == first
+    panel.btn_full.click()
+    assert panel.txt_full.textCursor().selectedText() == "one"
+    QTest.keyClick(search.query, Qt.Key.Key_Escape)
+    assert search.isHidden()
+
+
+def test_report_search_wraps_in_both_directions(desktop) -> None:
+    app, win = desktop
+    dialog = TextResultDialog(win, "Report", "first\nsecond\nfirst")
+    dialog.show()
+    app.processEvents()
+    search = dialog.find_bar
+    search.open()
+    search.query.setText("first")
+    search.find_next(True)
+    assert dialog.txt.textCursor().selectionStart() == 13
+    search.next.click()
+    assert dialog.txt.textCursor().selectionStart() == 0
+    search.query.setText("unknown")
+    search.next.click()
+    assert search.result.text() == "No matches"
+    dialog.reject()
+
+
+def test_changing_manual_interface_discards_a_previous_check(desktop, monkeypatch) -> None:
+    app, win = desktop
+    monkeypatch.setattr(connection, "discover_adapters", lambda: [FoundAdapter("slcan", "COM1", "Test", "SLCAN")])
+    dlg = connection.ConnectionDialog(win.conn, win)
+    while dlg._scan is not None:
+        assert dlg._scan.wait(3000)
+        app.processEvents()
+    dlg._toggle_manual(True)
+    dlg.ed_port.setText("COM2")
+    dlg._check_done("Test reply", "ok")
+    dlg.cmb_iface.setCurrentIndex(dlg.cmb_iface.findData("j2534"))
+    assert not dlg.lbl_check.text()
+    assert dlg.selection()[0] == "j2534"
+    assert not dlg.chk_120ohm.isVisibleTo(dlg)
+    dlg.reject()
+
+
+def test_return_to_open_document_preserves_page_and_collapsible_metadata(
+    desktop, tmp_path: Path, synth_cflash, synth_dflash, synth_uflash
+) -> None:
+    app, win = desktop
+    for name, blob in (("Cflash", synth_cflash), ("Dflash", synth_dflash), ("Uflash", synth_uflash)):
+        (tmp_path / f"{name}.bin").write_bytes(blob)
+    win.open_folder(str(tmp_path))
+    screen = win.ecu_screen
+    screen.select("zdc")
+    screen.btn_details.click()
+    _finish(screen.details.slide)
+    app.processEvents()
+    assert screen.details.isVisible() and screen.grid_id.count() > 0
+    assert screen.page_area.horizontalScrollBar().maximum() == 0
+    win.header.modes["home"].click()
+    assert win.stack.currentWidget() is win.start_screen
+    assert win.ws.is_open and not win.act_close.isEnabled()
+    win.tab_ecu.click()
+    assert win.stack.currentWidget() is screen
+    assert screen._key == "zdc" and screen.details.isVisible()
+    assert win.tab_ecu.isChecked() and win.act_close.isEnabled()
+
+
+def test_active_section_remains_visible_with_log_open(desktop, monkeypatch, tmp_path, synth_cflash) -> None:
+    app, win = desktop
+    monkeypatch.setattr(motion, "reduced_motion", lambda: True)
+    (tmp_path / "Cflash.bin").write_bytes(synth_cflash)
+    win.open_folder(str(tmp_path))
+    screen = win.ecu_screen
+    screen.select("hw")
+    win._set_console_visible(True)
+    for _ in range(4):
+        app.processEvents()
+    selected = screen.nav.visualItemRect(screen.nav.currentItem())
+    assert screen.nav.viewport().rect().contains(selected)
+    assert not screen.ledger_title.isChecked()
+    win._set_console_visible(False)
+    app.processEvents()
+    assert screen.ledger_title.isChecked()
+
+
+def test_journal_never_pushes_workspace_controls_sideways(desktop, tmp_path, synth_dflash) -> None:
+    app, win = desktop
+    win.resize(1180, 840)
+    (tmp_path / "Dflash.bin").write_bytes(synth_dflash)
+    win.open_folder(str(tmp_path))
+    screen = win.ecu_screen
+    screen.select("zdc")
+    app.processEvents()
+    areas = (screen.nav, screen.page_area)
+    widths = [area.viewport().width() for area in areas]
+    assert all(widths)
+    for visible in (True, False):
+        win._set_console_visible(visible)
+        slide = win._journal_slide._animation
+        for position in (0, 33, 66, 100, slide.duration()):
+            slide.setCurrentTime(position)
+            app.processEvents()
+            assert [area.viewport().width() for area in areas] == widths
+            assert screen.nav_selection.geometry().right() < widths[0]
+
+
+def test_scan_tree_switches_context_without_carrying_over_an_old_result(desktop) -> None:
+    from test_gateway_bridge_and_bus_scan import FakeMultiEcuBus, can_scan_bus
+
+    app, win = desktop
+    bus = win.bus_screen
+    result = can_scan_bus("fake", interface="slcan", bus=FakeMultiEcuBus(has_j533=True, has_fpke=True, has_bcm=True))
+    bus.set_scan_result(result)
+    win.switch_ecu_view("bus")
+    bus.tree.nodes[1].click()
+    assert bus._selected_address == "17" and bus.details.currentIndex() == 1
+    bus._status_cache["17"] = ("Old fault count", "warn")
+    bus._dtc_cache["17"] = []
+    set_lang("ru")
+    app.processEvents()
+    assert bus.tree.nodes[1].isChecked() and bus.details.currentIndex() == 1
+    assert "17" in bus._status_cache
+    bus.set_scan_result(result)
+    assert not bus._dtc_cache and not bus._status_cache
+    assert bus._selected_address == "17" and not win.runner.is_busy
+
+
+def test_primary_and_semantic_colors_have_readable_contrast() -> None:
+    # Linear sRGB, using the unrounded WCAG relative luminance ratio.
+    def luminance(rgb: str) -> float:
+        def linear(n: int) -> float:
+            v = n / 255
+            return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+
+        r, g, b = map(linear, bytes.fromhex(rgb[1:]))
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    def check(fg: str, bg: str, minimum: float = 4.5) -> None:
+        dark, light = sorted((luminance(fg), luminance(bg)))
+        assert (light + 0.05) / (dark + 0.05) >= minimum, (fg, bg)
+
+    for surface in (
+        theme.BG_INPUT,
+        theme.BG_CHROME,
+        theme.BG_WINDOW,
+        theme.BG_SIDEBAR,
+        theme.BG_SECTION,
+        theme.BG_HEADER,
+        theme.BG_CONTROL,
+        theme.BG_HOVER,
+        theme.BG_SELECTED,
+    ):
+        for color in (theme.TEXT, theme.TEXT_SECONDARY, theme.TEXT_MUTED, theme.ACCENT_TEXT, theme.INFO):
+            check(color, surface)
+        check(theme.FOCUS, surface, 3)
+    for surface in (theme.ACCENT, theme.ACCENT_HOVER, theme.PRESSED):
+        check(theme.ON_ACCENT, surface)
+        check(theme.FOCUS, surface, 3)
+    for color, surface in (
+        (theme.OK, theme.OK_FILL),
+        (theme.WARN, theme.WARN_FILL),
+        (theme.ERR, theme.ERR_FILL),
+        (theme.ERR, theme.ERR_HOVER),
+        (theme.DISABLED, theme.BG_HEADER),
+    ):
+        check(color, surface)
+    for color, surface in (
+        (theme.CURRENT_BORDER, theme.BG_SELECTED),
+        (theme.FIELD_EDGE, theme.BG_INPUT),
+        (theme.ACTION_EDGE, theme.BG_SECTION),
+        (theme.MAP_LINE, theme.MAP_GROUND),
+        (theme.TRACE, theme.MAP_GROUND),
+    ):
+        check(color, surface, 3)
+
+
+def test_settings_list_and_menus_keep_their_commands_after_a_language_change(
+    desktop, tmp_path, synth_dflash, monkeypatch
+) -> None:
+    from contitool.gui.widgets.commands import CommandMenu
+    from contitool.gui.widgets.setting_row import SettingRow
+
+    app, win = desktop
+    (tmp_path / "Dflash.bin").write_bytes(synth_dflash)
+    win.ws.open_folder(tmp_path)
+    screen = win.ecu_screen
+    calls = []
+    monkeypatch.setattr(screen, "_export_zdc", lambda: calls.append("export"))
+    monkeypatch.setattr(screen, "_open_mke_editor", lambda: calls.append("settings"))
+    screen.select("zdc")
+    for language in ("ru", "en"):
+        set_lang(language)
+        app.processEvents()
+        page = screen.page_area.widget()
+        assert len(page.findChildren(SettingRow)) == 5
+        choices = page.findChild(CommandMenu).menu().actions()
+        assert screen.actions["zdc_export"] in choices
+        assert screen.actions["zdc_import_odis"] in choices
+        assert screen.actions["zdc_learn_mfl"] in choices
+        assert screen.btn_restore in screen.action_menu.menu().actions()
+        assert all(item.accessibleName() and item.isVisible() for item in page.findChildren(SettingRow))
+        screen.actions["zdc_export"].trigger()
+        QTest.mouseClick(screen.actions["zdc_mke"], Qt.MouseButton.LeftButton)
+    assert calls == ["export", "settings"] * 2
+
+
+@pytest.mark.parametrize(
+    ("language", "destination", "preview"),
+    [("en", "working copy", "factory defaults"), ("ru", "копию дампа", "заводские значения")],
+)
+def test_editors_distinguish_factory_preview_from_saved_values(
+    desktop, synth_dflash, language, destination, preview
+) -> None:
+    from PySide6.QtWidgets import QLabel
+
+    from contitool.gui.dialogs.zdc import (
+        BemEditorDialog,
+        FpaEditorDialog,
+        MkeEditorDialog,
+        SsaEditorDialog,
+    )
+    from contitool.gui.widgets.page import Callout
+
+    app, win = desktop
+    set_lang(language)
+    for editor in (FpaEditorDialog, BemEditorDialog, MkeEditorDialog, SsaEditorDialog):
+        dlg = editor(synth_dflash, parent=win)
+        dlg.show()
+        app.processEvents()
+        try:
+            assert dlg._scroll.horizontalScrollBar().maximum() == 0
+            assert dlg.btn_ok.isVisible() and dlg.btn_ok.width() >= dlg.btn_ok.minimumSizeHint().width()
+            if isinstance(dlg, FpaEditorDialog):
+                assert "&" not in dlg.tabs.tabText(1)
+                assert any(destination in label.text() for label in dlg._footer.findChildren(QLabel))
+            else:
+                notices = [notice.label.text() for notice in dlg.findChildren(Callout)]
+                assert any(preview in text and destination in text for text in notices)
+        finally:
+            dlg.reject()
+            dlg.deleteLater()
+
+
+def test_disclosures_keep_inputs_and_close_in_place(desktop) -> None:
+    from PySide6.QtWidgets import QLineEdit
+
+    from contitool.gui.widgets.page import Section
+
+    app, _win = desktop
+    section = Section()
+    section.set_text("Optional")
+    field = QLineEdit("unchanged")
+    section.body.addWidget(field)
+    changes = []
+    section.make_collapsible(False, changes.append)
+    section.resize(420, 160)
+    section.show()
+    app.processEvents()
+    assert not field.isVisible()
+    QTest.mouseClick(section._head_bar, Qt.MouseButton.LeftButton)
+    slide = section.findChild(motion.Disclosure).slide
+    _finish(slide)
+    app.processEvents()
+    assert field.isVisible()
+    field.setText("my edit")
+    QTest.keyClick(section.toggle, Qt.Key.Key_Space)
+    _finish(slide)
+    assert not field.isVisible()
+    section.toggle.click()
+    _finish(slide)
+    assert field.text() == "my edit" and changes == [True, False, True]
+    section.close()
+
+
+def test_wrapped_confirmation_takes_keyboard_and_pointer_input(desktop) -> None:
+    from contitool.gui.widgets.labels import WrapCheckBox
+
+    app, _win = desktop
+    text = "Я проверил параметры подключения перед продолжением работы с блоком."
+    option = WrapCheckBox(text)
+    option.resize(245, 100)
+    option.show()
+    try:
+        app.processEvents()
+        assert option.label.heightForWidth(option.label.width()) > option.label.fontMetrics().height()
+        assert option.box.accessibleName() == text
+        changes = []
+        option.toggled.connect(changes.append)
+        QTest.mouseClick(option.label, Qt.MouseButton.RightButton)
+        assert not option.isChecked()
+        QTest.mouseClick(option.label, Qt.MouseButton.LeftButton)
+        assert option.isChecked()
+        option.setFocus()
+        assert option.focusProxy() is option.box
+        QTest.keyClick(option.box, Qt.Key.Key_Space)
+        assert not option.isChecked()
+        option.setEnabled(False)
+        QTest.mouseClick(option.label, Qt.MouseButton.LeftButton)
+        assert changes == [True, False]
+    finally:
+        option.close()
+
+
+def test_setup_explains_when_a_pending_operation_will_resume(desktop, monkeypatch) -> None:
+    app, win = desktop
+    monkeypatch.setattr(connection, "discover_adapters", list)
+    win.conn.port = ""
+    win.conn.interface = "slcan"
+    seen = []
+
+    def dismiss(dlg):
+        while dlg._scan is not None:
+            assert dlg._scan.wait(3000)
+            app.processEvents()
+        seen.append((dlg.btn_ok.text(), dlg.empty.isVisibleTo(dlg), dlg.btn_ok.isEnabled()))
+        dlg.reject()
+
+    monkeypatch.setattr(connection, "run_dialog", dismiss)
+    assert not connection.ensure_ready(win.conn, win)
+    assert seen == [("Save and continue", True, False)]

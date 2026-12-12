@@ -18,15 +18,15 @@ class RestoreDialog(Dialog):
     def __init__(self, parent: QWidget | None = None, start_dir: str = "") -> None:
         super().__init__(
             parent,
-            tr("Залить бэкап в блок", "Write a backup to the ECU"),
+            tr("Восстановление шлюза J533", "Restore J533 gateway"),
             tr(
-                "Укажите файлы бэкапа, снятого с этого же блока. Тип файла определяется по содержимому.",
-                "Pick the files of a backup taken from this very ECU. The file type is detected from its content.",
+                "Выберите файлы резервной копии этого шлюза. ContiTool определит тип каждого файла по содержимому.",
+                "Choose the backup files from this gateway. ContiTool identifies each file by its contents.",
             ),
         )
         self.files: dict[str, Path] = {}
         self._dir = start_dir
-        self.body.addWidget(button(tr("Выбрать файлы бэкапа…", "Choose backup files…"), slot=self._pick), 0, Qt.AlignmentFlag.AlignLeft)
+        self.body.addWidget(button(tr("Выбрать файлы копии…", "Choose backup files…"), slot=self._pick), 0, Qt.AlignmentFlag.AlignLeft)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
@@ -51,7 +51,7 @@ class RestoreDialog(Dialog):
         note = Callout("warn")
         note.label.setText(
             tr(
-                "• Перед записью проверяются <b>FAZIT</b> и <b>VCRN</b> — бэкап чужого блока будет отклонён.<br>"
+                "• Перед записью ContiTool сверит <b>FAZIT</b> и <b>VCRN</b>. Копия от другого блока не подойдёт.<br>"
                 "• Записываются только отличающиеся блоки памяти, после чего выполняется проверка чтением.<br>"
                 "• Не отключайте питание +12 В (Pin 1 и 14) до завершения операции.",
                 "• <b>FAZIT</b> and <b>VCRN</b> are verified first — a backup from another ECU is rejected.<br>"
@@ -61,7 +61,7 @@ class RestoreDialog(Dialog):
         )
         self.body.addWidget(note)
 
-        self.ok = button(tr("Залить в блок", "Write to ECU"), "PrimaryBtn", slot=self.accept)
+        self.ok = button(tr("Записать в шлюз", "Write to gateway"), "PrimaryBtn", slot=self.accept)
         self._refresh()  # before finish(): the dialog is sized without the hidden hints
         self.finish(ok=self.ok)
 
@@ -86,7 +86,7 @@ class RestoreDialog(Dialog):
             self.files[kind] = p
             self.boxes[kind].setChecked(True)
         self.lbl_rejected.setText(
-            tr(f"Не дампы шлюза, пропущены: {', '.join(rejected)}", f"Not gateway dumps, skipped: {', '.join(rejected)}")
+            tr(f"Эти файлы не подходят для восстановления шлюза: {', '.join(rejected)}", f"Skipped incompatible gateway files: {', '.join(rejected)}")
         )
         self.lbl_rejected.setVisible(bool(rejected))
         self._refresh()

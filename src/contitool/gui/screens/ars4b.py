@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -19,11 +19,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -31,7 +28,6 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid as _qt_valid
 
 from contitool.can.ars4b import (
-    Ars4bXcpLockedError,
     can_ars4b_flash_app,
     can_ars4b_patch_and_flash_image,
     can_ars4b_read_app,
@@ -53,7 +49,6 @@ from contitool.core.ars4b import (
     ARS4B_DEFAULT_SWAP_GROUPS,
     ARS4B_DFLASH_ADDR,
     ARS4B_DFLASH_SIZE,
-    ARS4B_READ_REGIONS,
     ARS4B_SWAP_GROUPS,
     ARS4B_SWAP_PRESETS,
     ARS4B_UDS_RX_ID,
@@ -78,6 +73,7 @@ from contitool.gui import theme
 from contitool.gui.connection import CanConnection, ensure_ready
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.page import (
+    copy_button,
     Callout,
     Dialog,
     Section,
@@ -87,12 +83,13 @@ from contitool.gui.widgets.page import (
     divider,
     group_label,
     hint,
-    pill,
     run_dialog,
     set_pill,
     status_readout,
-    vdivider,
 )
+from contitool.gui.widgets.fields import field_box, ledger_row, metric_strip
+from contitool.gui.widgets.commands import CommandMenu
+from contitool.gui.widgets.unit_screen import UnitScreen
 from contitool.gui.worker import OperationRunner
 from contitool.gui.workspace import _remember_recent
 from contitool.i18n import subscribe_lang_change, tr
@@ -660,27 +657,7 @@ class Ars4bOdxPatchFlashDialog(Dialog):
         self.finish(ok=self.btn_ok)
 
 
-class _Ars4bNavRow(QWidget):
-    """Unified ContiTool sidebar row: page name on left, quiet semantic status pill on right."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 0, 10, 0)
-        lay.setSpacing(8)
-        self.lbl_name = QLabel()
-        self.pill = pill()
-        lay.addWidget(self.lbl_name, 1)
-        lay.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
-
-    def set_active(self, active: bool) -> None:
-        f = self.lbl_name.font()
-        f.setWeight(f.Weight.DemiBold if active else f.Weight.Normal)
-        self.lbl_name.setFont(f)
-        self.lbl_name.setStyleSheet(f"color: {'#FFFFFF' if active else theme.TEXT};")
-
-
-class Ars4bScreen(QWidget):
+class Ars4bScreen(UnitScreen):
     """Workspace for VAG MQB 13 ACC Radar — Continental ARS4B (2Q0 907 572)."""
 
     changed = Signal()
@@ -754,17 +731,7 @@ class Ars4bScreen(QWidget):
         self._can_action_buttons: list[tuple[QPushButton, bool, bool]] = []
         self._swap_group_combos: list[QComboBox] = []
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        outer.addWidget(self._build_identity())
-
-        split = QHBoxLayout()
-        split.setContentsMargins(0, 0, 0, 0)
-        split.setSpacing(0)
-        split.addWidget(self._build_nav())
-        split.addWidget(self._build_page_area(), 1)
-        outer.addLayout(split, 1)
+        self._build_workspace("13", ARS4B_GROUPS, self._workspace_actions())
 
         self.conn.changed.connect(self._on_conn_or_busy)
         self.runner.busy_changed.connect(self._on_busy_changed)
@@ -1039,110 +1006,10 @@ class Ars4bScreen(QWidget):
 
     # ────────────────────────────── Layout Builders ──────────────────────────────
 
-    def _build_identity(self) -> QWidget:
-        self.sec_id = QFrame()
-        self.sec_id.setObjectName("IdentityBar")
-        body = QVBoxLayout(self.sec_id)
-        body.setContentsMargins(24, 10, 24, 10)
-        body.setSpacing(8)
-
-        head = QHBoxLayout()
-        head.setSpacing(10)
-        self.lbl_pn = QLabel()
-        self.lbl_pn.setObjectName("PartNumber")
-        self.lbl_pn.setFont(mono_font(18, bold=True))
-        self.lbl_pn.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-
-        self.lbl_sys = QLabel()
-        self.lbl_sys.setObjectName("Hint")
-        self.sep_source = vdivider()
-        self.sep_source.setFixedHeight(14)
-        self.pill_source = QLabel()
-        self.pill_source.setObjectName("Hint")
-
-        head.addWidget(self.lbl_pn, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.lbl_sys, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.sep_source, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.pill_source, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addStretch(1)
-
-        self.btn_poll_top = button("", slot=self.action_read_status)
-        self.btn_export_top = button("", slot=self.action_export_json)
-        self.btn_term_top = button("", slot=lambda: self.open_terminal_requested.emit("ars4b"))
-        self.btn_close_top = button("", "GhostBtn", slot=self.close_requested.emit)
-        for b in (self.btn_poll_top, self.btn_export_top, self.btn_term_top, self.btn_close_top):
-            b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            head.addWidget(b)
-        body.addLayout(head)
-        body.addWidget(divider())
-
-        self.grid_id = QGridLayout()
-        self.grid_id.setHorizontalSpacing(20)
-        self.grid_id.setVerticalSpacing(2)
-        body.addLayout(self.grid_id)
-        return self.sec_id
-
-    def _build_nav(self) -> QWidget:
-        pane = QFrame()
-        pane.setObjectName("NavPane")
-        pane.setFixedWidth(284)
-        lay = QVBoxLayout(pane)
-        lay.setContentsMargins(6, 6, 6, 0)
-        lay.setSpacing(0)
-
-        self.nav = QListWidget()
-        self.nav.setObjectName("Nav")
-        self.nav_rows: dict[str, _Ars4bNavRow] = {}
-        self._nav_items: dict[str, QListWidgetItem] = {}
-        self._group_labels: dict[str, QLabel] = {}
-        for group, keys in ARS4B_GROUPS:
-            head = QListWidgetItem(self.nav)
-            head.setFlags(Qt.ItemFlag.NoItemFlags)
-            head.setSizeHint(QSize(0, 24))
-            lbl = group_label()
-            lbl.setContentsMargins(12, 7, 0, 0)
-            self.nav.setItemWidget(head, lbl)
-            self._group_labels[group] = lbl
-            for key in keys:
-                item = QListWidgetItem(self.nav)
-                item.setData(Qt.ItemDataRole.UserRole, key)
-                item.setSizeHint(QSize(0, 32))
-                nav_row = _Ars4bNavRow()
-                self.nav.setItemWidget(item, nav_row)
-                self.nav_rows[key] = nav_row
-                self._nav_items[key] = item
-        self.nav.currentItemChanged.connect(self._on_nav)
-        lay.addWidget(self.nav, 1)
-
-        self.nav_dumps = QFrame()
-        self.nav_dumps.setObjectName("NavDumps")
-        nd_lay = QVBoxLayout(self.nav_dumps)
-        nd_lay.setContentsMargins(16, 10, 16, 12)
-        nd_lay.setSpacing(4)
-        self.lbl_state_hdr = group_label()
-        nd_lay.addWidget(self.lbl_state_hdr)
-        self.state_list = QVBoxLayout()
-        self.state_list.setContentsMargins(0, 1, 0, 0)
-        self.state_list.setSpacing(3)
-        nd_lay.addLayout(self.state_list)
-        lay.addWidget(self.nav_dumps)
-        return pane
-
-    def _build_page_area(self) -> QWidget:
-        self.page_area = QScrollArea()
-        self.page_area.setWidgetResizable(True)
-        self.page_area.setFrameShape(QFrame.Shape.NoFrame)
-        self.page_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        return self.page_area
-
-    def _on_nav(self, item: QListWidgetItem | None, _prev: QListWidgetItem | None) -> None:
-        key = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
-        if key:
-            self._key = str(key)
-            for k, nav_row in self.nav_rows.items():
-                nav_row.set_active(k == self._key)
-            self._render_page()
+    def _workspace_actions(self) -> CommandMenu:
+        return self._device_commands(
+            self.action_read_status, self.action_export_json, lambda: self.open_terminal_requested.emit("ars4b")
+        )
 
     # ────────────────────────────── Architectural Helpers ──────────────────────────────
 
@@ -1158,25 +1025,6 @@ class Ars4bScreen(QWidget):
         sec.body.setContentsMargins(16, 4, 16, 12)
         sec.body.setSpacing(9)
         return sec
-
-    @staticmethod
-    def _ledger_row(name: str, val: str, tone: str = "muted", tip: str = "") -> QWidget:
-        w = QWidget()
-        if tip:
-            w.setToolTip(tip)
-        lay = QHBoxLayout(w)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
-        lbl_n = QLabel(name)
-        lbl_n.setObjectName("Hint")
-        if tone == "muted":
-            set_tone(lbl_n, "muted")
-        lbl_v = QLabel(val)
-        lbl_v.setFont(mono_font(11))
-        set_tone(lbl_v, tone if tone in ("warn", "err", "info", "ok") else "muted")
-        lay.addWidget(lbl_n, 1)
-        lay.addWidget(lbl_v, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        return w
 
     @staticmethod
     def _kv_cell(label_txt: str, val_txt: str, *, mono: bool = True, tone: str = "") -> QWidget:
@@ -1195,61 +1043,6 @@ class Ars4bScreen(QWidget):
         lay.addWidget(lk)
         lay.addWidget(lv)
         return cell
-
-    @staticmethod
-    def _field_box(
-        caption: str,
-        control: QWidget,
-        *,
-        badge_text: str = "",
-        badge_tone: str = "muted",
-        trailing: tuple[QWidget, ...] = (),
-        tip: str = "",
-    ) -> tuple[QWidget, QLabel]:
-        cell = QWidget()
-        if tip:
-            cell.setToolTip(tip)
-        vlay = QVBoxLayout(cell)
-        vlay.setContentsMargins(0, 0, 0, 0)
-        vlay.setSpacing(3)
-
-        top = QHBoxLayout()
-        top.setContentsMargins(1, 0, 1, 0)
-        top.setSpacing(6)
-        lbl_cap = group_label(caption)
-        lbl_cap.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        lbl_badge = QLabel(badge_text)
-        lbl_badge.setFont(mono_font(10))
-        set_tone(lbl_badge, badge_tone)
-        if not badge_text:
-            lbl_badge.hide()
-        top.addWidget(lbl_cap, 1)
-        top.addWidget(lbl_badge, 0)
-        vlay.addLayout(top)
-
-        if isinstance(control, QComboBox):
-            control.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-            control.setMinimumContentsLength(5)
-            control.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        elif isinstance(control, QLineEdit):
-            control.setMinimumWidth(0)
-            control.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        elif isinstance(control, QLabel):
-            control.setMinimumWidth(0)
-            control.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-
-        if trailing:
-            in_row = QHBoxLayout()
-            in_row.setContentsMargins(0, 0, 0, 0)
-            in_row.setSpacing(6)
-            in_row.addWidget(control, 1)
-            for btn_w in trailing:
-                btn_w.setCursor(Qt.CursorShape.PointingHandCursor)
-                in_row.addWidget(btn_w)
-            vlay.addLayout(in_row)
-        else:
-            vlay.addWidget(control)
-        return cell, lbl_badge
 
     @staticmethod
     def _bind_hex_validator(ed: QLineEdit, badge: QLabel, expected_bytes: int, *, allow_empty: bool = True) -> None:
@@ -1276,39 +1069,6 @@ class Ars4bScreen(QWidget):
 
         ed.textChanged.connect(_check)
         _check(ed.text())
-
-    @staticmethod
-    def _metric_strip(items: list[tuple[str, str, str]]) -> QFrame:
-        strip = QFrame()
-        strip.setObjectName("MetaStrip")
-        strip.setMinimumWidth(0)
-        lay = QHBoxLayout(strip)
-        lay.setContentsMargins(14, 9, 14, 9)
-        lay.setSpacing(12)
-        for idx, (cap, val, tone) in enumerate(items):
-            if idx > 0:
-                sep = vdivider()
-                sep.setFixedHeight(28)
-                lay.addWidget(sep, 0, Qt.AlignmentFlag.AlignVCenter)
-            col = QVBoxLayout()
-            col.setContentsMargins(0, 0, 0, 0)
-            col.setSpacing(2)
-            lk = group_label(cap)
-            lk.setWordWrap(True)
-            lk.setMinimumWidth(0)
-            lk.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            lv = QLabel(val)
-            lv.setFont(mono_font(12, bold=(tone in ("ok", "warn", "err"))))
-            lv.setWordWrap(True)
-            lv.setMinimumWidth(0)
-            lv.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            if tone in ("ok", "warn", "err", "info", "muted"):
-                set_tone(lv, tone)
-            lv.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            col.addWidget(lk)
-            col.addWidget(lv)
-            lay.addLayout(col, 1)
-        return strip
 
     def _register_can_btn(
         self,
@@ -1405,7 +1165,7 @@ class Ars4bScreen(QWidget):
 
         self.lbl_pn.setText(self.part_number)
         sys_raw = p.get("system_name") or "ARS4B"
-        self.lbl_sys.setText(tr(f"13 ACC · {sys_raw}", f"13 ACC · {sys_raw}"))
+        self.lbl_sys.set_path(tr(f"13 ACC · {sys_raw}", f"13 ACC · {sys_raw}"))
 
         if self._offline_mode:
             self.pill_source.setText(tr("Офлайн", "Offline"))
@@ -1442,16 +1202,11 @@ class Ars4bScreen(QWidget):
                 "Read the passport, DTCs, and the CP / SWaP / key state",
             )
         )
-        self.btn_export_top.setText(tr("Экспорт JSON", "Export JSON"))
+        self.btn_export_top.setText(tr("Сохранить данные в JSON…", "Save data as JSON…"))
         self.btn_export_top.setEnabled(bool(self._passport or self._status or self._keys))
-        self.btn_term_top.setText(tr("CAN-терминал", "CAN terminal"))
+        self.btn_term_top.setText(tr("Открыть CAN-терминал", "Open CAN terminal"))
         self.btn_term_top.setEnabled(not busy)
-        self.btn_close_top.setText(tr("Закрыть", "Close"))
         self.btn_close_top.setEnabled(not busy)
-
-        clear_layout(self.grid_id)
-        for c in range(8):
-            self.grid_id.setColumnStretch(c, 0)
 
         top_fields: list[tuple[str, str]] = []
         if p.get("sw_version"):
@@ -1467,20 +1222,12 @@ class Ars4bScreen(QWidget):
         top_fields.append((tr("ПЛАТФОРМА", "PLATFORM"), "S32R274 · ARS4B"))
         top_fields.append(("CAN / XCP", "0x757 · 0x1BFEBA00"))
 
-        for col, (k, v) in enumerate(top_fields):
-            lbl_k = QLabel(k)
-            lbl_k.setObjectName("GroupLabel")
-            lbl_v = QLabel(v)
-            lbl_v.setFont(mono_font(12))
-            lbl_v.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            self.grid_id.addWidget(lbl_k, 0, col)
-            self.grid_id.addWidget(lbl_v, 1, col)
-        self.grid_id.setColumnStretch(len(top_fields), 1)
+        self._set_passport(top_fields)
 
     def _refresh_nav(self) -> None:
         st = self._status
-        self._group_labels["main"].setText(tr("ОСНОВНОЕ", "MAIN"))
-        self._group_labels["service"].setText(tr("СЕРВИС", "SERVICE"))
+        self._group_labels["main"].setText(tr("Основное", "Main"))
+        self._group_labels["service"].setText(tr("Сервис", "Service"))
 
         for key, nav_row in self.nav_rows.items():
             nav_row.lbl_name.setText(_ars4b_nav_title(key))
@@ -1519,8 +1266,8 @@ class Ars4bScreen(QWidget):
             set_pill(self.nav_rows["dtc"].pill, f"! {len(self._dtcs)}", "err" if n_act else "warn")
 
         # Bottom summary ledger
-        self.lbl_state_hdr.setText(tr("ДАННЫЕ 13 ACC", "13 ACC DATA"))
-        clear_layout(self.state_list)
+        self.ledger_title.setText(tr("Данные 13 ACC", "13 ACC data"))
+        clear_layout(self.ledger)
 
         cp_cnt = st.get("cp_counter")
         if cp_cnt is not None:
@@ -1531,7 +1278,7 @@ class Ars4bScreen(QWidget):
             cp_tone = _cp_tone(bool(cp_active))
         else:
             cp_txt, cp_tone = "—", "muted"
-        self.state_list.addWidget(self._ledger_row(tr("Защита CP", "CP state"), cp_txt, cp_tone))
+        self.ledger.addWidget(ledger_row(tr("Защита CP", "CP state"), cp_txt, cp_tone))
 
         sw_rows = ars4b_describe_swap_table(st.get("swap_table") or [])
         if sw_rows:
@@ -1540,17 +1287,17 @@ class Ars4bScreen(QWidget):
             sw_tone = "ok" if act_codes else "warn"
         else:
             sw_txt, sw_tone = "—", "muted"
-        self.state_list.addWidget(self._ledger_row("SWaP / FeC", sw_txt, sw_tone))
+        self.ledger.addWidget(ledger_row("SWaP / FeC", sw_txt, sw_tone))
 
         xcp_locked = bool(st.get("xcp_gate_locked"))
         ika = str(self._keys.get("ika_hex") or "")
         ika_none = tr("закрыт", "locked") if xcp_locked else tr("нет", "none")
-        self.state_list.addWidget(
-            self._ledger_row("IKA (00BE)", tr("считан", "read") if ika else ika_none, "ok" if ika else "muted")
+        self.ledger.addWidget(
+            ledger_row("IKA (00BE)", tr("считан", "read") if ika else ika_none, "ok" if ika else "muted")
         )
         gfa = str(self._keys.get("gfa_hex") or "")
-        self.state_list.addWidget(
-            self._ledger_row("GFA (00BD)", tr("считан", "read") if gfa else ika_none, "ok" if gfa else "muted")
+        self.ledger.addWidget(
+            ledger_row("GFA (00BD)", tr("считан", "read") if gfa else ika_none, "ok" if gfa else "muted")
         )
 
         if self._dtcs is None:
@@ -1561,7 +1308,7 @@ class Ars4bScreen(QWidget):
             dtc_tone = "err" if n_act else "warn"
         else:
             dtc_txt, dtc_tone = "0", "ok"
-        self.state_list.addWidget(self._ledger_row(tr("Ошибки DTC", "DTCs"), dtc_txt, dtc_tone))
+        self.ledger.addWidget(ledger_row(tr("Ошибки DTC", "DTCs"), dtc_txt, dtc_tone))
 
     def _render_page(self) -> None:
         self._can_action_buttons = []
@@ -1569,17 +1316,7 @@ class Ars4bScreen(QWidget):
         vbar = self.page_area.verticalScrollBar()
         saved_scroll = vbar.value() if self._last_rendered_key == self._key else 0
 
-        page = QWidget()
-        page.setObjectName("PageCanvas")
-        outer = QHBoxLayout(page)
-        outer.setContentsMargins(24, 8, 24, 18)
-        outer.setSpacing(0)
-
-        column = QWidget()
-        column.setMaximumWidth(960)
-        lay = QVBoxLayout(column)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(10)
+        page, lay = self._new_page()
 
         head_row = QHBoxLayout()
         head_row.setContentsMargins(0, 0, 0, 2)
@@ -1666,8 +1403,6 @@ class Ars4bScreen(QWidget):
             self._build_dtc_page(lay)
 
         lay.addStretch(1)
-        outer.addWidget(column, 1)
-        outer.addStretch(0)
 
         self.page_area.setUpdatesEnabled(False)
         try:
@@ -1947,7 +1682,7 @@ class Ars4bScreen(QWidget):
             cf_kpi, cf_tone = tr("Не проверено", "Not probed"), "muted"
 
         sec_patch.body.addWidget(
-            self._metric_strip(
+            metric_strip(
                 [
                     (tr("СТАТУС CP В РАДАРЕ", "LIVE CP STATUS"), cp_kpi, cp_tone),
                     (tr("ПАТЧ В ПРОШИВКЕ РАДАРА", "LIVE CODE FLASH PATCH"), cf_kpi, cf_tone),
@@ -2036,7 +1771,7 @@ class Ars4bScreen(QWidget):
         self.cmb_swap_preset.currentIndexChanged.connect(
             lambda _i, c=self.cmb_swap_preset: self._on_swap_preset_changed(str(c.currentData() or "custom"))
         )
-        cell_preset, _ = self._field_box(
+        cell_preset, _ = field_box(
             tr("ГОТОВЫЙ НАБОР ФУНКЦИЙ SWaP / FeC (ПРЕСЕТ)", "SWaP / FeC FEATURE PRESET"),
             self.cmb_swap_preset,
             badge_text=f"({cur_tuple[0]}, {cur_tuple[1]}, {cur_tuple[2]}, {cur_tuple[3]})",
@@ -2068,7 +1803,7 @@ class Ars4bScreen(QWidget):
                 lambda _i, gi=g_idx, c=cmb_g: self._on_swap_group_changed(gi, int(c.currentData() or 0))
             )
             self._swap_group_combos.append(cmb_g)
-            cell_g, _ = self._field_box(
+            cell_g, _ = field_box(
                 tr(g_meta["title_ru"], g_meta["title_en"]),
                 cmb_g,
             )
@@ -2125,7 +1860,7 @@ class Ars4bScreen(QWidget):
             lbl_src = QLabel(src_name)
             lbl_src.setFont(mono_font(12))
             btn_chg = button(tr("Сменить файл…", "Change file…"), "InlineBtn", slot=self.action_choose_patch_image)
-            c_src, _ = self._field_box(
+            c_src, _ = field_box(
                 tr("ВЫБРАННЫЙ ФАЙЛ ОБРАЗА", "SELECTED IMAGE FILE"),
                 lbl_src,
                 trailing=(btn_chg,),
@@ -2173,7 +1908,7 @@ class Ars4bScreen(QWidget):
                     sw_src_txt, sw_src_tone = tr("Частичный патч", "Partial patch"), "warn"
 
                 sec_off.body.addWidget(
-                    self._metric_strip(
+                    metric_strip(
                         [
                             (tr("ЗАЩИТА CP В ФАЙЛЕ", "CP IN FILE"), cp_src_txt, cp_src_tone),
                             (tr("ПАТЧ SWaP В ФАЙЛЕ", "SWaP IN FILE"), sw_src_txt, sw_src_tone),
@@ -2286,8 +2021,8 @@ class Ars4bScreen(QWidget):
         ed_ika.setReadOnly(True)
         ed_ika.setPlaceholderText(tr("Нажмите «Считать ключи (XCP)»", "Click 'Read keys (XCP)'"))
         ed_ika.setCursorPosition(0)
-        btn_cp_ika = button(tr("Копировать", "Copy"), "InlineBtn", slot=lambda: self._copy_text(ika.upper(), "IKA"))
-        c_ika, _ = self._field_box(
+        btn_cp_ika = copy_button(slot=lambda: self._copy_text(ika.upper(), "IKA"))
+        c_ika, _ = field_box(
             tr("СЧИТАННЫЙ IKA РАДАРА (DID 0x00BE)", "READ RADAR IKA (DID 0x00BE)"),
             ed_ika,
             badge_text="16 B" if ika else "",
@@ -2301,8 +2036,8 @@ class Ars4bScreen(QWidget):
         ed_gfa.setReadOnly(True)
         ed_gfa.setPlaceholderText(tr("Нажмите «Считать ключи (XCP)»", "Click 'Read keys (XCP)'"))
         ed_gfa.setCursorPosition(0)
-        btn_cp_gfa = button(tr("Копировать", "Copy"), "InlineBtn", slot=lambda: self._copy_text(gfa.upper(), "GFA"))
-        c_gfa, _ = self._field_box(
+        btn_cp_gfa = copy_button(slot=lambda: self._copy_text(gfa.upper(), "GFA"))
+        c_gfa, _ = field_box(
             tr("СЧИТАННЫЙ GFA АВТОМОБИЛЯ (DID 0x00BD)", "READ VEHICLE GFA (DID 0x00BD)"),
             ed_gfa,
             badge_text="16 B" if gfa else "",
@@ -2333,7 +2068,7 @@ class Ars4bScreen(QWidget):
             slot=lambda: self.ed_cur_ika.setText(ika.upper()),
         )
         btn_use_ika.setEnabled(bool(ika))
-        c_cur, b_cur = self._field_box(
+        c_cur, b_cur = field_box(
             tr("ТЕКУЩИЙ IKA РАДАРА (ДЛЯ ШИФРОВАНИЯ)", "CURRENT RADAR IKA (ENCRYPTS CONTAINER)"),
             self.ed_cur_ika,
             trailing=(btn_use_ika,),
@@ -2345,7 +2080,7 @@ class Ars4bScreen(QWidget):
         self.ed_new_ika.setFont(mono_font(12))
         self.ed_new_ika.setPlaceholderText(tr("Пусто = не менять IKA", "Blank = keep current IKA"))
         self.ed_new_ika.textChanged.connect(lambda t: setattr(self, "_draft_new_ika", t))
-        c_new_ika, b_new_ika = self._field_box(
+        c_new_ika, b_new_ika = field_box(
             tr("НОВЫЙ IKA (DID 0x00BE, ОПЦИОНАЛЬНО)", "NEW IKA (DID 0x00BE, OPTIONAL)"),
             self.ed_new_ika,
         )
@@ -2366,7 +2101,7 @@ class Ars4bScreen(QWidget):
                 slot=self.action_fill_gfa_from_cluster,
             )
             gfa_trailing = (self.btn_gfa_from_cluster,)
-        c_new_gfa, b_new_gfa = self._field_box(
+        c_new_gfa, b_new_gfa = field_box(
             tr("ЦЕЛЕВОЙ GFA АВТОМОБИЛЯ (DID 0x00BD — СЛОТ /1 ИЗ 17 FPK_E / 09 BCM)", "TARGET VEHICLE GFA (DID 0x00BD — SLOT /1 FROM 17 FPK_E / 09 BCM)"),
             self.ed_new_gfa,
             trailing=gfa_trailing,
@@ -2393,7 +2128,7 @@ class Ars4bScreen(QWidget):
             button(tr("Записать ключи…", "Write keys (UDS)…"), "PrimaryBtn", slot=self.action_write_keys),
         )
         sec_keys.add_footer(btn_wr_keys, btn_rd_keys, btn_rd_keys_vfbl)
-        lay.addWidget(sec_keys)
+        self._secondary_section(lay, "keys", sec_keys)
 
     def _build_swap_table(self, decoded_rows: list[dict[str, Any]]) -> QFrame:
         wrap = QFrame()
@@ -2539,6 +2274,7 @@ class Ars4bScreen(QWidget):
             row_top.setContentsMargins(0, 0, 0, 0)
             row_top.setSpacing(8)
             lbl_t = QLabel(title_r)
+            lbl_t.setWordWrap(True)
             lbl_t.setObjectName("FieldLabel")
             lbl_t.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             lbl_sz = QLabel(sz_r)
@@ -2567,7 +2303,9 @@ class Ars4bScreen(QWidget):
             btn_r.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             tl.addWidget(btn_r, 0, Qt.AlignmentFlag.AlignVCenter)
             mem_grid.addWidget(tile, idx // 2, idx % 2)
-        sec_live.body.addLayout(mem_grid)
+        regions = Section()
+        regions.set_text(tr("Считать отдельную область памяти", "Read a single memory area"))
+        regions.body.addLayout(mem_grid)
 
         resume_app = self._peek_resume_dir("ars4b_app", dumps=True, state_file="app_state.json")
         if resume_app is not None:
@@ -2606,13 +2344,14 @@ class Ars4bScreen(QWidget):
         )
         btn_fast_df = self._register_can_btn(
             button(
-                tr("Быстро: Data Flash (64 КиБ)", "Quick: Data Flash (64 KiB)"),
+                tr("Только Data Flash (64 КиБ)", "Data Flash only (64 KiB)"),
                 slot=lambda: self.action_read_region("dflash"),
             ),
             needs_xcp=True,
         )
         sec_live.add_footer(btn_full_app, btn_fast_df)
         lay.addWidget(sec_live)
+        self._secondary_section(lay, "regions", regions)
 
         # ── Card 2: Flash Application (.bin / .odx / .frf) via Built-in Signed DB_30 ──
         sec_fl = self._compact_section(
@@ -2634,7 +2373,7 @@ class Ars4bScreen(QWidget):
         lbl_app.setFont(mono_font(12))
         lbl_app.setWordWrap(True)
         btn_app = button(tr("Выбрать образ…", "Select image…"), "InlineBtn", slot=self.action_choose_app_image)
-        c_app, _ = self._field_box(
+        c_app, _ = field_box(
             tr("ФАЙЛ ПРОШИВКИ ПРИЛОЖЕНИЯ (0x00FC0000)", "APPLICATION FIRMWARE FILE (0x00FC0000)"),
             lbl_app,
             badge_text=tr("Драйвер DB_30 встроен", "DB_30 built-in"),
@@ -2657,7 +2396,7 @@ class Ars4bScreen(QWidget):
                 tot_wr = max(0.1, sum(float(b.get("write_sec") or 0.0) for b in blks))
                 tot_c = sum(int(b.get("compressed_bytes") or 0) for b in blks)
                 sec_fl.body.addWidget(
-                    self._metric_strip(
+                    metric_strip(
                         [
                             (tr("ЗАПИСАНО", "PROGRAMMED"), _fmt_size_kib(tot_u), "ok"),
                             (tr("СТИРАНИЕ", "ERASE"), f"{tot_er} s", "muted"),
@@ -2669,7 +2408,7 @@ class Ars4bScreen(QWidget):
             else:
                 prog = rep.get("program") or {}
                 sec_fl.body.addWidget(
-                    self._metric_strip(
+                    metric_strip(
                         [
                             (tr("ЗАПИСАНО", "PROGRAMMED"), _fmt_size_kib(int(prog.get("bytes") or rep.get("image_bytes") or 0)), "ok"),
                             (tr("СТИРАНИЕ", "ERASE"), f"{rep.get('erase_seconds', 0)} s", "muted"),
@@ -2703,7 +2442,7 @@ class Ars4bScreen(QWidget):
         )
         btn_patch_this.setEnabled(self._app_image_path is not None)
         sec_fl.add_footer(btn_flash, btn_pf_sel, btn_patch_this)
-        lay.addWidget(sec_fl)
+        self._secondary_section(lay, "fl", sec_fl)
 
     def _build_last_read_summary(self) -> QFrame:
         box = QFrame()
@@ -2822,7 +2561,7 @@ class Ars4bScreen(QWidget):
         wlay.setContentsMargins(0, 0, 0, 0)
         wlay.setSpacing(6)
         wlay.addWidget(
-            self._metric_strip(
+            metric_strip(
                 [
                     (tr("ФОРМАТ", "FORMAT"), src_kind, "info"),
                     (tr("РАЗМЕР БЛОКА", "BLOCK SIZE"), _fmt_size_kib(desc_len), "muted"),
@@ -2955,7 +2694,7 @@ class Ars4bScreen(QWidget):
                         "ok",
                     ),
                 ]
-            lay.addWidget(self._metric_strip(items))
+            lay.addWidget(metric_strip(items))
 
             live_swap = ars4b_describe_swap_table(st.get("swap_table") or [])
             if live_swap:
@@ -3125,11 +2864,12 @@ class Ars4bScreen(QWidget):
             sec.body.addWidget(table_wrap)
 
         btn_read_dtc = self._register_can_btn(
-            button(tr("Считать DTC", "Read DTCs"), "PrimaryBtn", slot=self.action_read_dtcs),
+            button(tr("Прочитать ошибки", "Read fault codes"), "PrimaryBtn", slot=self.action_read_dtcs),
         )
         btn_clear_dtc = self._register_can_btn(
-            button(tr("Сбросить ошибки (14 FF FF FF)", "Clear DTCs (14 FF FF FF)"), slot=self.action_clear_dtcs),
+            button(tr("Стереть ошибки", "Clear fault codes"), "DangerBtn", slot=self.action_clear_dtcs),
         )
+        btn_clear_dtc.setToolTip("UDS 14 FF FF FF")
         sec.add_footer(btn_read_dtc, btn_clear_dtc)
         lay.addWidget(sec)
 

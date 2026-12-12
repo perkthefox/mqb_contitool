@@ -1,0 +1,25 @@
+QLabel#StartTitle { font-size: 27px; font-weight: 650; color: $TEXT; }
+QFrame#Selector { background: $BG_SECTION; border: 1px solid $BORDER; border-radius: 14px; }
+QPushButton#TargetButton {
+    background: transparent; min-height: 48px; padding: 0; border: 1px solid transparent; border-radius: 9px;
+}
+QPushButton#TargetButton:hover, QPushButton#TargetButton[tone="info"]:!checked { background: $BG_CONTROL; }
+QPushButton#TargetButton:checked { background: transparent; border-color: transparent; }
+QPushButton#TargetButton:focus { border-color: $FOCUS; }
+QLabel#TargetTitle { color: $TEXT; font-size: 15px; font-weight: 600; }
+QLabel#TargetDetail { color: $TEXT_MUTED; font-size: 13px; }
+QPushButton#MapAddress, QPushButton#FocusAddress {
+    background: $MAP_FILL; border: 1px solid $CURRENT_BORDER; color: $TEXT;
+    padding: 4px 10px; min-height: 16px; border-radius: 6px; font-size: 12px; font-weight: 600;
+}
+QPushButton#MapAddress:hover, QPushButton#MapAddress[tone="info"], QPushButton#FocusAddress {
+    background: $BG_SELECTED; border-color: $TRACE; color: $ACCENT_TEXT;
+}
+QFrame#TargetActions { background: $BG_SECTION; border-top: 1px solid $BORDER; border-bottom-right-radius: 14px; }
+QFrame#TargetActions QPushButton#PrimaryBtn { font-size: 14px; min-height: 26px; padding: 7px 17px; }
+QLabel#ActionSummary { font-size: 16px; font-weight: 600; color: $TEXT; }
+QFrame#DropStrip { background: $BG_SIDEBAR; border: 1px dashed $BORDER_STRONG; border-radius: 11px; }
+QFrame#DropStrip[drag="true"] { border-color: $TRACE; background: $BG_SELECTED; }
+QPushButton#RecentRow { min-height: 42px; border: 1px solid transparent; border-bottom-color: $BORDER_SUBTLE; background: transparent; padding: 0; }
+QPushButton#RecentRow:hover { background: $BG_SECTION; }
+QPushButton#RecentRow:focus { border-color: $TRACE; }

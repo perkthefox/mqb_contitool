@@ -8,19 +8,16 @@ import shutil
 import time
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QFontMetrics
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QDesktopServices, QFontMetrics
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -85,7 +82,7 @@ from contitool.core import (
 )
 from contitool.core import dtc
 from contitool.core.constants import DFLASH_FSC_BASE_OFF, DFLASH_FSC_STRIDE, DFLASH_SWAP_NVM_OFF, FBL_MOD_OFFSET, ZDC_DATASET_SPECS
-from contitool.gui.connection import CanConnection, PathLabel, ensure_ready
+from contitool.gui.connection import CanConnection, ensure_ready
 from contitool.gui.dialogs.cp import CpBindDialog
 from contitool.gui.dialogs.crypto import FscDialog, OdxSignDialog, RsaKeyDialog, SwapActivateDialog
 from contitool.gui.dialogs.zdc import (
@@ -97,7 +94,6 @@ from contitool.gui.dialogs.zdc import (
 )
 from contitool.gui.screens import status
 from contitool.gui.screens.status import State
-from contitool.gui import theme
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.page import (
     Callout,
@@ -107,13 +103,16 @@ from contitool.gui.widgets.page import (
     divider,
     group_label,
     hint,
-    pill,
     row,
     run_dialog,
     set_pill,
     status_readout,
-    vdivider,
 )
+from contitool.gui.widgets.action_row import ActionRow
+from contitool.gui.widgets.fields import dump_size, ledger_row
+from contitool.gui.widgets.commands import CommandMenu
+from contitool.gui.widgets.setting_row import SettingRow
+from contitool.gui.widgets.unit_screen import UnitScreen
 from contitool.gui.worker import OperationRunner
 from contitool.gui.workspace import CANDIDATES, KINDS, NAMES, OPTIONAL_KINDS, Workspace
 from contitool.storage import AREA_FILES, changed_ranges, has_full_read, new_session, record_flashed, unit_of_cflash
@@ -138,33 +137,13 @@ def _title(key: str) -> str:
         "eng": tr("Расширенная диагностика", "Extended diagnostics"),
         "swap": tr("Активация SWaP/FEC", "SWaP/FEC activation"),
         "zdc": tr("Параметрирование", "Parameterization"),
-        "dtc": tr("Регистратор DTC", "DTC memory"),
+        "dtc": tr("Ошибки (DTC)", "Fault codes (DTC)"),
         "boot": tr("Загрузчик и подпись", "Bootloader & signing"),
         "hw": tr("EEPROM и OPBT", "EEPROM & OPBT"),
     }[key]
 
 
-class _NavRow(QWidget):
-    """Function name on the left with quiet semantic status text on the right."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 0, 10, 0)
-        lay.setSpacing(8)
-        self.lbl_name = QLabel()
-        self.pill = pill()
-        lay.addWidget(self.lbl_name, 1)
-        lay.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
-
-    def set_active(self, active: bool) -> None:
-        f = self.lbl_name.font()
-        f.setWeight(f.Weight.DemiBold if active else f.Weight.Normal)
-        self.lbl_name.setFont(f)
-        self.lbl_name.setStyleSheet(f"color: {'#FFFFFF' if active else theme.TEXT};")
-
-
-class EcuScreen(QWidget):
+class EcuScreen(UnitScreen):
     """Identity card, function list + page, and the changed-dumps panel for the open gateway."""
 
     report_requested = Signal()
@@ -192,18 +171,9 @@ class EcuScreen(QWidget):
         self._swap_at = ""
         self._key_file: Path | None = None  # last key generated or picked, offered again when signing
         self._folder: Path | None = None  # the gateway the three above belong to
-        self.actions: dict[str, QPushButton] = {}  # buttons of the page on screen
+        self.actions: dict[str, QPushButton | QAction] = {}  # current page, including menu commands
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        outer.addWidget(self._build_identity())
-        split = QHBoxLayout()
-        split.setContentsMargins(0, 0, 0, 0)
-        split.setSpacing(0)
-        split.addWidget(self._build_nav())
-        split.addWidget(self._build_page_area(), 1)
-        outer.addLayout(split, 1)
+        outer = self._build_workspace("19", GROUPS, self._workspace_actions())
         self.changes = self._build_changes()
         outer.addWidget(self.changes)
 
@@ -215,110 +185,13 @@ class EcuScreen(QWidget):
         self.refresh()
 
     # ────────────────────────────── layout ──────────────────────────────
-    def _build_identity(self) -> QWidget:
-        self.sec_id = QFrame()
-        self.sec_id.setObjectName("IdentityBar")
-        body = QVBoxLayout(self.sec_id)
-        body.setContentsMargins(24, 10, 24, 10)
-        body.setSpacing(8)
-
-        head = QHBoxLayout()
-        head.setSpacing(10)
-        self.lbl_pn = QLabel()
-        self.lbl_pn.setObjectName("PartNumber")
-        self.lbl_pn.setFont(mono_font(18, bold=True))
-        self.lbl_pn.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.lbl_sys = QLabel()
-        self.lbl_sys.setObjectName("Hint")
-        self.sep_source = vdivider()
-        self.sep_source.setFixedHeight(14)
-        self.pill_source = QLabel()
-        self.pill_source.setObjectName("Hint")
-        self.lbl_folder = PathLabel()
-        self.lbl_folder.setObjectName("Hint")
-        self.lbl_folder.setFont(mono_font(12))
-        head.addWidget(self.lbl_pn, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.lbl_sys, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.sep_source, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.pill_source, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.lbl_folder, 1, Qt.AlignmentFlag.AlignVCenter)
-        head.addSpacing(8)
-
-        self.btn_export = button("", slot=self.export_backup)
-        self.btn_restore = button("", slot=self.restore_requested.emit)
-        self.btn_report = button("", slot=self.report_requested.emit)
-        self.btn_close = button("", "GhostBtn", slot=self.close_requested.emit)
-        for b in (self.btn_export, self.btn_restore, self.btn_report, self.btn_close):
-            b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            head.addWidget(b)
-        body.addLayout(head)
-
-        body.addWidget(divider())
-
-        self.grid_id = QGridLayout()
-        self.grid_id.setHorizontalSpacing(20)
-        self.grid_id.setVerticalSpacing(2)
-        body.addLayout(self.grid_id)
-
-        self.grid_mcu_id = QGridLayout()
-        self.grid_mcu_id.setContentsMargins(0, 0, 0, 0)
-        self.grid_mcu_id.setHorizontalSpacing(26)
-        self.grid_mcu_id.setVerticalSpacing(2)
-        body.addLayout(self.grid_mcu_id)
-        return self.sec_id
-
-    def _build_nav(self) -> QWidget:
-        pane = QFrame()
-        pane.setObjectName("NavPane")
-        pane.setFixedWidth(284)
-        lay = QVBoxLayout(pane)
-        lay.setContentsMargins(6, 6, 6, 0)
-        lay.setSpacing(0)
-        self.nav = QListWidget()
-        self.nav.setObjectName("Nav")
-        self.nav_rows: dict[str, _NavRow] = {}
-        self._nav_items: dict[str, QListWidgetItem] = {}
-        self._group_labels: dict[str, QLabel] = {}
-        for group, keys in GROUPS:
-            head = QListWidgetItem(self.nav)
-            head.setFlags(Qt.ItemFlag.NoItemFlags)
-            head.setSizeHint(QSize(0, 24))
-            lbl = group_label()
-            lbl.setContentsMargins(12, 7, 0, 0)
-            self.nav.setItemWidget(head, lbl)
-            self._group_labels[group] = lbl
-            for key in keys:
-                item = QListWidgetItem(self.nav)
-                item.setData(Qt.ItemDataRole.UserRole, key)
-                item.setSizeHint(QSize(0, 32))
-                nav_row = _NavRow()
-                self.nav.setItemWidget(item, nav_row)
-                self.nav_rows[key] = nav_row
-                self._nav_items[key] = item
-        self.nav.currentItemChanged.connect(self._on_nav)
-        lay.addWidget(self.nav, 1)
-
-        self.nav_dumps = QFrame()
-        self.nav_dumps.setObjectName("NavDumps")
-        nd_lay = QVBoxLayout(self.nav_dumps)
-        nd_lay.setContentsMargins(16, 10, 16, 12)
-        nd_lay.setSpacing(4)
-        self.lbl_dumps_hdr = group_label()
-        nd_lay.addWidget(self.lbl_dumps_hdr)
-        self.dumps_list = QVBoxLayout()
-        self.dumps_list.setContentsMargins(0, 1, 0, 0)
-        self.dumps_list.setSpacing(3)
-        nd_lay.addLayout(self.dumps_list)
-        lay.addWidget(self.nav_dumps)
-        return pane
-
-    def _build_page_area(self) -> QWidget:
-        self.page_area = QScrollArea()
-        self.page_area.setWidgetResizable(True)
-        self.page_area.setFrameShape(QFrame.Shape.NoFrame)
-        self.page_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        return self.page_area
+    def _workspace_actions(self) -> CommandMenu:
+        menu = CommandMenu()
+        self.btn_report = menu.add("file", self.report_requested.emit)
+        self.btn_export = menu.add("folder", self.export_backup)
+        menu.separate()
+        self.btn_restore = menu.add("history", self.restore_requested.emit)
+        return menu
 
     def _build_changes(self) -> QWidget:
         bar = QFrame()
@@ -369,54 +242,14 @@ class EcuScreen(QWidget):
     def select(self, key: str) -> None:
         self.nav.setCurrentItem(self._nav_items[key])
 
-    def _on_nav(self, item: QListWidgetItem | None, _prev: QListWidgetItem | None) -> None:
-        key = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
-        if key:
-            self._key = key
-            for k, nav_row in self.nav_rows.items():
-                nav_row.set_active(k == key)
-            self._render_page()
-
-    @staticmethod
-    def _fmt_dump_size(path: Path) -> str:
-        try:
-            n = path.stat().st_size
-        except OSError:
-            return "—"
-        if n >= 1024 * 1024 and n % (512 * 1024) == 0:
-            return f"{n / (1024 * 1024):.1f} MB"
-        if n >= 1024:
-            return f"{n // 1024} KB"
-        return f"{n} B"
-
-    @staticmethod
-    def _dump_ledger_row(name: str, val: str, tone: str = "muted", tip: str = "") -> QWidget:
-        w = QWidget()
-        if tip:
-            w.setToolTip(tip)
-        lay = QHBoxLayout(w)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
-        lbl_n = QLabel(name)
-        lbl_n.setObjectName("Hint")
-        if tone == "muted":
-            set_tone(lbl_n, "muted")
-        lbl_v = QLabel(val)
-        lbl_v.setFont(mono_font(11))
-        set_tone(lbl_v, tone if tone in ("warn", "err", "info") else "muted")
-        lay.addWidget(lbl_n, 1)
-        lay.addWidget(lbl_v, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        return w
-
     def _refresh_identity(self) -> None:
         self.lbl_pn.setText(self.ws.part_number or tr("Блок не определён", "Unknown ECU"))
         cf_inf = self.ws.info("cflash")
         sys_name = (cf_inf.cflash_info.system_name if (cf_inf and cf_inf.cflash_info) else "").strip()
-        self.lbl_sys.setText(sys_name)
+        self.lbl_sys.set_path(sys_name)
         self.lbl_sys.setVisible(bool(sys_name))
         folder = self.ws.folder
         is_can = self.ws.source == "can"
-        self.pill_source.setVisible(is_can or not folder)
         self.pill_source.setText(
             tr("Считан по CAN", "Read over CAN") if is_can else tr("Открыт из файлов", "Opened from files")
         )
@@ -427,65 +260,35 @@ class EcuScreen(QWidget):
             self.lbl_folder.setToolTip(str(folder))
         else:
             self.lbl_folder.set_path("")
-        self.btn_export.setText(tr("Экспорт бэкапа…", "Export backup…"))
+        self.btn_export.setText(tr("Сохранить исходные дампы…", "Save original dumps…"))
         self.btn_export.setToolTip(tr("Копирует дампы в том виде, как они считаны, в выбранную папку", "Copies the dumps as read to a folder you pick"))
-        self.btn_restore.setText(tr("Залить бэкап…", "Write backup…"))
+        self.btn_restore.setText(tr("Восстановить блок из копии…", "Restore ECU from backup…"))
         self.btn_restore.setEnabled(not self.runner.is_busy)
         self.btn_report.setText(tr("Подробный отчёт", "Full report"))
-        self.btn_close.setText(tr("Закрыть", "Close"))
         self.btn_close.setEnabled(not self.runner.is_busy)
 
-        clear_layout(self.grid_id)
-        clear_layout(self.grid_mcu_id)
-        for c in range(12):
-            self.grid_id.setColumnStretch(c, 0)
-        for c in range(4):
-            self.grid_mcu_id.setColumnStretch(c, 0)
         rows = status.passport_rows(self.ws)
         top_rows = [r for r in rows if r[0] not in ("IDCODE", "CHIP ID")]
         mcu_rows = [r for r in rows if r[0] in ("IDCODE", "CHIP ID")]
-        for col, (label, value, tone) in enumerate(top_rows):
-            cap = QLabel(label.upper())
-            cap.setObjectName("GroupLabel")
-            val = QLabel(value)
-            val.setFont(mono_font(12))
-            val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            if tone != "muted":
-                set_tone(val, tone)
-            self.grid_id.addWidget(cap, 0, col)
-            self.grid_id.addWidget(val, 1, col)
-        self.grid_id.setColumnStretch(len(top_rows), 1)
+        self._set_passport(top_rows, mcu_rows)
 
-        self.grid_mcu_id.setContentsMargins(0, 6 if (top_rows and mcu_rows) else 0, 0, 0)
-        for col, (label, value, tone) in enumerate(mcu_rows):
-            cap = QLabel(label.upper())
-            cap.setObjectName("GroupLabel")
-            val = QLabel(value)
-            val.setFont(mono_font(11))
-            val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            if tone != "muted":
-                set_tone(val, tone)
-            self.grid_mcu_id.addWidget(cap, 0, col)
-            self.grid_mcu_id.addWidget(val, 1, col)
-        self.grid_mcu_id.setColumnStretch(len(mcu_rows), 1)
-
-        self.lbl_dumps_hdr.setText(tr("ФАЙЛЫ ПАМЯТИ", "MEMORY DUMPS"))
-        clear_layout(self.dumps_list)
+        self.ledger_title.setText(tr("Файлы памяти", "Memory files"))
+        clear_layout(self.ledger)
         for k in KINDS:
             p_k = self.ws.path(k)
             if p_k is not None:
-                self.dumps_list.addWidget(self._dump_ledger_row(NAMES[k], self._fmt_dump_size(p_k), "ok", str(p_k)))
+                self.ledger.addWidget(ledger_row(NAMES[k], dump_size(p_k), "ok", str(p_k)))
             else:
-                self.dumps_list.addWidget(
-                    self._dump_ledger_row(NAMES[k], tr("нет", "missing"), "warn", tr("Файла нет в папке", "Not in the folder"))
+                self.ledger.addWidget(
+                    ledger_row(NAMES[k], tr("нет", "missing"), "warn", tr("Файла нет в папке", "Not in the folder"))
                 )
         for k in OPTIONAL_KINDS:
             p_opt = self.ws.path(k)
             if p_opt is not None:
-                self.dumps_list.addWidget(self._dump_ledger_row(NAMES[k], self._fmt_dump_size(p_opt), "ok", str(p_opt)))
+                self.ledger.addWidget(ledger_row(NAMES[k], dump_size(p_opt), "ok", str(p_opt)))
             elif k in self.ws.read_warnings:
-                self.dumps_list.addWidget(
-                    self._dump_ledger_row(NAMES[k], tr("сбой", "warning"), "warn", self.ws.read_warnings[k])
+                self.ledger.addWidget(
+                    ledger_row(NAMES[k], tr("сбой", "warning"), "warn", self.ws.read_warnings[k])
                 )
 
     def _state(self, key: str) -> State:
@@ -519,8 +322,8 @@ class EcuScreen(QWidget):
         return groups
 
     def _refresh_nav(self) -> None:
-        self._group_labels["main"].setText(tr("ФУНКЦИИ", "FUNCTIONS"))
-        self._group_labels["service"].setText(tr("СЕРВИС", "SERVICE"))
+        self._group_labels["main"].setText(tr("Функции", "Functions"))
+        self._group_labels["service"].setText(tr("Сервис", "Service"))
         for key, nav_row in self.nav_rows.items():
             st = self._state(key)
             nav_row.lbl_name.setText(_title(key))
@@ -533,16 +336,7 @@ class EcuScreen(QWidget):
     def _render_page(self) -> None:
         if not self.ws.is_open:
             return
-        page = QWidget()
-        page.setObjectName("PageCanvas")
-        outer = QHBoxLayout(page)
-        outer.setContentsMargins(28, 20, 28, 24)
-        outer.setSpacing(0)
-        column = QWidget()
-        column.setMaximumWidth(960)
-        lay = QVBoxLayout(column)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(12)
+        page, lay = self._new_page()
         self.actions = {}
         pages = {
             "cp": self._page_cp,
@@ -555,8 +349,6 @@ class EcuScreen(QWidget):
         }
         pages[self._key](lay)
         lay.addStretch(1)
-        outer.addWidget(column, 1)
-        outer.addStretch(0)
         self.page_area.setWidget(page)  # the scroll area deletes the previous page
 
     def _head(self, lay: QVBoxLayout, key: str) -> State:
@@ -630,11 +422,9 @@ class EcuScreen(QWidget):
                 outer.addWidget(self._label(text))
             if btns:
                 outer.addSpacing(3)
-                f_lay = QHBoxLayout()
-                f_lay.setSpacing(8)
+                f_lay = ActionRow()
                 for b in btns:
                     f_lay.addWidget(b)
-                f_lay.addStretch(1)
                 outer.addLayout(f_lay)
         lay.addWidget(frame)
 
@@ -717,7 +507,7 @@ class EcuScreen(QWidget):
         self._text(
             lay,
             tr(
-                "Привязка б/у модулей (магнитола, приборка, усилитель и др.) к шлюзу без затрагивания заводских блоков.",
+                "Здесь можно привязать к шлюзу заменённые модули, например магнитолу или усилитель. Заводские блоки сохраняются.",
                 "Bind donor modules (head unit, cluster, amplifier, etc.) to this gateway without affecting factory modules.",
             ),
         )
@@ -769,7 +559,7 @@ class EcuScreen(QWidget):
         if st.key == "on":
             btns = [self._btn("eng_off", tr("Выключить", "Turn off"), lambda: self._patch_engineering(True), "", ok, tip)]
         else:
-            btns = [self._btn("eng_on", tr("Включить", "Turn on"), lambda: self._patch_engineering(False), "PrimaryBtn", ok, tip)]
+            btns = [self._btn("eng_on", tr("Включить в копии дампа", "Enable in working copy"), lambda: self._patch_engineering(False), "PrimaryBtn", ok, tip)]
             if st.key == "partial":
                 btns.append(
                     self._btn("eng_off", tr("Вернуть заводское", "Restore factory"), lambda: self._patch_engineering(True), "GhostBtn", ok)
@@ -782,7 +572,7 @@ class EcuScreen(QWidget):
             *btns,
         )
         self._note(lay, tr(
-            "Меняется только CodeFlash; запись в шлюз — кнопкой «Записать в блок».",
+            "Изменится копия CodeFlash. Чтобы применить изменения к шлюзу, нажмите «Записать в блок».",
             "Only CodeFlash changes; write it to the ECU with “Write to ECU”.",
         ))
 
@@ -1056,15 +846,6 @@ class EcuScreen(QWidget):
 
     def _page_zdc(self, lay: QVBoxLayout) -> None:
         st = self._head(lay, "zdc")
-        self._text(
-            lay,
-            tr(
-                "Датасеты ZDC шлюза: профили движения и кнопки MODE и руля, контроль усталости (MKE), сообщения "
-                "Старт-Стоп на экране, генератор (BEM).",
-                "The gateway's ZDC datasets: driving profiles and the MODE and wheel buttons, fatigue detection "
-                "(MKE), Start-Stop messages on screen, alternator (BEM).",
-            ),
-        )
         ok_df, tip_df = self._need("dflash")
         df_path = self.ws.path("dflash")
         raw_df = df_path.read_bytes() if (ok_df and df_path is not None and df_path.is_file()) else None
@@ -1077,9 +858,8 @@ class EcuScreen(QWidget):
             self._note(
                 lay,
                 tr(
-                    f"Для включённых FEC ({unsup_names}) в параметрии нет данных. Кнопка ниже добавит их в датасет.",
-                    f"The parameterization has no data for the enabled FECs ({unsup_names}). The button below adds "
-                    "them to the dataset.",
+                    f"Для включённых функций ({unsup_names}) не хватает параметров ZDC. Их можно добавить в дамп.",
+                    f"Some enabled features ({unsup_names}) are missing ZDC settings. You can add them to the dump.",
                 ),
                 tone="warn",
             )
@@ -1087,7 +867,7 @@ class EcuScreen(QWidget):
                 row(
                     self._btn(
                         "zdc_fix_swap",
-                        tr("Настроить параметрию под включённые функции", "Auto-configure for enabled features"),
+                        tr("Добавить параметры в дамп", "Add settings to dump"),
                         self._parameterize_for_active_swap,
                         "PrimaryBtn",
                         ok_df,
@@ -1128,14 +908,14 @@ class EcuScreen(QWidget):
             elif fpa.crc_ok:
                 fpa_st = State(tr("отключены", "disabled"), "muted", key="off")
                 fpa_desc = tr(
-                    "Записан базовый датасет без профилей движения. Включите нужные режимы в настройке.",
-                    "A base dataset without driving profiles is written. Enable the modes you need in the settings.",
+                    "В базовом наборе нет профилей. Выберите режимы движения для этого автомобиля.",
+                    "This base dataset has no profiles. Choose driving modes for this vehicle.",
                 )
             else:
                 fpa_st = State(tr("не настроено", "not set"), "warn", key="off")
                 fpa_desc = tr(
-                    "Профили движения не настроены. Нажмите кнопку ниже и выберите шаблон.",
-                    "Driving profiles are not configured. Press the button below and pick a template.",
+                    "Выберите шаблон, режимы движения и назначение кнопок MODE и руля.",
+                    "Choose a template, driving modes and functions for the MODE and steering wheel buttons.",
                 )
 
             mke = parse_mke_block(raw_df)
@@ -1176,72 +956,74 @@ class EcuScreen(QWidget):
                 "Load a DataFlash dump to configure driving profiles and buttons.",
             )
 
-        self._block(
-            lay,
-            tr("Параметрия блока", "ECU datasets"),
-            pp_st,
-            tr(
-                "Штатная запись по UDS (10 40, код 20103) с проверкой SWaP и кодировки, а также импорт/экспорт файлов ODIS (.xml / .bin).",
-                "Standard UDS upload (10 40, access 20103) with SWaP/coding sync, plus ODIS (.xml / .bin) import and export.",
-            ),
-            self._btn("zdc_can_upload", tr("Записать параметрию по CAN…", "Write datasets over CAN…"),
-                      self._upload_zdc_over_can, "PrimaryBtn", ok_df, tip_df),
-            self._btn("zdc_export", tr("Экспорт…", "Export…"), self._export_zdc, "", ok_df, tip_df),
-            self._btn("zdc_import_odis", tr("Импорт ODIS…", "Import ODIS…"), self._import_odis_zdc, "", ok_df, tip_df),
-            self._btn("zdc_passport", tr("Паспорт и разделы…", "Passport & sections…"), self._open_passport_editor,
-                      "", ok_df, tip_df),
+        settings = QFrame()
+        settings.setObjectName("SettingsList")
+        rows = QVBoxLayout(settings)
+        rows.setContentsMargins(3, 3, 3, 3)
+        rows.setSpacing(0)
+        options = (
+            ("zdc_fpa", "steering", tr("Профили вождения и кнопки", "Driving profiles and buttons"),
+             fpa_desc, fpa_st, self._open_fpa_editor),
+            ("zdc_mke", "wave", tr("Контроль усталости (MKE)", "Fatigue detection (MKE)"),
+             tr("Скорость включения и длительность остановки для сброса предупреждения.",
+                "Set the activation speed and the length of the break that resets the warning."),
+             mke_st, self._open_mke_editor),
+            ("zdc_ssa", "refresh", tr("Уведомления Старт-Стоп", "Start-Stop messages"),
+             tr("Какие причины остановки и запуска двигателя показывать на экране.",
+                "Choose which engine stop and restart messages appear on the display."),
+             ssa_st, self._open_ssa_editor),
+            ("zdc_bem", "plug", tr("Генератор и зарядка (BEM)", "Alternator and charging (BEM)"),
+             tr("Выберите генератор 14 В из каталога Bosch, Valeo и Denso (110–250 А).",
+                "Select a 14 V Bosch, Valeo or Denso alternator (110–250 A)."),
+             bem_st, self._open_bem_editor),
+            ("zdc_passport", "file", tr("Паспорт и разделы ZDC", "ZDC identity and sections"),
+             tr("Номер, версия и состав набора параметров.", "Dataset number, version and contents."),
+             pp_st, self._open_passport_editor),
         )
-        self._block(
-            lay,
-            tr("Профили вождения и кнопки (MODE и руль)", "Driving Profiles & Buttons (MODE & Wheel)"),
-            fpa_st,
-            fpa_desc,
-            self._btn(
-                "zdc_fpa",
-                tr("Настроить профили и кнопки…", "Configure profiles & buttons…"),
-                self._open_fpa_editor,
-                "",
-                ok_df,
-                tip_df,
-            ),
-            self._btn(
-                "zdc_learn_mfl",
-                tr("Проверить кнопку руля по CAN…", "Test wheel button over CAN…"),
-                self._test_mfl_button_live,
-                "",
+        unconfigured = st.key == "off"
+        for key, symbol, title, desc, state, slot in options:
+            if rows.count():
+                rows.addWidget(divider())
+            value = "" if unconfigured and state.key == "off" else state.text
+            option = SettingRow(title, desc, symbol, value, state.tone, slot)
+            option.setEnabled(ok_df and not self.runner.is_busy)
+            option.setToolTip(tip_df)
+            rows.addWidget(option)
+            self.actions[key] = option
+        lay.addWidget(settings)
+
+        tools = CommandMenu(tr("Файлы и проверка", "Files and checks"))
+        ready = ok_df and not self.runner.is_busy
+        self.actions["zdc_import_odis"] = tools.add(
+            "download", self._import_odis_zdc, tr("Импортировать из ODIS…", "Import from ODIS…"),
+            enabled=ready, tip=tip_df,
+        )
+        self.actions["zdc_export"] = tools.add(
+            "folder", self._export_zdc, tr("Экспортировать ZDC в папку…", "Export ZDC to folder…"),
+            enabled=ready, tip=tip_df,
+        )
+        tools.separate()
+        self.actions["zdc_learn_mfl"] = tools.add(
+            "steering", self._test_mfl_button_live,
+            tr("Проверить кнопку руля по CAN…", "Test steering wheel button over CAN…"),
+            enabled=not self.runner.is_busy,
+        )
+        upload = self._btn(
+            "zdc_can_upload", tr("Записать параметры в шлюз…", "Write settings to gateway…"),
+            self._upload_zdc_over_can, "" if unsup_active or unconfigured else "PrimaryBtn", ok_df,
+            tip_df or tr(
+                "Запись по UDS (10 40, код 20103) с проверкой SWaP и кодировки.",
+                "Write over UDS (10 40, access 20103) after checking SWaP and coding.",
             ),
         )
-        self._block(
-            lay,
-            tr("Контроль усталости водителя (MKE)", "Driver Fatigue Detection (MKE)"),
-            mke_st,
-            tr(
-                "Скорость, с которой включается контроль (обычно 65 км/ч), и длительность остановки, после "
-                "которой сбрасывается предупреждение.",
-                "The speed at which monitoring starts (usually 65 km/h) and how long a stop resets the warning.",
-            ),
-            self._btn("zdc_mke", tr("Настроить…", "Configure…"), self._open_mke_editor, "", ok_df, tip_df),
-        )
-        self._block(
-            lay,
-            tr("Уведомления системы Старт-Стоп на экране", "Start-Stop Screen Notifications"),
-            ssa_st,
-            tr(
-                "Причины, по которым Старт-Стоп не глушит или запускает двигатель, на экране магнитолы.",
-                "Why Start-Stop keeps the engine running or restarts it, shown on the head unit.",
-            ),
-            self._btn("zdc_ssa", tr("Настроить…", "Configure…"), self._open_ssa_editor, "", ok_df, tip_df),
-        )
-        self._block(
-            lay,
-            tr("Генератор 14В и умная зарядка (BEM)", "14V Alternator & Smart Charging (BEM)"),
-            bem_st,
-            tr(
-                "Модель генератора автомобиля из заводского каталога (Bosch, Valeo, Denso, 110–250 А).",
-                "The car's alternator model from the factory catalogue (Bosch, Valeo, Denso, 110–250 A).",
-            ),
-            self._btn("zdc_bem", tr("Выбрать генератор…", "Select alternator…"), self._open_bem_editor, "", ok_df, tip_df),
-        )
+        # The pending-changes bar already provides this command after a ZDC edit.
+        if self._dataset_only_edit():
+            upload.hide()
+        lay.addLayout(row(tools, 1, upload))
+        self._text(lay, tr(
+            "Настройки сохраняются в копии дампа. Для записи в шлюз нужен CAN-адаптер.",
+            "Edits stay in a copy of the dump. Writing to the gateway requires a CAN adapter.",
+        ))
 
 
     def _page_dtc(self, lay: QVBoxLayout) -> None:
@@ -1249,14 +1031,14 @@ class EcuScreen(QWidget):
         dtc_st = State(tr(f"прочитано в {self._dtc_at}", f"read at {self._dtc_at}"), "info") if self._dtc is not None else None
         self._block(
             lay,
-            tr("Опрос регистратора событий (UDS 0x19 / 0x14)", "Event memory query (UDS 0x19 / 0x14)"),
+            tr("Память ошибок шлюза", "Gateway fault memory"),
             dtc_st,
             tr(
-                "Коды неисправностей читаются напрямую из блока по CAN; в файлах дампов они не хранятся.",
-                "Trouble codes are read directly from the ECU over CAN; dump files do not store them.",
+                "Ошибки хранятся в самом блоке. Для чтения и удаления подключите адаптер CAN.",
+                "Fault codes are stored in the ECU. Connect a CAN adapter to read or clear them.",
             ),
-            self._btn("dtc", tr("Прочитать ошибки", "Read codes"), lambda: self._dtc_run(False), "PrimaryBtn"),
-            self._btn("dtc_clear", tr("Стереть ошибки", "Clear codes"), lambda: self._dtc_run(True)),
+            self._btn("dtc", tr("Прочитать ошибки", "Read fault codes"), lambda: self._dtc_run(False), "PrimaryBtn"),
+            self._btn("dtc_clear", tr("Стереть ошибки", "Clear fault codes"), lambda: self._dtc_run(True), "DangerBtn"),
         )
         if self._dtc is None:
             return
@@ -1427,7 +1209,7 @@ class EcuScreen(QWidget):
             ),
             self._btn(
                 "hw_open_eeprom",
-                tr("Открыть файл…", "Open file…"),
+                tr("Открыть EEPROM…", "Open EEPROM…"),
                 lambda: self._pick_optional_file("eeprom"),
             ),
         ]
@@ -1538,11 +1320,11 @@ class EcuScreen(QWidget):
                 "hw_read_opbt",
                 tr("Считать OPBT по CAN", "Read OPBT over CAN"),
                 self._read_opbt_live,
-                "PrimaryBtn" if op_path is None else "",
+                "PrimaryBtn" if ee_path is not None and op_path is None else "",
             ),
             self._btn(
                 "hw_open_opbt",
-                tr("Открыть файл…", "Open file…"),
+                tr("Открыть OPBT…", "Open OPBT…"),
                 lambda: self._pick_optional_file("opbt"),
             ),
         ]
@@ -1802,11 +1584,11 @@ class EcuScreen(QWidget):
         self.grid_changes.setColumnStretch(2, 1)
 
         busy = self.runner.is_busy
-        self.btn_save.setText(tr("Сохранить дампы…", "Save dumps…"))
+        self.btn_save.setText(tr("Сохранить файлы…", "Save files…"))
         self.btn_save.setToolTip(tr("Копирует изменённые дампы в выбранную папку", "Copies the changed dumps to a folder you pick"))
         self.btn_revert.setText(tr("Отменить изменения", "Discard changes"))
         dataset_only = self._dataset_only_edit()
-        self.btn_write.setText(tr("Записать параметрию по CAN…", "Write datasets over CAN…") if dataset_only
+        self.btn_write.setText(tr("Записать параметры в шлюз…", "Write datasets over CAN…") if dataset_only
                                else tr("Записать в блок", "Write to ECU"))
         self.btn_write_df.setText(tr("Записать DataFlash целиком…", "Write the whole DataFlash…"))
         self.btn_write_df.setToolTip(tr("Через RAM-Loader, как «Записать в блок»", "Through the RAM-Loader, like “Write to ECU”"))

@@ -9,21 +9,13 @@ import sys
 import time
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QCloseEvent, QIcon, QKeySequence
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
-    QButtonGroup,
     QFileDialog,
-    QFrame,
-    QGridLayout,
-    QHBoxLayout,
-    QLabel,
     QMainWindow,
     QMessageBox,
-    QPushButton,
-    QSizePolicy,
     QSplitter,
-    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -49,7 +41,6 @@ from contitool.can import (
     can_scan_bus,
     can_uds_read_dtc,
     close_active_fpke_link,
-    unsupported_ecu_reason,
 )
 from contitool.cli.formatting import (
     Style,
@@ -95,8 +86,10 @@ from contitool.core.elv_spc import (
 from contitool.core.fpke import detect_fpke_files, is_fpke_ident
 from contitool.core.kombi import detect_kombi_files, is_kombi_ident
 from contitool.core.mrr import MRR_DFLASH_SIZE, mrr_detect_profile, mrr_parse_dflash_fee
+from contitool.gui import motion
 from contitool.gui.connection import CanConnection, ConnectionDialog, ensure_ready
 from contitool.gui.dialogs.guide import GuideDialog
+from contitool.gui.dialogs.identified import EcuFoundDialog
 from contitool.gui.dialogs.problem_report import ProblemReportDialog
 from contitool.gui.dialogs.restore import RestoreDialog
 from contitool.gui.dialogs.settings import SettingsDialog
@@ -110,10 +103,10 @@ from contitool.gui.screens.kombi import KombiScreen
 from contitool.gui.screens.mrr import MrrScreen
 from contitool.gui.screens.start import StartScreen
 from contitool.gui.screens.terminal import TerminalScreen
-from contitool.gui import theme
-from contitool.gui.theme import build_app_icon, dot_icon, mono_font
+from contitool.gui.theme import build_app_icon
+from contitool.gui.widgets.header import AppHeader
 from contitool.gui.widgets.execution_panel import ExecutionPanel
-from contitool.gui.widgets.page import Callout, Dialog, TextResultDialog, button, hint, run_dialog, vdivider
+from contitool.gui.widgets.page import CurrentStack, TextResultDialog, run_dialog
 from contitool.gui.update_check import UpdateChecker
 from contitool.gui.worker import OperationRunner
 from contitool.gui.workspace import NAMES, Workspace, _remember_recent
@@ -138,7 +131,8 @@ class MainWindow(QMainWindow):
         self.runner = OperationRunner(self)
         self.ws = Workspace(self)
         self.conn = CanConnection(self)
-        self._active_screen: str = "start"  # "start" | "bus" | "j533" | "fpke" | "kombi" | "bcm" | "mrr" | "elv"
+        self._active_screen = "start"
+        self._last_workspace = ""
         self._last_cluster_screen: str = "fpke"  # "fpke" | "kombi" — last focused cluster for BCM/MRR/ELV material
 
         root = QWidget()
@@ -152,7 +146,7 @@ class MainWindow(QMainWindow):
         self.splitter.setChildrenCollapsible(False)
         self.splitter.setHandleWidth(1)
 
-        self.stack = QStackedWidget()
+        self.stack = CurrentStack()
         self.start_screen = StartScreen(self.conn)
         self.bus_screen = BusScreen(self.conn, self.runner)
         self.ecu_screen = EcuScreen(self.ws, self.conn, self.runner)
@@ -178,15 +172,22 @@ class MainWindow(QMainWindow):
             self.runner,
             cluster_provider=self._provide_fpke_cluster_material,
         )
+        self._screens = {
+            "j533": self.ecu_screen,
+            "fpke": self.fpke_screen,
+            "kombi": self.kombi_screen,
+            "bcm": self.bcm_screen,
+            "mrr": self.mrr_screen,
+            "ars4b": self.ars4b_screen,
+            "elv": self.elv_screen,
+        }
+        # The gateway keeps its document in Workspace. Other screens own their state.
+        self._documents = {**self._screens, "j533": self.ws}
         self.stack.addWidget(self.start_screen)
         self.stack.addWidget(self.bus_screen)
-        self.stack.addWidget(self.ecu_screen)
-        self.stack.addWidget(self.fpke_screen)
-        self.stack.addWidget(self.kombi_screen)
-        self.stack.addWidget(self.bcm_screen)
-        self.stack.addWidget(self.mrr_screen)
-        self.stack.addWidget(self.ars4b_screen)
-        self.stack.addWidget(self.elv_screen)
+        for screen in self._screens.values():
+            self.stack.addWidget(screen)
+            screen.close_requested.connect(self.close_ecu)
 
         self.start_screen.scan_bus_requested.connect(self.scan_can_bus)
         self.start_screen.read_can_requested.connect(self.read_over_can)
@@ -209,68 +210,40 @@ class MainWindow(QMainWindow):
         self.bus_screen.open_terminal_requested.connect(self._on_bus_open_terminal)
         self.bus_screen.back_requested.connect(lambda: self.switch_ecu_view("start"))
         self.ecu_screen.report_requested.connect(self.show_report)
-        self.ecu_screen.close_requested.connect(self.close_ecu)
         self.ecu_screen.restore_requested.connect(lambda: self.restore_backup(force_j533=True))
         self.ecu_screen.terminal_requested.connect(self._open_in_terminal)
-        self.fpke_screen.close_requested.connect(self.close_ecu)
-        self.kombi_screen.close_requested.connect(self.close_ecu)
-        self.bcm_screen.close_requested.connect(self.close_ecu)
         self.bcm_screen.open_terminal_requested.connect(self._on_bcm_open_terminal)
-        self.mrr_screen.close_requested.connect(self.close_ecu)
         self.mrr_screen.open_terminal_requested.connect(self._on_mrr_open_terminal)
-        self.ars4b_screen.close_requested.connect(self.close_ecu)
         self.ars4b_screen.open_terminal_requested.connect(self._on_ars4b_open_terminal)
-        self.elv_screen.close_requested.connect(self.close_ecu)
         self.elv_screen.open_terminal_requested.connect(self._on_elv_open_terminal)
 
         self.console = ExecutionPanel(self.runner)
         self.console.setMinimumHeight(120)
         self.console.setVisible(False)
-        self.bus_screen.note.connect(self.console.note)
-        self.bus_screen.note.connect(lambda _m: self._ensure_console_visible())
-        self.ecu_screen.note.connect(self.console.note)
-        self.ecu_screen.note.connect(lambda _m: self._ensure_console_visible())
-        self.fpke_screen.note.connect(self.console.note)
-        self.fpke_screen.note.connect(lambda _m: self._ensure_console_visible())
-        self.kombi_screen.note.connect(self.console.note)
-        self.kombi_screen.note.connect(lambda _m: self._ensure_console_visible())
-        self.bcm_screen.note.connect(self.console.note)
-        self.bcm_screen.note.connect(lambda _m: self._ensure_console_visible())
-        self.mrr_screen.note.connect(self.console.note)
-        self.mrr_screen.note.connect(lambda _m: self._ensure_console_visible())
-        self.ars4b_screen.note.connect(self.console.note)
-        self.ars4b_screen.note.connect(lambda _m: self._ensure_console_visible())
-        self.elv_screen.note.connect(self.console.note)
-        self.elv_screen.note.connect(lambda _m: self._ensure_console_visible())
+        for screen in (self.bus_screen, *self._screens.values()):
+            screen.note.connect(self.console.note)
+            screen.note.connect(self._ensure_console_visible)
         self.splitter.addWidget(self.stack)
         self.splitter.addWidget(self.console)
         self.splitter.setStretchFactor(0, 1)
         self.splitter.setSizes([660, 180])
+        self._journal_slide = motion.JournalSlide(self.splitter, self.console)
 
         self.terminal = TerminalScreen(self.conn, self.runner)
         self.conn.in_use = self._adapter_in_use
-        self.modes = QStackedWidget()
+        self.modes = CurrentStack()
         self.modes.addWidget(self.splitter)
         self.modes.addWidget(self.terminal)
         lay.addWidget(self.modes, 1)
+        self.stack.currentChanged.connect(lambda _index: motion.reveal(self.stack))
+        self.modes.currentChanged.connect(lambda _index: motion.reveal(self.modes))
         lay.addWidget(self.console.status_widget)
 
         self._build_menu()
 
-        self.ws.changed.connect(self._refresh_header)
-        self.ws.changed.connect(self._refresh_screen)
-        self.fpke_screen.changed.connect(self._refresh_header)
-        self.fpke_screen.changed.connect(self._refresh_screen)
-        self.kombi_screen.changed.connect(self._refresh_header)
-        self.kombi_screen.changed.connect(self._refresh_screen)
-        self.bcm_screen.changed.connect(self._refresh_header)
-        self.bcm_screen.changed.connect(self._refresh_screen)
-        self.mrr_screen.changed.connect(self._refresh_header)
-        self.mrr_screen.changed.connect(self._refresh_screen)
-        self.ars4b_screen.changed.connect(self._refresh_header)
-        self.ars4b_screen.changed.connect(self._refresh_screen)
-        self.elv_screen.changed.connect(self._refresh_header)
-        self.elv_screen.changed.connect(self._refresh_screen)
+        for document in self._documents.values():
+            document.changed.connect(self._refresh_screen)
+            document.changed.connect(self._refresh_header)
         self.conn.changed.connect(self._refresh_header)
         self.console.btn_toggle_log.toggled.connect(self._set_console_visible)
         self.console.btn_hide.clicked.connect(lambda: self._set_console_visible(False))
@@ -278,6 +251,8 @@ class MainWindow(QMainWindow):
         self.runner.busy_changed.connect(self._on_busy)
         self.runner.operation_finished.connect(self._on_operation_finished)
         self.terminal.problem.connect(self.offer_problem_report)
+        self.terminal.adapter_in_use.connect(self.btn_conn.setDisabled)
+        self.terminal.adapter_in_use.connect(self.act_conn.setDisabled)
         self._opened_at = time.time()
         self._report_dlg: ProblemReportDialog | None = None
         self._quit_when_idle = False  # Quit was confirmed during an operation: close once it has ended
@@ -286,102 +261,29 @@ class MainWindow(QMainWindow):
         self._refresh_screen()
 
     # ────────────────────────────── header & menu ──────────────────────────────
-    def _build_header(self) -> QWidget:
-        bar = QFrame()
-        bar.setObjectName("Header")
-        lay = QHBoxLayout(bar)
-        lay.setContentsMargins(14, 0, 14, 0)
-        lay.setSpacing(8)
+    def _build_header(self) -> AppHeader:
+        self.header = AppHeader()
+        self.header.mode_requested.connect(self.set_mode)
+        self.header.unit_requested.connect(self.switch_ecu_view)
+        self.header.adapter.clicked.connect(self.show_connection)
+        self.header.settings.clicked.connect(self.show_settings)
+        self.header.language.picked.connect(self._on_lang_picked)
 
-        logo = QLabel()
-        logo.setPixmap(build_app_icon().pixmap(QSize(20, 20)))
-        lay.addWidget(logo, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.lbl_app = QLabel("ContiTool")
-        self.lbl_app.setObjectName("AppName")
-        lay.addWidget(self.lbl_app, 0, Qt.AlignmentFlag.AlignVCenter)
-        lay.addSpacing(2)
-        sep = vdivider()
-        sep.setFixedHeight(16)
-        lay.addWidget(sep, 0, Qt.AlignmentFlag.AlignVCenter)
-        lay.addSpacing(2)
-
-        track = QFrame()
-        track.setObjectName("ModeTrack")
-        self._mode_track = track
-        track_lay = QHBoxLayout(track)
-        track_lay.setContentsMargins(2, 2, 2, 2)
-        track_lay.setSpacing(2)
-        self.tab_bus = QPushButton()
-        self.tab_ecu = QPushButton()
-        self.tab_term = QPushButton()
-        tabs = QButtonGroup(self)
-        for b, mode in ((self.tab_bus, "bus"), (self.tab_ecu, "ecu"), (self.tab_term, "terminal")):
-            b.setObjectName("TabBtn")
-            b.setCheckable(True)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-            b.clicked.connect(lambda _c=False, m=mode: self.set_mode(m))
-            tabs.addButton(b)
-            track_lay.addWidget(b)
-        self.tab_bus.setVisible(False)
-        self.tab_ecu.setChecked(True)
-        lay.addWidget(track, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        self.ecu_switch_track = QFrame()
-        self.ecu_switch_track.setObjectName("ModeTrack")
-        sw_lay = QHBoxLayout(self.ecu_switch_track)
-        sw_lay.setContentsMargins(2, 2, 2, 2)
-        sw_lay.setSpacing(2)
-        self.btn_sw_j533 = QPushButton()
-        self.btn_sw_fpke = QPushButton()
-        self.btn_sw_kombi = QPushButton()
-        self.btn_sw_bcm = QPushButton()
-        self.btn_sw_mrr = QPushButton()
-        self.btn_sw_ars4b = QPushButton()
-        self.btn_sw_elv = QPushButton()
-        for b, target in (
-            (self.btn_sw_j533, "j533"),
-            (self.btn_sw_fpke, "fpke"),
-            (self.btn_sw_kombi, "kombi"),
-            (self.btn_sw_bcm, "bcm"),
-            (self.btn_sw_mrr, "mrr"),
-            (self.btn_sw_ars4b, "ars4b"),
-            (self.btn_sw_elv, "elv"),
-        ):
-            b.setObjectName("TabBtn")
-            b.setCheckable(True)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-            b.clicked.connect(lambda _c=False, t=target: self.switch_ecu_view(t))
-            sw_lay.addWidget(b)
-        self.ecu_switch_track.setVisible(False)
-        lay.addWidget(self.ecu_switch_track, 0, Qt.AlignmentFlag.AlignVCenter)
-        lay.addStretch(1)
-
-        self.btn_conn = button("", "Chip", slot=self.show_connection)
-        self.btn_conn.setCursor(Qt.CursorShape.PointingHandCursor)
-        lay.addWidget(self.btn_conn, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        self.btn_settings = button("", "Chip", slot=self.show_settings)
-        self.btn_settings.setCursor(Qt.CursorShape.PointingHandCursor)
-        lay.addWidget(self.btn_settings, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        self._lang_buttons: dict[str, QPushButton] = {}
-        lang_group = QButtonGroup(self)
-        lang = QHBoxLayout()
-        lang.setSpacing(0)
-        for code, pos in (("ru", "left"), ("en", "right")):
-            b = QPushButton(code.upper())
-            b.setObjectName("SegBtn")
-            b.setProperty("pos", pos)
-            b.setCheckable(True)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.clicked.connect(lambda _c=False, c=code: self._on_lang_picked(c))
-            lang_group.addButton(b)
-            lang.addWidget(b)
-            self._lang_buttons[code] = b
-        lay.addLayout(lang)
-        return bar
+        self.tab_bus = self.header.modes["bus"]
+        self.tab_ecu = self.header.modes["ecu"]
+        self.tab_term = self.header.modes["terminal"]
+        self.btn_conn = self.header.adapter
+        self.btn_settings = self.header.settings
+        self._lang_buttons = self.header.language.buttons
+        self.ecu_switch_track = self.header.switcher
+        self.btn_sw_j533 = self.header.units["j533"]
+        self.btn_sw_fpke = self.header.units["fpke"]
+        self.btn_sw_kombi = self.header.units["kombi"]
+        self.btn_sw_bcm = self.header.units["bcm"]
+        self.btn_sw_mrr = self.header.units["mrr"]
+        self.btn_sw_ars4b = self.header.units["ars4b"]
+        self.btn_sw_elv = self.header.units["elv"]
+        return self.header
 
     def _build_menu(self) -> None:
         def act(slot, shortcut: QKeySequence | QKeySequence.StandardKey | str | None = None) -> QAction:  # noqa: ANN001
@@ -436,83 +338,30 @@ class MainWindow(QMainWindow):
         self.menu_help.addAction(self.act_updates)
         self.menu_help.addAction(self.act_about)
 
+    def _active_unit(self) -> str:
+        """A lone ECU remains the implicit target when viewing the bus."""
+        if self._active_screen in self._documents and self._documents[self._active_screen].is_open:
+            return self._active_screen
+        opened = [key for key, doc in self._documents.items() if doc.is_open]
+        return opened[0] if len(opened) == 1 and self._active_screen != "home" else ""
+
     def _is_fpke_active(self) -> bool:
-        return self.fpke_screen.is_open and (
-            self._active_screen == "fpke"
-            or (
-                not self.ws.is_open
-                and not self.kombi_screen.is_open
-                and not self.bcm_screen.is_open
-                and not self.mrr_screen.is_open
-                and not self.ars4b_screen.is_open
-                and not self.elv_screen.is_open
-            )
-        )
+        return self._active_unit() == "fpke"
 
     def _is_kombi_active(self) -> bool:
-        return self.kombi_screen.is_open and (
-            self._active_screen == "kombi"
-            or (
-                not self.ws.is_open
-                and not self.fpke_screen.is_open
-                and not self.bcm_screen.is_open
-                and not self.mrr_screen.is_open
-                and not self.ars4b_screen.is_open
-                and not self.elv_screen.is_open
-            )
-        )
+        return self._active_unit() == "kombi"
 
     def _is_bcm_active(self) -> bool:
-        return self.bcm_screen.is_open and (
-            self._active_screen == "bcm"
-            or (
-                not self.ws.is_open
-                and not self.fpke_screen.is_open
-                and not self.kombi_screen.is_open
-                and not self.mrr_screen.is_open
-                and not self.ars4b_screen.is_open
-                and not self.elv_screen.is_open
-            )
-        )
+        return self._active_unit() == "bcm"
 
     def _is_mrr_active(self) -> bool:
-        return self.mrr_screen.is_open and (
-            self._active_screen == "mrr"
-            or (
-                not self.ws.is_open
-                and not self.fpke_screen.is_open
-                and not self.kombi_screen.is_open
-                and not self.bcm_screen.is_open
-                and not self.ars4b_screen.is_open
-                and not self.elv_screen.is_open
-            )
-        )
+        return self._active_unit() == "mrr"
 
     def _is_ars4b_active(self) -> bool:
-        return self.ars4b_screen.is_open and (
-            self._active_screen == "ars4b"
-            or (
-                not self.ws.is_open
-                and not self.fpke_screen.is_open
-                and not self.kombi_screen.is_open
-                and not self.bcm_screen.is_open
-                and not self.mrr_screen.is_open
-                and not self.elv_screen.is_open
-            )
-        )
+        return self._active_unit() == "ars4b"
 
     def _is_elv_active(self) -> bool:
-        return self.elv_screen.is_open and (
-            self._active_screen == "elv"
-            or (
-                not self.ws.is_open
-                and not self.fpke_screen.is_open
-                and not self.kombi_screen.is_open
-                and not self.bcm_screen.is_open
-                and not self.mrr_screen.is_open
-                and not self.ars4b_screen.is_open
-            )
-        )
+        return self._active_unit() == "elv"
 
     def _export_active(self) -> None:
         if self._is_ars4b_active():
@@ -584,233 +433,78 @@ class MainWindow(QMainWindow):
         }
 
     def _refresh_header(self) -> None:
-        has_scan = self.bus_screen.has_scan
-        scan_cnt = len(self.bus_screen.scan_result.ecus) if (has_scan and self.bus_screen.scan_result) else 0
-        show_bus = has_scan or self._active_screen == "bus"
-        self.tab_bus.setVisible(show_bus)
+        scan = self.bus_screen.scan_result
+        show_bus = self.bus_screen.has_scan or self._active_screen == "bus"
         self.act_mode_bus.setVisible(show_bus)
         self.act_mode_bus.setEnabled(show_bus)
-        self.tab_bus.setText(
-            tr(f"Шина CAN ({scan_cnt})", f"CAN Bus ({scan_cnt})") if scan_cnt else tr("Шина CAN", "CAN Bus")
+        opened = {key: doc.part_number for key, doc in self._documents.items() if doc.is_open}
+        self.bus_screen.set_loaded_flags(**{f"{key}_loaded": key in opened for key in self._documents})
+        self.header.refresh(
+            self.conn, opened, self._active_screen, len(scan.ecus) if scan else 0,
+            self.modes.currentWidget() is self.terminal,
         )
-        self._mode_track.updateGeometry()
-        self.bus_screen.set_loaded_flags(
-            j533_loaded=self.ws.is_open,
-            fpke_loaded=self.fpke_screen.is_open,
-            kombi_loaded=self.kombi_screen.is_open,
-            bcm_loaded=self.bcm_screen.is_open,
-            mrr_loaded=self.mrr_screen.is_open,
-            ars4b_loaded=self.ars4b_screen.is_open,
-            elv_loaded=self.elv_screen.is_open,
-        )
+        self.act_close.setEnabled(bool(opened) and self._active_screen != "home" and not self.runner.is_busy)
+        unit = self._active_unit()
+        self.act_report.setEnabled(unit in {"j533", "fpke", "kombi"} or (not unit and "j533" in opened))
+        self.act_export.setEnabled(self._can_export(unit))
+        if self._active_screen == "home":
+            # Never operate on a document hidden behind the ECU picker.
+            self.act_report.setEnabled(False)
+            self.act_export.setEnabled(False)
 
-        open_count = (
-            int(self.ws.is_open)
-            + int(self.fpke_screen.is_open)
-            + int(self.kombi_screen.is_open)
-            + int(self.bcm_screen.is_open)
-            + int(self.mrr_screen.is_open)
-            + int(self.ars4b_screen.is_open)
-            + int(self.elv_screen.is_open)
-        )
-        can_close_idle = not self.runner.is_busy
-        if self._is_elv_active():
-            self.tab_ecu.setText(tr("Блок", "ECU") if open_count >= 2 else tr("Блок", "ECU") + f" {self.elv_screen.part_number}")
-            self.tab_term.setText(tr("CAN-терминал", "CAN terminal"))
-            self.act_report.setEnabled(False)
-            self.act_export.setEnabled(bool(self.elv_screen._dflash_parsed or self.elv_screen._passport))
-            self.act_close.setEnabled(can_close_idle)
-        elif self._is_mrr_active():
-            self.tab_ecu.setText(tr("Блок", "ECU") if open_count >= 2 else tr("Блок", "ECU") + f" {self.mrr_screen.part_number}")
-            self.tab_term.setText(tr("CAN-терминал", "CAN terminal"))
-            self.act_report.setEnabled(False)
-            self.act_export.setEnabled(
-                bool(
-                    self.mrr_screen._passport
-                    or self.mrr_screen._status
-                    or self.mrr_screen._ika_hex
-                    or self.mrr_screen._gfa_hex
-                )
-            )
-            self.act_close.setEnabled(can_close_idle)
-        elif self._is_ars4b_active():
-            self.tab_ecu.setText(tr("Блок", "ECU") if open_count >= 2 else tr("Блок", "ECU") + f" {self.ars4b_screen.part_number}")
-            self.tab_term.setText(tr("CAN-терминал", "CAN terminal"))
-            self.act_report.setEnabled(False)
-            self.act_export.setEnabled(
-                bool(self.ars4b_screen._passport or self.ars4b_screen._status or self.ars4b_screen._keys)
-            )
-            self.act_close.setEnabled(can_close_idle)
-        elif self._is_bcm_active():
-            self.tab_ecu.setText(tr("Блок", "ECU") if open_count >= 2 else tr("Блок", "ECU") + f" {self.bcm_screen.part_number}")
-            self.tab_term.setText(tr("CAN-терминал", "CAN terminal"))
-            self.act_report.setEnabled(False)
-            self.act_export.setEnabled(bool(self.bcm_screen._ika_hex or self.bcm_screen._gfa_hex or self.bcm_screen._status))
-            self.act_close.setEnabled(can_close_idle)
-        elif self._is_kombi_active():
-            self.tab_ecu.setText(tr("Блок", "ECU") if open_count >= 2 else tr("Блок", "ECU") + f" {self.kombi_screen.part_number}")
-            self.tab_term.setText(tr("CAN-терминал", "CAN terminal"))
-            self.act_report.setEnabled(True)
-            self.act_export.setEnabled(bool(self.kombi_screen.files))
-            self.act_close.setEnabled(can_close_idle)
-        elif self._is_fpke_active():
-            self.tab_ecu.setText(tr("Блок", "ECU") if open_count >= 2 else tr("Блок", "ECU") + f" {self.fpke_screen.part_number}")
-            self.tab_term.setText(tr("CAN-терминал", "CAN terminal"))
-            self.act_report.setEnabled(True)
-            self.act_export.setEnabled(bool(self.fpke_screen.files))
-            self.act_close.setEnabled(can_close_idle)
-        else:
-            open_ = self.ws.is_open
-            self.tab_ecu.setText(
-                tr("Блок", "ECU")
-                if open_count >= 2
-                else tr("Блок", "ECU") + (f" {self.ws.part_number}" if open_ and self.ws.part_number else "")
-            )
-            self.tab_term.setText(tr("CAN-терминал", "CAN terminal"))
-            self.act_report.setEnabled(open_ or self.fpke_screen.is_open or self.kombi_screen.is_open)
-            self.act_export.setEnabled(open_ or bool(self.fpke_screen.files) or bool(self.kombi_screen.files))
-            self.act_close.setEnabled(
-                can_close_idle
-                and (
-                    open_
-                    or self.fpke_screen.is_open
-                    or self.kombi_screen.is_open
-                    or self.bcm_screen.is_open
-                    or self.mrr_screen.is_open
-                    or self.ars4b_screen.is_open
-                    or self.elv_screen.is_open
-                )
-            )
+    def _can_export(self, unit: str) -> bool:
+        if unit == "elv":
+            return bool(self.elv_screen._dflash_parsed or self.elv_screen._passport)
+        if unit == "mrr":
+            radar = self.mrr_screen
+            return bool(radar._passport or radar._status or radar._ika_hex or radar._gfa_hex)
+        if unit == "ars4b":
+            radar = self.ars4b_screen
+            return bool(radar._passport or radar._status or radar._keys)
+        if unit == "bcm":
+            return bool(self.bcm_screen._ika_hex or self.bcm_screen._gfa_hex or self.bcm_screen._status)
+        if unit in ("fpke", "kombi"):
+            return bool(self._screens[unit].files)
+        return self.ws.is_open
 
-        self.ecu_switch_track.setVisible(open_count >= 2)
-        if open_count >= 2:
-            self.btn_sw_j533.setVisible(self.ws.is_open)
-            self.btn_sw_fpke.setVisible(self.fpke_screen.is_open)
-            self.btn_sw_kombi.setVisible(self.kombi_screen.is_open)
-            self.btn_sw_bcm.setVisible(self.bcm_screen.is_open)
-            self.btn_sw_mrr.setVisible(self.mrr_screen.is_open)
-            self.btn_sw_ars4b.setVisible(self.ars4b_screen.is_open)
-            self.btn_sw_elv.setVisible(self.elv_screen.is_open)
-            self.btn_sw_j533.setText("19 J533")
-            self.btn_sw_j533.setToolTip(f"19 J533 — {self.ws.part_number}" if self.ws.part_number else "19 J533")
-            self.btn_sw_fpke.setText("17 FPK_E")
-            self.btn_sw_fpke.setToolTip(f"17 FPK_E — {self.fpke_screen.part_number}" if self.fpke_screen.part_number else "17 FPK_E")
-            self.btn_sw_kombi.setText("17 Kombi")
-            self.btn_sw_kombi.setToolTip(f"17 Kombi — {self.kombi_screen.part_number}" if self.kombi_screen.part_number else "17 Kombi")
-            self.btn_sw_bcm.setText("09 BCM")
-            self.btn_sw_bcm.setToolTip(f"09 BCM — {self.bcm_screen.part_number}" if self.bcm_screen.part_number else "09 BCM")
-            self.btn_sw_mrr.setText("13 MRR")
-            self.btn_sw_mrr.setToolTip(f"13 MRR — {self.mrr_screen.part_number}" if self.mrr_screen.part_number else "13 MRR")
-            self.btn_sw_ars4b.setText("13 ARS4B")
-            self.btn_sw_ars4b.setToolTip(
-                f"13 ARS4B — {self.ars4b_screen.part_number}" if self.ars4b_screen.part_number else "13 ARS4B"
-            )
-            self.btn_sw_elv.setText("2B ELV")
-            self.btn_sw_elv.setToolTip(f"2B ELV — {self.elv_screen.part_number}" if self.elv_screen.part_number else "2B ELV")
-            self.btn_sw_j533.setChecked(self._active_screen == "j533")
-            self.btn_sw_fpke.setChecked(self._active_screen == "fpke")
-            self.btn_sw_kombi.setChecked(self._active_screen == "kombi")
-            self.btn_sw_bcm.setChecked(self._active_screen == "bcm")
-            self.btn_sw_mrr.setChecked(self._active_screen == "mrr")
-            self.btn_sw_ars4b.setChecked(self._active_screen == "ars4b")
-            self.btn_sw_elv.setChecked(self._active_screen == "elv")
-            for b in (
-                self.btn_sw_j533,
-                self.btn_sw_fpke,
-                self.btn_sw_kombi,
-                self.btn_sw_bcm,
-                self.btn_sw_mrr,
-                self.btn_sw_ars4b,
-                self.btn_sw_elv,
-            ):
-                b.updateGeometry()
-            self.ecu_switch_track.updateGeometry()
-        for b in (self.tab_bus, self.tab_ecu, self.tab_term):
-            b.updateGeometry()
-        self._mode_track.updateGeometry()
-
-        if self.conn.port or self.conn.title:
-            full_disp = self.conn.display()
-            max_conn_px = 112 if open_count >= 2 else 165
-            short_disp = self.btn_conn.fontMetrics().elidedText(full_disp, Qt.TextElideMode.ElideMiddle, max_conn_px)
-            self.btn_conn.setText(short_disp)
-            self.btn_conn.setIcon(dot_icon(theme.OK if self.conn.ready else theme.WARN, 6))
-            status_tip = (
-                tr("Адаптер готов", "Adapter ready")
-                if self.conn.ready
-                else tr("Подтвердите схему подключения", "Confirm the bench wiring")
-            )
-            self.btn_conn.setToolTip(f"{full_disp}\n{status_tip}")
-        else:
-            self.btn_conn.setText(tr("Подключение…", "Connection…"))
-            self.btn_conn.setIcon(QIcon())
-            self.btn_conn.setToolTip(tr("Настроить адаптер и подключение к блоку", "Set up the CAN adapter and ECU connection"))
 
     def switch_ecu_view(self, target: str) -> None:
-        """Switch between `'start'`, `'bus'`, `'j533'`, `'fpke'`, `'kombi'`, `'bcm'`, `'mrr'`, `'ars4b'`, and `'elv'` inside the main workspace stack."""
-        self._active_screen = target
-        if target in ("fpke", "kombi"):
-            self._last_cluster_screen = target
+        """Show a specific workspace or the picker without discarding other units."""
         if self.modes.currentWidget() is self.terminal:
             self.terminal.disconnect_bus()
             self.modes.setCurrentWidget(self.splitter)
-        if target == "bus":
-            self.tab_bus.setChecked(True)
-        else:
-            self.tab_ecu.setChecked(True)
-        self._refresh_header()
-        self._refresh_screen()
+        if target == "start" and any(doc.is_open for doc in self._documents.values()):
+            target = "home"
+        self._active_screen = target
+        self._sync_mode()
 
     def set_mode(self, mode: str) -> None:
-        """Switch between the CAN Bus view, ECU workspace, and the CAN terminal. Leaving the terminal frees the adapter."""
+        """Release the adapter when leaving the terminal and remember the previous ECU."""
         term = mode == "terminal" and not self.runner.is_busy
-        if not term:
-            self.terminal.disconnect_bus()
-        elif self._is_elv_active():
-            self.terminal.set_target_ecu("elv")
-        elif self._is_mrr_active():
-            self.terminal.set_target_ecu("mrr")
-        elif self._is_ars4b_active():
-            self.terminal.set_target_ecu("ars4b")
-        elif self._is_bcm_active():
-            self.terminal.set_target_ecu("bcm")
-        elif self._is_kombi_active():
-            self.terminal.set_target_ecu("kombi")
-        elif self._is_fpke_active():
-            self.terminal.set_target_ecu("fpke")
-        elif self._active_screen == "j533" or self.ws.is_open:
-            self.terminal.set_target_ecu("j533")
-        if mode == "bus":
-            self._active_screen = "bus"
-        elif mode == "ecu" and self._active_screen == "bus":
-            if self.elv_screen.is_open and not self.ws.is_open and not self.fpke_screen.is_open and not self.kombi_screen.is_open and not self.bcm_screen.is_open and not self.mrr_screen.is_open and not self.ars4b_screen.is_open:
-                self._active_screen = "elv"
-            elif self.mrr_screen.is_open and not self.ws.is_open and not self.fpke_screen.is_open and not self.kombi_screen.is_open and not self.bcm_screen.is_open and not self.ars4b_screen.is_open:
-                self._active_screen = "mrr"
-            elif self.ars4b_screen.is_open and not self.ws.is_open and not self.fpke_screen.is_open and not self.kombi_screen.is_open and not self.bcm_screen.is_open and not self.mrr_screen.is_open:
-                self._active_screen = "ars4b"
-            elif self.bcm_screen.is_open and not self.ws.is_open and not self.fpke_screen.is_open and not self.kombi_screen.is_open:
-                self._active_screen = "bcm"
-            elif self.kombi_screen.is_open and not self.ws.is_open and not self.fpke_screen.is_open:
-                self._active_screen = "kombi"
-            elif self.fpke_screen.is_open and not self.ws.is_open:
-                self._active_screen = "fpke"
-            elif self.ws.is_open:
-                self._active_screen = "j533"
-            else:
-                self._active_screen = "start"
-        self.modes.setCurrentWidget(self.terminal if term else self.splitter)
         if term:
-            self.tab_term.setChecked(True)
-        elif self._active_screen == "bus":
-            self.tab_bus.setChecked(True)
+            unit = self._active_unit()
+            if unit or self.ws.is_open:
+                self.terminal.set_target_ecu(unit or "j533")
         else:
-            self.tab_ecu.setChecked(True)
-        self.console.status_divider.setVisible(not term)
-        self.console.btn_toggle_log.setVisible(not term)
-        self.act_log.setEnabled(not term)
-        self._refresh_header()
+            self.terminal.disconnect_bus()
+            if mode == "bus":
+                self._active_screen = "bus"
+            elif mode == "home":
+                self._active_screen = "home"
+            elif mode == "ecu" and self._active_screen in ("bus", "home"):
+                previous = self._last_workspace
+                self._active_screen = previous if previous and self._documents[previous].is_open else "start"
+        self.modes.setCurrentWidget(self.terminal if term else self.splitter)
+        self._sync_mode()
+
+    def _sync_mode(self) -> None:
+        log_available = self.modes.currentWidget() is not self.terminal
+        self.console.status_divider.setVisible(log_available)
+        self.console.btn_toggle_log.setVisible(log_available)
+        self.act_log.setEnabled(log_available)
         self._refresh_screen()
+        self._refresh_header()
+
 
     def _open_in_terminal(self, request: str) -> None:
         self.set_mode("terminal")
@@ -818,6 +512,7 @@ class MainWindow(QMainWindow):
             self.terminal.prefill_uds(request)
 
     def _on_busy(self, busy: bool) -> None:
+        self.start_screen.set_busy(busy)
         self.tab_term.setEnabled(not busy)
         self.act_mode_term.setEnabled(not busy)
         self.tab_term.setToolTip(tr("Недоступно, пока идёт операция", "Unavailable while an operation runs") if busy else "")
@@ -827,70 +522,28 @@ class MainWindow(QMainWindow):
         if self._active_screen == "bus":
             self.stack.setCurrentWidget(self.bus_screen)
             return
-        if self._active_screen == "elv" and self.elv_screen.is_open:
-            self.stack.setCurrentWidget(self.elv_screen)
-            return
-        if self._active_screen == "mrr" and self.mrr_screen.is_open:
-            self.stack.setCurrentWidget(self.mrr_screen)
-            return
-        if self._active_screen == "ars4b" and self.ars4b_screen.is_open:
-            self.stack.setCurrentWidget(self.ars4b_screen)
-            return
-        if self._active_screen == "bcm" and self.bcm_screen.is_open:
-            self.stack.setCurrentWidget(self.bcm_screen)
-            return
-        if self._active_screen == "kombi" and self.kombi_screen.is_open:
-            self._last_cluster_screen = "kombi"
-            self.stack.setCurrentWidget(self.kombi_screen)
-            return
-        if self._active_screen == "fpke" and self.fpke_screen.is_open:
-            self._last_cluster_screen = "fpke"
-            self.stack.setCurrentWidget(self.fpke_screen)
-            return
-        if self._active_screen == "j533" and self.ws.is_open:
-            self.stack.setCurrentWidget(self.ecu_screen)
-            return
-        if self.kombi_screen.is_open:
-            self._active_screen = "kombi"
-            self._last_cluster_screen = "kombi"
-            self.stack.setCurrentWidget(self.kombi_screen)
-        elif self.fpke_screen.is_open:
-            self._active_screen = "fpke"
-            self._last_cluster_screen = "fpke"
-            self.stack.setCurrentWidget(self.fpke_screen)
-        elif self.ws.is_open:
-            self._active_screen = "j533"
-            self.stack.setCurrentWidget(self.ecu_screen)
-        elif self.bcm_screen.is_open:
-            self._active_screen = "bcm"
-            self.stack.setCurrentWidget(self.bcm_screen)
-        elif self.mrr_screen.is_open:
-            self._active_screen = "mrr"
-            self.stack.setCurrentWidget(self.mrr_screen)
-        elif self.ars4b_screen.is_open:
-            self._active_screen = "ars4b"
-            self.stack.setCurrentWidget(self.ars4b_screen)
-        elif self.elv_screen.is_open:
-            self._active_screen = "elv"
-            self.stack.setCurrentWidget(self.elv_screen)
-        elif self._active_screen == "bus":
-            self.stack.setCurrentWidget(self.bus_screen)
-        else:
-            self._active_screen = "start"
+        if self._active_screen == "home" and any(doc.is_open for doc in self._documents.values()):
             self.stack.setCurrentWidget(self.start_screen)
             self.start_screen.refresh_recent()
+            return
+        order = ("kombi", "fpke", "j533", "bcm", "mrr", "ars4b", "elv")
+        for key in (self._active_screen, *order):
+            if key in self._documents and self._documents[key].is_open:
+                self._active_screen = self._last_workspace = key
+                if key in ("fpke", "kombi"):
+                    self._last_cluster_screen = key
+                self.stack.setCurrentWidget(self._screens[key])
+                return
+        self._active_screen = "start"
+        self.stack.setCurrentWidget(self.start_screen)
+        self.start_screen.refresh_recent()
 
     def _set_console_visible(self, show: bool) -> None:
-        self.console.setVisible(show)
+        self._journal_slide.set_open(show)
         for ctrl in (self.console.btn_toggle_log, self.act_log):
             ctrl.blockSignals(True)
             ctrl.setChecked(show)
             ctrl.blockSignals(False)
-        if show:
-            sizes = self.splitter.sizes()
-            total = sum(sizes) or max(540, self.height() - 80)
-            if len(sizes) == 2 and sizes[1] < 160:
-                self.splitter.setSizes([max(340, total - 185), 185])
 
     def _ensure_console_visible(self, _title: str = "") -> None:
         self._set_console_visible(True)
@@ -2065,8 +1718,10 @@ class MainWindow(QMainWindow):
 
     def restore_backup(self, *, force_j533: bool = False) -> None:
         """Write backup files the user picks back into the ECU; the workflow refuses a backup of another ECU."""
+        # The picker only offers gateway recovery. Returning to the previous
+        # workspace must not retarget that action to an open instrument cluster.
+        force_j533 = force_j533 or self._active_screen == "home" or bool(getattr(self, "_force_j533_restore", False))
         self.set_mode("ecu")  # frees the adapter if the terminal holds it
-        force_j533 = force_j533 or bool(getattr(self, "_force_j533_restore", False))
         if not force_j533 and self._is_kombi_active():
             self.kombi_screen.restore_dflash_from_file()
             return
@@ -2552,15 +2207,14 @@ class MainWindow(QMainWindow):
         self.act_read.setText(tr("Считать блок по CAN", "Read the ECU over CAN"))
         self.act_folder.setText(tr("Открыть папку с дампами…", "Open dump folder…"))
         self.act_files.setText(tr("Открыть файлы…", "Open files…"))
-        self.act_export.setText(tr("Экспортировать бэкап…", "Export backup…"))
-        self.act_restore.setText(tr("Залить бэкап в блок…", "Write backup to ECU…"))
+        self.act_export.setText(tr("Сохранить копию данных…", "Save a copy of the data…"))
+        self.act_restore.setText(tr("Восстановить блок из копии…", "Write backup to ECU…"))
         self.act_frf.setText(tr("Прошить FRF / ODX ODIS…", "Flash an ODIS FRF / ODX…"))
         self.act_report.setText(tr("Подробный отчёт", "Full report"))
         self.act_close.setText(tr("Закрыть блок", "Close ECU"))
-        self.act_conn.setText(tr("Подключение к блоку…", "ECU connection…"))
+        self.act_conn.setText(tr("Настроить адаптер…", "Configure adapter…"))
         self.act_settings.setText(tr("Настройки…", "Settings…"))
-        self.btn_settings.setText(tr("Настройки", "Settings"))
-        self.btn_settings.setToolTip(tr("Настройки программы и канал обновлений", "Application settings and update channel"))
+
         self.act_quit.setText(tr("Выход", "Quit"))
         self.menu_view.setTitle(tr("Вид", "View"))
         self.act_mode_bus.setText(tr("Шина CAN (топология)", "CAN Bus (topology)"))
@@ -2621,320 +2275,3 @@ class MainWindow(QMainWindow):
         for session in list(self.terminal._closing):  # a QThread destroyed while running aborts the process
             session.wait()
         event.accept()
-
-
-class EcuFoundDialog(Dialog):
-    """The ECU that answered on CAN, before its memory is read."""
-
-    def __init__(self, ident: dict[str, Any], conn: CanConnection, parent: QWidget | None = None) -> None:
-        ecu_kind = str(ident.get("ecu_kind") or "")
-        is_v850_kombi = ecu_kind == "kombi" or is_kombi_ident(ident.get("ident") or [])
-        is_kombi = is_v850_kombi or ecu_kind == "fpke" or is_fpke_ident(ident.get("ident") or [])
-        is_bcm = ecu_kind == "bcm"
-        is_mrr = ecu_kind == "mrr"
-        is_ars4b = ecu_kind == "ars4b"
-        is_elv = ecu_kind == "elv" or is_elv_ident(ident.get("ident") or [])
-        mem_unavail = str(ident.get("memory_unavailable_reason") or "")
-        unsupported = str(ident.get("unsupported") or ("" if (is_kombi or is_bcm or is_mrr or is_ars4b or is_elv) else (unsupported_ecu_reason(ident.get("ident", [])) or "")))
-        if not unsupported and is_kombi and not is_v850_kombi and ident.get("via_gateway") and not ident.get("bridge_available") and mem_unavail:
-            unsupported = mem_unavail
-        in_fbl = bool(ident.get("in_fbl")) and not unsupported and not is_kombi and not is_bcm and not is_mrr and not is_ars4b and not is_elv
-        self.unsupported = unsupported
-        self.restore_chosen = False
-        if unsupported:
-            title = (
-                tr("Чтение памяти недоступно", "Memory read unavailable")
-                if (is_bcm or is_mrr or is_ars4b or is_elv or (is_kombi and ident.get("via_gateway")))
-                else tr("Блок не поддерживается", "Unsupported ECU")
-            )
-            if is_bcm:
-                subtitle = tr(
-                    f"На {conn.display()} ответил блок бортовой сети BCM (09).",
-                    f"A BCM (09) control unit answered on {conn.display()}.",
-                )
-            elif is_mrr:
-                subtitle = tr(
-                    f"На {conn.display()} ответил радар ACC (13).",
-                    f"An ACC Radar (13) control unit answered on {conn.display()}.",
-                )
-            elif is_ars4b:
-                subtitle = tr(
-                    f"На {conn.display()} ответил радар ACC Continental ARS4B (13).",
-                    f"A Continental ARS4B ACC Radar (13) answered on {conn.display()}.",
-                )
-            elif is_elv:
-                subtitle = tr(
-                    f"На {conn.display()} ответил блокиратор руля ELV (2B).",
-                    f"An ELV (2B) steering column lock answered on {conn.display()}.",
-                )
-            elif is_v850_kombi:
-                subtitle = tr(
-                    f"На {conn.display()} ответила приборная панель 17 Kombi VDD (V850E2).",
-                    f"A 17 Kombi VDD (V850E2) instrument cluster answered on {conn.display()}.",
-                )
-            elif is_kombi:
-                subtitle = tr(
-                    f"На {conn.display()} ответила приборная панель Kombi FPK_E.",
-                    f"A Kombi FPK_E instrument cluster answered on {conn.display()}.",
-                )
-            else:
-                subtitle = tr(
-                    f"На {conn.display()} ответил шлюз неподдерживаемой аппаратной платформы.",
-                    f"An unsupported gateway hardware platform answered on {conn.display()}.",
-                )
-        elif in_fbl:
-            title = tr("Блок в режиме загрузчика (FBL)", "ECU in bootloader mode (FBL)")
-            subtitle = tr(
-                f"Ответил блок на {conn.display()}. Проверьте, что это нужный блок.",
-                f"An ECU answered on {conn.display()}. Check that it is the one you want.",
-            )
-        elif is_ars4b:
-            title = tr("Блок на связи", "ECU found")
-            subtitle = tr(
-                f"На {conn.display()} ответил радар ACC Continental ARS4B (13).",
-                f"A Continental ARS4B ACC Radar (13) answered on {conn.display()}.",
-            )
-        else:
-            title = tr("Блок на связи", "ECU found")
-            subtitle = tr(
-                f"Ответил блок на {conn.display()}. Проверьте, что это нужный блок.",
-                f"An ECU answered on {conn.display()}. Check that it is the one you want.",
-            )
-        super().__init__(parent, title, subtitle, width=620)
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(18)
-        grid.setVerticalSpacing(5)
-        for r, item in enumerate(ident.get("ident", [])):
-            name = QLabel(tr(item["label_ru"], item["label_en"]))
-            name.setObjectName("Hint")
-            value = QLabel(item["value"])
-            value.setFont(mono_font(13))
-            value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            value.setWordWrap(True)
-            grid.addWidget(name, r, 0, Qt.AlignmentFlag.AlignTop)
-            grid.addWidget(value, r, 1)
-        grid.setColumnStretch(1, 1)
-        if ident.get("ident"):
-            self.body.addLayout(grid)
-        support_warning = str(ident.get("support_warning") or "")
-        support_tone = str(ident.get("support_warning_tone") or "warn")
-        if support_warning and not unsupported:
-            sup_box = Callout(support_tone if support_tone in ("warn", "info") else "warn")
-            sup_box.label.setText(support_warning)
-            self.body.addWidget(sup_box)
-        if unsupported:
-            err = Callout("err")
-            err.label.setText(unsupported)
-            self.body.addWidget(err)
-            self.btn_ok = None
-            self.finish(cancel_text=tr("Закрыть", "Close"))
-        elif in_fbl:
-            warn = Callout("warn")
-            warn.label.setText(
-                tr(
-                    "Приложение блока не запущено (например, после прерванной записи). Восстановить блок из бэкапа "
-                    "можно кнопкой <b>«Залить бэкап в блок…»</b>.",
-                    "The ECU's application is not running (after an interrupted write, for example). Restore it from "
-                    "a backup with <b>“Write backup to ECU…”</b>.",
-                )
-            )
-            self.body.addWidget(warn)
-            self.body.addWidget(
-                hint(
-                    tr(
-                        "Если нажать «Считать как есть», программа снимет текущее (частично стёртое) содержимое памяти.",
-                        "If you click “Read anyway”, ContiTool will read the current (partially erased) memory contents.",
-                    )
-                )
-            )
-            self.btn_read_anyway = button(tr("Считать как есть", "Read anyway"), "GhostBtn", slot=self.accept)
-            self.btn_ok = button(
-                tr("Залить бэкап в блок…", "Write backup to ECU…"),
-                "PrimaryBtn",
-                slot=self._choose_restore,
-            )
-            self.finish(self.btn_read_anyway, ok=self.btn_ok)
-        elif is_v850_kombi:
-            gw_hint = tr(
-                "Будет получен доступ Supplier Level 7 (SL 7) и считаны все 132 блока EEL DataFlash "
-                "(0x0001..0x0084: иммо WFS5, транспондеры, пробег, кодировка, ключи FD11) по штатному UDS 0x23. В память ничего не пишется.",
-                "Supplier Level 7 (SL 7) will be established and all 132 EEL DataFlash records "
-                "(0x0001..0x0084: WFS5 immo, transponders, odometer, coding, FD11 keys) will be read over standard UDS 0x23. Nothing is written to memory.",
-            )
-            self.body.addWidget(hint(gw_hint))
-            self.btn_ok = button(tr("Считать блок (SL 7)", "Read ECU (SL 7)"), "PrimaryBtn", slot=self.accept)
-            self.finish(ok=self.btn_ok)
-        elif is_kombi:
-            missing_df_ident = not any(
-                it.get("did") == "F189" and str(it.get("value") or "").strip()
-                for it in ident.get("ident", [])
-            )
-            if missing_df_ident:
-                rec_warn = Callout("warn")
-                rec_warn.label.setText(
-                    tr(
-                        "Идентификация DataFlash (DID F187 / F189) на приборной панели отсутствует или повреждена. "
-                        "Для восстановления панели из сохранённого бэкапа нажмите <b>«Восстановить из бэкапа…»</b>.",
-                        "DataFlash identification (DID F187 / F189) is missing or corrupted on the instrument cluster. "
-                        "Click <b>“Recover from backup…”</b> to restore the cluster from a saved Dflash.bin backup.",
-                    )
-                )
-                self.body.addWidget(rec_warn)
-                self.btn_read_anyway = button(tr("Считать как есть", "Read anyway"), "GhostBtn", slot=self.accept)
-                self.btn_ok = button(
-                    tr("Восстановить из бэкапа…", "Recover from backup…"),
-                    "PrimaryBtn",
-                    slot=self._choose_restore,
-                )
-                self.finish(self.btn_read_anyway, ok=self.btn_ok)
-            else:
-                if ident.get("via_gateway"):
-                    gw_hint = tr(
-                        "Через мост шлюза J533 будут считаны DataFlash (64 КБ) и Extra Area (IDCODE), "
-                        "после чего шлюз вернётся в штатный режим.",
-                        "DataFlash (64 KB) and Extra Area (IDCODE) will be read via the J533 gateway bridge, "
-                        "then the gateway returns to normal mode.",
-                    )
-                else:
-                    gw_hint = tr(
-                        "Будут считаны DataFlash (64 КБ) и Extra Area (IDCODE). В память ничего не пишется.",
-                        "DataFlash (64 KB) and Extra Area (IDCODE) will be read. Nothing is written to memory.",
-                    )
-                self.body.addWidget(hint(gw_hint))
-                self.btn_restore = button(
-                    tr("Залить бэкап…", "Write backup…"),
-                    "GhostBtn",
-                    slot=self._choose_restore,
-                )
-                self.btn_ok = button(tr("Считать блок", "Read the ECU"), "PrimaryBtn", slot=self.accept)
-                self.finish(self.btn_restore, ok=self.btn_ok)
-        elif is_mrr:
-            via_gw = bool(ident.get("via_gateway", False))
-            gw_br = bool(ident.get("gateway_bridge", ident.get("bridge_available", False)))
-            caps = set(ident.get("capabilities") or ())
-            xcp_ok = (not via_gw and (conn.interface in BRIDGE_NATIVE_INTERFACES or "memory" in caps)) or (via_gw and gw_br)
-            if mem_unavail and not xcp_ok:
-                info_box = Callout("info")
-                info_box.label.setText(mem_unavail)
-                self.body.addWidget(info_box)
-            if xcp_ok:
-                mrr_hint = tr(
-                    "Будут считаны паспорт, статус CP, 7 контрольных точек Code Flash, дамп DFLASH0 (64 КиБ, ключи IKA/GFA) "
-                    "и ошибки DTC. Если XcpGate (DID 0x0902 bit 3) закрыт, программа откроет его автоматически; Code Flash не изменяется.",
-                    "Passport, CP status, 7 Code Flash CP sites, DFLASH0 (64 KiB, IKA/GFA keys), and DTCs will be read. "
-                    "If XcpGate (DID 0x0902 bit 3) is closed, ContiTool opens it automatically; Code Flash is not modified.",
-                )
-            else:
-                mrr_hint = tr(
-                    "Будут считаны паспорт, статус защиты компонентов и ошибки DTC по UDS (в память ничего не пишется).",
-                    "Passport, Component Protection status, and DTCs will be read over UDS (nothing is written to memory).",
-                )
-            self.body.addWidget(hint(mrr_hint))
-            self.btn_ok = button(tr("Считать блок", "Read the ECU"), "PrimaryBtn", slot=self.accept)
-            self.finish(ok=self.btn_ok)
-        elif is_ars4b:
-            via_gw = bool(ident.get("via_gateway", False))
-            gw_br = bool(ident.get("gateway_bridge", ident.get("bridge_available", False)))
-            caps = set(ident.get("capabilities") or ())
-            xcp_ok = (not via_gw and (conn.interface in BRIDGE_NATIVE_INTERFACES or "memory" in caps)) or (via_gw and gw_br)
-            if mem_unavail and not xcp_ok:
-                info_box = Callout("info")
-                info_box.label.setText(mem_unavail)
-                self.body.addWidget(info_box)
-            if xcp_ok:
-                ars_hint = tr(
-                    "Будут считаны паспорт, ошибки DTC и состояние CP / SWaP с ключами IKA / GFA по XCP "
-                    "(29-бит 0x1BFEBA00/01). Если XCP-гейт (DID 0x51CC) закрыт, программа откроет его "
-                    "автоматически; флеш-память не изменяется.",
-                    "Passport, DTCs, and the CP / SWaP state with the IKA / GFA keys will be read over XCP "
-                    "(29-bit 0x1BFEBA00/01). If the XCP gate (DID 0x51CC) is closed, ContiTool opens it "
-                    "automatically; flash memory is not modified.",
-                )
-            else:
-                ars_hint = tr(
-                    "Будут считаны паспорт и ошибки DTC по UDS (в память ничего не пишется). "
-                    "Чтение состояния CP / SWaP и ключей IKA / GFA требует прямого подключения к радару "
-                    "с raw-CAN адаптером.",
-                    "Passport and DTCs will be read over UDS (nothing is written to memory). "
-                    "Reading the CP / SWaP state and the IKA / GFA keys needs a direct radar connection "
-                    "with a raw-CAN adapter.",
-                )
-            self.body.addWidget(hint(ars_hint))
-            self.btn_ok = button(tr("Считать блок", "Read the ECU"), "PrimaryBtn", slot=self.accept)
-            self.finish(ok=self.btn_ok)
-        elif is_elv:
-            via_gw = bool(ident.get("via_gateway", False))
-            gw_br = bool(ident.get("gateway_bridge", ident.get("bridge_available", False)))
-            caps = set(ident.get("capabilities") or ())
-            df_ok = (not via_gw and (conn.interface in BRIDGE_NATIVE_INTERFACES or "memory" in caps)) or (via_gw and gw_br)
-            if mem_unavail and not df_ok:
-                info_box = Callout("info")
-                info_box.label.setText(mem_unavail)
-                self.body.addWidget(info_box)
-            if df_ok and not via_gw:
-                elv_hint = tr(
-                    "Будут считаны паспорт, 32 КБ Data Flash (VIN, ключ иммо K_5, IDp/IDac, все 47 записей), "
-                    "проверка ключа 22 02F9 и ошибки DTC. В память ничего не пишется.",
-                    "Passport, 32 KB Data Flash (VIN, immo key K_5, IDp/IDac, all 47 records), "
-                    "22 02F9 key check, and DTCs will be read. Nothing is written to memory.",
-                )
-            elif df_ok:
-                elv_hint = tr(
-                    "Сначала будут считаны паспорт, статус WFS5 и ошибки DTC по UDS (в память ничего не пишется). "
-                    "Чтение 32 КБ Data Flash через мост шлюза 3Q0 доступно в рабочем окне 2B ELV.",
-                    "Passport, WFS5 status, and DTCs will be read over UDS first (nothing is written). "
-                    "Reading 32 KB Data Flash via the 3Q0 gateway bridge is available inside the 2B ELV workspace.",
-                )
-            elif via_gw:
-                elv_hint = tr(
-                    "Через этот шлюз доступны только статус, ошибки DTC и привязка с известным ключом по UDS "
-                    "(в память ничего не пишется). Для чтения 32 КБ Data Flash нужно прямое подключение к CAN или шлюз 3Q0 с мостом.",
-                    "Through this gateway, only UDS status, DTCs, and adaptation with a known key are available "
-                    "(nothing is written). Reading 32 KB Data Flash needs direct CAN or a 3Q0 bridge.",
-                )
-            else:
-                elv_hint = tr(
-                    "С этим адаптером доступны только статус, ошибки DTC и привязка с известным ключом по UDS "
-                    "(в память ничего не пишется). Для чтения 32 КБ Data Flash нужен нативный CAN-адаптер "
-                    "(CANable / SLCAN / PCAN / Kvaser / Vector).",
-                    "With this adapter, only UDS status, DTCs, and adaptation with a known key are available "
-                    "(nothing is written). Reading 32 KB Data Flash needs a native CAN adapter "
-                    "(CANable / SLCAN / PCAN / Kvaser / Vector).",
-                )
-            self.body.addWidget(hint(elv_hint))
-            self.btn_ok = button(tr("Считать блок", "Read the ECU"), "PrimaryBtn", slot=self.accept)
-            self.finish(ok=self.btn_ok)
-        elif is_bcm:
-            if mem_unavail:
-                info_box = Callout("info")
-                info_box.label.setText(mem_unavail)
-                self.body.addWidget(info_box)
-            self.body.addWidget(
-                hint(
-                    tr(
-                        "Будут считаны паспорт, статус защиты компонентов и ошибки DTC по UDS "
-                        "(в память ничего не пишется).",
-                        "Passport, Component Protection status, and DTCs will be read over UDS "
-                        "(nothing is written to memory).",
-                    )
-                )
-            )
-            self.btn_ok = button(tr("Считать блок", "Read the ECU"), "PrimaryBtn", slot=self.accept)
-            self.finish(ok=self.btn_ok)
-        else:
-            self.body.addWidget(
-                hint(
-                    tr(
-                        "Будет снята полная копия памяти (CodeFlash, Uflash, DataFlash, EEPROM, OPBT — около 1,5 мин). "
-                        "В память ничего не пишется.",
-                        "A full memory backup will be read (CodeFlash, Uflash, DataFlash, EEPROM, OPBT — ~1.5 min). "
-                        "Nothing is written to memory.",
-                    )
-                )
-            )
-            self.btn_ok = button(tr("Считать блок", "Read the ECU"), "PrimaryBtn", slot=self.accept)
-            self.finish(ok=self.btn_ok)
-
-    def _choose_restore(self) -> None:
-        self.restore_chosen = True
-        self.accept()

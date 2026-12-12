@@ -47,6 +47,9 @@ contitool-gui = "contitool.gui.app:run_gui"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"contitool.gui" = ["assets/*.qss", "assets/*.svg", "assets/*.webp"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]

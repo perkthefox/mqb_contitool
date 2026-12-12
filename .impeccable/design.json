@@ -1,0 +1,417 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-12T21:35:07Z",
+  "title": "ContiTool desktop design",
+  "extensions": {
+    "colorMeta": {
+      "window": {
+        "role": "neutral",
+        "displayName": "Black canvas",
+        "canonical": "#101012",
+        "tonalRamp": ["oklch(15% 0.0013 285.97)", "oklch(25% 0.0023 285.97)", "oklch(36% 0.0033 285.97)", "oklch(48% 0.0039 285.97)", "oklch(60% 0.0041 285.97)", "oklch(72% 0.0038 285.97)", "oklch(84% 0.0025 285.97)", "oklch(95% 0.0009 285.97)"]
+      },
+      "chrome": {
+        "role": "neutral",
+        "displayName": "Application bars",
+        "canonical": "#131315",
+        "tonalRamp": ["oklch(15% 0.0013 286.01)", "oklch(25% 0.0022 286.01)", "oklch(36% 0.0032 286.01)", "oklch(48% 0.0038 286.01)", "oklch(60% 0.0040 286.01)", "oklch(72% 0.0037 286.01)", "oklch(84% 0.0025 286.01)", "oklch(95% 0.0009 286.01)"]
+      },
+      "sidebar": {
+        "role": "neutral",
+        "displayName": "Graphite sidebar",
+        "canonical": "#171719",
+        "tonalRamp": ["oklch(15% 0.0013 286.05)", "oklch(25% 0.0022 286.05)", "oklch(36% 0.0031 286.05)", "oklch(48% 0.0037 286.05)", "oklch(60% 0.0039 286.05)", "oklch(72% 0.0036 286.05)", "oklch(84% 0.0024 286.05)", "oklch(95% 0.0009 286.05)"]
+      },
+      "section": {
+        "role": "neutral",
+        "displayName": "Task section",
+        "canonical": "#1C1C20",
+        "tonalRamp": ["oklch(15% 0.0025 285.78)", "oklch(25% 0.0043 285.78)", "oklch(36% 0.0061 285.78)", "oklch(48% 0.0073 285.78)", "oklch(60% 0.0077 285.78)", "oklch(72% 0.0071 285.78)", "oklch(84% 0.0048 285.78)", "oklch(95% 0.0017 285.78)"]
+      },
+      "header": {
+        "role": "neutral",
+        "displayName": "Table header",
+        "canonical": "#232328",
+        "tonalRamp": ["oklch(15% 0.0030 285.73)", "oklch(25% 0.0052 285.73)", "oklch(36% 0.0074 285.73)", "oklch(48% 0.0088 285.73)", "oklch(60% 0.0093 285.73)", "oklch(72% 0.0085 285.73)", "oklch(84% 0.0058 285.73)", "oklch(95% 0.0020 285.73)"]
+      },
+      "input": {
+        "role": "neutral",
+        "displayName": "Input",
+        "canonical": "#0C0C0E",
+        "tonalRamp": ["oklch(15% 0.0013 285.90)", "oklch(25% 0.0024 285.90)", "oklch(36% 0.0034 285.90)", "oklch(48% 0.0040 285.90)", "oklch(60% 0.0042 285.90)", "oklch(72% 0.0039 285.90)", "oklch(84% 0.0026 285.90)", "oklch(95% 0.0009 285.90)"]
+      },
+      "control": {
+        "role": "neutral",
+        "displayName": "Control",
+        "canonical": "#2B2B30",
+        "tonalRamp": ["oklch(15% 0.0029 285.83)", "oklch(25% 0.0050 285.83)", "oklch(36% 0.0072 285.83)", "oklch(48% 0.0086 285.83)", "oklch(60% 0.0090 285.83)", "oklch(72% 0.0083 285.83)", "oklch(84% 0.0056 285.83)", "oklch(95% 0.0020 285.83)"]
+      },
+      "hover": {
+        "role": "neutral",
+        "displayName": "Control hover",
+        "canonical": "#353539",
+        "tonalRamp": ["oklch(15% 0.0022 286.01)", "oklch(25% 0.0039 286.01)", "oklch(36% 0.0056 286.01)", "oklch(48% 0.0066 286.01)", "oklch(60% 0.0070 286.01)", "oklch(72% 0.0064 286.01)", "oklch(84% 0.0043 286.01)", "oklch(95% 0.0015 286.01)"]
+      },
+      "selected": {
+        "role": "primary",
+        "displayName": "Burgundy selection",
+        "canonical": "#351F24",
+        "tonalRamp": ["oklch(15% 0.0112 4.87)", "oklch(25% 0.0196 4.87)", "oklch(36% 0.0281 4.87)", "oklch(48% 0.0333 4.87)", "oklch(60% 0.0351 4.87)", "oklch(72% 0.0323 4.87)", "oklch(84% 0.0217 4.87)", "oklch(95% 0.0077 4.87)"]
+      },
+      "border-subtle": {
+        "role": "neutral",
+        "displayName": "Subtle border",
+        "canonical": "#252529",
+        "tonalRamp": ["oklch(15% 0.0024 285.89)", "oklch(25% 0.0041 285.89)", "oklch(36% 0.0059 285.89)", "oklch(48% 0.0070 285.89)", "oklch(60% 0.0074 285.89)", "oklch(72% 0.0068 285.89)", "oklch(84% 0.0046 285.89)", "oklch(95% 0.0016 285.89)"]
+      },
+      "border": {
+        "role": "neutral",
+        "displayName": "Border",
+        "canonical": "#313136",
+        "tonalRamp": ["oklch(15% 0.0028 285.88)", "oklch(25% 0.0049 285.88)", "oklch(36% 0.0071 285.88)", "oklch(48% 0.0084 285.88)", "oklch(60% 0.0088 285.88)", "oklch(72% 0.0081 285.88)", "oklch(84% 0.0055 285.88)", "oklch(95% 0.0019 285.88)"]
+      },
+      "border-strong": {
+        "role": "neutral",
+        "displayName": "Strong border",
+        "canonical": "#44444A",
+        "tonalRamp": ["oklch(15% 0.0032 285.92)", "oklch(25% 0.0056 285.92)", "oklch(36% 0.0080 285.92)", "oklch(48% 0.0095 285.92)", "oklch(60% 0.0100 285.92)", "oklch(72% 0.0092 285.92)", "oklch(84% 0.0062 285.92)", "oklch(95% 0.0022 285.92)"]
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Text",
+        "canonical": "#F6F5F6",
+        "tonalRamp": ["oklch(15% 0.0005 325.59)", "oklch(25% 0.0009 325.59)", "oklch(36% 0.0014 325.59)", "oklch(48% 0.0016 325.59)", "oklch(60% 0.0017 325.59)", "oklch(72% 0.0016 325.59)", "oklch(84% 0.0010 325.59)", "oklch(95% 0.0004 325.59)"]
+      },
+      "secondary": {
+        "role": "neutral",
+        "displayName": "Secondary text",
+        "canonical": "#C7C7CF",
+        "tonalRamp": ["oklch(15% 0.0035 286.16)", "oklch(25% 0.0062 286.16)", "oklch(36% 0.0088 286.16)", "oklch(48% 0.0105 286.16)", "oklch(60% 0.0110 286.16)", "oklch(72% 0.0102 286.16)", "oklch(84% 0.0068 286.16)", "oklch(95% 0.0024 286.16)"]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Muted text",
+        "canonical": "#A9A7AF",
+        "tonalRamp": ["oklch(15% 0.0037 297.54)", "oklch(25% 0.0065 297.54)", "oklch(36% 0.0093 297.54)", "oklch(48% 0.0110 297.54)", "oklch(60% 0.0116 297.54)", "oklch(72% 0.0107 297.54)", "oklch(84% 0.0072 297.54)", "oklch(95% 0.0026 297.54)"]
+      },
+      "disabled": {
+        "role": "neutral",
+        "displayName": "Disabled text",
+        "canonical": "#929199",
+        "tonalRamp": ["oklch(15% 0.0038 291.82)", "oklch(25% 0.0066 291.82)", "oklch(36% 0.0094 291.82)", "oklch(48% 0.0112 291.82)", "oklch(60% 0.0118 291.82)", "oklch(72% 0.0108 291.82)", "oklch(84% 0.0073 291.82)", "oklch(95% 0.0026 291.82)"]
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "Muted red",
+        "canonical": "#B73743",
+        "tonalRamp": ["oklch(15% 0.0524 19.61)", "oklch(25% 0.0916 19.61)", "oklch(36% 0.1309 19.61)", "oklch(48% 0.1555 19.61)", "oklch(60% 0.1636 19.61)", "oklch(72% 0.1506 19.61)", "oklch(84% 0.1015 19.61)", "oklch(95% 0.0360 19.61)"]
+      },
+      "accent-hover": {
+        "role": "primary",
+        "displayName": "Primary action hover",
+        "canonical": "#C53E4A",
+        "tonalRamp": ["oklch(15% 0.0546 19.64)", "oklch(25% 0.0956 19.64)", "oklch(36% 0.1365 19.64)", "oklch(48% 0.1621 19.64)", "oklch(60% 0.1707 19.64)", "oklch(72% 0.1570 19.64)", "oklch(84% 0.1058 19.64)", "oklch(95% 0.0375 19.64)"]
+      },
+      "on-accent": {
+        "role": "primary",
+        "displayName": "White on red",
+        "canonical": "#FFFFFF",
+        "tonalRamp": ["oklch(15% 0.0000 0.00)", "oklch(25% 0.0000 0.00)", "oklch(36% 0.0000 0.00)", "oklch(48% 0.0000 0.00)", "oklch(60% 0.0000 0.00)", "oklch(72% 0.0000 0.00)", "oklch(84% 0.0000 0.00)", "oklch(95% 0.0000 0.00)"]
+      },
+      "focus": {
+        "role": "primary",
+        "displayName": "Keyboard focus",
+        "canonical": "#FFDBD7",
+        "tonalRamp": ["oklch(15% 0.0130 25.41)", "oklch(25% 0.0227 25.41)", "oklch(36% 0.0325 25.41)", "oklch(48% 0.0386 25.41)", "oklch(60% 0.0406 25.41)", "oklch(72% 0.0374 25.41)", "oklch(84% 0.0252 25.41)", "oklch(95% 0.0089 25.41)"]
+      },
+      "ok": {
+        "role": "secondary",
+        "displayName": "Success green",
+        "canonical": "#A4CF8E",
+        "tonalRamp": ["oklch(15% 0.0318 135.36)", "oklch(25% 0.0556 135.36)", "oklch(36% 0.0795 135.36)", "oklch(48% 0.0944 135.36)", "oklch(60% 0.0994 135.36)", "oklch(72% 0.0914 135.36)", "oklch(84% 0.0616 135.36)", "oklch(95% 0.0219 135.36)"]
+      },
+      "warn": {
+        "role": "secondary",
+        "displayName": "Warning amber",
+        "canonical": "#EEC16F",
+        "tonalRamp": ["oklch(15% 0.0361 81.21)", "oklch(25% 0.0632 81.21)", "oklch(36% 0.0903 81.21)", "oklch(48% 0.1073 81.21)", "oklch(60% 0.1129 81.21)", "oklch(72% 0.1039 81.21)", "oklch(84% 0.0700 81.21)", "oklch(95% 0.0248 81.21)"]
+      },
+      "err": {
+        "role": "secondary",
+        "displayName": "Error coral",
+        "canonical": "#FF9686",
+        "tonalRamp": ["oklch(15% 0.0414 29.53)", "oklch(25% 0.0724 29.53)", "oklch(36% 0.1034 29.53)", "oklch(48% 0.1228 29.53)", "oklch(60% 0.1293 29.53)", "oklch(72% 0.1189 29.53)", "oklch(84% 0.0802 29.53)", "oklch(95% 0.0284 29.53)"]
+      },
+      "info": {
+        "role": "secondary",
+        "displayName": "Information",
+        "canonical": "#C7C7DA",
+        "tonalRamp": ["oklch(15% 0.0084 285.82)", "oklch(25% 0.0147 285.82)", "oklch(36% 0.0210 285.82)", "oklch(48% 0.0250 285.82)", "oklch(60% 0.0263 285.82)", "oklch(72% 0.0242 285.82)", "oklch(84% 0.0163 285.82)", "oklch(95% 0.0058 285.82)"]
+      },
+      "can": {
+        "role": "secondary",
+        "displayName": "CAN violet",
+        "canonical": "#C7B4F7",
+        "tonalRamp": ["oklch(15% 0.0304 297.24)", "oklch(25% 0.0533 297.24)", "oklch(36% 0.0761 297.24)", "oklch(48% 0.0903 297.24)", "oklch(60% 0.0951 297.24)", "oklch(72% 0.0875 297.24)", "oklch(84% 0.0590 297.24)", "oklch(95% 0.0209 297.24)"]
+      },
+      "danger-fill": {
+        "role": "secondary",
+        "displayName": "Destructive action fill",
+        "canonical": "#381C21",
+        "tonalRamp": ["oklch(15% 0.0142 9.07)", "oklch(25% 0.0249 9.07)", "oklch(36% 0.0356 9.07)", "oklch(48% 0.0422 9.07)", "oklch(60% 0.0445 9.07)", "oklch(72% 0.0409 9.07)", "oklch(84% 0.0276 9.07)", "oklch(95% 0.0098 9.07)"]
+      },
+      "accent-text": {
+        "role": "primary",
+        "displayName": "Accent text",
+        "canonical": "#FF9699",
+        "tonalRamp": ["oklch(15% 0.0404 18.53)", "oklch(25% 0.0707 18.53)", "oklch(36% 0.1011 18.53)", "oklch(48% 0.1200 18.53)", "oklch(60% 0.1263 18.53)", "oklch(72% 0.1162 18.53)", "oklch(84% 0.0783 18.53)", "oklch(95% 0.0278 18.53)"]
+      },
+      "action-edge": {
+        "role": "primary",
+        "displayName": "Primary action border",
+        "canonical": "#CD5A64",
+        "tonalRamp": ["oklch(15% 0.0468 17.14)", "oklch(25% 0.0818 17.14)", "oklch(36% 0.1169 17.14)", "oklch(48% 0.1388 17.14)", "oklch(60% 0.1461 17.14)", "oklch(72% 0.1344 17.14)", "oklch(84% 0.0906 17.14)", "oklch(95% 0.0321 17.14)"]
+      },
+      "current-border": {
+        "role": "primary",
+        "displayName": "Selection border",
+        "canonical": "#BD5961",
+        "tonalRamp": ["oklch(15% 0.0412 16.94)", "oklch(25% 0.0722 16.94)", "oklch(36% 0.1031 16.94)", "oklch(48% 0.1224 16.94)", "oklch(60% 0.1289 16.94)", "oklch(72% 0.1186 16.94)", "oklch(84% 0.0799 16.94)", "oklch(95% 0.0284 16.94)"]
+      },
+      "pressed": {
+        "role": "primary",
+        "displayName": "Primary action pressed",
+        "canonical": "#962B36",
+        "tonalRamp": ["oklch(15% 0.0454 19.15)", "oklch(25% 0.0794 19.15)", "oklch(36% 0.1134 19.15)", "oklch(48% 0.1347 19.15)", "oklch(60% 0.1418 19.15)", "oklch(72% 0.1304 19.15)", "oklch(84% 0.0879 19.15)", "oklch(95% 0.0312 19.15)"]
+      },
+      "field-edge": {
+        "role": "neutral",
+        "displayName": "Input border",
+        "canonical": "#787881",
+        "tonalRamp": ["oklch(15% 0.0044 285.96)", "oklch(25% 0.0076 285.96)", "oklch(36% 0.0109 285.96)", "oklch(48% 0.0130 285.96)", "oklch(60% 0.0137 285.96)", "oklch(72% 0.0126 285.96)", "oklch(84% 0.0085 285.96)", "oklch(95% 0.0030 285.96)"]
+      },
+      "map-ground": {
+        "role": "primary",
+        "displayName": "Map background",
+        "canonical": "#33292D",
+        "tonalRamp": ["oklch(15% 0.0052 352.13)", "oklch(25% 0.0091 352.13)", "oklch(36% 0.0130 352.13)", "oklch(48% 0.0155 352.13)", "oklch(60% 0.0163 352.13)", "oklch(72% 0.0150 352.13)", "oklch(84% 0.0101 352.13)", "oklch(95% 0.0036 352.13)"]
+      },
+      "map-line": {
+        "role": "primary",
+        "displayName": "Vehicle leader line",
+        "canonical": "#C86369",
+        "tonalRamp": ["oklch(15% 0.0412 17.86)", "oklch(25% 0.0720 17.86)", "oklch(36% 0.1029 17.86)", "oklch(48% 0.1222 17.86)", "oklch(60% 0.1286 17.86)", "oklch(72% 0.1184 17.86)", "oklch(84% 0.0798 17.86)", "oklch(95% 0.0283 17.86)"]
+      },
+      "trace": {
+        "role": "primary",
+        "displayName": "Selected trace",
+        "canonical": "#F17479",
+        "tonalRamp": ["oklch(15% 0.0493 19.37)", "oklch(25% 0.0863 19.37)", "oklch(36% 0.1233 19.37)", "oklch(48% 0.1464 19.37)", "oklch(60% 0.1541 19.37)", "oklch(72% 0.1417 19.37)", "oklch(84% 0.0955 19.37)", "oklch(95% 0.0339 19.37)"]
+      }
+    },
+    "typographyMeta": {
+      "start-title": {
+        "displayName": "Start title",
+        "purpose": "Selector heading"
+      },
+      "page-title": {
+        "displayName": "Page title",
+        "purpose": "Workspace page heading"
+      },
+      "dialog-title": {
+        "displayName": "Dialog title",
+        "purpose": "Dialog heading"
+      },
+      "part-number": {
+        "displayName": "Part number",
+        "purpose": "Fixed-width ECU identifier"
+      },
+      "section-title": {
+        "displayName": "Section title",
+        "purpose": "Task and target titles"
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Instructions and field values"
+      },
+      "field-label": {
+        "displayName": "Field label",
+        "purpose": "Emphasized labels and primary actions"
+      },
+      "readout": {
+        "displayName": "Readout",
+        "purpose": "Compact status and table headings"
+      },
+      "group-label": {
+        "displayName": "Group label",
+        "purpose": "Navigation groups"
+      }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "easing",
+        "value": "OutCubic",
+        "purpose": "Qt transitions follow the system and local motion settings."
+      },
+      {
+        "name": "selection",
+        "value": "165ms",
+        "purpose": "Update the selection immediately and move only its background. For jumps over 1.5 row heights, reveal the destination in place. Keep the moving edge clear of the address."
+      },
+      {
+        "name": "map-trace",
+        "value": "245ms",
+        "purpose": "Trace the selected address to the vehicle."
+      },
+      {
+        "name": "reveal",
+        "value": "155ms",
+        "purpose": "Fade the overlay off the incoming view."
+      },
+      {
+        "name": "disclosure-open",
+        "value": "185ms",
+        "purpose": "Expand ECU identity or the memory summary."
+      },
+      {
+        "name": "disclosure-close",
+        "value": "145ms",
+        "purpose": "Collapse ECU identity or the memory summary."
+      },
+      {
+        "name": "journal-open",
+        "value": "195ms",
+        "purpose": "Reserve space for workspace scrollbars so opening the journal never moves controls sideways."
+      },
+      {
+        "name": "journal-close",
+        "value": "150ms",
+        "purpose": "Close the docked operation log."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "compact-header-with-bus-below-width",
+        "value": "1050px"
+      },
+      {
+        "name": "collapse-summary-below-workspace-height",
+        "value": "410px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary action",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Use the muted red fill for the next operation. Name the action and its destination.",
+      "html": "<button class=\"ds-button-primary\">Read the ECU</button>",
+      "css": ".ds-button-primary{box-sizing:border-box;font:600 13px/20px -apple-system,\"Segoe UI\",Inter,sans-serif;background:#B73743;color:#FFFFFF;padding:6px 15px;border:1px solid #CD5A64;border-radius:7px;}.ds-button-primary:hover{background:#C53E4A;border-color:#F17479}.ds-button-primary:active{background:#962B36;border-color:#CD5A64}.ds-button-primary:focus-visible{outline:none;border-color:#FFDBD7}.ds-button-primary:disabled{color:#929199;background:#232328;border-color:#313136}"
+    },
+    {
+      "name": "Actions menu",
+      "kind": "button",
+      "refersTo": "button-default",
+      "description": "Group infrequent file operations in the Actions menu beside ECU details and Close ECU.",
+      "html": "<button class=\"ds-button-default\" aria-haspopup=\"menu\" aria-expanded=\"false\">Actions<svg class=\"ds-chevron\" width=\"14\" height=\"14\" viewBox=\"0 0 14 14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3 5.5l4 4 4-4\"/></svg></button>",
+      "css": ".ds-button-default{box-sizing:border-box;font:400 13px/20px -apple-system,\"Segoe UI\",Inter,sans-serif;background:#2B2B30;color:#F6F5F6;position:relative;padding:5px 25px 5px 11px;border:1px solid #44444A;border-radius:7px;}.ds-button-default:hover{background:#353539;border-color:#44444A}.ds-button-default:active{background:#0C0C0E}.ds-button-default:focus-visible{outline:none;border-color:#FFDBD7}.ds-button-default:disabled{color:#929199;background:#232328;border-color:#313136}.ds-chevron{position:absolute;right:7px;top:50%;transform:translateY(-50%);color:#C7C7CF}"
+    },
+    {
+      "name": "Destructive action",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Label the destructive action directly and preserve the existing confirmation step.",
+      "html": "<button class=\"ds-button-danger\">Clear fault codes</button>",
+      "css": ".ds-button-danger{box-sizing:border-box;font:600 13px/20px -apple-system,\"Segoe UI\",Inter,sans-serif;background:#381C21;color:#FF9686;padding:6px 12px;border:1px solid #74383D;border-radius:7px;}.ds-button-danger:hover{background:#56242C;border-color:#FF9686;color:#FFD5D6}.ds-button-danger:active{background:#4B2026}.ds-button-danger:focus-visible{outline:none;border-color:#FFDBD7}.ds-button-danger:disabled{color:#929199;background:#232328;border-color:#313136}"
+    },
+    {
+      "name": "Utility action",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Keep Close ECU beside the Actions menu.",
+      "html": "<button class=\"ds-button-ghost\">Close ECU</button>",
+      "css": ".ds-button-ghost{box-sizing:border-box;font:400 13px/20px -apple-system,\"Segoe UI\",Inter,sans-serif;background:transparent;color:#C7C7CF;padding:5px 9px;border:1px solid transparent;border-radius:7px;}.ds-button-ghost:hover{background:#2B2B30;color:#F6F5F6}.ds-button-ghost:active{background:transparent}.ds-button-ghost:focus-visible{outline:none;border-color:#FFDBD7}.ds-button-ghost:disabled{background:transparent;color:#929199;border-color:transparent}"
+    },
+    {
+      "name": "Editable field",
+      "kind": "input",
+      "refersTo": "field",
+      "description": "A line edit with hover, focus and error states.",
+      "html": "<input class=\"ds-field\" aria-label=\"Filter by ID\" value=\"710\">",
+      "css": ".ds-field{box-sizing:border-box;font:400 13px/20px -apple-system,\"Segoe UI\",Inter,sans-serif;background:#0C0C0E;color:#F6F5F6;padding:5px 9px;border:1px solid #787881;border-radius:6px;width:165px}.ds-field:hover{border-color:#A9A7AF}.ds-field:active{border-color:#FFDBD7}.ds-field:focus-visible{outline:none;border-color:#FFDBD7}.ds-field:disabled{border-color:#252529;color:#929199}.ds-field[aria-invalid=\"true\"]{border-color:#FF9686}.ds-field::selection{background:#B73743;color:#FFFFFF}"
+    },
+    {
+      "name": "ECU details",
+      "kind": "chip",
+      "refersTo": "chip",
+      "description": "Keep the details control visible alongside the Actions menu.",
+      "html": "<button class=\"ds-chip\" aria-pressed=\"false\">ECU details</button>",
+      "css": ".ds-chip{box-sizing:border-box;font:400 12px/18px -apple-system,\"Segoe UI\",Inter,sans-serif;background:#232328;color:#C7C7CF;padding:4px 9px;border:1px solid #313136;border-radius:6px;}.ds-chip:hover{background:#2B2B30;color:#F6F5F6;border-color:#44444A}.ds-chip:active{background:#0C0C0E}.ds-chip:focus-visible{outline:none;border-color:#FFDBD7}.ds-chip:disabled{color:#929199;background:#232328;border-color:#313136}.ds-chip[aria-pressed=\"true\"]{background:#351F24;color:#FF9699;border-color:#BD5961}.ds-chip[aria-pressed=\"true\"]:focus-visible{border-color:#FFDBD7}"
+    },
+    {
+      "name": "Selected mode",
+      "kind": "nav",
+      "refersTo": "mode-active",
+      "description": "TabBtn for the active workspace mode.",
+      "html": "<button class=\"ds-mode-active\" aria-current=\"page\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.3\"><path d=\"M1.5 1.5h5v5h-5zM9.5 1.5h5v5h-5zM1.5 9.5h5v5h-5zM9.5 9.5h5v5h-5z\"/></svg>ECUs</button>",
+      "css": ".ds-mode-active{box-sizing:border-box;font:600 13px/21px -apple-system,\"Segoe UI\",Inter,sans-serif;background:#351F24;color:#F6F5F6;padding:6px 12px;border:1px solid #BD5961;border-radius:7px;display:inline-flex;align-items:center;gap:6px}.ds-mode-active:hover{color:#F6F5F6}.ds-mode-active:active{background:#351F24}.ds-mode-active:focus-visible{outline:none;border-color:#FFDBD7}.ds-mode-active:disabled{color:#929199;background:#232328;border-color:#313136}"
+    },
+    {
+      "name": "Selected ECU",
+      "kind": "nav",
+      "refersTo": "target-active",
+      "description": "Keep the family and address together. Selecting the row changes the destination without starting a scan.",
+      "html": "<button class=\"ds-target-active\" aria-pressed=\"true\"><svg width=\"20\" height=\"20\" viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"#FF9699\" stroke-width=\"1.4\" aria-hidden=\"true\"><path d=\"M3 16a8 8 0 1 1 14 0H3zM10 13l4-5M4 10l2 1m4-6v2m6 3-2 1\"/></svg><span>Instrument cluster<small class=\"ds-family\">FPK_E / Kombi</small></span><span class=\"ds-address\">17</span></button>",
+      "css": ".ds-target-active{box-sizing:border-box;font:600 15px/20px -apple-system,\"Segoe UI\",Inter,sans-serif;background:#351F24;color:#F6F5F6;padding:5px 15px;border:1px solid #BD5961;border-radius:8px;display:flex;align-items:center;gap:14px;min-height:52px;width:100%;max-width:321px;text-align:left}.ds-target-active:hover{color:#F6F5F6}.ds-target-active:active{background:#351F24}.ds-target-active:focus-visible{outline:none;border-color:#FFDBD7}.ds-target-active:disabled{color:#929199;background:#232328;border-color:#313136}.ds-family{display:block;color:#A9A7AF;font-size:13px;font-weight:400}.ds-address{margin-left:auto;color:#FF9699;font:600 13px \"SF Mono\",\"Cascadia Mono\",monospace}"
+    },
+    {
+      "name": "Map address",
+      "kind": "custom",
+      "refersTo": "map-active",
+      "description": "The active map label returns to the full CAN bus.",
+      "html": "<button class=\"ds-map-active\" aria-label=\"Return to the full CAN bus\" tabindex=\"-1\"><svg width=\"13\" height=\"13\" viewBox=\"0 0 13 13\" fill=\"none\" stroke=\"currentColor\" aria-hidden=\"true\"><path d=\"M3 3l7 7M10 3l-7 7\"/></svg>17&nbsp;&nbsp; FPK_E / Kombi</button>",
+      "css": ".ds-map-active{box-sizing:border-box;font:600 12px/16px -apple-system,\"Segoe UI\",Inter,sans-serif;background:#351F24;color:#FF9699;padding:4px 10px;border:1px solid #F17479;border-radius:6px;display:inline-flex;align-items:center;gap:4px}.ds-map-active:hover{color:#FF9699}.ds-map-active:active{background:#351F24}.ds-map-active:focus-visible{outline:none;border-color:#FFDBD7}.ds-map-active:disabled{color:#929199;background:#232328;border-color:#313136}"
+    },
+    {
+      "name": "Task section",
+      "kind": "card",
+      "refersTo": "section",
+      "description": "Group one task and its feedback. Keep write and recovery controls in a separate section.",
+      "html": "<section class=\"ds-section\"><strong class=\"ds-section-title\">Fault codes</strong><span class=\"ds-hint\">No fault codes requested for this ECU yet.</span></section>",
+      "css": ".ds-section{box-sizing:border-box;font:400 13px/20px -apple-system,\"Segoe UI\",Inter,sans-serif;background:#1C1C20;color:#F6F5F6;padding:13px 18px 15px;border:1px solid #313136;border-radius:11px}.ds-section-title{display:block;font-size:15px;font-weight:600}.ds-hint{display:block;margin-top:8px;color:#C7C7CF}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The vehicle map",
+    "overview": "The selected controller connects the vehicle drawing, scan tree and workspace. For example, follow address 17 from the instrument cluster on the map to its part number and data source in the identity bar.\n\nThe vehicle drawing belongs on the selector. Once work begins, the same muted red selection and aligned identifiers carry the context into denser views. Keep the operation status and log within reach while the content scrolls.",
+    "keyCharacteristics": [
+      "A muted red fill with a white label marks the next action.",
+      "Selection uses a dark burgundy surface with a red outline.",
+      "Keep ECU details, the Actions menu and Close ECU together.",
+      "Put infrequent file operations in a named menu.",
+      "Keep the current operation, warnings and its destination visible."
+    ],
+    "rules": [
+      {
+        "name": "The Selection Rule",
+        "body": "A selected target identifies where the next action goes. Only a response from the ECU establishes contact.",
+        "section": "colors"
+      }
+    ],
+    "dos": [
+      "Identify the working copy and the ECU separately.",
+      "Mark factory previews and explain where saving puts the changes.",
+      "In the memory view, keep write and recovery controls in a separate section.",
+      "Give an action a verb and an object in both languages.",
+      "Reserve diagnostic IDs for the details, tooltips and logs when a plain caption is enough.",
+      "Review both languages at 940 × 640 and 1180 × 840 with the journal open and closed.",
+      "Keep keyboard focus distinct from selection.",
+      "Provide a text or symbol cue when a state changes."
+    ],
+    "donts": [
+      "Opening a section or selecting a target must never trigger CAN traffic."
+    ]
+  }
+}

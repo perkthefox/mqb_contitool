@@ -9,7 +9,7 @@ from pathlib import Path
 import secrets as _py_secrets
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -20,11 +20,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -72,25 +69,25 @@ from contitool.core.mrr import (
     mrr_read_frf,
     mrr_support_info,
 )
-from contitool.gui import theme
-from contitool.gui.connection import CanConnection, ensure_ready
+from contitool.gui.connection import CanConnection, WrapCheckBox, ensure_ready
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.page import (
+    copy_button,
     Callout,
     Dialog,
     Section,
     TextResultDialog,
     button,
     clear_layout,
-    divider,
     group_label,
     hint,
-    pill,
     run_dialog,
     set_pill,
     status_readout,
-    vdivider,
 )
+from contitool.gui.widgets.fields import field_box, ledger_row, metric_strip
+from contitool.gui.widgets.commands import CommandMenu
+from contitool.gui.widgets.unit_screen import UnitScreen
 from contitool.gui.worker import OperationRunner
 from contitool.gui.workspace import _remember_recent
 from contitool.i18n import subscribe_lang_change, tr
@@ -495,27 +492,7 @@ class MrrFlashFrfDialog(Dialog):
         self.finish(ok=self.btn_ok)
 
 
-class _MrrNavRow(QWidget):
-    """Unified ContiTool sidebar row: page name on left, quiet semantic status pill on right."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 0, 10, 0)
-        lay.setSpacing(8)
-        self.lbl_name = QLabel()
-        self.pill = pill()
-        lay.addWidget(self.lbl_name, 1)
-        lay.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
-
-    def set_active(self, active: bool) -> None:
-        f = self.lbl_name.font()
-        f.setWeight(f.Weight.DemiBold if active else f.Weight.Normal)
-        self.lbl_name.setFont(f)
-        self.lbl_name.setStyleSheet(f"color: {'#FFFFFF' if active else theme.TEXT};")
-
-
-class MrrScreen(QWidget):
+class MrrScreen(UnitScreen):
     """Unified architectural workspace for 13 ACC Radar (Bosch MRRevo14F Gen1 3Q0 & Gen2 5Q0/3QF)."""
 
     changed = Signal()
@@ -578,17 +555,7 @@ class MrrScreen(QWidget):
 
         self._can_action_buttons: list[tuple[QPushButton, bool, bool]] = []
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        outer.addWidget(self._build_identity())
-
-        split = QHBoxLayout()
-        split.setContentsMargins(0, 0, 0, 0)
-        split.setSpacing(0)
-        split.addWidget(self._build_nav())
-        split.addWidget(self._build_page_area(), 1)
-        outer.addLayout(split, 1)
+        self._build_workspace("13", MRR_GROUPS, self._workspace_actions())
 
         self.conn.changed.connect(self._on_conn_or_busy)
         self.runner.busy_changed.connect(self._on_busy_changed)
@@ -877,110 +844,10 @@ class MrrScreen(QWidget):
 
     # ────────────────────────────── Layout Builders ──────────────────────────────
 
-    def _build_identity(self) -> QWidget:
-        self.sec_id = QFrame()
-        self.sec_id.setObjectName("IdentityBar")
-        body = QVBoxLayout(self.sec_id)
-        body.setContentsMargins(24, 10, 24, 10)
-        body.setSpacing(8)
-
-        head = QHBoxLayout()
-        head.setSpacing(10)
-        self.lbl_pn = QLabel()
-        self.lbl_pn.setObjectName("PartNumber")
-        self.lbl_pn.setFont(mono_font(18, bold=True))
-        self.lbl_pn.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-
-        self.lbl_sys = QLabel()
-        self.lbl_sys.setObjectName("Hint")
-        self.sep_source = vdivider()
-        self.sep_source.setFixedHeight(14)
-        self.pill_source = QLabel()
-        self.pill_source.setObjectName("Hint")
-
-        head.addWidget(self.lbl_pn, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.lbl_sys, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.sep_source, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.pill_source, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addStretch(1)
-
-        self.btn_poll_top = button("", slot=self.action_smart_poll)
-        self.btn_export_top = button("", slot=self.action_export_json)
-        self.btn_term_top = button("", slot=lambda: self.open_terminal_requested.emit("mrr"))
-        self.btn_close_top = button("", "GhostBtn", slot=self.close_requested.emit)
-        for b in (self.btn_poll_top, self.btn_export_top, self.btn_term_top, self.btn_close_top):
-            b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            head.addWidget(b)
-        body.addLayout(head)
-        body.addWidget(divider())
-
-        self.grid_id = QGridLayout()
-        self.grid_id.setHorizontalSpacing(20)
-        self.grid_id.setVerticalSpacing(2)
-        body.addLayout(self.grid_id)
-        return self.sec_id
-
-    def _build_nav(self) -> QWidget:
-        pane = QFrame()
-        pane.setObjectName("NavPane")
-        pane.setFixedWidth(284)
-        lay = QVBoxLayout(pane)
-        lay.setContentsMargins(6, 6, 6, 0)
-        lay.setSpacing(0)
-
-        self.nav = QListWidget()
-        self.nav.setObjectName("Nav")
-        self.nav_rows: dict[str, _MrrNavRow] = {}
-        self._nav_items: dict[str, QListWidgetItem] = {}
-        self._group_labels: dict[str, QLabel] = {}
-        for group, keys in MRR_GROUPS:
-            head = QListWidgetItem(self.nav)
-            head.setFlags(Qt.ItemFlag.NoItemFlags)
-            head.setSizeHint(QSize(0, 24))
-            lbl = group_label()
-            lbl.setContentsMargins(12, 7, 0, 0)
-            self.nav.setItemWidget(head, lbl)
-            self._group_labels[group] = lbl
-            for key in keys:
-                item = QListWidgetItem(self.nav)
-                item.setData(Qt.ItemDataRole.UserRole, key)
-                item.setSizeHint(QSize(0, 32))
-                nav_row = _MrrNavRow()
-                self.nav.setItemWidget(item, nav_row)
-                self.nav_rows[key] = nav_row
-                self._nav_items[key] = item
-        self.nav.currentItemChanged.connect(self._on_nav)
-        lay.addWidget(self.nav, 1)
-
-        self.nav_dumps = QFrame()
-        self.nav_dumps.setObjectName("NavDumps")
-        nd_lay = QVBoxLayout(self.nav_dumps)
-        nd_lay.setContentsMargins(16, 10, 16, 12)
-        nd_lay.setSpacing(4)
-        self.lbl_state_hdr = group_label()
-        nd_lay.addWidget(self.lbl_state_hdr)
-        self.state_list = QVBoxLayout()
-        self.state_list.setContentsMargins(0, 1, 0, 0)
-        self.state_list.setSpacing(3)
-        nd_lay.addLayout(self.state_list)
-        lay.addWidget(self.nav_dumps)
-        return pane
-
-    def _build_page_area(self) -> QWidget:
-        self.page_area = QScrollArea()
-        self.page_area.setWidgetResizable(True)
-        self.page_area.setFrameShape(QFrame.Shape.NoFrame)
-        self.page_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        return self.page_area
-
-    def _on_nav(self, item: QListWidgetItem | None, _prev: QListWidgetItem | None) -> None:
-        key = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
-        if key:
-            self._key = str(key)
-            for k, nav_row in self.nav_rows.items():
-                nav_row.set_active(k == self._key)
-            self._render_page()
+    def _workspace_actions(self) -> CommandMenu:
+        return self._device_commands(
+            self.action_smart_poll, self.action_export_json, lambda: self.open_terminal_requested.emit("mrr")
+        )
 
     # ────────────────────────────── Architectural Helpers ──────────────────────────────
 
@@ -992,78 +859,6 @@ class MrrScreen(QWidget):
         sec.body.setContentsMargins(16, 4, 16, 12)
         sec.body.setSpacing(9)
         return sec
-
-    @staticmethod
-    def _ledger_row(name: str, val: str, tone: str = "muted", tip: str = "") -> QWidget:
-        w = QWidget()
-        if tip:
-            w.setToolTip(tip)
-        lay = QHBoxLayout(w)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
-        lbl_n = QLabel(name)
-        lbl_n.setObjectName("Hint")
-        if tone == "muted":
-            set_tone(lbl_n, "muted")
-        lbl_v = QLabel(val)
-        lbl_v.setFont(mono_font(11))
-        set_tone(lbl_v, tone if tone in ("warn", "err", "info", "ok") else "muted")
-        lay.addWidget(lbl_n, 1)
-        lay.addWidget(lbl_v, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        return w
-
-    @staticmethod
-    def _field_box(
-        caption: str,
-        control: QWidget,
-        *,
-        badge_text: str = "",
-        badge_tone: str = "muted",
-        trailing: tuple[QWidget, ...] = (),
-        tip: str = "",
-    ) -> tuple[QWidget, QLabel]:
-        """Architectural form cell matching BcmScreen & FpkeScreen."""
-        cell = QWidget()
-        if tip:
-            cell.setToolTip(tip)
-        vlay = QVBoxLayout(cell)
-        vlay.setContentsMargins(0, 0, 0, 0)
-        vlay.setSpacing(3)
-
-        top = QHBoxLayout()
-        top.setContentsMargins(1, 0, 1, 0)
-        top.setSpacing(6)
-        lbl_cap = group_label(caption)
-        lbl_cap.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        lbl_badge = QLabel(badge_text)
-        lbl_badge.setFont(mono_font(10))
-        set_tone(lbl_badge, badge_tone)
-        if not badge_text:
-            lbl_badge.hide()
-        top.addWidget(lbl_cap, 1)
-        top.addWidget(lbl_badge, 0)
-        vlay.addLayout(top)
-
-        if isinstance(control, QComboBox):
-            control.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-            control.setMinimumContentsLength(5)
-            control.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        elif isinstance(control, QLineEdit):
-            control.setMinimumWidth(0)
-            control.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-
-        if trailing:
-            in_row = QHBoxLayout()
-            in_row.setContentsMargins(0, 0, 0, 0)
-            in_row.setSpacing(6)
-            in_row.addWidget(control, 1)
-            for btn_w in trailing:
-                btn_w.setCursor(Qt.CursorShape.PointingHandCursor)
-                in_row.addWidget(btn_w)
-            vlay.addLayout(in_row)
-        else:
-            vlay.addWidget(control)
-        return cell, lbl_badge
 
     @staticmethod
     def _bind_hex_validator(ed: QLineEdit, badge: QLabel, expected_bytes: int, *, allow_empty: bool = True) -> None:
@@ -1090,33 +885,6 @@ class MrrScreen(QWidget):
 
         ed.textChanged.connect(_check)
         _check(ed.text())
-
-    @staticmethod
-    def _metric_strip(items: list[tuple[str, str, str]]) -> QFrame:
-        """Recessed horizontal architectural KPI strip (label uppercase + monospace semantic value)."""
-        strip = QFrame()
-        strip.setObjectName("MetaStrip")
-        lay = QHBoxLayout(strip)
-        lay.setContentsMargins(14, 9, 14, 9)
-        lay.setSpacing(14)
-        for idx, (cap, val, tone) in enumerate(items):
-            if idx > 0:
-                sep = vdivider()
-                sep.setFixedHeight(28)
-                lay.addWidget(sep, 0, Qt.AlignmentFlag.AlignVCenter)
-            col = QVBoxLayout()
-            col.setContentsMargins(0, 0, 0, 0)
-            col.setSpacing(2)
-            lk = group_label(cap)
-            lv = QLabel(val)
-            lv.setFont(mono_font(12, bold=(tone in ("ok", "warn", "err"))))
-            if tone in ("ok", "warn", "err", "info", "muted"):
-                set_tone(lv, tone)
-            lv.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            col.addWidget(lk)
-            col.addWidget(lv)
-            lay.addLayout(col, 1)
-        return strip
 
     def _register_can_btn(
         self,
@@ -1193,7 +961,7 @@ class MrrScreen(QWidget):
 
         self.lbl_pn.setText(self.part_number)
         sys_raw = p.get("system_name") or prof.get("family") or "MRR"
-        self.lbl_sys.setText(tr(f"Радар ACC (13) · {sys_raw}", f"ACC Radar (13) · {sys_raw}"))
+        self.lbl_sys.set_path(tr(f"Радар ACC (13) · {sys_raw}", f"ACC Radar (13) · {sys_raw}"))
 
         if self._offline_mode:
             self.pill_source.setText(tr("Локальные файлы (офлайн)", "Local files (offline)"))
@@ -1230,16 +998,11 @@ class MrrScreen(QWidget):
                 "Read passport, Component Protection status, and DTCs over UDS",
             )
         )
-        self.btn_export_top.setText(tr("Экспорт JSON", "Export JSON"))
+        self.btn_export_top.setText(tr("Сохранить данные в JSON…", "Save data as JSON…"))
         self.btn_export_top.setEnabled(bool(self._passport or self._status or self._ika_hex or self._gfa_hex))
-        self.btn_term_top.setText(tr("CAN-терминал", "CAN terminal"))
+        self.btn_term_top.setText(tr("Открыть CAN-терминал", "Open CAN terminal"))
         self.btn_term_top.setEnabled(not busy)
-        self.btn_close_top.setText(tr("Закрыть", "Close"))
         self.btn_close_top.setEnabled(not busy)
-
-        clear_layout(self.grid_id)
-        for c in range(8):
-            self.grid_id.setColumnStretch(c, 0)
 
         top_fields: list[tuple[str, str]] = []
         sw_val = p.get("sw_version") or (prof["sw"] if prof.get("verified") else "")
@@ -1257,15 +1020,7 @@ class MrrScreen(QWidget):
         top_fields.append((tr("ПРОФИЛЬ / МК", "PROFILE / MCU"), prof_lbl))
         top_fields.append(("CAN UDS", "0x757 → 0x7C1"))
 
-        for col, (k, v) in enumerate(top_fields):
-            lbl_k = QLabel(k)
-            lbl_k.setObjectName("GroupLabel")
-            lbl_v = QLabel(v)
-            lbl_v.setFont(mono_font(12))
-            lbl_v.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            self.grid_id.addWidget(lbl_k, 0, col)
-            self.grid_id.addWidget(lbl_v, 1, col)
-        self.grid_id.setColumnStretch(len(top_fields), 1)
+        self._set_passport(top_fields)
 
     def _refresh_nav(self) -> None:
         st = self._status
@@ -1274,8 +1029,8 @@ class MrrScreen(QWidget):
         cp_active = st.get("cp_active")
         cp_cnt = st.get("cp_counter")
 
-        self._group_labels["main"].setText(tr("ОСНОВНОЕ", "MAIN"))
-        self._group_labels["service"].setText(tr("СЕРВИС", "SERVICE"))
+        self._group_labels["main"].setText(tr("Основное", "Main"))
+        self._group_labels["service"].setText(tr("Сервис", "Service"))
 
         for key, nav_row in self.nav_rows.items():
             nav_row.lbl_name.setText(_mrr_nav_title(key))
@@ -1328,8 +1083,8 @@ class MrrScreen(QWidget):
             )
 
         # Bottom summary ledger
-        self.lbl_state_hdr.setText(tr("ДАННЫЕ 13 ACC", "13 ACC DATA"))
-        clear_layout(self.state_list)
+        self.ledger_title.setText(tr("Данные 13 ACC", "13 ACC data"))
+        clear_layout(self.ledger)
 
         if patch_state == "cp_disabled":
             p_txt = f"CP OFF ({self._cflash_cp.get('patched_points', 7)}/{self._cflash_cp.get('total_points', 7)})"
@@ -1352,7 +1107,7 @@ class MrrScreen(QWidget):
             p_txt, p_tone = tr("не совпали", "mismatch"), "err"
         else:
             p_txt, p_tone = tr("не считан", "not read"), "muted"
-        self.state_list.addWidget(self._ledger_row(tr("Патч CP Flash", "CP Flash patch"), p_txt, p_tone))
+        self.ledger.addWidget(ledger_row(tr("Патч CP Flash", "CP Flash patch"), p_txt, p_tone))
 
         swap_state = self._cflash_swap.get("swap_patch_state")
         if swap_state == "swap_activated":
@@ -1376,7 +1131,7 @@ class MrrScreen(QWidget):
             sw_txt, sw_tone = tr("не совпали", "mismatch"), "err"
         else:
             sw_txt, sw_tone = tr("не считан", "not read"), "muted"
-        self.state_list.addWidget(self._ledger_row(tr("Патч SWaP/FSC", "SWaP/FSC patch"), sw_txt, sw_tone))
+        self.ledger.addWidget(ledger_row(tr("Патч SWaP/FSC", "SWaP/FSC patch"), sw_txt, sw_tone))
 
         if self._swap_uds:
             u_act = int(self._swap_uds.get("active_count") or 0)
@@ -1389,14 +1144,14 @@ class MrrScreen(QWidget):
                 u_txt, u_tone = tr("пусто (0)", "empty (0)"), "muted"
         else:
             u_txt, u_tone = "—", "muted"
-        self.state_list.addWidget(self._ledger_row("SWaP (3C00)", u_txt, u_tone))
+        self.ledger.addWidget(ledger_row("SWaP (3C00)", u_txt, u_tone))
 
         if cp_cnt is not None:
             cnt_tone = "ok" if cp_cnt == 0 else ("err" if cp_cnt > 0x1E else "info")
             cnt_txt = f"0x{cp_cnt:04X} ({cp_cnt})"
         else:
             cnt_txt, cnt_tone = "—", "muted"
-        self.state_list.addWidget(self._ledger_row(tr("Счётчик 03DE", "Counter 03DE"), cnt_txt, cnt_tone))
+        self.ledger.addWidget(ledger_row(tr("Счётчик 03DE", "Counter 03DE"), cnt_txt, cnt_tone))
 
         if self._ika_hex:
             ika_txt = tr("заводской", "virgin") if self._dflash_fee.get("ika_virgin") else tr("считан", "read")
@@ -1407,8 +1162,8 @@ class MrrScreen(QWidget):
             ika_txt, ika_tone = tr("обучен", "learned"), "info"
         else:
             ika_txt, ika_tone = tr("нет", "none"), "muted"
-        self.state_list.addWidget(
-            self._ledger_row("IKA (00BE)", ika_txt, ika_tone, self._ika_hex.upper() if self._ika_hex else "")
+        self.ledger.addWidget(
+            ledger_row("IKA (00BE)", ika_txt, ika_tone, self._ika_hex.upper() if self._ika_hex else "")
         )
 
         if self._gfa_hex:
@@ -1419,8 +1174,8 @@ class MrrScreen(QWidget):
             gfa_txt, gfa_tone = tr("не обучен", "missing"), "warn"
         else:
             gfa_txt, gfa_tone = tr("нет", "none"), "muted"
-        self.state_list.addWidget(
-            self._ledger_row("GFA (00BD)", gfa_txt, gfa_tone, self._gfa_hex.upper() if self._gfa_hex else "")
+        self.ledger.addWidget(
+            ledger_row("GFA (00BD)", gfa_txt, gfa_tone, self._gfa_hex.upper() if self._gfa_hex else "")
         )
 
         if "xcp_gate_enabled" in st:
@@ -1428,7 +1183,7 @@ class MrrScreen(QWidget):
             xg_tone = "ok" if st["xcp_gate_enabled"] else "muted"
         else:
             xg_txt, xg_tone = "—", "muted"
-        self.state_list.addWidget(self._ledger_row("XcpGate (0902)", xg_txt, xg_tone))
+        self.ledger.addWidget(ledger_row("XcpGate (0902)", xg_txt, xg_tone))
 
     def _render_page(self) -> None:
         self._can_action_buttons = []
@@ -1442,17 +1197,7 @@ class MrrScreen(QWidget):
         vbar = self.page_area.verticalScrollBar()
         saved_scroll = vbar.value() if self._last_rendered_key == self._key else 0
 
-        page = QWidget()
-        page.setObjectName("PageCanvas")
-        outer = QHBoxLayout(page)
-        outer.setContentsMargins(24, 8, 24, 18)
-        outer.setSpacing(0)
-
-        column = QWidget()
-        column.setMaximumWidth(960)
-        lay = QVBoxLayout(column)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(10)
+        page, lay = self._new_page()
 
         head_row = QHBoxLayout()
         head_row.setContentsMargins(0, 0, 0, 2)
@@ -1509,8 +1254,6 @@ class MrrScreen(QWidget):
             self._build_dtc_page(lay)
 
         lay.addStretch(1)
-        outer.addWidget(column, 1)
-        outer.addStretch(0)
 
         self.page_area.setUpdatesEnabled(False)
         try:
@@ -1542,7 +1285,6 @@ class MrrScreen(QWidget):
         patched_pts = int(self._cflash_cp.get("patched_points", 0) or 0)
         total_pts = int(self._cflash_cp.get("total_points", 7) or 7)
         points = list(self._cflash_cp.get("points") or [])
-        flash_write_ok = bool(prof.get("verified") and prof.get("flash_write_supported"))
 
         # ── Card 1: Live CP Overview & Code Flash Patch ──
         sec_cp = self._compact_section(
@@ -1599,7 +1341,7 @@ class MrrScreen(QWidget):
             gfa_st_val, gfa_st_tone = "—", "muted"
 
         sec_cp.body.addWidget(
-            self._metric_strip(
+            metric_strip(
                 [
                     (tr("ПАТЧ CODE FLASH", "CODE FLASH PATCH"), cf_val, cf_tone),
                     (tr("СЧЁТЧИК 0x03DE", "COUNTER 0x03DE"), cnt_val, cnt_tone),
@@ -1799,9 +1541,9 @@ class MrrScreen(QWidget):
         self.ed_read_ika.setReadOnly(True)
         self.ed_read_ika.setCursorPosition(0)
         self.ed_read_ika.setPlaceholderText(tr("Нажмите «Считать IKA + GFA» или откройте Dflash.bin…", "Click “Read IKA + GFA” or open Dflash.bin…"))
-        btn_cp_ika = button(tr("Копировать", "Copy"), "InlineBtn", slot=lambda: self._copy_text(self.ed_read_ika.text(), "IKA"))
+        btn_cp_ika = copy_button(slot=lambda: self._copy_text(self.ed_read_ika.text(), "IKA"))
         btn_cp_ika.setEnabled(bool(self._ika_hex))
-        c_ika, _ = self._field_box(
+        c_ika, _ = field_box(
             tr("ИНДИВИДУАЛЬНЫЙ КЛЮЧ IKA (16 Б · SLOT 0 / DID 0x00BE)", "INDIVIDUAL KEY IKA (16 B · SLOT 0 / DID 0x00BE)"),
             self.ed_read_ika,
             badge_text="16 B" if self._ika_hex else "",
@@ -1815,9 +1557,9 @@ class MrrScreen(QWidget):
         self.ed_read_gfa.setReadOnly(True)
         self.ed_read_gfa.setCursorPosition(0)
         self.ed_read_gfa.setPlaceholderText(tr("Групповой ключ автомобиля GFA…", "Vehicle group key GFA…"))
-        btn_cp_gfa = button(tr("Копировать", "Copy"), "InlineBtn", slot=lambda: self._copy_text(self.ed_read_gfa.text(), "GFA"))
+        btn_cp_gfa = copy_button(slot=lambda: self._copy_text(self.ed_read_gfa.text(), "GFA"))
         btn_cp_gfa.setEnabled(bool(self._gfa_hex))
-        c_gfa, _ = self._field_box(
+        c_gfa, _ = field_box(
             tr("ГРУППОВОЙ КЛЮЧ АВТО GFA (16 Б · SLOT 3 / DID 0x00BD)", "VEHICLE GROUP KEY GFA (16 B · SLOT 3 / DID 0x00BD)"),
             self.ed_read_gfa,
             badge_text="16 B" if self._gfa_hex else "",
@@ -1831,8 +1573,8 @@ class MrrScreen(QWidget):
             self.ed_read_bsum.setFont(mono_font(11))
             self.ed_read_bsum.setReadOnly(True)
             self.ed_read_bsum.setCursorPosition(0)
-            btn_cp_bs = button(tr("Копировать", "Copy"), "InlineBtn", slot=lambda: self._copy_text(self.ed_read_bsum.text(), "ECU_BOOT_SUM"))
-            c_bs, _ = self._field_box(
+            btn_cp_bs = copy_button(slot=lambda: self._copy_text(self.ed_read_bsum.text(), "ECU_BOOT_SUM"))
+            c_bs, _ = field_box(
                 tr("МАСТЕР-КЛЮЧ DFLASH ECU_BOOT_SUM (16 Б · FEE 0x40)", "DFLASH MASTER KEY ECU_BOOT_SUM (16 B · FEE 0x40)"),
                 self.ed_read_bsum,
                 badge_text="16 B",
@@ -1852,7 +1594,7 @@ class MrrScreen(QWidget):
         btn_from_file = button(tr("Из файла Dflash.bin…", "From Dflash.bin…"), slot=self.action_extract_keys_from_file)
         btn_from_file.setCursor(Qt.CursorShape.PointingHandCursor)
         sec_keys.add_footer(btn_rd_keys, btn_from_file)
-        lay.addWidget(sec_keys)
+        self._secondary_section(lay, "keys", sec_keys)
 
         # ── Card 3: Standard UDS Pairing (2E 00BE / 00BD) ──
         sec_write = self._compact_section(
@@ -1877,7 +1619,7 @@ class MrrScreen(QWidget):
             slot=lambda: self.ed_cur_ika.setText(self._ika_hex.upper()),
         )
         btn_use_ika.setEnabled(bool(self._ika_hex))
-        c_cur, b_cur = self._field_box(
+        c_cur, b_cur = field_box(
             tr("ТЕКУЩИЙ IKA РАДАРА (ШИФРУЕТ КОНТЕЙНЕР)", "CURRENT RADAR IKA (ENCRYPTS CONTAINER)"),
             self.ed_cur_ika,
             trailing=(btn_use_ika,),
@@ -1905,7 +1647,7 @@ class MrrScreen(QWidget):
             "InlineBtn",
             slot=lambda: self.ed_new_ika.setText(self.ed_cur_ika.text().strip().upper()),
         )
-        c_new_ika, b_new_ika = self._field_box(
+        c_new_ika, b_new_ika = field_box(
             tr("НОВЫЙ IKA (DID 0x00BE, ОПЦИОНАЛЬНО)", "NEW IKA (DID 0x00BE, OPTIONAL)"),
             self.ed_new_ika,
             trailing=(btn_gen_ika, btn_same_ika),
@@ -1927,7 +1669,7 @@ class MrrScreen(QWidget):
             "InlineBtn",
             slot=self.action_fill_gfa_from_cluster,
         )
-        c_new_gfa, b_new_gfa = self._field_box(
+        c_new_gfa, b_new_gfa = field_box(
             tr("ЦЕЛЕВОЙ GFA АВТОМОБИЛЯ (DID 0x00BD)", "TARGET VEHICLE GFA (DID 0x00BD)"),
             self.ed_new_gfa,
             trailing=(btn_gfa_17,),
@@ -1966,7 +1708,7 @@ class MrrScreen(QWidget):
             needs_xcp=False,
         )
         sec_write.add_footer(btn_wr_gfa, btn_wr_both)
-        lay.addWidget(sec_write)
+        self._secondary_section(lay, "write", sec_write)
 
     def _build_swap_card(self, lay: QVBoxLayout) -> None:
         prof = self._profile
@@ -2049,7 +1791,7 @@ class MrrScreen(QWidget):
             lvl_tone = "ok" if swap_state == "swap_activated" else "info"
 
         sec_swap.body.addWidget(
-            self._metric_strip(
+            metric_strip(
                 [
                     (tr("ПАТЧ SWAP / FSC", "SWAP / FSC PATCH"), sw_val, sw_tone),
                     (tr("ПОКОЛЕНИЕ / СЕКТОР", "GEN / SECTOR"), gen_val, "info"),
@@ -2079,7 +1821,7 @@ class MrrScreen(QWidget):
                     int(6 if c.currentData() is None else c.currentData())
                 )
             )
-            cell_pkg, _ = self._field_box(
+            cell_pkg, _ = field_box(
                 tr("ЦЕЛЕВОЙ НАБОР ФУНКЦИЙ SWAP (ПОКОЛЕНИЕ 1 · 3Q0 0130..0196)", "TARGET SWAP FEATURE PACKAGE (GEN 1 · 3Q0 0130..0196)"),
                 self.cmb_swap_gen1_pkg,
                 badge_text=tr(f"{exp_pts} точек · {exp_bytes} Б", f"{exp_pts} sites · {exp_bytes} B"),
@@ -2104,7 +1846,7 @@ class MrrScreen(QWidget):
             self.cmb_swap_gen2_preset.currentIndexChanged.connect(
                 lambda _i, c=self.cmb_swap_gen2_preset: self._on_swap_gen2_preset_changed(str(c.currentData() or "custom"))
             )
-            cell_preset, _ = self._field_box(
+            cell_preset, _ = field_box(
                 tr("ПРЕСЕТ АКТИВАЦИИ SWAP / FSC (ПОКОЛЕНИЕ 2 · 5Q0/3QF)", "SWAP / FSC ACTIVATION PRESET (GEN 2 · 5Q0/3QF)"),
                 self.cmb_swap_gen2_preset,
                 badge_text=tr(f"{exp_pts} точек · {exp_bytes} Б", f"{exp_pts} sites · {exp_bytes} B"),
@@ -2129,7 +1871,7 @@ class MrrScreen(QWidget):
                     lambda _i, gi=g_idx, c=cmb_g: self._on_swap_gen2_group_changed(gi, int(c.currentData() or 0))
                 )
                 self._swap_gen2_combos.append(cmb_g)
-                cell_g, _ = self._field_box(
+                cell_g, _ = field_box(
                     tr(g_meta["title_ru"], g_meta["title_en"]),
                     cmb_g,
                 )
@@ -2189,7 +1931,7 @@ class MrrScreen(QWidget):
             self._swap_points_count = len(points)
 
         sec_swap.add_footer(*swap_footer_btns)
-        lay.addWidget(sec_swap)
+        self._secondary_section(lay, "swap", sec_swap)
 
     @staticmethod
     def _build_swap_uds_panel(swap_uds: dict[str, Any], *, swap_patch_state: str | None = None) -> QFrame:
@@ -2419,7 +2161,7 @@ class MrrScreen(QWidget):
         fast_ok = bool(prof.get("verified") and prof.get("fast_driver_supported"))
 
         # ── Card 1: Factory ODIS FRF / ODX-F Flashing over pure UDS 10 02 ──
-        lay.addWidget(self._build_frf_card())
+        firmware = self._build_frf_card()
 
         # ── Card 2: Live Memory Backup over CAN ──
         sec_live = self._compact_section(
@@ -2496,6 +2238,7 @@ class MrrScreen(QWidget):
             row_top.setContentsMargins(0, 0, 0, 0)
             row_top.setSpacing(8)
             lbl_t = QLabel(title_r)
+            lbl_t.setWordWrap(True)
             lbl_t.setObjectName("FieldLabel")
             lbl_t.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             lbl_sz = QLabel(sz_r)
@@ -2519,7 +2262,9 @@ class MrrScreen(QWidget):
             btn_r.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             tl.addWidget(btn_r, 0, Qt.AlignmentFlag.AlignVCenter)
             mem_grid.addWidget(tile, idx // 2, idx % 2)
-        sec_live.body.addLayout(mem_grid)
+        regions = Section()
+        regions.set_text(tr("Считать отдельную область памяти", "Read a single memory area"))
+        regions.body.addLayout(mem_grid)
 
         if not fast_ok:
             slow_note = Callout("info")
@@ -2538,15 +2283,18 @@ class MrrScreen(QWidget):
             sec_live.body.addWidget(self._build_last_read_summary(self._last_mem_report))
 
         btn_full = self._register_can_btn(
-            button(tr("Полный бэкап (CodeFlash + DFLASH0 + SRAM)", "Full backup (CodeFlash + DFLASH0 + SRAM)"), "PrimaryBtn", slot=lambda: self.action_read_memory("all")),
+            button(tr("Считать полную копию", "Read full backup"), "PrimaryBtn", slot=lambda: self.action_read_memory("all")),
             needs_xcp=True,
         )
         btn_df_fast = self._register_can_btn(
-            button(tr("Быстро: DFLASH0 (64 КиБ)", "Quick: DFLASH0 (64 KiB)"), slot=lambda: self.action_read_memory("dflash")),
+            button(tr("Только DFLASH0 (64 КиБ)", "DFLASH0 only (64 KiB)"), slot=lambda: self.action_read_memory("dflash")),
             needs_xcp=True,
         )
+        btn_full.setToolTip(tr("Считать CodeFlash, DFLASH0 и SRAM", "Read CodeFlash, DFLASH0 and SRAM"))
         sec_live.add_footer(btn_full, btn_df_fast)
         lay.addWidget(sec_live)
+        self._secondary_section(lay, "regions", regions)
+        self._secondary_section(lay, "firmware", firmware)
 
     def _build_last_read_summary(self, rep: dict[str, Any]) -> QFrame:
         wrap = QFrame()
@@ -2682,7 +2430,7 @@ class MrrScreen(QWidget):
             fmt_tag = "A0" if frf.app.data_format == 0xA0 else "RAW"
             rsa_ok = frf.driver.rsa_valid and frf.app.rsa_valid
             sec_frf.body.addWidget(
-                self._metric_strip(
+                metric_strip(
                     [
                         (
                             tr("ДЕТАЛЬ / ПО", "PART / SW"),
@@ -2729,7 +2477,8 @@ class MrrScreen(QWidget):
                 lbl_ok.setWordWrap(True)
                 sec_frf.body.addWidget(lbl_ok)
 
-        chk_rec = QCheckBox(
+        chk_rec = WrapCheckBox()
+        chk_rec.setText(
             tr(
                 "Режим восстановления из загрузчика (если радар уже в FBLv после обрыва прошивки)",
                 "Bootloader recovery mode (if radar is already stuck in FBLv after an interrupted flash)",
@@ -2798,7 +2547,9 @@ class MrrScreen(QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(2)
         lk = group_label(k_txt)
+        lk.setWordWrap(True)
         lv = QLabel(str(v_txt))
+        lv.setWordWrap(True)
         lv.setFont(mono_font(12, bold=(tone in ("ok", "warn", "err"))))
         if tone in ("ok", "warn", "err", "info", "muted"):
             set_tone(lv, tone)
@@ -2962,12 +2713,9 @@ class MrrScreen(QWidget):
             ed_cod = QLineEdit(spaced_coding)
             ed_cod.setReadOnly(True)
             ed_cod.setFont(mono_font(11))
-            btn_cp_cod = button(
-                tr("Копировать", "Copy"),
-                "InlineBtn",
-                slot=lambda v=coding_hex: self._copy_text(v, tr("Кодировка 0600", "Coding 0600")),
+            btn_cp_cod = copy_button(slot=lambda v=coding_hex: self._copy_text(v, tr("Кодировка 0600", "Coding 0600")),
             )
-            c_cod, _ = self._field_box(
+            c_cod, _ = field_box(
                 tr("ДЛИННАЯ КОДИРОВКА (DID 0x0600)", "LONG CODING (DID 0x0600)"),
                 ed_cod,
                 badge_text=f"{len(coding_hex) // 2} B",
@@ -3152,17 +2900,18 @@ class MrrScreen(QWidget):
             sec.body.addWidget(table_wrap)
 
         btn_rd = self._register_can_btn(
-            button(tr("Считать DTC", "Read DTCs"), "PrimaryBtn", slot=self.action_read_dtc),
+            button(tr("Прочитать ошибки", "Read fault codes"), "PrimaryBtn", slot=self.action_read_dtc),
             needs_xcp=False,
         )
         btn_clr = self._register_can_btn(
             button(
-                tr("Сбросить DTC (14 FF FF FF)", "Clear DTCs (14 FF FF FF)"),
-                "DangerBtn" if self._dtcs else "GhostBtn",
+                tr("Стереть ошибки", "Clear fault codes"),
+                "DangerBtn",
                 slot=self.action_clear_dtc,
             ),
             needs_xcp=False,
         )
+        btn_clr.setToolTip("UDS 14 FF FF FF")
         footer_btns: list[QWidget] = [btn_rd, btn_clr]
         if self._dtcs:
             btn_copy = button(tr("Копировать список", "Copy list"), "InlineBtn", slot=self._copy_dtcs_text)
@@ -3334,6 +3083,8 @@ class MrrScreen(QWidget):
         self._apply_live_result(res)
         sw_uds = self._swap_uds
         if sw_uds:
+            # Keep an explicitly requested result visible when the page refreshes.
+            self._expanded_sections.add("swap")
             n_act = int(sw_uds.get("active_count") or 0)
             n_rej = int(sw_uds.get("rejected_count") or 0)
             self.note.emit(

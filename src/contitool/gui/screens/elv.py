@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -19,12 +19,9 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
     QListWidgetItem,
     QMessageBox,
     QPushButton,
-    QScrollArea,
-    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -75,10 +72,10 @@ from contitool.core.elv_spc import (
 )
 from contitool.core.fpke import is_fpke_dflash
 from contitool.core.kombi import is_kombi_dflash
-from contitool.gui import theme
 from contitool.gui.connection import CanConnection, ensure_ready
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.page import (
+    copy_button,
     Callout,
     Dialog,
     Section,
@@ -87,12 +84,14 @@ from contitool.gui.widgets.page import (
     divider,
     group_label,
     hint,
-    pill,
     run_dialog,
     set_pill,
     status_readout,
-    vdivider,
 )
+from contitool.gui.widgets.action_row import ActionRow
+from contitool.gui.widgets.fields import field_box, ledger_row, metric_strip
+from contitool.gui.widgets.commands import CommandMenu
+from contitool.gui.widgets.unit_screen import UnitScreen
 from contitool.gui.worker import OperationRunner
 from contitool.i18n import subscribe_lang_change, tr
 from contitool.storage import new_session, unit_name
@@ -377,26 +376,6 @@ def _sanitize_dflash_parsed(
     return out
 
 
-class _ElvNavRow(QWidget):
-    """Unified ContiTool sidebar row matching BcmScreen / MrrScreen / FpkeScreen."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 0, 10, 0)
-        lay.setSpacing(8)
-        self.lbl_name = QLabel()
-        self.pill = pill()
-        lay.addWidget(self.lbl_name, 1)
-        lay.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
-
-    def set_active(self, active: bool) -> None:
-        f = self.lbl_name.font()
-        f.setWeight(f.Weight.DemiBold if active else f.Weight.Normal)
-        self.lbl_name.setFont(f)
-        self.lbl_name.setStyleSheet(f"color: {'#FFFFFF' if active else theme.TEXT};")
-
-
 class ElvConfirmWriteDialog(Dialog):
     """Confirmation dialog before a mutating CAN write on 2B ELV (`2E 02E2` or `2E 02E1`)."""
 
@@ -579,7 +558,7 @@ class ElvReadIdpDialog(Dialog):
         self.ed_idac.setPlaceholderText(
             tr("4 HEX, например A1B2 (пусто при сбросе IDac)", "4 hex, e.g. A1B2 (optional if resetting IDac)")
         )
-        cell_idac, lbl_badge = ElvScreen._field_box(
+        cell_idac, lbl_badge = field_box(
             tr("ID ПРИБОРНОЙ ПАНЕЛИ (IDAC, 2 БАЙТА HEX)", "CLUSTER ID (IDAC, 2 BYTES HEX)"),
             self.ed_idac,
         )
@@ -652,7 +631,7 @@ class ElvReadIdpDialog(Dialog):
         self.accept()
 
 
-class ElvScreen(QWidget):
+class ElvScreen(UnitScreen):
     """Unified workspace for 2B ELV / J764 (Marquardt 3Q0 905 861) matching BcmScreen and MrrScreen."""
 
     changed = Signal()
@@ -728,17 +707,7 @@ class ElvScreen(QWidget):
         self.btn_read_df: QPushButton | None = None
         self.btn_read_df_spc: QPushButton | None = None
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        outer.addWidget(self._build_identity())
-
-        split = QHBoxLayout()
-        split.setContentsMargins(0, 0, 0, 0)
-        split.setSpacing(0)
-        split.addWidget(self._build_nav())
-        split.addWidget(self._build_page_area(), 1)
-        outer.addLayout(split, 1)
+        self._build_workspace("2B", ELV_GROUPS, self._workspace_actions())
 
         self.conn.changed.connect(self._on_conn_or_busy)
         self.runner.busy_changed.connect(lambda _b: self._on_conn_or_busy())
@@ -1380,121 +1349,15 @@ class ElvScreen(QWidget):
 
     # ────────────────────────────── Layout Builders (Unified IdentityBar + NavPane + PageArea) ──────────────────────────────
 
-    def _build_identity(self) -> QWidget:
-        self.sec_id = QFrame()
-        self.sec_id.setObjectName("IdentityBar")
-        body = QVBoxLayout(self.sec_id)
-        body.setContentsMargins(24, 10, 24, 10)
-        body.setSpacing(8)
+    def _workspace_actions(self) -> CommandMenu:
+        return self._device_commands(
+            self.action_read_status, self.action_export_json, lambda: self.open_terminal_requested.emit("elv")
+        )
 
-        head = QHBoxLayout()
-        head.setSpacing(10)
-
-        self.lbl_pn = QLabel()
-        self.lbl_pn.setObjectName("PartNumber")
-        self.lbl_pn.setFont(mono_font(18, bold=True))
-        self.lbl_pn.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-
-        self.lbl_sys = QLabel()
-        self.lbl_sys.setObjectName("Hint")
-        self.sep_source = vdivider()
-        self.sep_source.setFixedHeight(14)
-        self.pill_source = QLabel()
-        self.pill_source.setObjectName("Hint")
-
-        head.addWidget(self.lbl_pn, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.lbl_sys, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.sep_source, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.pill_source, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addStretch(1)
-
-        self.btn_poll_top = button("", slot=self.action_read_status)
-        self.btn_export_top = button("", slot=self.action_export_json)
-        self.btn_term_top = button("", slot=lambda: self.open_terminal_requested.emit("elv"))
-        self.btn_close_top = button("", "GhostBtn", slot=self.close_requested.emit)
-        for b in (self.btn_poll_top, self.btn_export_top, self.btn_term_top, self.btn_close_top):
-            b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            head.addWidget(b)
-        body.addLayout(head)
-
-        body.addWidget(divider())
-
-        self.grid_id = QGridLayout()
-        self.grid_id.setHorizontalSpacing(20)
-        self.grid_id.setVerticalSpacing(2)
-        body.addLayout(self.grid_id)
-        return self.sec_id
-
-    def _build_nav(self) -> QWidget:
-        pane = QFrame()
-        pane.setObjectName("NavPane")
-        pane.setFixedWidth(284)
-        lay = QVBoxLayout(pane)
-        lay.setContentsMargins(6, 6, 6, 0)
-        lay.setSpacing(0)
-
-        self.nav = QListWidget()
-        self.nav.setObjectName("Nav")
-        self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.nav.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-        self._nav_rows: dict[str, _ElvNavRow] = {}
-        self._nav_items: dict[str, QListWidgetItem] = {}
-        self._group_labels: dict[str, QLabel] = {}
-
-        for group, keys in ELV_GROUPS:
-            hdr = QListWidgetItem(self.nav)
-            hdr.setFlags(Qt.ItemFlag.NoItemFlags)
-            hdr.setSizeHint(QSize(0, 24))
-            lbl = group_label()
-            lbl.setContentsMargins(12, 7, 0, 0)
-            self.nav.setItemWidget(hdr, lbl)
-            self._group_labels[group] = lbl
-            for key in keys:
-                item = QListWidgetItem(self.nav)
-                item.setData(Qt.ItemDataRole.UserRole, key)
-                item.setSizeHint(QSize(0, 32))
-                row_w = _ElvNavRow()
-                self.nav.setItemWidget(item, row_w)
-                self._nav_rows[key] = row_w
-                self._nav_items[key] = item
-
-        self.nav.currentItemChanged.connect(self._on_nav_changed)
-        lay.addWidget(self.nav, 1)
-
-        self.nav_dumps = QFrame()
-        self.nav_dumps.setObjectName("NavDumps")
-        nd_lay = QVBoxLayout(self.nav_dumps)
-        nd_lay.setContentsMargins(16, 10, 16, 12)
-        nd_lay.setSpacing(4)
-        self.lbl_state_hdr = group_label()
-        nd_lay.addWidget(self.lbl_state_hdr)
-        self.state_list = QVBoxLayout()
-        self.state_list.setContentsMargins(0, 1, 0, 0)
-        self.state_list.setSpacing(3)
-        nd_lay.addLayout(self.state_list)
-        lay.addWidget(self.nav_dumps)
-        return pane
-
-    def _build_page_area(self) -> QWidget:
-        self.page_area = QScrollArea()
-        self.page_area.setWidgetResizable(True)
-        self.page_area.setFrameShape(QFrame.Shape.NoFrame)
-        self.page_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        return self.page_area
-
-    def _on_nav_changed(self, cur: QListWidgetItem | None, _prev: QListWidgetItem | None) -> None:
-        if cur is None:
-            return
-        key = cur.data(Qt.ItemDataRole.UserRole)
-        if not isinstance(key, str) or key not in self._nav_rows:
-            return
-        self._sync_drafts()
-        self._key = key
-        for k, row_w in self._nav_rows.items():
-            row_w.set_active(k == self._key)
-        self._render_page()
+    def _on_nav(self, item: QListWidgetItem | None, prev: QListWidgetItem | None) -> None:
+        if item is not None and item.data(Qt.ItemDataRole.UserRole) in self.nav_rows:
+            self._sync_drafts()
+        super()._on_nav(item, prev)
 
     def _on_conn_or_busy(self) -> None:
         if not self._is_open or not _qt_valid(self):
@@ -1511,74 +1374,6 @@ class ElvScreen(QWidget):
         sec.body.setContentsMargins(16, 4, 16, 12)
         sec.body.setSpacing(9)
         return sec
-
-    @staticmethod
-    def _ledger_row(name: str, val: str, tone: str = "muted", tip: str = "") -> QWidget:
-        w = QWidget()
-        if tip:
-            w.setToolTip(tip)
-        lay = QHBoxLayout(w)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
-        lbl_n = QLabel(name)
-        lbl_n.setObjectName("Hint")
-        if tone == "muted":
-            set_tone(lbl_n, "muted")
-        lbl_v = QLabel(val)
-        lbl_v.setFont(mono_font(11))
-        set_tone(lbl_v, tone if tone in ("warn", "err", "info", "ok") else "muted")
-        lay.addWidget(lbl_n, 1)
-        lay.addWidget(lbl_v, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        return w
-
-    @staticmethod
-    def _field_box(
-        caption: str,
-        control: QWidget,
-        *,
-        badge_text: str = "",
-        badge_tone: str = "muted",
-        trailing: tuple[QWidget, ...] = (),
-        tip: str = "",
-    ) -> tuple[QWidget, QLabel]:
-        """Architectural form cell matching BcmScreen & MrrScreen: uppercase GroupLabel + right badge above input."""
-        cell = QWidget()
-        if tip:
-            cell.setToolTip(tip)
-        vlay = QVBoxLayout(cell)
-        vlay.setContentsMargins(0, 0, 0, 0)
-        vlay.setSpacing(3)
-
-        top = QHBoxLayout()
-        top.setContentsMargins(1, 0, 1, 0)
-        top.setSpacing(6)
-        lbl_cap = group_label(caption)
-        lbl_cap.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        lbl_badge = QLabel(badge_text)
-        lbl_badge.setFont(mono_font(10))
-        set_tone(lbl_badge, badge_tone)
-        if not badge_text:
-            lbl_badge.hide()
-        top.addWidget(lbl_cap, 1)
-        top.addWidget(lbl_badge, 0)
-        vlay.addLayout(top)
-
-        if isinstance(control, QLineEdit):
-            control.setMinimumWidth(0)
-            control.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-
-        if trailing:
-            in_row = QHBoxLayout()
-            in_row.setContentsMargins(0, 0, 0, 0)
-            in_row.setSpacing(6)
-            in_row.addWidget(control, 1)
-            for btn_w in trailing:
-                btn_w.setCursor(Qt.CursorShape.PointingHandCursor)
-                in_row.addWidget(btn_w)
-            vlay.addLayout(in_row)
-        else:
-            vlay.addWidget(control)
-        return cell, lbl_badge
 
     @staticmethod
     def _bind_hex_validator(
@@ -1632,33 +1427,6 @@ class ElvScreen(QWidget):
         _check(ed.text())
 
     @staticmethod
-    def _metric_strip(items: list[tuple[str, str, str]]) -> QFrame:
-        """Recessed horizontal architectural KPI strip (label uppercase + monospace semantic value)."""
-        strip = QFrame()
-        strip.setObjectName("MetaStrip")
-        lay = QHBoxLayout(strip)
-        lay.setContentsMargins(14, 9, 14, 9)
-        lay.setSpacing(14)
-        for idx, (cap, val, tone) in enumerate(items):
-            if idx > 0:
-                sep = vdivider()
-                sep.setFixedHeight(28)
-                lay.addWidget(sep, 0, Qt.AlignmentFlag.AlignVCenter)
-            col = QVBoxLayout()
-            col.setContentsMargins(0, 0, 0, 0)
-            col.setSpacing(2)
-            lk = group_label(cap)
-            lv = QLabel(val)
-            lv.setFont(mono_font(12, bold=(tone in ("ok", "warn", "err"))))
-            if tone in ("ok", "warn", "err", "info", "muted"):
-                set_tone(lv, tone)
-            lv.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            col.addWidget(lk)
-            col.addWidget(lv)
-            lay.addLayout(col, 1)
-        return strip
-
-    @staticmethod
     def _kv_cell(k_txt: str, v_txt: str, tone: str = "", tip: str = "") -> QWidget:
         """Compact vertical label+value pair matching MrrScreen."""
         w = QWidget()
@@ -1668,6 +1436,7 @@ class ElvScreen(QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(2)
         lk = group_label(k_txt)
+        lk.setWordWrap(True)
         lv = QLabel(str(v_txt))
         lv.setFont(mono_font(12, bold=(tone in ("ok", "warn", "err"))))
         if tone in ("ok", "warn", "err", "info", "muted"):
@@ -1770,7 +1539,7 @@ class ElvScreen(QWidget):
         b34 = (self._dflash_parsed or {}).get("block34") or {}
 
         self.lbl_pn.setText(self.part_number)
-        self.lbl_sys.setText(tr("Защёлка руля ELV (2B)", "Steering Lock ELV (2B)"))
+        self.lbl_sys.set_path(tr("Защёлка руля ELV (2B)", "Steering Lock ELV (2B)"))
 
         if self._offline_mode:
             src_name = (
@@ -1804,18 +1573,13 @@ class ElvScreen(QWidget):
 
         self.btn_poll_top.setText(tr("Опросить ELV", "Poll ELV"))
         self.btn_poll_top.setEnabled(not busy)
-        self.btn_export_top.setText(tr("Экспорт JSON", "Export JSON"))
+        self.btn_export_top.setText(tr("Сохранить данные в JSON…", "Save data as JSON…"))
         self.btn_export_top.setEnabled(
             not busy and bool(self._dflash_parsed or self._spc_dflash_analysis or self._passport or self._status)
         )
-        self.btn_term_top.setText(tr("CAN-терминал", "CAN terminal"))
+        self.btn_term_top.setText(tr("Открыть CAN-терминал", "Open CAN terminal"))
         self.btn_term_top.setEnabled(not busy)
-        self.btn_close_top.setText(tr("Закрыть", "Close"))
         self.btn_close_top.setEnabled(not busy)
-
-        clear_layout(self.grid_id)
-        for c in range(8):
-            self.grid_id.setColumnStretch(c, 0)
 
         sw = str(self._passport.get("sw_version") or ident.get("sw_version") or "")
         hw_pn = str(self._passport.get("hw_part_number") or ident.get("hw_part_number") or "")
@@ -1840,23 +1604,13 @@ class ElvScreen(QWidget):
         top_fields.append((tr("РЕЖИМ", "MODE"), mode_txt, mode_tone))
         top_fields.append(("CAN UDS", f"{tx_id} → {rx_id}", ""))
 
-        for col, (k_txt, v_txt, tone) in enumerate(top_fields):
-            lbl_k = QLabel(k_txt)
-            lbl_k.setObjectName("GroupLabel")
-            lbl_v = QLabel(v_txt)
-            lbl_v.setFont(mono_font(12, bold=(tone in ("ok", "warn", "err"))))
-            if tone in ("ok", "warn", "err", "info", "muted"):
-                set_tone(lbl_v, tone)
-            lbl_v.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            self.grid_id.addWidget(lbl_k, 0, col)
-            self.grid_id.addWidget(lbl_v, 1, col)
-        self.grid_id.setColumnStretch(len(top_fields), 1)
+        self._set_passport(top_fields)
 
     def _refresh_nav(self) -> None:
-        self._group_labels["main"].setText(tr("ОСНОВНОЕ", "MAIN"))
-        self._group_labels["service"].setText(tr("СЕРВИС", "SERVICE"))
+        self._group_labels["main"].setText(tr("Основное", "Main"))
+        self._group_labels["service"].setText(tr("Сервис", "Service"))
 
-        for key, row_w in self._nav_rows.items():
+        for key, row_w in self.nav_rows.items():
             row_w.lbl_name.setText(_elv_nav_title(key))
             row_w.set_active(key == self._key)
 
@@ -1866,60 +1620,60 @@ class ElvScreen(QWidget):
             t_cnt = self._dflash_parsed.get("crc_total_count")
             if v_cnt is not None and t_cnt:
                 ok = bool(self._dflash_parsed.get("all_crc_ok"))
-                set_pill(self._nav_rows["immo"].pill, f"{v_cnt}/{t_cnt}", "ok" if ok else "err")
+                set_pill(self.nav_rows["immo"].pill, f"{v_cnt}/{t_cnt}", "ok" if ok else "err")
             elif self.current_k5_hex:
-                set_pill(self._nav_rows["immo"].pill, "K_5", "info")
+                set_pill(self.nav_rows["immo"].pill, "K_5", "info")
             else:
-                set_pill(self._nav_rows["immo"].pill, tr("отчёт", "report"), "info")
+                set_pill(self.nav_rows["immo"].pill, tr("отчёт", "report"), "info")
         else:
-            set_pill(self._nav_rows["immo"].pill, tr("нет дампа", "no dump"), "muted")
+            set_pill(self.nav_rows["immo"].pill, tr("нет дампа", "no dump"), "muted")
 
         # Page 2: Adaptation & Reset pill
         mode = self._current_mode()
         if mode == 0x01:
-            set_pill(self._nav_rows["adapt"].pill, tr("новая", "virgin"), "ok")
+            set_pill(self.nav_rows["adapt"].pill, tr("новая", "virgin"), "ok")
         elif mode == 0x02:
-            set_pill(self._nav_rows["adapt"].pill, tr("привязана", "adapted"), "info")
+            set_pill(self.nav_rows["adapt"].pill, tr("привязана", "adapted"), "info")
         elif mode == 0xFF:
-            set_pill(self._nav_rows["adapt"].pill, tr("завод.", "plant"), "warn")
+            set_pill(self.nav_rows["adapt"].pill, tr("завод.", "plant"), "warn")
         else:
-            set_pill(self._nav_rows["adapt"].pill, "—", "muted")
+            set_pill(self.nav_rows["adapt"].pill, "—", "muted")
 
         # Page 3: Passport & Memory pill
         recs = (self._dflash_parsed or {}).get("records") or []
         if recs:
             set_pill(
-                self._nav_rows["status"].pill,
+                self.nav_rows["status"].pill,
                 tr(f"{len(recs)} зап.", f"{len(recs)} rec"),
                 "info",
             )
         elif self._passport:
             sw = str(self._passport.get("sw_version") or "UDS")
-            set_pill(self._nav_rows["status"].pill, sw, "info")
+            set_pill(self.nav_rows["status"].pill, sw, "info")
         else:
-            set_pill(self._nav_rows["status"].pill, "—", "muted")
+            set_pill(self.nav_rows["status"].pill, "—", "muted")
 
         # Page 4: DTC pill
         if self._dtcs is None:
             n_stored = len((self._dflash_parsed or {}).get("stored_dtcs") or [])
             set_pill(
-                self._nav_rows["dtc"].pill,
+                self.nav_rows["dtc"].pill,
                 tr(f"{n_stored} в дампе", f"{n_stored} dump") if n_stored else "—",
                 "warn" if n_stored else "muted",
             )
         elif len(self._dtcs) == 0:
-            set_pill(self._nav_rows["dtc"].pill, tr("нет", "none"), "ok")
+            set_pill(self.nav_rows["dtc"].pill, tr("нет", "none"), "ok")
         else:
             n_act = sum(1 for d in self._dtcs if _is_dtc_active(d))
             set_pill(
-                self._nav_rows["dtc"].pill,
+                self.nav_rows["dtc"].pill,
                 tr(f"{len(self._dtcs)} шт.", f"{len(self._dtcs)}"),
                 "err" if n_act else "warn",
             )
 
         # Bottom summary ledger (`NavDumps`)
-        self.lbl_state_hdr.setText(tr("ДАННЫЕ 2B ELV", "2B ELV DATA"))
-        clear_layout(self.state_list)
+        self.ledger_title.setText(tr("Данные 2B ELV", "2B ELV data"))
+        clear_layout(self.ledger)
 
         if self._dflash_bytes is not None and self._dflash_parsed:
             sz_kb = 64 if len(self._dflash_bytes) == ELV_DFLASH_RAW64K_SIZE else 32
@@ -1949,7 +1703,7 @@ class ElvScreen(QWidget):
             df_tip = str(self._dflash_path or self._report_path or "")
         else:
             df_txt, df_tone, df_tip = tr("не считан", "not read"), "muted", ""
-        self.state_list.addWidget(self._ledger_row("Data Flash", df_txt, df_tone, df_tip))
+        self.ledger.addWidget(ledger_row("Data Flash", df_txt, df_tone, df_tip))
 
         k5_hex = self.current_k5_hex
         k5_ram = bool(k5_hex and _is_ram_k5_confirmed(self._dflash_parsed, self._verify_02f9))
@@ -1967,8 +1721,8 @@ class ElvScreen(QWidget):
             k5_txt, k5_tone = tr("ошибка CRC", "CRC error"), "err"
         else:
             k5_txt, k5_tone = tr("нет", "none"), "muted"
-        self.state_list.addWidget(
-            self._ledger_row(
+        self.ledger.addWidget(
+            ledger_row(
                 tr("Ключ K_5", "Key K_5"),
                 k5_txt,
                 k5_tone,
@@ -1996,8 +1750,8 @@ class ElvScreen(QWidget):
             idp_txt, idp_tone = tr("ошибка CRC", "CRC error"), "err"
         else:
             idp_txt, idp_tone = "—", "muted"
-        self.state_list.addWidget(
-            self._ledger_row(
+        self.ledger.addWidget(
+            ledger_row(
                 tr("Партнёр IDp", "Partner IDp"),
                 idp_txt,
                 idp_tone,
@@ -2013,8 +1767,8 @@ class ElvScreen(QWidget):
             cl_tip = f"{cm.get('part_number') or '17 FPK_E'} · {cm.get('vin') or ''}".strip(" ·")
         else:
             cl_txt, cl_tone, cl_tip = tr("не открыта", "not open"), "muted", ""
-        self.state_list.addWidget(
-            self._ledger_row(tr("Панель 17 FPK_E", "17 FPK_E cluster"), cl_txt, cl_tone, cl_tip)
+        self.ledger.addWidget(
+            ledger_row(tr("Панель 17 FPK_E", "17 FPK_E cluster"), cl_txt, cl_tone, cl_tip)
         )
 
     def _render_page(self) -> None:
@@ -2036,42 +1790,30 @@ class ElvScreen(QWidget):
         saved_scroll = vbar.value() if self._last_rendered_key == self._key else 0
 
         busy = self.runner.is_busy
-        page = QWidget()
-        page.setObjectName("PageCanvas")
-        outer = QHBoxLayout(page)
-        outer.setContentsMargins(24, 8, 24, 18)
-        outer.setSpacing(0)
+        page, lay = self._new_page()
 
-        column = QWidget()
-        column.setMaximumWidth(960)
-        lay = QVBoxLayout(column)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(10)
-
-        head_row = QHBoxLayout()
+        head_row = ActionRow()
         head_row.setContentsMargins(0, 0, 0, 2)
         head_row.setSpacing(8)
         title = QLabel(_elv_nav_title(self._key))
         title.setObjectName("PageTitle")
         head_row.addWidget(title)
-        head_row.addStretch(1)
+        head_row.align_remaining_right()
 
         if self._key == "immo":
-            btn_open = button(tr("Открыть .bin…", "Open .bin…"), "InlineBtn", slot=self.action_open_dflash_file)
-            btn_pflash = button(tr("Загрузить PFLASH…", "Load PFLASH…"), "InlineBtn", slot=self.action_load_pflash_file)
-            btn_pflash.setToolTip(
-                tr(
-                    "Загрузить PFLASH (256 КБ или сектор 0x3FC00..0x3FFFF 1 КБ) для расчёта seed10 и расшифровки 47/47",
-                    "Load PFLASH (256 KB or 1 KB 0x3FC00..0x3FFFF sector) to derive seed10 and decrypt all 47/47 records",
-                )
+            files = CommandMenu(tr("Файлы памяти", "Memory files"))
+            files.add("folder", self.action_open_dflash_file, tr("Открыть DFLASH…", "Open DFLASH…"), enabled=not busy)
+            files.add(
+                "files", self.action_load_pflash_file, tr("Загрузить PFLASH…", "Load PFLASH…"), enabled=not busy,
+                tip=tr("PFLASH целиком (256 КБ) или сектор 0x3FC00..0x3FFFF (1 КБ).",
+                       "Full PFLASH (256 KB) or sector 0x3FC00..0x3FFFF (1 KB)."),
             )
-            btn_save = button(tr("Сохранить DFLASH…", "Save DFLASH…"), "InlineBtn", slot=self.action_save_dflash)
-            btn_open.setEnabled(not busy)
-            btn_pflash.setEnabled(not busy)
-            btn_save.setEnabled(not busy and self._dflash_bytes is not None)
-            for b in (btn_open, btn_pflash, btn_save):
-                b.setCursor(Qt.CursorShape.PointingHandCursor)
-                head_row.addWidget(b)
+            files.separate()
+            files.add(
+                "save", self.action_save_dflash, tr("Сохранить DFLASH…", "Save DFLASH…"),
+                enabled=not busy and self._dflash_bytes is not None,
+            )
+            head_row.addWidget(files)
         elif self._key == "adapt":
             btn_from_17 = button(
                 tr("Из открытой 17 FPK_E", "From open 17 FPK_E"),
@@ -2088,8 +1830,8 @@ class ElvScreen(QWidget):
                 b.setCursor(Qt.CursorShape.PointingHandCursor)
                 head_row.addWidget(b)
         elif self._key == "dtc":
-            btn_read_dtc = button(tr("Считать ошибки", "Read fault codes"), "PrimaryBtn", slot=self.action_read_status)
-            btn_clear_dtc = button(tr("Очистить ошибки", "Clear fault codes"), "DangerBtn", slot=self.action_clear_dtc)
+            btn_read_dtc = button(tr("Прочитать ошибки", "Read fault codes"), "PrimaryBtn", slot=self.action_read_status)
+            btn_clear_dtc = button(tr("Стереть ошибки", "Clear fault codes"), "DangerBtn", slot=self.action_clear_dtc)
             for b in (btn_read_dtc, btn_clear_dtc):
                 b.setEnabled(not busy)
                 b.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -2117,8 +1859,6 @@ class ElvScreen(QWidget):
             self._build_page_dtc(lay)
 
         lay.addStretch(1)
-        outer.addWidget(column, 1)
-        outer.addStretch(0)
 
         self.page_area.setUpdatesEnabled(False)
         try:
@@ -2151,7 +1891,6 @@ class ElvScreen(QWidget):
         b02 = (parsed or {}).get("block02") or {}
         b31 = (parsed or {}).get("block31") or {}
 
-        b34_crc_ok = self._is_block34_crc_valid()
         b34_k5_ok = self._is_block34_k5_valid()
         b34_ram_ok = _is_ram_k5_confirmed(parsed, self._verify_02f9)
         b04_crc_ok = self._is_block04_valid()
@@ -2269,7 +2008,7 @@ class ElvScreen(QWidget):
             )
 
         sec_read.body.addWidget(
-            self._metric_strip(
+            metric_strip(
                 [
                     (tr("РЕЖИМ ELV", "ELV MODE"), mode_txt, mode_tone),
                     (tr("ПРИВЯЗКА ПРИБОРКИ", "CLUSTER LINK"), link_txt, link_tone),
@@ -2470,9 +2209,9 @@ class ElvScreen(QWidget):
 
         # Row 0: VIN | PowerClass / Config / Brand
         ed_vin = _ro_line(vin_val, "—")
-        btn_cp_vin = button(tr("Копировать", "Copy"), "InlineBtn", slot=lambda v=vin_val: self._copy_text(v, "VIN"))
+        btn_cp_vin = copy_button(slot=lambda v=vin_val: self._copy_text(v, "VIN"))
         btn_cp_vin.setEnabled(bool(vin_val))
-        c_vin, _ = self._field_box(
+        c_vin, _ = field_box(
             tr("VIN АВТОМОБИЛЯ", "VEHICLE VIN"),
             ed_vin,
             badge_text="F190",
@@ -2483,7 +2222,7 @@ class ElvScreen(QWidget):
 
         pcb_disp = f"{pc_val} / {cfg_val} / {brand_val}"
         ed_pcb = _ro_line(pcb_disp if pcb_disp != "— / — / —" else "", "—")
-        c_pcb, _ = self._field_box(
+        c_pcb, _ = field_box(
             "POWERCLASS / CONFIG / BRAND",
             ed_pcb,
             badge_text="02ED",
@@ -2511,9 +2250,9 @@ class ElvScreen(QWidget):
             k5_btone = "muted"
 
         ed_k5 = _ro_line(slot_a, k5_ph, bold=True)
-        btn_cp_k5 = button(tr("Копировать", "Copy"), "InlineBtn", slot=lambda v=slot_a: self._copy_text(v, "K_5"))
+        btn_cp_k5 = copy_button(slot=lambda v=slot_a: self._copy_text(v, "K_5"))
         btn_cp_k5.setEnabled(bool(slot_a))
-        c_k5, _ = self._field_box(
+        c_k5, _ = field_box(
             tr("КЛЮЧ ИММОБИЛАЙЗЕРА (K_5 / SLOT A)", "IMMOBILIZER KEY (K_5 / SLOT A)"),
             ed_k5,
             badge_text=k5_badge,
@@ -2540,7 +2279,7 @@ class ElvScreen(QWidget):
             idp_badge, idp_btone = "", "muted"
 
         ed_idp = _ro_line(idp_val, "—", bold=True)
-        btn_cp_idp = button(tr("Копировать", "Copy"), "InlineBtn", slot=lambda v=idp_val: self._copy_text(v, "IDp"))
+        btn_cp_idp = copy_button(slot=lambda v=idp_val: self._copy_text(v, "IDp"))
         btn_cp_idp.setEnabled(bool(idp_val))
         idp_trailing: list[QWidget] = [btn_cp_idp]
         if not self._offline_mode and not idp_val:
@@ -2555,7 +2294,7 @@ class ElvScreen(QWidget):
                 )
             )
             idp_trailing.append(btn_rd_idp)
-        c_idp, _ = self._field_box(
+        c_idp, _ = field_box(
             tr("ID ПАРТНЁРА ELV (IDP ДЛЯ ПРИБОРКИ)", "ELV PARTNER ID (IDP FOR CLUSTER)"),
             ed_idp,
             badge_text=idp_badge,
@@ -2590,9 +2329,9 @@ class ElvScreen(QWidget):
             idac_disp, idac_badge, idac_btone = "", "", "muted"
 
         ed_idac = _ro_line(idac_disp, "—")
-        btn_cp_idac = button(tr("Копировать", "Copy"), "InlineBtn", slot=lambda v=idac_val: self._copy_text(v, "IDac"))
+        btn_cp_idac = copy_button(slot=lambda v=idac_val: self._copy_text(v, "IDac"))
         btn_cp_idac.setEnabled(bool(idac_val))
-        c_idac, _ = self._field_box(
+        c_idac, _ = field_box(
             tr("ПРИВЯЗАННАЯ ПРИБОРКА (IDAC)", "LINKED CLUSTER (IDAC)"),
             ed_idac,
             badge_text=idac_badge,
@@ -2770,7 +2509,7 @@ class ElvScreen(QWidget):
             r, c = divmod(idx, 3)
             mg.addWidget(self._kv_cell(k_txt, v_txt, tone), r, c)
         sec_mech.body.addLayout(mg)
-        lay.addWidget(sec_mech)
+        self._secondary_section(lay, "mech", sec_mech)
 
     # ────────────────────────────── Page 2: Adaptation & Reset ──────────────────────────────
 
@@ -2857,7 +2596,7 @@ class ElvScreen(QWidget):
             tr("17 символов, например WVWZZZAUZJW000001", "17 characters, e.g. WVWZZZAUZJW000001"),
             "_draft_vin",
         )
-        c_vin, b_vin = self._field_box(tr("VIN АВТОМОБИЛЯ (17 СИМВ.)", "VEHICLE VIN (17 CHARS)"), self._ed_vin)
+        c_vin, b_vin = field_box(tr("VIN АВТОМОБИЛЯ (17 СИМВ.)", "VEHICLE VIN (17 CHARS)"), self._ed_vin)
         self._bind_vin_validator(self._ed_vin, b_vin)
         fg.addWidget(c_vin, 0, 0)
 
@@ -2866,7 +2605,7 @@ class ElvScreen(QWidget):
             tr("1 байт HEX, например 6F или 76", "1 hex byte, e.g. 6F or 76"),
             "_draft_power_class",
         )
-        c_pc, b_pc = self._field_box(tr("POWERCLASS (HEX)", "POWERCLASS (HEX)"), self._ed_pc)
+        c_pc, b_pc = field_box(tr("POWERCLASS (HEX)", "POWERCLASS (HEX)"), self._ed_pc)
         self._bind_hex_validator(self._ed_pc, b_pc, 1, allow_empty=False)
         fg.addWidget(c_pc, 0, 1)
 
@@ -2876,7 +2615,7 @@ class ElvScreen(QWidget):
             tr("32 HEX-символа (16 байт ключа Slot A из приборной панели)", "32 hex chars (16-byte Slot A key from cluster)"),
             "_draft_new_k5",
         )
-        c_nk5, b_nk5 = self._field_box(
+        c_nk5, b_nk5 = field_box(
             tr("НОВЫЙ КЛЮЧ ИММОБИЛАЙЗЕРА (K_5 / SLOT A)", "NEW IMMOBILIZER KEY (K_5 / SLOT A)"),
             self._ed_new_k5,
         )
@@ -2890,7 +2629,7 @@ class ElvScreen(QWidget):
             tr("пусто = считается сам по CAN", "empty = auto-read over CAN"),
             "_draft_cur_k5",
         )
-        c_ck5, b_ck5 = self._field_box(
+        c_ck5, b_ck5 = field_box(
             tr("ТЕКУЩИЙ КЛЮЧ K_5 ЗАЩЁЛКИ", "CURRENT ELV KEY K_5"),
             self._ed_cur_k5,
             tip=tr("Нужен для шифрования команды 2E 02E2; если пусто, программа сама считает его из Data Flash", "Required to encrypt 2E 02E2; if empty, ContiTool reads it automatically from Data Flash"),
@@ -2909,7 +2648,7 @@ class ElvScreen(QWidget):
             tr("пусто = автообучение", "empty = auto-learn"),
             "_draft_offline_idac",
         )
-        c_idac, b_idac = self._field_box(
+        c_idac, b_idac = field_box(
             tr("ID ПРИБОРКИ ДЛЯ ОФЛАЙН-ДАМПА (IDAC)", "CLUSTER ID FOR OFFLINE DUMP (IDAC)"),
             self._ed_offline_idac,
             tip=tr("Используется только при сохранении в .bin; если оставить пустым, защёлка выучит приборку сама", "Used only when saving offline .bin; leave empty for automatic cluster learning"),
@@ -2925,7 +2664,7 @@ class ElvScreen(QWidget):
 
         # Row 3: Config | Brand
         self._ed_cfg = _make_edit(self._draft_cfg, "80", "_draft_cfg")
-        c_cfg, b_cfg = self._field_box(
+        c_cfg, b_cfg = field_box(
             tr("БАЙТ CONFIG (ПО УМОЛЧАНИЮ 80)", "CONFIG BYTE (DEFAULT 80)"),
             self._ed_cfg,
         )
@@ -2933,7 +2672,7 @@ class ElvScreen(QWidget):
         fg.addWidget(c_cfg, 3, 0)
 
         self._ed_brand = _make_edit(self._draft_brand, "01", "_draft_brand")
-        c_br, b_br = self._field_box(
+        c_br, b_br = field_box(
             tr("БАЙТ BRAND (ПО УМОЛЧАНИЮ 01)", "BRAND BYTE (DEFAULT 01)"),
             self._ed_brand,
         )
@@ -2982,7 +2721,7 @@ class ElvScreen(QWidget):
             tr("пусто = оставить текущий ключ K_5", "empty = keep current K_5"),
             "_draft_virgin_k5",
         )
-        c_vk5, b_vk5 = self._field_box(
+        c_vk5, b_vk5 = field_box(
             tr("ТРАНСПОРТНЫЙ КЛЮЧ VIRGIN K_5 (ОПЦИОНАЛЬНО)", "VIRGIN TRANSPORT KEY K_5 (OPTIONAL)"),
             self._ed_virgin_k5,
         )
@@ -3033,7 +2772,7 @@ class ElvScreen(QWidget):
         irow.addStretch(1)
         sec_rst.body.addLayout(irow)
 
-        lay.addWidget(sec_rst)
+        self._secondary_section(lay, "rst", sec_rst)
 
     # ────────────────────────────── Page 3: Passport & Memory ──────────────────────────────
 

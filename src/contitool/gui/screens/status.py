@@ -283,11 +283,11 @@ def parameterization(ws: Workspace) -> State:
     valid_cnt = sum(1 for b in ds.blocks if b.crc_ok)
     if not ds.has_any_valid_dataset:
         return State(
-            tr("пусто", "empty"),
+            tr("нет настроек", "not set up"),
             "warn",
             tr(
-                "Параметрия в этом дампе не настроена. Её можно создать по шаблону автомобиля.",
-                "This dump has no parameterization yet. It can be created from a car template.",
+                "В дампе пока нет параметров. Выберите раздел или импортируйте настройки из ODIS.",
+                "This dump has no settings yet. Select a section or import settings from ODIS.",
             ),
             key="off",
         )
@@ -297,7 +297,7 @@ def parameterization(ws: Workspace) -> State:
             tr("нужна настройка", "needs setup"),
             "warn",
             tr(
-                f"Для части включённых FEC ({len(unsup)}) в параметрии нет данных. Кнопка ниже их добавит.",
+                f"Нужны параметры для активных функций. Количество функций без настроек — {len(unsup)}.",
                 f"The parameterization has no data for some enabled FECs ({len(unsup)}). The button below adds "
                 "them.",
             ),

@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
     QGridLayout,
-    QHBoxLayout,
     QLabel,
     QMessageBox,
     QVBoxLayout,
@@ -20,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid as _qt_valid
 
-from contitool.can.fpke import FPKE_NATIVE_INTERFACES, atomic_write, get_active_fpke_link
+from contitool.can.fpke import FPKE_NATIVE_INTERFACES
 from contitool.can.kombi import can_kombi_full_read, can_kombi_write_dflash
 from contitool.core.fpke import detect_fpke_files, extract_fpke_immo_passport, is_fpke_dflash
 from contitool.core.kombi import (
@@ -53,6 +52,7 @@ from contitool.gui.widgets.page import (
     set_pill,
     status_readout,
 )
+from contitool.gui.widgets.fields import dump_size, ledger_row
 from contitool.gui.worker import OperationRunner
 from contitool.gui.workspace import _remember_recent
 from contitool.i18n import tr
@@ -328,7 +328,7 @@ class KombiScreen(FpkeScreen):
         odx_txt = vals.get("F19E") or ""
         if "VDD" in odx_txt.upper() and "VDD" not in sys_txt.upper():
             sys_txt = f"{sys_txt} • {odx_txt}"
-        self.lbl_sys.setText(sys_txt)
+        self.lbl_sys.set_path(sys_txt)
         if self.via_gateway:
             self.pill_source.setText(tr("Через шлюз J533 (UDS SL 7)", "Via J533 gateway (UDS SL 7)"))
 
@@ -347,7 +347,7 @@ class KombiScreen(FpkeScreen):
             set_pill(self.nav_rows["extra"].pill, "—", "muted")
 
         tot_ids = self._eel_total_ids()
-        clear_layout(self.dumps_list)
+        clear_layout(self.ledger)
         for kind, label in KOMBI_REQUIRED_DUMPS:
             disp_label = f"EelLogical ({tot_ids} blk)" if kind == "eel_logical" else label
             p = self.files.get(kind)
@@ -358,23 +358,23 @@ class KombiScreen(FpkeScreen):
                     and self._working_dflash_bytes is not None
                     and self._working_dflash_bytes != self._orig_dflash_bytes
                 )
-                sz_lbl = self._fmt_dump_size(p)
+                sz_lbl = dump_size(p)
                 if is_edited:
                     val = tr(f"{sz_lbl} • изменён", f"{sz_lbl} • edited")
                     tone = "warn"
                 else:
                     val = f"{sz_lbl} ✓"
                     tone = "ok"
-                self.dumps_list.addWidget(self._dump_ledger_row(disp_label, val, tone, str(p)))
+                self.ledger.addWidget(ledger_row(disp_label, val, tone, str(p)))
             else:
-                self.dumps_list.addWidget(
-                    self._dump_ledger_row(disp_label, tr("не считан", "not read"), "muted")
+                self.ledger.addWidget(
+                    ledger_row(disp_label, tr("не считан", "not read"), "muted")
                 )
         for kind, label in KOMBI_OPTIONAL_DUMPS:
             p = self.files.get(kind)
             if p is not None and p.is_file():
-                self.dumps_list.addWidget(
-                    self._dump_ledger_row(label, f"{self._fmt_dump_size(p)} ✓", "ok", str(p))
+                self.ledger.addWidget(
+                    ledger_row(label, f"{dump_size(p)} ✓", "ok", str(p))
                 )
 
     def _build_read_page(self, lay: QVBoxLayout) -> None:
@@ -433,19 +433,9 @@ class KombiScreen(FpkeScreen):
             slot=self._run_full_read,
         )
         btn_full.setEnabled(not busy and native_ok)
-        btn_write_cur = button(
-            tr("Записать в блок (SL 7)", "Write to ECU (SL 7)"),
-            slot=self.write_dflash_to_ecu,
-        )
-        btn_write_cur.setEnabled(not busy and native_ok and self.dflash_info is not None)
-        btn_restore_file = button(
-            tr("Залить бэкап…", "Write backup…"),
-            "GhostBtn",
-            slot=self.restore_dflash_from_file,
-        )
-        btn_restore_file.setEnabled(not busy and native_ok)
-        sec_full.add_footer(btn_full, btn_write_cur, btn_restore_file)
+        sec_full.add_footer(btn_full)
         lay.addWidget(sec_full)
+        self._add_write_section(lay, busy=busy, native_ok=native_ok)
 
     def _build_can_ctrl_page(self, lay: QVBoxLayout) -> None:
         panel = _FpkeCanControlPanel(
@@ -496,15 +486,17 @@ class KombiScreen(FpkeScreen):
         for r_idx, (lbl_txt, val_txt, crc_ok) in enumerate(rows):
             lbl = QLabel(lbl_txt)
             lbl.setObjectName("Hint")
+            lbl.setWordWrap(True)
             val = QLabel(val_txt or "—")
+            val.setWordWrap(True)
             val.setFont(mono_font(12))
             val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            grid.addWidget(lbl, r_idx, 0)
-            grid.addWidget(val, r_idx, 1)
+            grid.addWidget(lbl, 2 * r_idx, 0)
+            grid.addWidget(val, 2 * r_idx + 1, 0, 1, 2)
             if crc_ok is not None:
                 badge = status_readout("CRC32 OK" if crc_ok else "CRC32 ERR", "ok" if crc_ok else "err")
-                grid.addWidget(badge, r_idx, 2)
-        grid.setColumnStretch(1, 1)
+                grid.addWidget(badge, 2 * r_idx, 1)
+        grid.setColumnStretch(0, 1)
         sec.body.addLayout(grid)
         lay.addWidget(sec)
 
@@ -693,7 +685,7 @@ class KombiScreen(FpkeScreen):
             )
             ans = QMessageBox.question(
                 self,
-                tr("Залить бэкап DataFlash Kombi", "Write Kombi DataFlash backup"),
+                tr("Записать резервную копию DataFlash Kombi", "Write Kombi DataFlash backup"),
                 prompt_txt,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes,

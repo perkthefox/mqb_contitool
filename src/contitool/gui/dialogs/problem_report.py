@@ -27,39 +27,42 @@ class ProblemReportDialog(Dialog):
         what = failure.title or "ContiTool"
         super().__init__(
             parent,
-            tr("Что-то пошло не так", "Something went wrong"),
-            tr(f"«{what}» — ошибка:", f"“{what}” failed:") if failure.message else "",
+            tr("Отчёт о проблеме", "Report a problem"),
+            tr(f"Не удалось выполнить операцию «{what}».", f"“{what}” failed.") if failure.message else "",
         )
         self.failure, self.conn, self.log_text, self.dumps = failure, conn, log_text, dumps or {}
         self.report_path: Path | None = None
         if failure.message:
-            err = QLabel(failure.message.strip())
+            err = QLabel()
+            err.setTextFormat(Qt.TextFormat.PlainText)
+            err.setText(failure.message.strip())
             err.setWordWrap(True)
             err.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             set_tone(err, "err")
             self.body.addWidget(err)
         self.body.addWidget(hint(tr(
-            "ContiTool соберёт архив с логами операции и системы (без дампов) и откроет страницу GitHub Issue — "
-            "перетащите архив в описание и кратко опишите шаги.",
-            "ContiTool builds a log archive (no memory dumps) and opens a GitHub Issue — drag the archive in and describe your steps.",
+            "ContiTool сохранит ZIP с журналом операции и сведениями о системе, затем откроет страницу GitHub. "
+            "Опишите, как повторить ошибку, и приложите архив к обращению.",
+            "ContiTool saves a ZIP with the operation log and system details, then opens GitHub. "
+            "Describe how to reproduce the problem and attach the ZIP to the issue.",
         )))
         note = Callout("warn")
         note.label.setText(tr(
-            "Логи могут содержать идентификаторы блока — проверьте архив перед публикацией. "
-            "Без галочки «Приложить дампы памяти» криптографические ключи автомобиля (IKA/GFA/K_c/K_5/S0/S1/FD11) "
-            "маскируются и вырезаются из отчёта. Только GitHub Issues (без личных сообщений автору).",
-            "Logs may include ECU identifiers — review the archive before posting. "
-            "When “Attach the memory dumps” is unchecked, cryptographic vehicle keys (IKA/GFA/K_c/K_5/S0/S1/FD11) "
-            "are stripped/masked from the report. Use GitHub Issues only.",
+            "<b>Проверьте архив перед публикацией.</b> Журналы могут содержать идентификаторы блока. "
+            "По умолчанию дампы не прикладываются. В отчёте без дампов ключи автомобиля удаляются или маскируются. "
+            "Отправляйте отчёты только через GitHub Issues.",
+            "<b>Review the ZIP before posting.</b> Logs may contain ECU identifiers. "
+            "Memory dumps are excluded by default. In reports without dumps, vehicle keys are stripped/masked. "
+            "Use GitHub Issues to report problems.",
         ))
         self.body.addWidget(note)
         self.chk_dumps = QCheckBox(tr("Приложить дампы памяти", "Attach the memory dumps"))
         self.body.addWidget(self.chk_dumps)
         dumps_note = hint(tr(
-            "В дампах содержатся VIN, FAZIT, VCRN и криптографические ключи иммобилайзера/CP — "
-            "прикладывайте только если без них проблему не воспроизвести (без галочки ключи из отчёта маскируются).",
-            "Dumps contain VIN, FAZIT, VCRN, and immobilizer/CP cryptographic keys — "
-            "attach only if needed to diagnose the issue (when unchecked, cryptographic vehicle keys are stripped/masked).",
+            "В дампах могут быть VIN, FAZIT, VCRN и ключи автомобиля. Приложите их только в том случае, "
+            "если без них нельзя воспроизвести ошибку.",
+            "Dumps may contain the VIN, FAZIT, VCRN and vehicle keys. Attach them only if they are essential "
+            "to reproduce the problem.",
         ))
         dumps_note.setWordWrap(True)
         self.body.addWidget(dumps_note)
@@ -68,7 +71,7 @@ class ProblemReportDialog(Dialog):
         self.lbl_status.hide()
         self.body.addWidget(self.lbl_status)
 
-        self.btn_create = button(tr("Создать отчёт…", "Create report…"), "PrimaryBtn", slot=self.create)
+        self.btn_create = button(tr("Сохранить отчёт…", "Save report…"), "PrimaryBtn", slot=self.create)
         self.finish(button(tr("Скопировать текст", "Copy text"), "GhostBtn", slot=self.copy_text),
                     ok=self.btn_create, cancel_text=tr("Закрыть", "Close"))
 
@@ -107,7 +110,7 @@ class ProblemReportDialog(Dialog):
             ), "warn")
         else:
             self._status(tr(
-                f"Архив сохранён и выделен в папке: {dest_html}<br>Перетащите его в описание issue на открывшейся странице GitHub.",
+                f"Архив сохранён в {dest_html}<br>Перетащите файл в описание обращения на GitHub.",
                 f"Archive saved and selected in its folder: {dest_html}<br>Drag it into the issue description on the GitHub page that opened.",
             ), "ok")
         if open_browser:

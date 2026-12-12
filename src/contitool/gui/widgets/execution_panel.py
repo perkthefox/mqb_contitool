@@ -26,7 +26,9 @@ from PySide6.QtWidgets import (
 )
 
 from contitool.cli.formatting import format_bytes_human, format_eta
-from contitool.gui import theme
+from contitool.gui import icons, theme
+from contitool.gui.widgets.labels import PathLabel
+from contitool.gui.widgets.find_bar import FindBar
 from contitool.gui.theme import mono_font, set_tone, ui_font
 from contitool.gui.widgets.page import button, vdivider
 from contitool.gui.worker import OperationRunner
@@ -99,14 +101,16 @@ class ExecutionPanel(QFrame):
 
         hdr_bar = QFrame()
         hdr_bar.setObjectName("ConsoleHeader")
-        hdr_bar.setFixedHeight(34)
+        hdr_bar.setFixedHeight(46)
         hdr = QHBoxLayout(hdr_bar)
         hdr.setContentsMargins(18, 0, 18, 0)
         hdr.setSpacing(8)
         self.lbl_title = QLabel()
-        self.lbl_title.setObjectName("GroupLabel")
+        self.lbl_title.setObjectName("FieldLabel")
         hdr.addWidget(self.lbl_title, 0, Qt.AlignmentFlag.AlignVCenter)
         hdr.addSpacing(6)
+        choices = QHBoxLayout()
+        choices.setSpacing(0)
         self.btn_short = QPushButton()
         self.btn_full = QPushButton()
         group = QButtonGroup(self)
@@ -115,20 +119,23 @@ class ExecutionPanel(QFrame):
             b.setProperty("pos", pos)
             b.setCheckable(True)
             group.addButton(b)
-            hdr.addWidget(b, 0, Qt.AlignmentFlag.AlignVCenter)
+            choices.addWidget(b)
+        hdr.addLayout(choices)
         hdr.addStretch(1)
-        self.btn_open_dir = button("", "GhostBtn", slot=self._on_open_target)
+        self.btn_open_dir = button("", "GhostBtn", slot=self._on_open_target, symbol="folder")
         self.btn_open_dir.setVisible(False)
-        self.btn_copy = button("", "GhostBtn", slot=self._on_copy_logs)
-        self.btn_clear = button("", "GhostBtn", slot=self.clear_logs)
-        self.btn_hide = button("", "GhostBtn")
-        for b in (self.btn_open_dir, self.btn_copy, self.btn_clear, self.btn_hide):
+        self.btn_copy = button("", "GhostBtn", slot=self._on_copy_logs, symbol="copy")
+        self.btn_clear = button("", "GhostBtn", slot=self.clear_logs, symbol="trash")
+        self.btn_hide = button("", "IconBtn", symbol="down")
+        self.find_bar = FindBar(self, lambda: self.views.currentWidget())
+        for b in (self.btn_open_dir, self.find_bar.trigger, self.btn_copy, self.btn_clear, self.btn_hide):
             hdr.addWidget(b, 0, Qt.AlignmentFlag.AlignVCenter)
         lay.addWidget(hdr_bar)
+        lay.addWidget(self.find_bar)
 
         self.txt_short = QTextBrowser()
         self.txt_short.setOpenLinks(False)
-        self.txt_short.setFont(ui_font(12))
+        self.txt_short.setFont(ui_font(13))
         self.txt_full = QPlainTextEdit()
         self.txt_full.setReadOnly(True)
         self.txt_full.setFont(mono_font(12))
@@ -158,6 +165,7 @@ class ExecutionPanel(QFrame):
         runner.operation_finished.connect(self._on_finished)
 
         self._unsub = subscribe_lang_change(self._on_lang_changed)
+        self.destroyed.connect(lambda *_a, u=self._unsub: u())
         self.retranslate_ui()
 
     def _on_lang_changed(self, _lang: str) -> None:
@@ -166,14 +174,16 @@ class ExecutionPanel(QFrame):
     def _build_status(self) -> QWidget:
         w = QFrame()
         w.setObjectName("StatusStrip")
-        w.setFixedHeight(32)
+        w.setFixedHeight(38)
         lay = QHBoxLayout(w)
         lay.setContentsMargins(18, 0, 18, 0)
         lay.setSpacing(10)
+        self.status_icon = QLabel()
+        lay.addWidget(self.status_icon)
         self.lbl_status = QLabel()
         self.lbl_status.setObjectName("FieldLabel")
         lay.addWidget(self.lbl_status, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.lbl_step = QLabel()
+        self.lbl_step = PathLabel()
         self.lbl_step.setObjectName("Hint")
         self.lbl_step.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         lay.addWidget(self.lbl_step, 1, Qt.AlignmentFlag.AlignVCenter)
@@ -193,22 +203,25 @@ class ExecutionPanel(QFrame):
         self.status_divider = vdivider()
         self.status_divider.setFixedHeight(14)
         lay.addWidget(self.status_divider, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.btn_toggle_log = button("", "StatusBtn")
+        self.btn_toggle_log = button("", "StatusBtn", symbol="log")
         self.btn_toggle_log.setCheckable(True)
         lay.addWidget(self.btn_toggle_log, 0, Qt.AlignmentFlag.AlignVCenter)
         return w
 
     # ────────────────────────────── text ──────────────────────────────
     def retranslate_ui(self) -> None:
-        self.lbl_title.setText(tr("ЖУРНАЛ ОПЕРАЦИЙ", "OPERATION LOG"))
+        self.lbl_title.setText(tr("Журнал операций", "Operation log"))
+        self.find_bar.retranslate_ui()
         self.btn_short.setText(tr("Кратко", "Summary"))
         self.btn_full.setText(tr("Подробно", "Detailed"))
         self.btn_full.setToolTip(tr("Полный технический лог: адреса, UDS, CAN", "Full technical log: addresses, UDS, CAN"))
         self.btn_open_dir.setText(tr("Открыть папку", "Open folder"))
-        self.btn_copy.setText(tr("Копировать", "Copy"))
-        self.btn_copy.setToolTip(tr("Копирует подробный лог", "Copies the detailed log"))
+        self.btn_copy.setText(tr("Копировать журнал", "Copy log"))
+        self.btn_copy.setToolTip(tr("Скопировать полный журнал, включая технические сообщения", "Copy the complete log, including technical messages"))
         self.btn_clear.setText(tr("Очистить", "Clear"))
-        self.btn_hide.setText(tr("Скрыть", "Hide"))
+        self.btn_clear.setToolTip(tr("Очистить журнал в этом окне. Файлы останутся на диске.", "Clear this log view. Saved files stay on disk."))
+        self.btn_hide.setToolTip(tr("Скрыть журнал", "Hide log"))
+        self.btn_hide.setAccessibleName(self.btn_hide.toolTip())
         self.btn_toggle_log.setText(tr("Журнал", "Log"))
         self.btn_toggle_log.setToolTip(tr("Показать или скрыть журнал операций (Ctrl+J)", "Show or hide the operation log (Ctrl+J)"))
         self.btn_stop.setText(tr("Остановить", "Stop"))
@@ -217,7 +230,7 @@ class ExecutionPanel(QFrame):
 
     def _apply_status(self) -> None:
         labels = {
-            "idle": ("muted", tr("Готов к работе", "Ready")),
+            "idle": ("muted", tr("Нет активных операций", "No active operations")),
             "running": ("info", tr("Выполняется", "Running")),
             "ok": ("ok", tr("Готово", "Done")),
             "err": ("err", tr("Ошибка", "Failed")),
@@ -227,11 +240,13 @@ class ExecutionPanel(QFrame):
         self.lbl_status.setText(text)
         set_tone(self.lbl_status, tone)
         set_tone(self.progress_bar, tone)
-        self.lbl_step.setText(self._step_text)
-        self.lbl_step.setToolTip(self._step_text)
+        symbol = {"idle": "history", "running": "wave", "ok": "check", "err": "alert", "cancel": "pause"}
+        self.status_icon.setPixmap(icons.pixmap(symbol[self._state], theme.TONES[tone], 16))
+        self.lbl_step.set_path(self._step_text)
 
     def _on_view_toggled(self, short: bool) -> None:
         self.views.setCurrentWidget(self.txt_short if short else self.txt_full)
+        self.find_bar.restart()
         QSettings().setValue("log/detailed", not short)
 
     # ────────────────────────────── runner events ──────────────────────────────
@@ -288,7 +303,11 @@ class ExecutionPanel(QFrame):
             if snap.eta_sec is not None:
                 parts.append(tr(f"осталось {format_eta(snap.eta_sec)}", f"{format_eta(snap.eta_sec)} left"))
         parts.append(format_eta(time.monotonic() - self._started_mono))
+        self.lbl_metrics.setToolTip("  ·  ".join(parts))
+        if self.status_widget.width() < 1050 and len(parts) > 3:
+            parts = [parts[0], *parts[-2:]]
         self.lbl_metrics.setText("  ·  ".join(parts))
+        self.lbl_metrics.setAccessibleName(self.lbl_metrics.toolTip())
 
     def _on_log(self, entry: LogEntry) -> None:
         ts = time.strftime("%H:%M:%S", time.localtime(entry.timestamp)) + f".{int(entry.timestamp * 1000) % 1000:03d}"
@@ -339,11 +358,13 @@ class ExecutionPanel(QFrame):
         self._render_short()
 
     def _full_line(self, html_line: str, blank_before: bool = False) -> None:
+        sb = self.txt_full.verticalScrollBar()
+        follow = sb.value() >= sb.maximum() - 2
         if blank_before and not self.txt_full.document().isEmpty():
             self.txt_full.appendPlainText("")
         self.txt_full.appendHtml(html_line)
-        sb = self.txt_full.verticalScrollBar()
-        sb.setValue(sb.maximum())
+        if follow:
+            sb.setValue(sb.maximum())
 
     def _render_short(self) -> None:
         mono = mono_font().family()
@@ -397,9 +418,11 @@ class ExecutionPanel(QFrame):
                     f"&nbsp;&nbsp;<span style='color:{tcol}'>{html.escape(text)}</span></td></tr>"
                 )
             rows.append("<tr><td colspan='3' style='font-size:4px'>&nbsp;</td></tr>")
-        self.txt_short.setHtml(f"<table width='100%' cellspacing='0' cellpadding='2'>{''.join(rows)}</table>")
         sb = self.txt_short.verticalScrollBar()
-        sb.setValue(sb.maximum())
+        position = sb.value()
+        follow = position >= sb.maximum() - 2
+        self.txt_short.setHtml(f"<table width='100%' cellspacing='0' cellpadding='3'>{''.join(rows)}</table>")
+        sb.setValue(sb.maximum() if follow else position)
 
     # ────────────────────────────── actions ──────────────────────────────
     def _on_open_target(self) -> None:

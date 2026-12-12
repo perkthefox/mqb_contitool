@@ -8,7 +8,7 @@ from pathlib import Path
 import secrets as _py_secrets
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -19,10 +19,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QMessageBox,
-    QScrollArea,
     QSizePolicy,
     QSpinBox,
     QVBoxLayout,
@@ -51,10 +48,10 @@ from contitool.core.bcm import (
 )
 from contitool.core.fpke import is_fpke_dflash
 from contitool.core.kombi import is_kombi_dflash
-from contitool.gui import theme
 from contitool.gui.connection import CanConnection, ensure_ready
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.page import (
+    copy_button,
     Callout,
     Dialog,
     Section,
@@ -63,14 +60,14 @@ from contitool.gui.widgets.page import (
     divider,
     group_label,
     hint,
-    pill,
     run_dialog,
     set_pill,
     status_readout,
-    vdivider,
 )
+from contitool.gui.widgets.fields import field_box, ledger_row
+from contitool.gui.widgets.commands import CommandMenu
+from contitool.gui.widgets.unit_screen import UnitScreen
 from contitool.gui.worker import OperationRunner
-from contitool.gui.workspace import _remember_recent
 from contitool.i18n import subscribe_lang_change, tr
 
 BCM_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -185,27 +182,7 @@ def _bcm_nav_title(key: str) -> str:
     }[key]
 
 
-class _BcmNavRow(QWidget):
-    """Unified ContiTool sidebar row: function name on the left, quiet semantic status pill on the right."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 0, 10, 0)
-        lay.setSpacing(8)
-        self.lbl_name = QLabel()
-        self.pill = pill()
-        lay.addWidget(self.lbl_name, 1)
-        lay.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
-
-    def set_active(self, active: bool) -> None:
-        f = self.lbl_name.font()
-        f.setWeight(f.Weight.DemiBold if active else f.Weight.Normal)
-        self.lbl_name.setFont(f)
-        self.lbl_name.setStyleSheet(f"color: {'#FFFFFF' if active else theme.TEXT};")
-
-
-class BcmScreen(QWidget):
+class BcmScreen(UnitScreen):
     """Unified workspace for 09 BCM / J519 matching EcuScreen (19 J533) and FpkeScreen (17 FPK_E)."""
 
     changed = Signal()
@@ -259,17 +236,7 @@ class BcmScreen(QWidget):
             for idx in range(1, 8)
         ]
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        outer.addWidget(self._build_identity())
-
-        split = QHBoxLayout()
-        split.setContentsMargins(0, 0, 0, 0)
-        split.setSpacing(0)
-        split.addWidget(self._build_nav())
-        split.addWidget(self._build_page_area(), 1)
-        outer.addLayout(split, 1)
+        self._build_workspace("09", BCM_GROUPS, self._workspace_actions())
 
         self.conn.changed.connect(self._on_conn_or_busy)
         self.runner.busy_changed.connect(lambda _b: self._on_conn_or_busy())
@@ -414,111 +381,10 @@ class BcmScreen(QWidget):
 
     # ────────────────────────────── Layout Builders (Unified with EcuScreen & FpkeScreen) ──────────────────────────────
 
-    def _build_identity(self) -> QWidget:
-        self.sec_id = QFrame()
-        self.sec_id.setObjectName("IdentityBar")
-        body = QVBoxLayout(self.sec_id)
-        body.setContentsMargins(24, 10, 24, 10)
-        body.setSpacing(8)
-
-        head = QHBoxLayout()
-        head.setSpacing(10)
-        self.lbl_pn = QLabel()
-        self.lbl_pn.setObjectName("PartNumber")
-        self.lbl_pn.setFont(mono_font(18, bold=True))
-        self.lbl_pn.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-
-        self.lbl_sys = QLabel()
-        self.lbl_sys.setObjectName("Hint")
-        self.sep_source = vdivider()
-        self.sep_source.setFixedHeight(14)
-        self.pill_source = QLabel()
-        self.pill_source.setObjectName("Hint")
-
-        head.addWidget(self.lbl_pn, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.lbl_sys, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.sep_source, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.pill_source, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addStretch(1)
-
-        self.btn_poll_top = button("", slot=self.action_read_all)
-        self.btn_export_top = button("", slot=self.action_export_keys_json)
-        self.btn_term_top = button("", slot=lambda: self.open_terminal_requested.emit("bcm"))
-        self.btn_close_top = button("", "GhostBtn", slot=self.close_requested.emit)
-        for b in (self.btn_poll_top, self.btn_export_top, self.btn_term_top, self.btn_close_top):
-            b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            head.addWidget(b)
-        body.addLayout(head)
-
-        body.addWidget(divider())
-
-        self.grid_id = QGridLayout()
-        self.grid_id.setHorizontalSpacing(20)
-        self.grid_id.setVerticalSpacing(2)
-        body.addLayout(self.grid_id)
-        return self.sec_id
-
-    def _build_nav(self) -> QWidget:
-        pane = QFrame()
-        pane.setObjectName("NavPane")
-        pane.setFixedWidth(284)
-        lay = QVBoxLayout(pane)
-        lay.setContentsMargins(6, 6, 6, 0)
-        lay.setSpacing(0)
-
-        self.nav = QListWidget()
-        self.nav.setObjectName("Nav")
-        self.nav_rows: dict[str, _BcmNavRow] = {}
-        self._nav_items: dict[str, QListWidgetItem] = {}
-        self._group_labels: dict[str, QLabel] = {}
-        for group, keys in BCM_GROUPS:
-            head = QListWidgetItem(self.nav)
-            head.setFlags(Qt.ItemFlag.NoItemFlags)
-            head.setSizeHint(QSize(0, 24))
-            lbl = group_label()
-            lbl.setContentsMargins(12, 7, 0, 0)
-            self.nav.setItemWidget(head, lbl)
-            self._group_labels[group] = lbl
-            for key in keys:
-                item = QListWidgetItem(self.nav)
-                item.setData(Qt.ItemDataRole.UserRole, key)
-                item.setSizeHint(QSize(0, 32))
-                nav_row = _BcmNavRow()
-                self.nav.setItemWidget(item, nav_row)
-                self.nav_rows[key] = nav_row
-                self._nav_items[key] = item
-        self.nav.currentItemChanged.connect(self._on_nav)
-        lay.addWidget(self.nav, 1)
-
-        self.nav_dumps = QFrame()
-        self.nav_dumps.setObjectName("NavDumps")
-        nd_lay = QVBoxLayout(self.nav_dumps)
-        nd_lay.setContentsMargins(16, 10, 16, 12)
-        nd_lay.setSpacing(4)
-        self.lbl_state_hdr = group_label()
-        nd_lay.addWidget(self.lbl_state_hdr)
-        self.state_list = QVBoxLayout()
-        self.state_list.setContentsMargins(0, 1, 0, 0)
-        self.state_list.setSpacing(3)
-        nd_lay.addLayout(self.state_list)
-        lay.addWidget(self.nav_dumps)
-        return pane
-
-    def _build_page_area(self) -> QWidget:
-        self.page_area = QScrollArea()
-        self.page_area.setWidgetResizable(True)
-        self.page_area.setFrameShape(QFrame.Shape.NoFrame)
-        self.page_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        return self.page_area
-
-    def _on_nav(self, item: QListWidgetItem | None, _prev: QListWidgetItem | None) -> None:
-        key = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
-        if key:
-            self._key = str(key)
-            for k, nav_row in self.nav_rows.items():
-                nav_row.set_active(k == self._key)
-            self._render_page()
+    def _workspace_actions(self) -> CommandMenu:
+        return self._device_commands(
+            self.action_read_all, self.action_export_keys_json, lambda: self.open_terminal_requested.emit("bcm")
+        )
 
     # ────────────────────────────── Helpers Matching FpkeScreen ──────────────────────────────
 
@@ -528,78 +394,6 @@ class BcmScreen(QWidget):
         sec.body.setContentsMargins(14, 4, 14, 10)
         sec.body.setSpacing(8)
         return sec
-
-    @staticmethod
-    def _ledger_row(name: str, val: str, tone: str = "muted", tip: str = "") -> QWidget:
-        w = QWidget()
-        if tip:
-            w.setToolTip(tip)
-        lay = QHBoxLayout(w)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
-        lbl_n = QLabel(name)
-        lbl_n.setObjectName("Hint")
-        if tone == "muted":
-            set_tone(lbl_n, "muted")
-        lbl_v = QLabel(val)
-        lbl_v.setFont(mono_font(11))
-        set_tone(lbl_v, tone if tone in ("warn", "err", "info", "ok") else "muted")
-        lay.addWidget(lbl_n, 1)
-        lay.addWidget(lbl_v, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        return w
-
-    @staticmethod
-    def _field_box(
-        caption: str,
-        control: QWidget,
-        *,
-        badge_text: str = "",
-        badge_tone: str = "muted",
-        trailing: tuple[QWidget, ...] = (),
-        tip: str = "",
-    ) -> tuple[QWidget, QLabel]:
-        """Architectural form cell matching FpkeScreen: uppercase GroupLabel + right badge above input row."""
-        cell = QWidget()
-        if tip:
-            cell.setToolTip(tip)
-        vlay = QVBoxLayout(cell)
-        vlay.setContentsMargins(0, 0, 0, 0)
-        vlay.setSpacing(3)
-
-        top = QHBoxLayout()
-        top.setContentsMargins(1, 0, 1, 0)
-        top.setSpacing(6)
-        lbl_cap = group_label(caption)
-        lbl_cap.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        lbl_badge = QLabel(badge_text)
-        lbl_badge.setFont(mono_font(10))
-        set_tone(lbl_badge, badge_tone)
-        if not badge_text:
-            lbl_badge.hide()
-        top.addWidget(lbl_cap, 1)
-        top.addWidget(lbl_badge, 0)
-        vlay.addLayout(top)
-
-        if isinstance(control, QComboBox):
-            control.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-            control.setMinimumContentsLength(5)
-            control.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        elif isinstance(control, QLineEdit):
-            control.setMinimumWidth(0)
-            control.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-
-        if trailing:
-            in_row = QHBoxLayout()
-            in_row.setContentsMargins(0, 0, 0, 0)
-            in_row.setSpacing(6)
-            in_row.addWidget(control, 1)
-            for btn_w in trailing:
-                btn_w.setCursor(Qt.CursorShape.PointingHandCursor)
-                in_row.addWidget(btn_w)
-            vlay.addLayout(in_row)
-        else:
-            vlay.addWidget(control)
-        return cell, lbl_badge
 
     @staticmethod
     def _bind_hex_validator(ed: QLineEdit, badge: QLabel, expected_bytes: int, *, allow_empty: bool = True) -> None:
@@ -656,7 +450,7 @@ class BcmScreen(QWidget):
         busy = self.runner.is_busy
         self.lbl_pn.setText(self.part_number)
         sys_txt = self._passport.get("system_name") or tr("Блок бортовой сети BCM (09)", "Central Electrics BCM (09)")
-        self.lbl_sys.setText(sys_txt)
+        self.lbl_sys.set_path(sys_txt)
 
         if self._via_gateway:
             if self._gateway_bridge:
@@ -673,16 +467,11 @@ class BcmScreen(QWidget):
 
         self.btn_poll_top.setText(tr("Опросить BCM", "Poll BCM"))
         self.btn_poll_top.setEnabled(not busy)
-        self.btn_export_top.setText(tr("Экспорт JSON", "Export JSON"))
+        self.btn_export_top.setText(tr("Сохранить данные в JSON…", "Save data as JSON…"))
         self.btn_export_top.setEnabled(bool(self._ika_hex or self._gfa_hex or self._status))
-        self.btn_term_top.setText(tr("CAN-терминал", "CAN terminal"))
+        self.btn_term_top.setText(tr("Открыть CAN-терминал", "Open CAN terminal"))
         self.btn_term_top.setEnabled(not busy)
-        self.btn_close_top.setText(tr("Закрыть", "Close"))
         self.btn_close_top.setEnabled(not busy)
-
-        clear_layout(self.grid_id)
-        for c in range(8):
-            self.grid_id.setColumnStretch(c, 0)
 
         top_fields: list[tuple[str, str]] = []
         if self._passport.get("sw_version"):
@@ -714,19 +503,11 @@ class BcmScreen(QWidget):
         else:
             top_fields.append(("CAN UDS", "0x70E → 0x778"))
 
-        for col, (k, v) in enumerate(top_fields):
-            lbl_k = QLabel(k)
-            lbl_k.setObjectName("GroupLabel")
-            lbl_v = QLabel(v)
-            lbl_v.setFont(mono_font(12))
-            lbl_v.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            self.grid_id.addWidget(lbl_k, 0, col)
-            self.grid_id.addWidget(lbl_v, 1, col)
-        self.grid_id.setColumnStretch(len(top_fields), 1)
+        self._set_passport(top_fields)
 
     def _refresh_nav(self) -> None:
-        self._group_labels["main"].setText(tr("ОСНОВНОЕ", "MAIN"))
-        self._group_labels["service"].setText(tr("СЕРВИС", "SERVICE"))
+        self._group_labels["main"].setText(tr("Основное", "Main"))
+        self._group_labels["service"].setText(tr("Сервис", "Service"))
 
         for key, nav_row in self.nav_rows.items():
             nav_row.lbl_name.setText(_bcm_nav_title(key))
@@ -784,18 +565,18 @@ class BcmScreen(QWidget):
             )
 
         # Bottom ledger (matching EcuScreen / FpkeScreen NavDumps)
-        self.lbl_state_hdr.setText(tr("ДАННЫЕ 09 BCM", "09 BCM DATA"))
-        clear_layout(self.state_list)
-        self.state_list.addWidget(
-            self._ledger_row(
+        self.ledger_title.setText(tr("Данные 09 BCM", "09 BCM data"))
+        clear_layout(self.ledger)
+        self.ledger.addWidget(
+            ledger_row(
                 "IKA (00BE)",
                 tr("считан", "read") if self._ika_hex else tr("нет", "none"),
                 "ok" if self._ika_hex else "muted",
                 self._ika_hex.upper() if self._ika_hex else "",
             )
         )
-        self.state_list.addWidget(
-            self._ledger_row(
+        self.ledger.addWidget(
+            ledger_row(
                 "GFA (00BD)",
                 tr("считан", "read") if self._gfa_hex else tr("нет", "none"),
                 "ok" if self._gfa_hex else "muted",
@@ -803,16 +584,16 @@ class BcmScreen(QWidget):
             )
         )
         rf_lbl = str(self._status.get("freq_label") or tr("не опрошен", "not polled"))
-        self.state_list.addWidget(
-            self._ledger_row(
+        self.ledger.addWidget(
+            ledger_row(
                 tr("Частота FFB", "FFB freq"),
                 rf_lbl,
                 "info" if self._status.get("rf_0a65_hex") else "muted",
             )
         )
         has_cluster = bool(self._cluster_material and self._cluster_material.get("kc_hex"))
-        self.state_list.addWidget(
-            self._ledger_row(
+        self.ledger.addWidget(
+            ledger_row(
                 tr("Панель приборов", "17 Cluster"),
                 tr("открыта", "loaded") if has_cluster else tr("не открыта", "not open"),
                 "ok" if has_cluster else "muted",
@@ -820,17 +601,7 @@ class BcmScreen(QWidget):
         )
 
     def _render_page(self) -> None:
-        page = QWidget()
-        page.setObjectName("PageCanvas")
-        outer = QHBoxLayout(page)
-        outer.setContentsMargins(24, 6, 24, 14)
-        outer.setSpacing(0)
-
-        column = QWidget()
-        column.setMaximumWidth(960)
-        lay = QVBoxLayout(column)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
+        page, lay = self._new_page()
 
         head_row = QHBoxLayout()
         head_row.setContentsMargins(0, 0, 0, 0)
@@ -903,8 +674,6 @@ class BcmScreen(QWidget):
             self._build_dtc_page(lay)
 
         lay.addStretch(1)
-        outer.addWidget(column, 1)
-        outer.addStretch(0)
         old_page = self.page_area.takeWidget()
         self.page_area.setWidget(page)
         if old_page is not None:
@@ -956,8 +725,8 @@ class BcmScreen(QWidget):
         self.ed_read_ika.setReadOnly(True)
         self.ed_read_ika.setCursorPosition(0)
         self.ed_read_ika.setPlaceholderText(tr("Нажмите «Считать IKA + GFA»…", "Click “Read IKA + GFA”…"))
-        btn_cp_ika = button(tr("Копировать", "Copy"), "InlineBtn", slot=lambda: self._copy_hex(self.ed_read_ika.text(), "IKA"))
-        c_ika, _ = self._field_box(
+        btn_cp_ika = copy_button(slot=lambda: self._copy_hex(self.ed_read_ika.text(), "IKA"))
+        c_ika, _ = field_box(
             tr("ИНДИВИДУАЛЬНЫЙ КЛЮЧ IKA (16 Б, DID 0x00BE)", "INDIVIDUAL KEY IKA (16 B, DID 0x00BE)"),
             self.ed_read_ika,
             badge_text="16 B" if self._ika_hex else "",
@@ -972,8 +741,8 @@ class BcmScreen(QWidget):
         self.ed_read_gfa.setReadOnly(True)
         self.ed_read_gfa.setCursorPosition(0)
         self.ed_read_gfa.setPlaceholderText(tr("Нажмите «Считать IKA + GFA» или «Только GFA»…", "Click “Read IKA + GFA” or “GFA only”…"))
-        btn_cp_gfa = button(tr("Копировать", "Copy"), "InlineBtn", slot=lambda: self._copy_hex(self.ed_read_gfa.text(), "GFA"))
-        c_gfa, _ = self._field_box(
+        btn_cp_gfa = copy_button(slot=lambda: self._copy_hex(self.ed_read_gfa.text(), "GFA"))
+        c_gfa, _ = field_box(
             tr("ГРУППОВОЙ КЛЮЧ GFA (16 Б, DID 0x00BD)", "VEHICLE GROUP KEY GFA (16 B, DID 0x00BD)"),
             self.ed_read_gfa,
             badge_text="16 B" if self._gfa_hex else "",
@@ -988,8 +757,8 @@ class BcmScreen(QWidget):
         self.ed_read_kffb.setReadOnly(True)
         self.ed_read_kffb.setCursorPosition(0)
         self.ed_read_kffb.setPlaceholderText(tr("Считывается автоматически при чтении IKA / GFA…", "Read automatically during IKA / GFA extraction…"))
-        btn_cp_kffb = button(tr("Копировать", "Copy"), "InlineBtn", slot=lambda: self._copy_hex(self.ed_read_kffb.text(), "K_ffb"))
-        c_kffb, _ = self._field_box(
+        btn_cp_kffb = copy_button(slot=lambda: self._copy_hex(self.ed_read_kffb.text(), "K_ffb"))
+        c_kffb, _ = field_box(
             tr("СЕКРЕТ РАДИОКАНАЛА K_ffb (16 Б, NvM 0x02)", "FFB CHANNEL SECRET K_ffb (16 B, NvM 0x02)"),
             self.ed_read_kffb,
             badge_text="16 B" if self._k_ffb_hex else "",
@@ -1027,7 +796,7 @@ class BcmScreen(QWidget):
         self.ed_write_cur_ika.setFont(mono_font(12))
         self.ed_write_cur_ika.setPlaceholderText("32 HEX (16 B)")
         self.ed_write_cur_ika.textChanged.connect(lambda t: setattr(self, "_draft_cur_ika", t))
-        c_cur, b_cur = self._field_box(
+        c_cur, b_cur = field_box(
             tr("ТЕКУЩИЙ IKA БЛОКА (ШИФРУЕТ КОНТЕЙНЕР)", "CURRENT BCM IKA (ENCRYPTS CONTAINER)"),
             self.ed_write_cur_ika,
             tip=tr(
@@ -1052,7 +821,7 @@ class BcmScreen(QWidget):
             "InlineBtn",
             slot=lambda: self.ed_write_new_ika.setText(self.ed_write_cur_ika.text().strip()),
         )
-        c_new_ika, b_new_ika = self._field_box(
+        c_new_ika, b_new_ika = field_box(
             tr("НОВЫЙ IKA (DID 0x00BE, ОПЦИОНАЛЬНО)", "NEW IKA (DID 0x00BE, OPTIONAL)"),
             self.ed_write_new_ika,
             trailing=(btn_gen_ika, btn_same_ika),
@@ -1074,7 +843,7 @@ class BcmScreen(QWidget):
             "InlineBtn",
             slot=self._fill_gfa_from_cluster,
         )
-        c_new_gfa, b_new_gfa = self._field_box(
+        c_new_gfa, b_new_gfa = field_box(
             tr("ЦЕЛЕВОЙ GFA АВТОМОБИЛЯ (DID 0x00BD)", "TARGET VEHICLE GFA (DID 0x00BD)"),
             self.ed_write_new_gfa,
             trailing=(btn_gfa_17,),
@@ -1108,7 +877,7 @@ class BcmScreen(QWidget):
             b.setEnabled(not busy)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
         sec_write.add_footer(btn_wr_gfa, btn_wr_both)
-        lay.addWidget(sec_write)
+        self._secondary_section(lay, "write", sec_write)
 
     # ────────────────────────────── Page 2: FFB Remote Keys (WFS Ch 3) ──────────────────────────────
 
@@ -1162,7 +931,7 @@ class BcmScreen(QWidget):
         self.ed_ffb_gfa.setFont(mono_font(12))
         self.ed_ffb_gfa.setPlaceholderText(tr("Пусто = авто-чтение GFA из BCM по XCP", "Blank = auto-read GFA via XCP"))
         self.ed_ffb_gfa.textChanged.connect(self._on_ffb_gfa_changed)
-        c_fgfa, b_fgfa = self._field_box(tr("GFA БЛОКА 09 BCM (16 Б)", "09 BCM GFA (16 B)"), self.ed_ffb_gfa)
+        c_fgfa, b_fgfa = field_box(tr("GFA БЛОКА 09 BCM (16 Б)", "09 BCM GFA (16 B)"), self.ed_ffb_gfa)
         self._bind_hex_validator(self.ed_ffb_gfa, b_fgfa, 16, allow_empty=True)
 
         self.cmb_ffb_freq = QComboBox()
@@ -1177,7 +946,7 @@ class BcmScreen(QWidget):
             self.cmb_ffb_freq.setCurrentIndex(idx_f)
         self._draft_ffb_freq = int(self.cmb_ffb_freq.currentData() if self.cmb_ffb_freq.currentData() is not None else 0x03)
         self.cmb_ffb_freq.currentIndexChanged.connect(self._on_ffb_freq_changed)
-        c_freq, _ = self._field_box(tr("ЧАСТОТА DID 0x0A65", "FREQUENCY DID 0x0A65"), self.cmb_ffb_freq)
+        c_freq, _ = field_box(tr("ЧАСТОТА DID 0x0A65", "FREQUENCY DID 0x0A65"), self.cmb_ffb_freq)
         r1.addWidget(c_fgfa, 3)
         r1.addWidget(c_freq, 1)
         sec_cfg.body.addLayout(r1)
@@ -1190,7 +959,7 @@ class BcmScreen(QWidget):
         self.ed_ffb_kc.setFont(mono_font(12))
         self.ed_ffb_kc.setPlaceholderText("32 HEX (EEL 0x68)")
         self.ed_ffb_kc.textChanged.connect(self._on_kc_text_changed)
-        c_kc, b_kc = self._field_box(tr("МАСТЕР-КЛЮЧ K_c (17 FPK_E)", "IMMO MASTER KEY K_c (17 FPK_E)"), self.ed_ffb_kc)
+        c_kc, b_kc = field_box(tr("МАСТЕР-КЛЮЧ K_c (17 FPK_E)", "IMMO MASTER KEY K_c (17 FPK_E)"), self.ed_ffb_kc)
         self._bind_hex_validator(self.ed_ffb_kc, b_kc, 16, allow_empty=True)
 
         kffb_val = (self._draft_ffb_kffb if self._draft_ffb_kffb is not None else (cm.get("k_ffb_hex") or "")).upper()
@@ -1198,7 +967,7 @@ class BcmScreen(QWidget):
         self.ed_ffb_kffb.setFont(mono_font(12))
         self.ed_ffb_kffb.setPlaceholderText("AES_Kc(C16)")
         self.ed_ffb_kffb.textChanged.connect(self._on_ffb_kffb_changed)
-        c_kffb, b_kffb = self._field_box(tr("СЕКРЕТ РАДИОКАНАЛА K_ffb", "FFB SECRET K_ffb"), self.ed_ffb_kffb)
+        c_kffb, b_kffb = field_box(tr("СЕКРЕТ РАДИОКАНАЛА K_ffb", "FFB SECRET K_ffb"), self.ed_ffb_kffb)
         self._bind_hex_validator(self.ed_ffb_kffb, b_kffb, 16, allow_empty=True)
         r2.addWidget(c_kc, 1)
         r2.addWidget(c_kffb, 1)
@@ -1352,7 +1121,7 @@ class BcmScreen(QWidget):
         btn_auto_can.setToolTip(bridge_tip)
         btn_auto_can.setCursor(Qt.CursorShape.PointingHandCursor)
         sec_auto.add_footer(btn_auto_can)
-        lay.addWidget(sec_auto)
+        self._secondary_section(lay, "auto", sec_auto)
 
     # ────────────────────────────── Page 3: Passport & Status ──────────────────────────────
 
@@ -1415,7 +1184,9 @@ class BcmScreen(QWidget):
         for idx, (k_txt, v_txt) in enumerate(pairs):
             r, c = divmod(idx, 3)
             lk = group_label(k_txt)
+            lk.setWordWrap(True)
             lv = QLabel(v_txt)
+            lv.setWordWrap(True)
             lv.setFont(mono_font(12))
             lv.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             grid.addWidget(lk, r * 2, c)
@@ -1574,8 +1345,8 @@ class BcmScreen(QWidget):
             d_grid.setColumnStretch(3, 1)
             sec.body.addLayout(d_grid)
 
-        btn_rd = button(tr("Считать DTC", "Read DTCs"), "PrimaryBtn", slot=self.action_read_dtc)
-        btn_cl = button(tr("Сбросить DTC", "Clear DTCs"), "GhostBtn", slot=self.action_clear_dtc)
+        btn_rd = button(tr("Прочитать ошибки", "Read fault codes"), "PrimaryBtn", slot=self.action_read_dtc)
+        btn_cl = button(tr("Стереть ошибки", "Clear fault codes"), "DangerBtn", slot=self.action_clear_dtc)
         for b in (btn_rd, btn_cl):
             b.setEnabled(not busy)
             b.setCursor(Qt.CursorShape.PointingHandCursor)

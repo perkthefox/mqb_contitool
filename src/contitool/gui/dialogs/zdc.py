@@ -62,9 +62,10 @@ from contitool.core import (
     sync_gateway_coding_for_zdc,
     zdc_ver_ok,
 )
-from contitool.gui import theme
+from contitool.gui import icons, theme
 from contitool.gui.connection import CanConnection, ensure_ready
 from contitool.gui.theme import mono_font
+from contitool.gui.widgets.commands import CommandMenu
 from contitool.gui.widgets.page import Callout, Dialog, Section, button, divider, hint, row
 from contitool.gui.worker import OperationRunner
 from contitool.i18n import get_lang, tr
@@ -139,10 +140,10 @@ class FpaEditorDialog(Dialog):
     ) -> None:
         super().__init__(
             parent,
-            tr("Профили вождения и кнопки переключения", "Driving Profiles & Mode Buttons"),
+            tr("Профили вождения и кнопки", "Driving profiles and buttons"),
             tr(
-                "Режимы движения, память после выключения зажигания, кнопки MODE и руля, кодировка.",
-                "Driving modes, ignition-off memory, console MODE & steering-wheel buttons, and coding.",
+                "Выберите режимы движения и кнопки переключения. Укажите, что сохранять после выключения зажигания.",
+                "Choose driving modes, assign buttons and decide which settings to keep when you turn the ignition off.",
             ),
             width=960,
         )
@@ -167,8 +168,8 @@ class FpaEditorDialog(Dialog):
         if self._needs_onboarding:
             self.cmb_preset.addItem(
                 tr(
-                    "— Не выбрано (сейчас в дампе профилей нет) —",
-                    "— Not selected (no profiles in dump right now) —",
+                    "Выберите комплектацию…",
+                    "Choose a configuration…",
                 ),
                 "",
             )
@@ -252,7 +253,7 @@ class FpaEditorDialog(Dialog):
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_tab_profiles(), tr("Профили", "Profiles"))
-        self.tabs.addTab(self._build_tab_buttons(), tr("Кнопки и руль", "MODE & Wheel"))
+        self.tabs.addTab(self._build_tab_buttons(), tr("Кнопки и руль", "Buttons and steering wheel"))
         self.tabs.addTab(self._build_tab_matrix(), tr("Агрегаты", "Subsystems"))
         self.tabs.addTab(self._build_tab_individual(), tr("Individual", "Individual"))
         self.tabs.addTab(self._build_tab_coding(), tr("Кодировка", "Coding"))
@@ -260,7 +261,12 @@ class FpaEditorDialog(Dialog):
         self.body.addWidget(self.tabs, 1)
 
         self.btn_ok = button(tr("Сохранить настройки", "Save settings"), "PrimaryBtn", slot=self._on_accept)
-        self.finish(ok=self.btn_ok)
+        destination = hint(tr(
+            "Сохранение изменит только копию дампа.",
+            "Saving only updates the working copy.",
+        ))
+        destination.setWordWrap(False)
+        self.finish(destination, ok=self.btn_ok)
         if runner is not None:
             runner.busy_changed.connect(self._on_runner_busy)
         self.resize(1040, 780)
@@ -276,18 +282,16 @@ class FpaEditorDialog(Dialog):
 
         sec_mem = Section()
         sec_mem.set_text(
-            tr("Память профиля и режимы систем", "Profile memory & system modes"),
+            tr("После выключения зажигания", "When you switch the ignition off"),
             tr(
-                "S029 — сохранять выбранный профиль после выключения зажигания вместо сброса в Normal; "
-                "S075 — передавать Comfort/Sport/Offroad силовому агрегату и Старт-Стоп.",
-                "S029 — keep the active profile after ignition off instead of resetting to Normal; "
-                "S075 — forward Comfort/Sport/Offroad to powertrain and Start-Stop.",
+                "S029 сохраняет профиль. S075 передаёт режим силовому агрегату и системе Старт-Стоп.",
+                "S029 controls the profile used at the next start. S075 links the profile to the powertrain and Start-Stop.",
             ),
         )
         self.chk_kl15_profiles = QCheckBox(
             tr(
-                "Оставлять выбранный профиль после выключения зажигания",
-                "Keep the selected profile after the ignition is switched off",
+                "Сохранять выбранный профиль вместо сброса на Normal",
+                "Keep the selected profile instead of resetting to Normal",
             )
         )
         self.chk_kl15_powertrain = QCheckBox(
@@ -306,8 +310,8 @@ class FpaEditorDialog(Dialog):
         sec_profs.set_text(
             tr("Доступные профили на экране магнитолы", "Profiles shown on the head-unit screen"),
             tr(
-                "Режимы в меню выбора на магнитоле. Профиль появляется, только если для его слота активен FEC (страница «Активация SWaP/FEC»).",
-                "The modes in the head unit's selection menu. A profile appears only if its slot's FEC is active (SWaP/FEC activation page).",
+                "Для каждого профиля нужен активный FEC. Проверьте раздел «Активация SWaP/FEC».",
+                "Each profile needs an active FEC. Check its status under SWaP/FEC activation.",
             ),
         )
         self.tbl_slots = QTableWidget(9, 3)
@@ -729,7 +733,7 @@ class FpaEditorDialog(Dialog):
 
         btn_read = button(tr("Прочитать из блока по CAN", "Read from ECU over CAN"), slot=self._read_coding_live)
         btn_sync = button(tr("Подобрать биты автоматически", "Auto-match coding bits"), slot=self._sync_coding_bits)
-        btn_write = button(tr("Записать кодировку по CAN", "Write coding over CAN"), "PrimaryBtn", slot=self._write_coding_live)
+        btn_write = button(tr("Записать кодировку по CAN", "Write coding over CAN"), "DangerBtn", slot=self._write_coding_live)
         lay.addWidget(self.ed_coding)
         lay.addLayout(row(btn_read, btn_sync, btn_write))
 
@@ -775,27 +779,23 @@ class FpaEditorDialog(Dialog):
             return
         if self._unconfigured:
             theme.set_tone(self.onboard_frame, "warn")
-            self.lbl_onboard.setText(
-                tr(
-                    "Профилей движения в дампе нет. Выберите комплектацию автомобиля ниже или отметьте нужные режимы:",
-                    "The dump has no driving profiles. Pick the car's equipment below or tick the modes you need:",
-                )
-                if self._was_empty
-                else tr(
-                    "В дампе записан базовый датасет без профилей движения. Выберите комплектацию автомобиля ниже или"
-                    " отметьте нужные режимы:",
-                    "The dump holds a base dataset without driving profiles. Pick the car's equipment below or tick "
-                    "the modes you need:",
-                )
+            if self._orig_loaded.empty:
+                reason = tr("В дампе нет профилей.", "This dump has no profiles.")
+            elif self._was_passive:
+                reason = tr("В базовом наборе нет профилей.", "The base dataset has no profiles.")
+            else:
+                reason = tr("Неверная контрольная сумма профилей.", "The profile checksum is invalid.")
+            instruction = tr(
+                "Выберите комплектацию или отметьте нужные режимы.",
+                "Choose a vehicle configuration or select the modes you need.",
             )
+            self.lbl_onboard.setText(f"{reason} {instruction}")
         else:
             theme.set_tone(self.onboard_frame, "ok")
             self.lbl_onboard.setText(
                 tr(
-                    "Профили подготовлены. Проверьте галочки и вкладку «Кнопки MODE и руль» и нажмите «Сохранить "
-                    "настройки».",
-                    "The profiles are prepared. Check the ticks and the “MODE & wheel buttons” tab, then press “Save "
-                    "settings”.",
+                    "Проверьте выбранные режимы и вкладку «Кнопки и руль», затем нажмите «Сохранить настройки».",
+                    "Review your modes and the Buttons and steering wheel tab, then select Save settings.",
                 )
             )
 
@@ -888,6 +888,7 @@ class FpaEditorDialog(Dialog):
 
                 it_desc = QTableWidgetItem(desc)
                 it_desc.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                it_desc.setToolTip(desc)
 
                 if self._unconfigured:
                     state_txt = tr("Не в датасете", "Not in dataset")
@@ -1499,6 +1500,18 @@ class FpaEditorDialog(Dialog):
         return out
 
 
+def _factory_preview(reason: str) -> Callout:
+    """Distinguish the editor preview from data already present in the dump."""
+    notice = Callout("warn")
+    notice.label.setTextFormat(Qt.TextFormat.PlainText)
+    message = tr(
+        "Показаны заводские значения. При сохранении настройки попадут в копию дампа.",
+        "The factory defaults shown here apply to the working copy when you save.",
+    )
+    notice.label.setText(f"{reason} {message}")
+    return notice
+
+
 class MkeEditorDialog(Dialog):
     """Simple, friendly editor for Driver Alert System (`MKE`)."""
 
@@ -1515,55 +1528,49 @@ class MkeEditorDialog(Dialog):
         self._df = bytes(df)
         self._erased = False
         self._cfg = parse_mke_block(self._df)
-        was_missing = self._cfg.empty or not self._cfg.plausible
-        if was_missing:
+        if self._cfg.empty or not self._cfg.plausible:
+            reason = (
+                tr("В дампе нет настроек MKE.", "This dump has no MKE settings.")
+                if self._cfg.empty
+                else tr("Не удалось распознать настройки MKE.", "The MKE settings could not be read.")
+            )
             self._cfg = parse_mke_block(inject_mke_preset(self._df, "86"))
-            empty_banner = Callout("warn")
-            empty_banner.label.setTextFormat(Qt.TextFormat.PlainText)
-            empty_banner.label.setText(
-                tr(
-                    "Раздела MKE в дампе нет. Ниже — заводские значения; в дамп они попадут после «Сохранить "
-                    "настройки».",
-                    "The dump has no MKE section. The factory values are shown below; they go into the dump with "
-                    "“Save settings”.",
-                )
-            )
-            self.body.addWidget(empty_banner)
+            self.body.addWidget(_factory_preview(reason))
 
-        self.body.addLayout(
-            row(
-                button(tr("Восстановить заводские настройки", "Restore factory defaults"), "GhostBtn", slot=lambda: self._load_preset("86")),
-                button(tr("Пресет новых блоков", "Newer ECU preset"), "GhostBtn", slot=lambda: self._load_preset("84")),
-                1,
-                button(tr("Удалить из параметрии", "Remove from dataset"), "DangerBtn", slot=self._erase_and_accept),
-            )
-        )
+        presets = CommandMenu(tr("Наборы и сброс", "Presets and reset"))
+        presets.add("refresh", lambda: self._load_preset("86"), tr("Заводские настройки", "Factory defaults"))
+        presets.add("files", lambda: self._load_preset("84"), tr("Настройки для новых блоков", "Defaults for newer ECUs"))
+        presets.separate()
+        presets.add("trash", self._erase_and_accept, tr("Удалить раздел MKE из дампа", "Remove MKE from dump"))
 
         self._spins: dict[str, QSpinBox] = {}
         sec_main = Section()
-        sec_main.set_text(tr("Основные параметры работы", "Main operating parameters"))
+        sec_main.set_text(tr("Когда предупреждать об усталости", "When to warn the driver"))
         grid_main = QGridLayout()
         grid_main.setHorizontalSpacing(16)
         grid_main.setVerticalSpacing(10)
         main_fields = (
-            ("speed_on_kmh", tr("Нижний порог скорости (штатно 60 км/ч):", "Minimum operating speed (stock 60 km/h):")),
-            ("speed_off_high_kmh", tr("Верхний предел скорости (штатно 200 км/ч):", "Maximum operating speed (stock 200 km/h):")),
-            ("min_drive_min", tr("Начинать оценку через, мин поездки:", "Start evaluation after driving (min):")),
-            ("full_rest_min", tr("Длительность стоянки для сброса усталости, мин:", "Stop duration to reset fatigue (min):")),
+            ("speed_on_kmh", tr("Минимальная скорость, км/ч (обычно 60)", "Minimum speed, km/h (default 60)")),
+            ("speed_off_high_kmh", tr("Максимальная скорость, км/ч (обычно 200)", "Maximum speed, km/h (default 200)")),
+            ("min_drive_min", tr("Начало оценки после старта, мин", "Start monitoring after (min)")),
+            ("full_rest_min", tr("Длительность отдыха для сброса предупреждения, мин", "Break duration to reset the alert (min)")),
         )
         for r, (attr, label) in enumerate(main_fields):
             spn = QSpinBox()
             spn.setRange(0, 255)
             spn.setValue(int(getattr(self._cfg, attr)))
             self._spins[attr] = spn
-            grid_main.addWidget(QLabel(label), r, 0)
+            caption = QLabel(label)
+            caption.setWordWrap(True)
+            caption.setBuddy(spn)
+            grid_main.addWidget(caption, r, 0)
             grid_main.addWidget(spn, r, 1)
         grid_main.setColumnStretch(0, 1)
         sec_main.body.addLayout(grid_main)
         self.body.addWidget(sec_main)
 
         # Collapsible expert settings
-        self.btn_adv = button(tr("Дополнительные настройки чувствительности ▸", "Advanced sensitivity settings ▸"), "GhostBtn")
+        self.btn_adv = button(tr("Дополнительные параметры", "Advanced settings"), "GhostBtn", symbol="next")
         self.btn_adv.setCheckable(True)
         self.pnl_adv = Section()
         self.pnl_adv.hide_head()
@@ -1587,7 +1594,10 @@ class MkeEditorDialog(Dialog):
             spn.setRange(0, 25 if attr == "speed_hyst_high_kmh" else 255)
             spn.setValue(int(getattr(self._cfg, attr)))
             self._spins[attr] = spn
-            grid_adv.addWidget(QLabel(label), r, c * 2)
+            caption = QLabel(label)
+            caption.setWordWrap(True)
+            caption.setBuddy(spn)
+            grid_adv.addWidget(caption, r, c * 2)
             grid_adv.addWidget(spn, r, c * 2 + 1)
         grid_adv.setColumnStretch(0, 1)
         grid_adv.setColumnStretch(2, 1)
@@ -1598,15 +1608,11 @@ class MkeEditorDialog(Dialog):
         self.body.addWidget(self.pnl_adv)
 
         self.btn_ok = button(tr("Сохранить настройки", "Save settings"), "PrimaryBtn", slot=self.accept)
-        self.finish(ok=self.btn_ok)
+        self.finish(presets, ok=self.btn_ok)
 
     def _toggle_adv(self, on: bool) -> None:
         self.pnl_adv.setVisible(on)
-        self.btn_adv.setText(
-            tr("Дополнительные настройки чувствительности ▾", "Advanced sensitivity settings ▾")
-            if on
-            else tr("Дополнительные настройки чувствительности ▸", "Advanced sensitivity settings ▸")
-        )
+        icons.decorate(self.btn_adv, "down" if on else "next")
         self.fit_height()
 
     def _load_preset(self, variant: str) -> None:
@@ -1637,53 +1643,43 @@ class SsaEditorDialog(Dialog):
     def __init__(self, df: bytes, parent: QWidget | None = None) -> None:
         super().__init__(
             parent,
-            tr("Уведомления Старт-Стоп на магнитоле", "Start-Stop Messages on Head Unit"),
+            tr("Уведомления Старт-Стоп", "Start-Stop messages"),
             tr(
-                "Как магнитола (раздел «Состояние автомобиля») показывает, почему Старт-Стоп не заглушил "
-                "двигатель или запустил его.",
-                "How the head unit (Vehicle status) shows why Start-Stop did not stop the engine or restarted it.",
+                "Как показывать причины остановки и запуска двигателя в разделе «Состояние автомобиля».",
+                "Choose how Vehicle status displays the reasons the engine stops or restarts.",
             ),
-            width=660,
+            width=680,
         )
         self._df = bytes(df)
         self._erased = False
         self._cfg = parse_ssa_block(self._df)
         if self._cfg.empty or not self._cfg.crc_ok:
-            self._cfg = parse_ssa_block(inject_ssa_preset(self._df))
-            empty_banner = Callout("warn")
-            empty_banner.label.setTextFormat(Qt.TextFormat.PlainText)
-            empty_banner.label.setText(
-                tr(
-                    "Раздела уведомлений Старт-Стоп в дампе нет. Ниже — заводские значения; в дамп они попадут после "
-                    "«Сохранить настройки».",
-                    "The dump has no Start-Stop messages section. The factory values are shown below; they go into "
-                    "the dump with “Save settings”.",
-                )
+            reason = (
+                tr("В дампе нет настроек уведомлений.", "This dump has no message settings.")
+                if self._cfg.empty
+                else tr("Неверная контрольная сумма настроек уведомлений.", "The message settings checksum is invalid.")
             )
-            self.body.addWidget(empty_banner)
+            self._cfg = parse_ssa_block(inject_ssa_preset(self._df))
+            self.body.addWidget(_factory_preview(reason))
 
         note = Callout("info")
         note.label.setTextFormat(Qt.TextFormat.PlainText)
         note.label.setText(
             tr(
-                "Здесь настраиваются только сообщения на экране. Чтобы Старт-Стоп и режим коробки не сбрасывались"
-                " после выключения зажигания, включите память в разделе «Профили вождения и кнопки».",
-                "Only the on-screen messages are set here. To keep Start-Stop and the gearbox mode after the "
-                "ignition is off, enable the memory in “Driving profiles & buttons”.",
+                "Здесь меняются только уведомления. Сохранение режима Старт-Стоп и коробки передач настраивается "
+                "в разделе «Профили вождения и кнопки».",
+                "Only messages change here. Use Driving profiles and buttons to keep Start-Stop and gearbox settings after ignition off.",
             )
         )
         self.body.addWidget(note)
 
-        self.body.addLayout(
-            row(
-                button(tr("Восстановить заводские настройки", "Restore factory defaults"), "GhostBtn", slot=self._load_stock),
-                1,
-                button(tr("Удалить из параметрии", "Remove from dataset"), "DangerBtn", slot=self._erase_and_accept),
-            )
-        )
+        presets = CommandMenu(tr("Заводские настройки", "Defaults"))
+        presets.add("refresh", self._load_stock, tr("Восстановить заводские значения", "Restore factory values"))
+        presets.separate()
+        presets.add("trash", self._erase_and_accept, tr("Удалить раздел Старт-Стоп из дампа", "Remove Start-Stop from dump"))
 
         sec = Section()
-        sec.set_text(tr("Отображение на экране магнитолы", "Head-unit display options"))
+        sec.set_text(tr("Показ сообщений", "Message display"))
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(10)
@@ -1706,20 +1702,26 @@ class SsaEditorDialog(Dialog):
         self.spn_speed.setRange(0, 65535)
         self.spn_speed.setValue(self._cfg.summary_suppress_kmh)
 
-        grid.addWidget(QLabel(tr("Режим показа сообщений:", "Message display mode:")), 0, 0)
-        grid.addWidget(self.cmb_mode, 0, 1)
-        grid.addWidget(QLabel(tr("Задержка подсказки после остановки, мс:", "Notice delay after stopping (ms):")), 1, 0)
-        grid.addWidget(self.spn_delay, 1, 1)
-        grid.addWidget(QLabel(tr("Скрывать статус при скорости выше, км/ч:", "Hide status above speed (km/h):")), 2, 0)
-        grid.addWidget(self.spn_speed, 2, 1)
-        grid.addWidget(QLabel(tr("Автосброс текста ошибки, сек (0 = выкл):", "Auto-clear fault notice, s (0 = off):")), 3, 0)
-        grid.addWidget(self.spn_fault, 3, 1)
-        grid.setColumnStretch(1, 1)
+        self.cmb_mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.cmb_mode.setMinimumContentsLength(18)
+        self.cmb_mode.setAccessibleName(tr("Режим показа", "Display mode"))
+        sec.body.addWidget(self.cmb_mode)
+        fields = (
+            (self.spn_delay, tr("Задержка подсказки после остановки, мс", "Notice delay after stopping (ms)")),
+            (self.spn_speed, tr("Скрывать статус при скорости выше, км/ч", "Hide status above (km/h)")),
+            (self.spn_fault, tr("Время показа ошибки, с (0 — не скрывать)", "Hide error after (s, 0 keeps it visible)")),
+        )
+        for index, (field, text) in enumerate(fields):
+            caption = QLabel(text)
+            caption.setWordWrap(True)
+            caption.setBuddy(field)
+            grid.addWidget(caption, index, 0)
+            grid.addWidget(field, index, 1)
+        grid.setColumnStretch(0, 1)
         sec.body.addLayout(grid)
         self.body.addWidget(sec)
-
         self.btn_ok = button(tr("Сохранить настройки", "Save settings"), "PrimaryBtn", slot=self.accept)
-        self.finish(ok=self.btn_ok)
+        self.finish(presets, ok=self.btn_ok)
 
     def _load_stock(self) -> None:
         self._erased = False
@@ -1753,7 +1755,7 @@ class BemEditorDialog(Dialog):
     def __init__(self, df: bytes, parent: QWidget | None = None) -> None:
         super().__init__(
             parent,
-            tr("Генератор 14В и умная зарядка (BEM)", "14V Alternator & Smart Charging (BEM)"),
+            tr("Генератор и зарядка (BEM)", "Alternator and charging (BEM)"),
             tr(
                 "Выберите модель генератора из заводского каталога для корректного расчёта нагрузки и рекуперации.",
                 "Pick the alternator model from the factory catalogue for accurate load and recuperation control.",
@@ -1763,34 +1765,26 @@ class BemEditorDialog(Dialog):
         self._df = bytes(df)
         cur = parse_bem_block(self._df)
         if cur.empty or not cur.crc_ok:
+            reason = (
+                tr("В дампе нет каталога BEM.", "This dump has no BEM catalogue.")
+                if cur.empty
+                else tr("Неверная контрольная сумма каталога BEM.", "The BEM catalogue checksum is invalid.")
+            )
             self._df = inject_bem_preset(self._df, "2222")
-            empty_banner = Callout("warn")
-            empty_banner.label.setTextFormat(Qt.TextFormat.PlainText)
-            empty_banner.label.setText(
-                tr(
-                    "Каталог генераторов 14 В (BEM) в дампе пуст. Ниже — заводской набор; в дамп он попадёт после "
-                    "«Сохранить настройки».",
-                    "The dump's 14 V alternator catalogue (BEM) is empty. The factory set is shown below; it goes "
-                    "into the dump with “Save settings”.",
-                )
-            )
-            self.body.addWidget(empty_banner)
+            self.body.addWidget(_factory_preview(reason))
 
-        self.body.addLayout(
-            row(
-                button(tr("Заводской набор (новые блоки)", "Factory set (newer ECUs)"), "GhostBtn", slot=lambda: self._load_preset("2222")),
-                button(tr("Заводской набор (ранние блоки)", "Factory set (earlier ECUs)"), "GhostBtn", slot=lambda: self._load_preset("0101")),
-                1,
-                button(tr("Очистить весь раздел", "Clear entire section"), "DangerBtn", slot=self._erase_all),
-            )
-        )
+        presets = CommandMenu(tr("Наборы и сброс", "Presets and reset"))
+        presets.add("files", lambda: self._load_preset("2222"), tr("Заводской набор для новых блоков", "Factory set for newer ECUs"))
+        presets.add("files", lambda: self._load_preset("0101"), tr("Заводской набор для ранних блоков", "Factory set for earlier ECUs"))
+        presets.separate()
+        presets.add("trash", self._erase_all, tr("Очистить весь раздел BEM", "Clear the BEM section"))
 
         self.tbl = QTableWidget(9, 4)
         self.tbl.setHorizontalHeaderLabels(
             [
                 tr("Ячейка", "Slot"),
-                tr("Производитель", "Supplier"),
-                tr("Модель генератора", "Alternator Model"),
+                tr("Поставщик LIN", "LIN supplier"),
+                tr("Ближайшая модель в каталоге", "Closest catalogue match"),
                 tr("Макс. мощность", "Max Power"),
             ]
         )
@@ -1811,18 +1805,22 @@ class BemEditorDialog(Dialog):
         self.body.addWidget(self.tbl)
 
         sec_pick = Section()
-        sec_pick.set_text(tr("Установить модель генератора в выбранную ячейку", "Assign alternator model to slot"))
+        sec_pick.set_text(tr("Модель генератора", "Alternator model"))
         self.cmb_slot = QComboBox()
         for i in range(9):
             self.cmb_slot.addItem(tr(f"Ячейка #{i + 1}", f"Slot #{i + 1}"), i)
+        self.cmb_slot.setAccessibleName(tr("Ячейка", "Slot"))
         self.cmb_rom = QComboBox()
+        self.cmb_rom.setAccessibleName(tr("Модель генератора", "Alternator model"))
+        self.cmb_rom.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.cmb_rom.setMinimumContentsLength(18)
         for item in ROM_BEM_CATALOG:
             ridx, _sup, _cls, _amps, _rm, _ud, _pm, ru, en = item
             self.cmb_rom.addItem(en if get_lang() == "en" else ru, ridx)
         self.cmb_rom.addItem(tr("— Очистить ячейку —", "— Clear slot —"), None)
         self.cmb_rom.currentIndexChanged.connect(self._on_rom_model_picked)
 
-        self.btn_apply_slot = button(tr("Установить в ячейку", "Assign to slot"), slot=self._assign_slot)
+        self.btn_apply_slot = button(tr("Назначить", "Assign"), slot=self._assign_slot)
         pick_row = QHBoxLayout()
         pick_row.setSpacing(10)
         pick_row.addWidget(self.cmb_slot)
@@ -1831,7 +1829,7 @@ class BemEditorDialog(Dialog):
         sec_pick.body.addLayout(pick_row)
 
         # Hidden-by-default manual LIN class/supplier override
-        self.btn_adv = button(tr("Ручной код LIN-класса (для специалистов) ▸", "Manual LIN class override ▸"), "GhostBtn")
+        self.btn_adv = button(tr("Задать класс LIN вручную", "Set LIN class manually"), "GhostBtn", symbol="next")
         self.btn_adv.setCheckable(True)
         self.pnl_adv = QWidget()
         adv_lay = QHBoxLayout(self.pnl_adv)
@@ -1850,13 +1848,14 @@ class BemEditorDialog(Dialog):
         adv_lay.addWidget(self.cmb_sup)
         adv_lay.addStretch(1)
         self.pnl_adv.setVisible(False)
-        self.btn_adv.toggled.connect(lambda on: self.pnl_adv.setVisible(on))
+        self.btn_adv.toggled.connect(self.pnl_adv.setVisible)
+        self.btn_adv.toggled.connect(lambda on: icons.decorate(self.btn_adv, "down" if on else "next"))
         sec_pick.body.addLayout(row(self.btn_adv))
         sec_pick.body.addWidget(self.pnl_adv)
         self.body.addWidget(sec_pick)
 
         self.btn_ok = button(tr("Сохранить настройки", "Save settings"), "PrimaryBtn", slot=self.accept)
-        self.finish(ok=self.btn_ok)
+        self.finish(presets, ok=self.btn_ok)
         self._on_rom_model_picked(0)
         self._refresh_table()
 
@@ -1908,6 +1907,11 @@ class BemEditorDialog(Dialog):
             for c, txt in enumerate(vals):
                 it = QTableWidgetItem(txt)
                 it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+                if c == 2 and not s.empty:
+                    it.setToolTip(tr(
+                        "Модель подобрана по параметрам. Название в каталоге может отличаться от поставщика LIN.",
+                        "The model is matched by its parameters. The catalogue name can differ from the LIN supplier.",
+                    ))
                 if s.empty:
                     it.setForeground(QColor(theme.TEXT_MUTED))
                 self.tbl.setItem(s.slot_idx, c, it)

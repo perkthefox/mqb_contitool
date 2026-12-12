@@ -26,10 +26,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QMessageBox,
-    QScrollArea,
     QSizePolicy,
     QSlider,
     QSpinBox,
@@ -89,10 +86,11 @@ from contitool.core.fpke import (
 )
 from contitool.gui import theme
 from contitool.gui.can_session import parse_hex, parse_id
-from contitool.gui.connection import CanConnection, PathLabel, ensure_ready
+from contitool.gui.connection import CanConnection, ensure_ready
 from contitool.gui.dialogs.crypto import key_selector
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.page import (
+    copy_button,
     Callout,
     Dialog,
     Section,
@@ -101,12 +99,15 @@ from contitool.gui.widgets.page import (
     clear_layout,
     divider,
     group_label,
-    pill,
     run_dialog,
     set_pill,
     status_readout,
     vdivider,
 )
+from contitool.gui.widgets.fields import FieldColumns, dump_size, field_box, ledger_row
+from contitool.gui.widgets.commands import CommandMenu
+from contitool.gui.widgets.labels import WrapCheckBox
+from contitool.gui.widgets.unit_screen import UnitScreen
 from contitool.gui.worker import OperationRunner
 from contitool.gui.workspace import _remember_recent
 from contitool.i18n import subscribe_lang_change, tr
@@ -148,26 +149,6 @@ def _human_protection_mode(raw_mode: str) -> str:
     if raw_mode == "ID Code Protection":
         return tr("Защита по ID-коду", "ID code protection")
     return raw_mode or "—"
-
-
-class _FpkeNavRow(QWidget):
-    """Function name on the left with quiet semantic status text on the right."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 0, 10, 0)
-        lay.setSpacing(8)
-        self.lbl_name = QLabel()
-        self.pill = pill()
-        lay.addWidget(self.lbl_name, 1)
-        lay.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
-
-    def set_active(self, active: bool) -> None:
-        f = self.lbl_name.font()
-        f.setWeight(f.Weight.DemiBold if active else f.Weight.Normal)
-        self.lbl_name.setFont(f)
-        self.lbl_name.setStyleSheet(f"color: {'#FFFFFF' if active else theme.TEXT};")
 
 
 class _FpkeOdxSignDialog(Dialog):
@@ -313,7 +294,7 @@ class _FpkeOdxSignDialog(Dialog):
         return self._parse_u32(self.ed_usize.text(), allow_zero=False)
 
 
-class FpkeScreen(QWidget):
+class FpkeScreen(UnitScreen):
     """Dedicated workspace for Continental FPK_E instrument clusters: CP/IKA & immo data, vehicle keys, MCU config, CAN read."""
 
     changed = Signal()
@@ -386,17 +367,7 @@ class FpkeScreen(QWidget):
         self._cached_s1_hex: str = ""
         self._recovery_sw_profile: str | None = None
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        outer.addWidget(self._build_identity())
-
-        split = QHBoxLayout()
-        split.setContentsMargins(0, 0, 0, 0)
-        split.setSpacing(0)
-        split.addWidget(self._build_nav())
-        split.addWidget(self._build_page_area(), 1)
-        outer.addLayout(split, 1)
+        outer = self._build_workspace("17", FPKE_GROUPS, self._workspace_actions())
 
         self.write_bar = self._build_write_bar()
         outer.addWidget(self.write_bar)
@@ -850,7 +821,7 @@ class FpkeScreen(QWidget):
             return
         dest = QFileDialog.getExistingDirectory(
             self,
-            tr("Папка для экспорта бэкапа", "Folder to export backup"),
+            tr("Куда сохранить резервную копию", "Save backup to folder"),
             str(self.folder.parent if self.folder else Path.home()),
         )
         if not dest:
@@ -1219,166 +1190,27 @@ class FpkeScreen(QWidget):
             )
         )
         self.lbl_write_bar.setToolTip("\n".join(tip_lines))
-        self.btn_revert_df.setText(tr("Отменить", "Discard"))
+        self.btn_revert_df.setText(tr("Отменить правки", "Discard edits"))
         self.btn_revert_df.setEnabled(not busy)
-        self.btn_save_df.setText(tr("Сохранить дамп…", "Save dump…"))
+        self.btn_save_df.setText(tr("Сохранить как…", "Save as…"))
         self.btn_save_df.setEnabled(not busy)
         self.btn_write_ecu.setText(tr("Записать в блок", "Write to ECU"))
         self.btn_write_ecu.setEnabled(not busy)
 
-    def _build_identity(self) -> QWidget:
-        self.sec_id = QFrame()
-        self.sec_id.setObjectName("IdentityBar")
-        body = QVBoxLayout(self.sec_id)
-        body.setContentsMargins(24, 10, 24, 10)
-        body.setSpacing(7)
-
-        head = QHBoxLayout()
-        head.setSpacing(8)
-        self.lbl_pn = QLabel()
-        self.lbl_pn.setObjectName("PartNumber")
-        self.lbl_pn.setFont(mono_font(18, bold=True))
-        self.lbl_pn.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-
-        self.lbl_sys = QLabel()
-        self.lbl_sys.setObjectName("Hint")
-        self.sep_source = vdivider()
-        self.sep_source.setFixedHeight(14)
-        self.pill_source = QLabel()
-        self.pill_source.setObjectName("Hint")
-        self.lbl_folder = PathLabel()
-        self.lbl_folder.setObjectName("Hint")
-        self.lbl_folder.setFont(mono_font(12))
-
-        head.addWidget(self.lbl_pn, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.lbl_sys, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.sep_source, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.pill_source, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.lbl_folder, 1, Qt.AlignmentFlag.AlignVCenter)
-        head.addSpacing(6)
-
-        self.btn_can_ctrl = button("", slot=self.open_can_control_dialog)
-        self.btn_restore = button("", slot=self.restore_dflash_from_file)
-        self.btn_export = button("", slot=self.export_backup)
-        self.btn_report = button("", slot=self.show_report)
-        self.btn_close = button("", "GhostBtn", slot=self.close_requested.emit)
-        for b in (self.btn_can_ctrl, self.btn_restore, self.btn_export, self.btn_report, self.btn_close):
-            b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            head.addWidget(b)
-        body.addLayout(head)
-
-        body.addWidget(divider())
-
-        self.grid_id = QGridLayout()
-        self.grid_id.setHorizontalSpacing(20)
-        self.grid_id.setVerticalSpacing(2)
-        body.addLayout(self.grid_id)
-
-        self.grid_mcu_id = QGridLayout()
-        self.grid_mcu_id.setContentsMargins(0, 0, 0, 0)
-        self.grid_mcu_id.setHorizontalSpacing(26)
-        self.grid_mcu_id.setVerticalSpacing(2)
-        body.addLayout(self.grid_mcu_id)
-        return self.sec_id
-
-    def _build_nav(self) -> QWidget:
-        pane = QFrame()
-        pane.setObjectName("NavPane")
-        pane.setFixedWidth(284)
-        lay = QVBoxLayout(pane)
-        lay.setContentsMargins(6, 6, 6, 0)
-        lay.setSpacing(0)
-
-        self.nav = QListWidget()
-        self.nav.setObjectName("Nav")
-        self.nav_rows: dict[str, _FpkeNavRow] = {}
-        self._nav_items: dict[str, QListWidgetItem] = {}
-        self._group_labels: dict[str, QLabel] = {}
-        for group, keys in FPKE_GROUPS:
-            head = QListWidgetItem(self.nav)
-            head.setFlags(Qt.ItemFlag.NoItemFlags)
-            head.setSizeHint(QSize(0, 24))
-            lbl = group_label()
-            lbl.setContentsMargins(12, 6, 0, 0)
-            self.nav.setItemWidget(head, lbl)
-            self._group_labels[group] = lbl
-            for key in keys:
-                item = QListWidgetItem(self.nav)
-                item.setData(Qt.ItemDataRole.UserRole, key)
-                item.setSizeHint(QSize(0, 30))
-                nav_row = _FpkeNavRow()
-                self.nav.setItemWidget(item, nav_row)
-                self.nav_rows[key] = nav_row
-                self._nav_items[key] = item
-        self.nav.currentItemChanged.connect(self._on_nav)
-        lay.addWidget(self.nav, 1)
-
-        self.nav_dumps = QFrame()
-        self.nav_dumps.setObjectName("NavDumps")
-        nd_lay = QVBoxLayout(self.nav_dumps)
-        nd_lay.setContentsMargins(16, 8, 16, 10)
-        nd_lay.setSpacing(4)
-        self.lbl_dumps_hdr = group_label()
-        nd_lay.addWidget(self.lbl_dumps_hdr)
-        self.dumps_list = QVBoxLayout()
-        self.dumps_list.setContentsMargins(0, 1, 0, 0)
-        self.dumps_list.setSpacing(3)
-        nd_lay.addLayout(self.dumps_list)
-        lay.addWidget(self.nav_dumps)
-        return pane
-
-    def _build_page_area(self) -> QWidget:
-        self.page_area = QScrollArea()
-        self.page_area.setWidgetResizable(True)
-        self.page_area.setFrameShape(QFrame.Shape.NoFrame)
-        self.page_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        return self.page_area
+    def _workspace_actions(self) -> CommandMenu:
+        menu = CommandMenu()
+        self.btn_report = menu.add("file", self.show_report)
+        self.btn_export = menu.add("folder", self.export_backup)
+        self.btn_can_ctrl = menu.add("steering", self.open_can_control_dialog)
+        menu.separate()
+        self.btn_restore = menu.add("history", self.restore_dflash_from_file)
+        return menu
 
     def select(self, key: str) -> None:
         if key in self._nav_items:
             self.nav.setCurrentItem(self._nav_items[key])
 
-    def _on_nav(self, item: QListWidgetItem | None, _prev: QListWidgetItem | None) -> None:
-        key = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
-        if key:
-            self._key = key
-            for k, nav_row in self.nav_rows.items():
-                nav_row.set_active(k == key)
-            self._render_page()
-
     # ────────────────────────────── Refresh & Rendering ──────────────────────────────
-
-    @staticmethod
-    def _fmt_dump_size(path: Path) -> str:
-        try:
-            n = path.stat().st_size
-        except OSError:
-            return "—"
-        if n >= 1024 * 1024 and n % (512 * 1024) == 0:
-            return f"{n / (1024 * 1024):.1f} MB"
-        if n >= 1024:
-            return f"{n // 1024} KB"
-        return f"{n} B"
-
-    @staticmethod
-    def _dump_ledger_row(name: str, val: str, tone: str = "muted", tip: str = "") -> QWidget:
-        w = QWidget()
-        if tip:
-            w.setToolTip(tip)
-        lay = QHBoxLayout(w)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
-        lbl_n = QLabel(name)
-        lbl_n.setObjectName("Hint")
-        if tone == "muted":
-            set_tone(lbl_n, "muted")
-        lbl_v = QLabel(val)
-        lbl_v.setFont(mono_font(11))
-        set_tone(lbl_v, tone if tone in ("warn", "err", "info", "ok") else "muted")
-        lay.addWidget(lbl_n, 1)
-        lay.addWidget(lbl_v, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        return w
 
     def refresh(self) -> None:
         if not self.is_open or not _qt_valid(self):
@@ -1412,7 +1244,7 @@ class FpkeScreen(QWidget):
 
         self.lbl_pn.setText(self.part_number)
         sys_txt = vals.get("F197") or "KOMBI FPK_E"
-        self.lbl_sys.setText(sys_txt)
+        self.lbl_sys.set_path(sys_txt)
 
         is_can = self.source == "can"
         if self.via_gateway:
@@ -1437,11 +1269,11 @@ class FpkeScreen(QWidget):
         else:
             self.lbl_folder.set_path("")
 
-        self.btn_can_ctrl.setText(tr("CAN-пульт", "CAN control"))
+        self.btn_can_ctrl.setText(tr("Открыть пульт CAN в новом окне", "Open CAN controls in a new window"))
         self.btn_can_ctrl.setToolTip(
             tr("Открыть отдельное окно управления по CAN", "Open standalone CAN control window")
         )
-        self.btn_restore.setText(tr("Залить бэкап…", "Write backup…"))
+        self.btn_restore.setText(tr("Восстановить блок из копии…", "Restore ECU from backup…"))
         self.btn_restore.setToolTip(
             tr(
                 "Записать сохранённый 64 КБ дамп DataFlash в приборную панель по CAN",
@@ -1449,22 +1281,14 @@ class FpkeScreen(QWidget):
             )
         )
         self.btn_restore.setEnabled(not self.runner.is_busy)
-        self.btn_export.setText(tr("Экспорт…", "Export…"))
+        self.btn_export.setText(tr("Сохранить копию дампов…", "Save a copy of the dumps…"))
         self.btn_export.setToolTip(
             tr("Копирует считанные дампы в выбранную папку", "Copies the dumps to a folder you pick")
         )
         self.btn_export.setEnabled(bool(self.files))
-        self.btn_report.setText(tr("Отчёт", "Report"))
+        self.btn_report.setText(tr("Подробный отчёт", "Full report"))
         self.btn_report.setEnabled(bool(self.dflash_info or self.extra_info or self.ident_items or self._cflash_boot_info))
-        self.btn_close.setText(tr("Закрыть", "Close"))
         self.btn_close.setEnabled(not self.runner.is_busy)
-
-        clear_layout(self.grid_id)
-        clear_layout(self.grid_mcu_id)
-        for c in range(8):
-            self.grid_id.setColumnStretch(c, 0)
-        for c in range(4):
-            self.grid_mcu_id.setColumnStretch(c, 0)
 
         top_fields: list[tuple[str, str]] = []
         sw_ver = vals.get("F189") or meta.get("sw_version_eel") or ""
@@ -1489,36 +1313,17 @@ class FpkeScreen(QWidget):
         if not top_fields:
             top_fields.append((tr("ВАРИАНТ ODX", "ODX VARIANT"), vals.get("F19E") or "EV_DashBoard"))
 
-        for col, (k, v) in enumerate(top_fields):
-            lbl_k = QLabel(k)
-            lbl_k.setObjectName("GroupLabel")
-            lbl_v = QLabel(v)
-            lbl_v.setFont(mono_font(12))
-            lbl_v.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            self.grid_id.addWidget(lbl_k, 0, col)
-            self.grid_id.addWidget(lbl_v, 1, col)
-        self.grid_id.setColumnStretch(len(top_fields), 1)
-
         mcu_fields: list[tuple[str, str]] = []
         if self.extra_info:
             mcu_fields.append(("IDCODE", self.extra_info.get("idcode_spaced", "—")))
             mcu_fields.append(
                 (tr("ЗАЩИТА ПРОЦЕССОРА", "MCU PROTECTION"), _human_protection_mode(self.extra_info.get("protection_mode", "")))
             )
-        self.grid_mcu_id.setContentsMargins(0, 4 if (top_fields and mcu_fields) else 0, 0, 0)
-        for col, (k, v) in enumerate(mcu_fields):
-            lbl_k = QLabel(k)
-            lbl_k.setObjectName("GroupLabel")
-            lbl_v = QLabel(v)
-            lbl_v.setFont(mono_font(11))
-            lbl_v.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            self.grid_mcu_id.addWidget(lbl_k, 0, col)
-            self.grid_mcu_id.addWidget(lbl_v, 1, col)
-        self.grid_mcu_id.setColumnStretch(len(mcu_fields), 1)
+        self._set_passport(top_fields, mcu_fields)
 
     def _refresh_nav(self) -> None:
-        self._group_labels["analysis"].setText(tr("ОСНОВНОЕ", "MAIN"))
-        self._group_labels["can"].setText(tr("СЕРВИС", "SERVICE"))
+        self._group_labels["analysis"].setText(tr("Основное", "Main"))
+        self._group_labels["can"].setText(tr("Сервис", "Service"))
 
         for key, nav_row in self.nav_rows.items():
             nav_row.lbl_name.setText(_fpke_nav_title(key))
@@ -1602,30 +1407,30 @@ class FpkeScreen(QWidget):
         else:
             set_pill(self.nav_rows["boot"].pill, "—", "muted")
 
-        self.lbl_dumps_hdr.setText(tr("ФАЙЛЫ ПАМЯТИ", "MEMORY DUMPS"))
-        clear_layout(self.dumps_list)
+        self.ledger_title.setText(tr("Файлы памяти", "Memory files"))
+        clear_layout(self.ledger)
         for kind, label in REQUIRED_DUMPS:
             p = self.files.get(kind)
             if p is not None and p.is_file():
-                sz_txt = self._fmt_dump_size(p)
+                sz_txt = dump_size(p)
                 if kind == "dflash" and self.is_dflash_modified:
                     sz_txt = f"{sz_txt} • {tr('изм.', 'mod.')}"
-                    self.dumps_list.addWidget(self._dump_ledger_row(label, sz_txt, "info", str(p)))
+                    self.ledger.addWidget(ledger_row(label, sz_txt, "info", str(p)))
                 else:
-                    self.dumps_list.addWidget(self._dump_ledger_row(label, sz_txt, "muted", str(p)))
+                    self.ledger.addWidget(ledger_row(label, sz_txt, "muted", str(p)))
             else:
-                self.dumps_list.addWidget(
-                    self._dump_ledger_row(label, tr("нет", "missing"), "warn", tr("Файл не загружен", "File not loaded"))
+                self.ledger.addWidget(
+                    ledger_row(label, tr("нет", "missing"), "warn", tr("Файл не загружен", "File not loaded"))
                 )
         for kind, label in OPTIONAL_DUMPS:
             p = self.files.get(kind)
             if p is not None and p.is_file():
-                sz_txt = self._fmt_dump_size(p)
+                sz_txt = dump_size(p)
                 if kind == "cflash" and self.is_cflash_modified:
                     sz_txt = f"{sz_txt} • {tr('изм.', 'mod.')}"
-                    self.dumps_list.addWidget(self._dump_ledger_row(label, sz_txt, "info", str(p)))
+                    self.ledger.addWidget(ledger_row(label, sz_txt, "info", str(p)))
                 else:
-                    self.dumps_list.addWidget(self._dump_ledger_row(label, sz_txt, "muted", str(p)))
+                    self.ledger.addWidget(ledger_row(label, sz_txt, "muted", str(p)))
 
     def _support_info(self) -> dict[str, Any]:
         sup_src: Any = self.ident_items
@@ -1639,17 +1444,7 @@ class FpkeScreen(QWidget):
     def _render_page(self) -> None:
         self._active_can_panel = None
         self._page_commit_fn = None
-        page = QWidget()
-        page.setObjectName("PageCanvas")
-        outer = QHBoxLayout(page)
-        outer.setContentsMargins(20, 6, 20, 4)
-        outer.setSpacing(0)
-
-        column = QWidget()
-        column.setMaximumWidth(960)
-        lay = QVBoxLayout(column)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(6)
+        page, lay = self._new_page()
 
         head_row = QHBoxLayout()
         head_row.setContentsMargins(0, 0, 0, 0)
@@ -1695,7 +1490,7 @@ class FpkeScreen(QWidget):
                 head_row.addWidget(btn_save_plan)
         elif self._key == "can_ctrl":
             btn_pop = button(
-                tr("В отдельном окне…", "Open in window…"),
+                tr("Открыть пульт отдельно", "Open controls in a new window"),
                 "InlineBtn",
                 slot=self.open_can_control_dialog,
             )
@@ -1726,8 +1521,6 @@ class FpkeScreen(QWidget):
             self._build_can_ctrl_page(lay)
 
         lay.addStretch(1)
-        outer.addWidget(column, 1)
-        outer.addStretch(0)
         old_page = self.page_area.takeWidget()
         self.page_area.setWidget(page)
         if old_page is not None:
@@ -1754,59 +1547,6 @@ class FpkeScreen(QWidget):
             )
         )
         lay.addWidget(empty)
-
-    @staticmethod
-    def _field_box(
-        caption: str,
-        control: QWidget,
-        *,
-        badge_text: str = "",
-        badge_tone: str = "muted",
-        trailing: tuple[QWidget, ...] = (),
-        tip: str = "",
-    ) -> tuple[QWidget, QLabel]:
-        """Architectural form cell: uppercase GroupLabel + optional right badge above a recessed input row."""
-        cell = QWidget()
-        if tip:
-            cell.setToolTip(tip)
-        vlay = QVBoxLayout(cell)
-        vlay.setContentsMargins(0, 0, 0, 0)
-        vlay.setSpacing(3)
-
-        top = QHBoxLayout()
-        top.setContentsMargins(1, 0, 1, 0)
-        top.setSpacing(6)
-        lbl_cap = group_label(caption)
-        lbl_cap.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        lbl_badge = QLabel(badge_text)
-        lbl_badge.setFont(mono_font(10))
-        set_tone(lbl_badge, badge_tone)
-        if not badge_text:
-            lbl_badge.hide()
-        top.addWidget(lbl_cap, 1)
-        top.addWidget(lbl_badge, 0)
-        vlay.addLayout(top)
-
-        if isinstance(control, QComboBox):
-            control.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-            control.setMinimumContentsLength(5)
-            control.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        elif isinstance(control, QLineEdit):
-            control.setMinimumWidth(0)
-            control.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-
-        if trailing:
-            in_row = QHBoxLayout()
-            in_row.setContentsMargins(0, 0, 0, 0)
-            in_row.setSpacing(6)
-            in_row.addWidget(control, 1)
-            for btn_w in trailing:
-                btn_w.setCursor(Qt.CursorShape.PointingHandCursor)
-                in_row.addWidget(btn_w)
-            vlay.addLayout(in_row)
-        else:
-            vlay.addWidget(control)
-        return cell, lbl_badge
 
     @staticmethod
     def _bind_hex_validator(ed: QLineEdit, badge: QLabel, expected_bytes: int, *, allow_empty: bool = True) -> None:
@@ -1847,12 +1587,9 @@ class FpkeScreen(QWidget):
         ed_kc_in.setFont(mono_font(12, bold=True))
         ed_kc_in.setMinimumWidth(0)
         ed_kc_in.setPlaceholderText("32 HEX (16 B, EEL 0x68+0x28)")
-        btn_cp_kc_in = button(
-            tr("Копировать", "Copy"),
-            "InlineBtn",
-            slot=lambda: self._copy_hex(ed_kc_in.text(), "CS / Kc"),
+        btn_cp_kc_in = copy_button(slot=lambda: self._copy_hex(ed_kc_in.text(), "CS / Kc"),
         )
-        c_kc_in, b_kc_in = self._field_box(
+        c_kc_in, b_kc_in = field_box(
             tr("СЕКРЕТ ИММО CS / KC (16 Б)", "IMMO SECRET CS / KC (16 B)"),
             ed_kc_in,
             trailing=(btn_cp_kc_in,),
@@ -1865,12 +1602,9 @@ class FpkeScreen(QWidget):
         ed_kffb_out.setFont(mono_font(12, bold=True))
         ed_kffb_out.setMinimumWidth(0)
         ed_kffb_out.setPlaceholderText("AES-128-ECB(K_c, C16)")
-        btn_cp_kffb_out = button(
-            tr("Копировать", "Copy"),
-            "InlineBtn",
-            slot=lambda: self._copy_hex(ed_kffb_out.text(), "K_ffb"),
+        btn_cp_kffb_out = copy_button(slot=lambda: self._copy_hex(ed_kffb_out.text(), "K_ffb"),
         )
-        c_kffb_out, b_kffb_out = self._field_box(
+        c_kffb_out, b_kffb_out = field_box(
             tr("КЛЮЧ РАДИОКАНАЛА K_FFB (09 BCM)", "RADIO CHANNEL KEY K_FFB (09 BCM)"),
             ed_kffb_out,
             trailing=(btn_cp_kffb_out,),
@@ -1958,7 +1692,7 @@ class FpkeScreen(QWidget):
         ed_vin.setMaxLength(17)
         ed_vin.setMinimumWidth(0)
         ed_vin.setPlaceholderText(tr("17 символов (A–Z, 0–9)", "17 chars (A–Z, 0–9)"))
-        c_vin, b_vin = self._field_box(
+        c_vin, b_vin = field_box(
             tr("VIN АВТОМОБИЛЯ", "VEHICLE VIN"),
             ed_vin,
             tip="EEL 0x68 + 0x17 (DID F190, 17 ASCII bytes)",
@@ -1987,7 +1721,7 @@ class FpkeScreen(QWidget):
         ed_pc.setMaxLength(4)
         ed_pc.setMinimumWidth(0)
         ed_pc.setPlaceholderText("4C")
-        c_pc, b_pc = self._field_box(
+        c_pc, b_pc = field_box(
             "POWER CLASS",
             ed_pc,
             tip=tr("Класс мощности двигателя (EEL 0x68+0x40, DID 02ED байт 3)", "Engine PowerClass (EEL 0x68+0x40, DID 02ED byte 3)"),
@@ -2010,7 +1744,7 @@ class FpkeScreen(QWidget):
             cmb_mode.addItem(m_txt, m_val)
             if m_val == cur_mode_val:
                 cmb_mode.setCurrentIndex(cmb_mode.count() - 1)
-        c_mode, _ = self._field_box(
+        c_mode, _ = field_box(
             tr("РЕЖИМ ИММО", "IMMO MODE"),
             cmb_mode,
             tip="EEL 0x68 + 0x4B",
@@ -2021,7 +1755,7 @@ class FpkeScreen(QWidget):
         cmb_kpath.addItem(tr("Катушка замка", "Local coil"), False)
         cmb_kpath.addItem(tr("KESSY по CAN", "KESSY over CAN"), True)
         cmb_kpath.setCurrentIndex(1 if immo_cfg.get("key_over_can") else 0)
-        c_kpath, _ = self._field_box(
+        c_kpath, _ = field_box(
             tr("ОПРОС КЛЮЧА", "KEY READER"),
             cmb_kpath,
             tip="EEL 0x68 + 0x4D bit 7 (0x80)",
@@ -2029,13 +1763,13 @@ class FpkeScreen(QWidget):
 
         row1.addWidget(c_vin, 4)
         row1.addWidget(c_pc, 2)
-        row1.addWidget(c_mode, 3)
-        row1.addWidget(c_kpath, 3)
-        sec_immo.body.addLayout(row1)
+        modes = QHBoxLayout()
+        modes.setSpacing(10)
+        modes.addWidget(c_mode, 1)
+        modes.addWidget(c_kpath, 1)
+        sec_immo.body.addWidget(FieldColumns(row1, modes))
 
         # Row 2: [CS / Kc (16 B) + Copy | K_ffb (16 B) + Copy] — full 32-hex width, zero clipping
-        row2 = QHBoxLayout()
-        row2.setSpacing(10)
 
         raw_kc = (by_id.get("kc") or {}).get("hex", "").upper()
         cur_kc = "" if raw_kc == "FF" * 16 else raw_kc
@@ -2044,8 +1778,8 @@ class FpkeScreen(QWidget):
         ed_kc.setMinimumWidth(0)
         ed_kc.setCursorPosition(0)
         ed_kc.setPlaceholderText("32 HEX (16 B)")
-        btn_copy_kc = button(tr("Копировать", "Copy"), "InlineBtn", slot=lambda: self._copy_hex(ed_kc.text(), "CS / Kc"))
-        c_kc, b_kc = self._field_box(
+        btn_copy_kc = copy_button(slot=lambda: self._copy_hex(ed_kc.text(), "CS / Kc"))
+        c_kc, b_kc = field_box(
             tr("СЕКРЕТ CS / KC (16 Б)", "IMMO SECRET CS / KC (16 B)"),
             ed_kc,
             trailing=(btn_copy_kc,),
@@ -2058,12 +1792,9 @@ class FpkeScreen(QWidget):
         ed_k_ffb.setFont(mono_font(12, bold=True))
         ed_k_ffb.setMinimumWidth(0)
         ed_k_ffb.setPlaceholderText("AES-128-ECB(K_c, C16)")
-        btn_copy_k_ffb = button(
-            tr("Копировать", "Copy"),
-            "InlineBtn",
-            slot=lambda: self._copy_hex(ed_k_ffb.text(), "K_ffb"),
+        btn_copy_k_ffb = copy_button(slot=lambda: self._copy_hex(ed_k_ffb.text(), "K_ffb"),
         )
-        c_k_ffb, b_k_ffb = self._field_box(
+        c_k_ffb, b_k_ffb = field_box(
             tr("КЛЮЧ K_FFB (09 BCM)", "RADIO KEY K_FFB (09 BCM)"),
             ed_k_ffb,
             trailing=(btn_copy_k_ffb,),
@@ -2089,9 +1820,7 @@ class FpkeScreen(QWidget):
         ed_kc.textChanged.connect(_sync_live_k_ffb)
         _sync_live_k_ffb(ed_kc.text())
 
-        row2.addWidget(c_kc, 1)
-        row2.addWidget(c_k_ffb, 1)
-        sec_immo.body.addLayout(row2)
+        sec_immo.body.addWidget(FieldColumns(c_kc, c_k_ffb))
 
         # Row 3: [VDO CS+ Slot A (4 B) | VDO CS+ Slot B (4 B)]
         row3 = QHBoxLayout()
@@ -2102,7 +1831,7 @@ class FpkeScreen(QWidget):
         ed_crc_a.setFont(mono_font(12))
         ed_crc_a.setMinimumWidth(0)
         ed_crc_a.setPlaceholderText("8 HEX")
-        c_crc_a, b_crc_a = self._field_box(
+        c_crc_a, b_crc_a = field_box(
             tr("VDO CS+ (СЛОТ A)", "VDO CS+ (SLOT A)"),
             ed_crc_a,
             tip="EEL 0x68 + 0x38..0x3B (CRC-32 LE)",
@@ -2114,7 +1843,7 @@ class FpkeScreen(QWidget):
         ed_crc_b.setFont(mono_font(12))
         ed_crc_b.setMinimumWidth(0)
         ed_crc_b.setPlaceholderText("8 HEX")
-        c_crc_b, b_crc_b = self._field_box(
+        c_crc_b, b_crc_b = field_box(
             tr("VDO CS+ (СЛОТ B)", "VDO CS+ (SLOT B)"),
             ed_crc_b,
             tip="EEL 0x68 + 0x3C..0x3F (CRC-32 LE)",
@@ -2123,7 +1852,7 @@ class FpkeScreen(QWidget):
 
         row3.addWidget(c_crc_a, 1)
         row3.addWidget(c_crc_b, 1)
-        row3.addStretch(2)
+        row3.addStretch(1)
         sec_immo.body.setSpacing(5)
         sec_immo.body.setContentsMargins(14, 2, 14, 8)
         sec_immo.body.addLayout(row3)
@@ -2136,10 +1865,7 @@ class FpkeScreen(QWidget):
         )
         lbl_mac4 = status_readout("MAC4: —", "info")
         lbl_mac4.setFont(mono_font(11, bold=True))
-        btn_copy_mac4 = button(
-            tr("Копировать", "Copy"),
-            "InlineBtn",
-            slot=lambda: self._copy_hex(lbl_mac4.property("raw_mac4") or "", "MAC4"),
+        btn_copy_mac4 = copy_button(slot=lambda: self._copy_hex(lbl_mac4.property("raw_mac4") or "", "MAC4"),
         )
         sec_mac.head.addWidget(lbl_mac4, 0, Qt.AlignmentFlag.AlignVCenter)
         sec_mac.head.addWidget(btn_copy_mac4, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -2155,7 +1881,7 @@ class FpkeScreen(QWidget):
         dt_lay.setSpacing(4)
         dt_top = QHBoxLayout()
         dt_top.setSpacing(4)
-        lbl_dash_t = QLabel(tr("Панель приборов", "Cluster"))
+        lbl_dash_t = QLabel(tr("Панель", "Cluster"))
         lbl_dash_t.setObjectName("FieldLabel")
         lbl_dash_t.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         lbl_dash_tag = QLabel("DASH")
@@ -2273,11 +1999,11 @@ class FpkeScreen(QWidget):
         )
         btn_write_immo.setEnabled(not self.runner.is_busy)
         btn_apply_immo = button(
-            tr("В дамп", "Apply to dump"),
+            tr("Только в копию дампа", "Apply to copy only"),
             slot=lambda: _save_immo_changes(False),
         )
         btn_reset_immo = button(
-            tr("Сбросить поля", "Reset fields"),
+            tr("Отменить ввод", "Reset fields"),
             "GhostBtn",
             slot=self._render_page,
         )
@@ -2324,12 +2050,9 @@ class FpkeScreen(QWidget):
             "InlineBtn",
             slot=lambda: ed_ika.setText(_py_secrets.token_hex(16).upper()),
         )
-        btn_cp_ika = button(
-            tr("Копировать", "Copy"),
-            "InlineBtn",
-            slot=lambda: self._copy_hex(ed_ika.text(), "IKA"),
+        btn_cp_ika = copy_button(slot=lambda: self._copy_hex(ed_ika.text(), "IKA"),
         )
-        c_ika, b_ika = self._field_box(
+        c_ika, b_ika = field_box(
             tr("КЛЮЧ IKA ДЛЯ ШЛЮЗА J533 (16 Б)", "IKA KEY FOR J533 GATEWAY (16 B)"),
             ed_ika,
             trailing=(btn_gen_ika, btn_cp_ika),
@@ -2349,12 +2072,9 @@ class FpkeScreen(QWidget):
             "InlineBtn",
             slot=lambda: ed_gfa.setText(_py_secrets.token_hex(16).upper()),
         )
-        btn_cp_gfa = button(
-            tr("Копировать", "Copy"),
-            "InlineBtn",
-            slot=lambda: self._copy_hex(ed_gfa.text(), "GFA"),
+        btn_cp_gfa = copy_button(slot=lambda: self._copy_hex(ed_gfa.text(), "GFA"),
         )
-        c_gfa, b_gfa = self._field_box(
+        c_gfa, b_gfa = field_box(
             tr("КЛЮЧ СЛОТА /1 — GFA (BCM 09, 16 Б)", "CP /1 KEY — GFA (BCM 09, 16 B)"),
             ed_gfa,
             trailing=(btn_gen_gfa, btn_cp_gfa),
@@ -2425,10 +2145,10 @@ class FpkeScreen(QWidget):
         )
         btn_write_cp.setEnabled(not self.runner.is_busy)
         btn_apply_cp = button(
-            tr("В дамп", "Apply to dump"),
+            tr("Только в копию дампа", "Apply to copy only"),
             slot=lambda: _save_cp_changes(False),
         )
-        btn_reset_cp = button(tr("Сбросить поля", "Reset fields"), "GhostBtn", slot=self._render_page)
+        btn_reset_cp = button(tr("Отменить ввод", "Reset fields"), "GhostBtn", slot=self._render_page)
         sec_cp.add_footer(btn_write_cp, btn_apply_cp, btn_reset_cp)
         lay.addWidget(sec_cp)
 
@@ -2472,7 +2192,7 @@ class FpkeScreen(QWidget):
         spn_odo.setFont(mono_font(12, bold=True))
         spn_odo.setMinimumWidth(0)
         spn_odo.setValue(int(odo.get("odometer_km") or 0))
-        c_odo, _ = self._field_box(
+        c_odo, _ = field_box(
             tr("ПРОБЕГ (КМ)", "ODOMETER (KM)"),
             spn_odo,
             badge_text=tr("шаг 2 км", "2 km"),
@@ -2485,12 +2205,9 @@ class FpkeScreen(QWidget):
         ed_coding.setMinimumWidth(0)
         ed_coding.setCursorPosition(0)
         ed_coding.setPlaceholderText(tr("40 HEX-символов (20 байт)", "40 hex chars (20 bytes)"))
-        btn_cp_cod = button(
-            tr("Копировать", "Copy"),
-            "InlineBtn",
-            slot=lambda: self._copy_hex(ed_coding.text(), "Coding"),
+        btn_cp_cod = copy_button(slot=lambda: self._copy_hex(ed_coding.text(), "Coding"),
         )
-        c_cod, b_cod = self._field_box(
+        c_cod, b_cod = field_box(
             tr("ДЛИННОЕ КОДИРОВАНИЕ (20 Б)", "LONG CODING (20 B)"),
             ed_coding,
             trailing=(btn_cp_cod,),
@@ -2509,13 +2226,10 @@ class FpkeScreen(QWidget):
         ed_keys_kffb.setMinimumWidth(0)
         ed_keys_kffb.setCursorPosition(0)
         ed_keys_kffb.setPlaceholderText("AES-128-ECB(K_c, C16)")
-        btn_cp_keys_kffb = button(
-            tr("Копировать", "Copy"),
-            "InlineBtn",
-            slot=lambda: self._copy_hex(ed_keys_kffb.text(), "K_ffb"),
+        btn_cp_keys_kffb = copy_button(slot=lambda: self._copy_hex(ed_keys_kffb.text(), "K_ffb"),
         )
         btn_cp_keys_kffb.setEnabled(bool(cur_k_ffb))
-        c_keys_kffb, _ = self._field_box(
+        c_keys_kffb, _ = field_box(
             tr("КЛЮЧ РАДИОКАНАЛА K_FFB (09 BCM)", "RADIO CHANNEL KEY K_FFB (09 BCM)"),
             ed_keys_kffb,
             badge_text="AES_Kc(C16)" if cur_k_ffb else tr("нет K_c", "no K_c"),
@@ -2576,7 +2290,7 @@ class FpkeScreen(QWidget):
             ed_k.setMaxLength(8)
             ed_k.setMinimumWidth(0)
             ed_k.setPlaceholderText(tr("Свободен", "Empty"))
-            cell_w, b_lbl = self._field_box(
+            cell_w, b_lbl = field_box(
                 tr(f"КЛЮЧ {slot_idx + 1}", f"KEY {slot_idx + 1}"),
                 ed_k,
                 tip=f"EEL 0x67 slot {slot_idx + 1} (4-byte u32 LE transponder ID)",
@@ -2658,19 +2372,11 @@ class FpkeScreen(QWidget):
         )
         btn_write_keys.setEnabled(not self.runner.is_busy)
         btn_apply_keys = button(
-            tr("В дамп", "Apply to dump"),
+            tr("Только в копию дампа", "Apply to copy only"),
             slot=lambda: _save_keys_and_odo(False),
         )
-        btn_reset_keys = button(tr("Сбросить", "Reset"), "GhostBtn", slot=self._render_page)
-        if self._supports_coil_key_learn():
-            btn_coil_wizard = button(
-                tr("Через катушку…", "Via LF coil…"),
-                "GhostBtn",
-                slot=self.open_coil_key_learn_dialog,
-            )
-            sec_tp.add_footer(btn_write_keys, btn_apply_keys, btn_coil_wizard, btn_reset_keys)
-        else:
-            sec_tp.add_footer(btn_write_keys, btn_apply_keys, btn_reset_keys)
+        btn_reset_keys = button(tr("Отменить ввод", "Reset fields"), "GhostBtn", slot=self._render_page)
+        sec_tp.add_footer(btn_write_keys, btn_apply_keys, btn_reset_keys)
         lay.addWidget(sec_tp)
 
     # ────────────────────────────── Page 4: Donor -> Target Transfer ──────────────────────────────
@@ -2827,6 +2533,7 @@ class FpkeScreen(QWidget):
             chk.setChecked(checked)
             chk.toggled.connect(on_toggle)
             lbl_p = QLabel(preview_txt)
+            lbl_p.setWordWrap(True)
             lbl_p.setFont(mono_font(11))
             lbl_p.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             set_tone(lbl_p, "info" if donor_passport is not None else "muted")
@@ -2898,13 +2605,13 @@ class FpkeScreen(QWidget):
         )
 
         btn_write_xfer = button(
-            tr("Перенести и записать", "Transfer & write"),
+            tr("Перенести и записать в блок", "Transfer and write to ECU"),
             "PrimaryBtn",
             slot=self.apply_and_write_donor_transfer,
         )
         btn_write_xfer.setEnabled(donor_passport is not None and not self.runner.is_busy)
         btn_exec_xfer = button(
-            tr("В дамп", "To dump"),
+            tr("Только в копию дампа", "Apply to copy only"),
             slot=self.apply_donor_transfer_to_current,
         )
         btn_exec_xfer.setEnabled(donor_passport is not None)
@@ -3129,7 +2836,7 @@ class FpkeScreen(QWidget):
                 "InlineBtn",
                 slot=lambda: self._copy_hex(mod_le, "FBL RSA-1024 N (LE)"),
             )
-            c_mod, _ = self._field_box(
+            c_mod, _ = field_box(
                 tr("МОДУЛЬ RSA-1024 N (128 Б, BIG-ENDIAN)", "RSA-1024 MODULUS N (128 B, BIG-ENDIAN)"),
                 ed_mod_be,
                 badge_text="128 B",
@@ -3721,10 +3428,10 @@ class FpkeScreen(QWidget):
 
         sec_full = Section()
         sec_full.set_text(
-            tr("Чтение памяти блока", "Read ECU memory"),
+            tr("Что включить в копию", "What to include in the backup"),
             tr(
-                "Считывает DataFlash (64 КБ) и конфигурацию процессора Extra Area (256 Б). В память блока ничего не записывается.",
-                "Reads DataFlash (64 KB) and the MCU configuration Extra Area (256 B). Nothing is written to flash.",
+                "DataFlash (64 КБ) и Extra Area (256 Б) входят в копию всегда. Отметьте дополнительные области. Чтение не изменяет блок.",
+                "DataFlash (64 KB) and Extra Area (256 B) are always included. Select any other areas you need. Reading leaves the ECU unchanged.",
             ),
         )
         if self.via_gateway and native_ok:
@@ -3778,22 +3485,11 @@ class FpkeScreen(QWidget):
             slot=self._run_full_read,
         )
         btn_full.setEnabled(not busy and native_ok)
-        btn_write_cur = button(
-            tr("Записать в блок", "Write to ECU"),
-            slot=self.write_dflash_to_ecu,
-        )
-        btn_write_cur.setEnabled(not busy and native_ok and self.dflash_info is not None)
-        btn_restore_file = button(
-            tr("Залить бэкап…", "Write backup…"),
-            "GhostBtn",
-            slot=self.restore_dflash_from_file,
-        )
-        btn_restore_file.setEnabled(not busy and native_ok)
-        sec_full.add_footer(btn_full, btn_write_cur, btn_restore_file)
+        sec_full.add_footer(btn_full)
         lay.addWidget(sec_full)
 
         sec_ind = Section()
-        sec_ind.set_text(tr("Отдельные области памяти", "Individual memory areas"))
+        sec_ind.set_text(tr("Считать отдельную область памяти", "Read a single memory area"))
         btn_df = button(
             tr("DataFlash (64 КБ)", "DataFlash (64 KB)"),
             slot=lambda: self._run_region_read("dflash", use_stream=False),
@@ -3826,7 +3522,24 @@ class FpkeScreen(QWidget):
         ind_grid.addWidget(btn_cf, 1, 1)
         ind_grid.setColumnStretch(3, 1)
         sec_ind.body.addLayout(ind_grid)
-        lay.addWidget(sec_ind)
+        self._secondary_section(lay, "individual", sec_ind)
+        self._add_write_section(lay, busy=busy, native_ok=native_ok)
+
+    def _add_write_section(self, lay: QVBoxLayout, *, busy: bool, native_ok: bool) -> None:
+        write = Section()
+        write.set_text(
+            tr("Запись и восстановление", "Write and restore"),
+            tr(
+                "Эти команды изменяют память блока. Проверьте номер блока и сохраните исходный дамп.",
+                "These actions change ECU memory. Check the part number and save the original dump first.",
+            ),
+        )
+        current = button(tr("Записать текущий дамп в блок…", "Write current dump to ECU…"), slot=self.write_dflash_to_ecu)
+        current.setEnabled(not busy and native_ok and self.dflash_info is not None)
+        restore = button(tr("Восстановить из файла…", "Restore from file…"), slot=self.restore_dflash_from_file)
+        restore.setEnabled(not busy and native_ok)
+        write.add_footer(current, restore)
+        self._secondary_section(lay, "write", write)
 
     # ────────────────────────────── Actions ──────────────────────────────
 
@@ -4195,7 +3908,7 @@ class FpkeScreen(QWidget):
             )
             ans = QMessageBox.question(
                 self,
-                tr("Залить бэкап DataFlash", "Write DataFlash backup"),
+                tr("Записать резервную копию DataFlash", "Write DataFlash backup"),
                 prompt_txt,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes,
@@ -4413,7 +4126,7 @@ class FpkeDtcDialog(Dialog):
         btn_copy = button(tr("Копировать", "Copy"), slot=self._copy_all)
         left_btns: list[QWidget] = [btn_copy]
         if clear_callback is not None:
-            self.btn_clear = button(tr("Сбросить ошибки", "Clear codes"), "DangerBtn", slot=self._on_clear)
+            self.btn_clear = button(tr("Стереть ошибки", "Clear fault codes"), "DangerBtn", slot=self._on_clear)
             left_btns.append(self.btn_clear)
         self.finish(*left_btns, cancel_text=tr("Закрыть", "Close"))
         self.resize(740, min(580, max(340, self.height() + 8)))
@@ -4548,6 +4261,7 @@ class _FpkeCanControlPanel(QWidget):
         lay.addLayout(mid)
 
         lay.addWidget(self._build_procedures_section())
+        lay.addWidget(self.strip_result)
 
         self._sweep_timer = QTimer(self)
         self._sweep_timer.setInterval(120)
@@ -4691,7 +4405,7 @@ class _FpkeCanControlPanel(QWidget):
         self.sld_speed.valueChanged.connect(self._update_gauge_labels)
         self.lbl_spd_val = QLabel("0 " + tr("км/ч", "km/h"))
         self.lbl_spd_val.setFont(mono_font(12, bold=True))
-        self.lbl_spd_val.setFixedWidth(56)
+        self.lbl_spd_val.setFixedWidth(self.lbl_spd_val.fontMetrics().horizontalAdvance(tr("300 км/ч", "300 km/h")) + 4)
         self.lbl_spd_val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
         sep2 = vdivider()
@@ -4706,9 +4420,9 @@ class _FpkeCanControlPanel(QWidget):
         self.sld_rpm.setMinimumWidth(36)
         self.sld_rpm.sliderMoved.connect(self._on_manual_gauge_moved)
         self.sld_rpm.valueChanged.connect(self._update_gauge_labels)
-        self.lbl_rpm_val = QLabel("800 " + tr("об/м", "RPM"))
+        self.lbl_rpm_val = QLabel("800 " + tr("об/мин", "rpm"))
         self.lbl_rpm_val.setFont(mono_font(12, bold=True))
-        self.lbl_rpm_val.setFixedWidth(62)
+        self.lbl_rpm_val.setFixedWidth(self.lbl_rpm_val.fontMetrics().horizontalAdvance(tr("7000 об/мин", "7000 rpm")) + 4)
         self.lbl_rpm_val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
         self.btn_auto_sweep = button(tr("Автопрогон", "Auto sweep"), "Chip", slot=self._on_auto_sweep_clicked)
@@ -4729,7 +4443,7 @@ class _FpkeCanControlPanel(QWidget):
 
     def _update_gauge_labels(self) -> None:
         self.lbl_spd_val.setText(f"{self.sld_speed.value()} " + tr("км/ч", "km/h"))
-        self.lbl_rpm_val.setText(f"{self.sld_rpm.value()} " + tr("об/м", "RPM"))
+        self.lbl_rpm_val.setText(f"{self.sld_rpm.value()} " + tr("об/мин", "rpm"))
 
     def _on_kl15_toggled(self, checked: bool) -> None:
         if self.runner.is_busy or self.via_gateway:
@@ -4880,7 +4594,7 @@ class _FpkeCanControlPanel(QWidget):
     def _build_mfl_pad(self) -> QWidget:
         sec = self._compact_section(Section())
         sec.setFixedWidth(224)
-        sec.set_text(tr("Кнопки руля", "Steering buttons"))
+        sec.set_text(tr("Кнопки руля", "Wheel buttons"))
 
         def mfl_btn(label: str, code: int, ev: int, kind: str = "", tip: str = "") -> QWidget:
             b = button(label, kind, slot=lambda c=code, e=ev, t=tip or label: self._send_mfl(c, e, t))
@@ -4908,7 +4622,7 @@ class _FpkeCanControlPanel(QWidget):
 
         btn_up = mfl_btn("▲", 0x06, 0x0F, tip=tr("Вверх", "Up"))
         btn_back = mfl_btn(tr("Назад", "Back"), 0x01, 0x01)
-        btn_ok = mfl_btn("OK", 0x07, 0x01, "PrimaryBtn")
+        btn_ok = mfl_btn("OK", 0x07, 0x01)
         btn_menu = mfl_btn(tr("Меню", "Menu"), 0x02, 0x01)
         btn_down = mfl_btn("▼", 0x06, 0x01, tip=tr("Вниз", "Down"))
 
@@ -5053,7 +4767,7 @@ class _FpkeCanControlPanel(QWidget):
         sec.head.setContentsMargins(14, 8, 14, 2)
         sec.body.setContentsMargins(14, 6, 14, 12)
         sec.body.setSpacing(8)
-        sec.set_text(tr("Процедуры", "Procedures"))
+        sec.set_text(tr("Диагностика и сервис", "Diagnostics and service"))
 
         deck_frame = QFrame()
         deck_frame.setObjectName("ProcDeck")
@@ -5063,21 +4777,21 @@ class _FpkeCanControlPanel(QWidget):
 
         groups = (
             (
-                tr("ОШИБКИ БЛОКА", "FAULT CODES"),
+                tr("Ошибки блока", "Fault codes"),
                 (
-                    ("read_dtc", tr("Считать", "Read"), ""),
-                    ("clear_dtc", tr("Сбросить", "Clear"), "GhostBtn"),
+                    ("read_dtc", tr("Прочитать", "Read"), ""),
+                    ("clear_dtc", tr("Стереть", "Clear"), "DangerBtn"),
                 ),
             ),
             (
-                tr("ИММОБИЛАЙЗЕР", "IMMOBILIZER"),
+                tr("Иммобилайзер", "Immobilizer"),
                 (
                     ("immo_status", tr("Статус", "Status"), ""),
                     ("key_poll", tr("Ключи", "Keys"), "GhostBtn"),
                 ),
             ),
             (
-                tr("СЕРВИС", "SERVICE"),
+                tr("Сервис", "Service"),
                 (
                     (
                         "ensure_sl7" if self.kombi_mode else "ensure_level8",
@@ -5134,7 +4848,7 @@ class _FpkeCanControlPanel(QWidget):
         sl.addWidget(self.btn_dtc_details, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.strip_result.setVisible(bool(self._last_msg))
-        sec.body.addWidget(self.strip_result)
+        sec.make_collapsible(bool(self._last_msg))
         return sec
 
     def _clear_dtcs_sync(self) -> str | None:
@@ -5577,14 +5291,14 @@ class FpkeCoilKeyLearnDialog(Dialog):
         self.ed_s0.setFont(mono_font(11))
         self.ed_s0.setMinimumWidth(0)
         self.ed_s0.setPlaceholderText("32 HEX (16 B S0)")
-        c_s0, b_s0 = FpkeScreen._field_box(lbl_s0_addr, self.ed_s0)
+        c_s0, b_s0 = field_box(lbl_s0_addr, self.ed_s0)
         FpkeScreen._bind_hex_validator(self.ed_s0, b_s0, 16, allow_empty=False)
 
         self.ed_s1 = QLineEdit(raw_s1)
         self.ed_s1.setFont(mono_font(11))
         self.ed_s1.setMinimumWidth(0)
         self.ed_s1.setPlaceholderText("32 HEX (16 B S1)")
-        c_s1, b_s1 = FpkeScreen._field_box(lbl_s1_addr, self.ed_s1)
+        c_s1, b_s1 = field_box(lbl_s1_addr, self.ed_s1)
         FpkeScreen._bind_hex_validator(self.ed_s1, b_s1, 16, allow_empty=False)
 
         s01_row.addWidget(c_s0, 1)
@@ -5667,7 +5381,7 @@ class FpkeCoilKeyLearnDialog(Dialog):
         lbl_lrn_hint.setWordWrap(True)
         sec_learn.body.addWidget(lbl_lrn_hint)
 
-        self.chk_sync_ch3 = QCheckBox(
+        self.chk_sync_ch3 = WrapCheckBox(
             tr(
                 "При завершении передать очередь 0x6A узлу 0x0E (BCM 09, радиоканал) по каналу 3 (80 01 — в автомобиле)",
                 "Send queue 0x6A to node 0x0E (BCM 09, remote key sync) on channel 3 upon finish (80 01 — in vehicle)",

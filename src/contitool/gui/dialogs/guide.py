@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from contitool.gui import motion
 from contitool.gui.widgets.page import Callout, Dialog, Section, group_label, row
 from contitool.gui.widgets.pinout_card import ElvPinoutCard, KombiPinoutCard, PinoutCard
 from contitool.i18n import tr
@@ -49,9 +50,9 @@ class GuideDialog(Dialog):
         track_lay.setSpacing(2)
 
         self.pinout_stack = QStackedWidget()
-        self.card_j533 = PinoutCard()
-        self.card_kombi = KombiPinoutCard()
-        self.card_elv = ElvPinoutCard()
+        self.card_j533 = PinoutCard(stacked=True)
+        self.card_kombi = KombiPinoutCard(stacked=True)
+        self.card_elv = ElvPinoutCard(stacked=True)
         self.pinout_stack.addWidget(self.card_j533)
         self.pinout_stack.addWidget(self.card_kombi)
         self.pinout_stack.addWidget(self.card_elv)
@@ -72,13 +73,13 @@ class GuideDialog(Dialog):
         win = parent.window() if parent is not None else None
         active_screen = getattr(win, "_active_screen", "") if win is not None else ""
         tab_idx = 0
-        if active_screen == "fpke":
+        if active_screen in ("fpke", "kombi"):
             tab_idx = 1
         elif active_screen == "elv":
             tab_idx = 2
         elif active_screen in ("j533", "bcm", "mrr", "bus"):
             tab_idx = 0
-        elif active_screen == "start":
+        elif active_screen in ("start", "home"):
             start_scr = getattr(win, "start_screen", None)
             sel_fn = getattr(start_scr, "selected_target_kind", None)
             sel_kind = sel_fn() if callable(sel_fn) else ""
@@ -92,8 +93,8 @@ class GuideDialog(Dialog):
                 tab_idx = 1
         (self.btn_tab_j533, self.btn_tab_kombi, self.btn_tab_elv)[tab_idx].setChecked(True)
         self.pinout_stack.setCurrentIndex(tab_idx)
+        self.pinout_stack.currentChanged.connect(lambda _idx: motion.reveal(self.pinout_stack))
 
-        self.body.addWidget(group_label(tr("СХЕМА ПОДКЛЮЧЕНИЯ НА СТЕНДЕ", "BENCH WIRING DIAGRAM")))
         self.body.addLayout(row(track, 1))
         self.body.addWidget(self.pinout_stack)
 
