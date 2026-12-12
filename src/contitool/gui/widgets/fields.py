@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRect, Qt
+from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QBoxLayout,
     QComboBox,
@@ -13,6 +14,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QSizePolicy,
+    QStyle,
+    QStyleOptionComboBox,
+    QStylePainter,
     QVBoxLayout,
     QWidget,
 )
@@ -77,6 +81,46 @@ class FieldColumns(QWidget):
             self._row.setDirection(direction)
 
 
+class WrappingComboBox(QComboBox):
+    """Fit the longest caption without resizing the form when a different item is selected."""
+
+    _flags = Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+
+    def _label_rect(self, option: QStyleOptionComboBox) -> QRect:
+        return self.style().subControlRect(
+            QStyle.ComplexControl.CC_ComboBox, option, QStyle.SubControl.SC_ComboBoxEditField, self
+        ).adjusted(3, 0, -3, 0)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if event.size().width() == event.oldSize().width():
+            return
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        field = self._label_rect(option)
+        if field.width() <= 0:
+            return
+        height = max(
+            (self.fontMetrics().boundingRect(field, self._flags, self.itemText(i)).height() for i in range(self.count())),
+            default=0,
+        )
+        self.setMinimumHeight(max(self.sizeHint().height(), height + self.height() - field.height()))
+
+    def paintEvent(self, event) -> None:
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        field = self._label_rect(option)
+        if self.fontMetrics().horizontalAdvance(option.currentText) <= field.width():
+            super().paintEvent(event)
+            return
+        painter = QStylePainter(self)
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
+        painter.drawItemText(
+            field, self._flags, option.palette, self.isEnabled(), option.currentText, QPalette.ColorRole.ButtonText
+        )
+        painter.end()
+
+
 def field_box(
     caption: str,
     control: QWidget,
@@ -96,7 +140,8 @@ def field_box(
     top = QHBoxLayout()
     top.setContentsMargins(1, 0, 1, 0)
     top.setSpacing(6)
-    lbl_cap = group_label(caption)
+    # A buddy label treats an unescaped ampersand as a shortcut.
+    lbl_cap = group_label(caption.replace(" & ", " && "))
     lbl_cap.setToolTip(caption)
     lbl_cap.setWordWrap(True)
     lbl_cap.setBuddy(control)

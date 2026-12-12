@@ -107,6 +107,11 @@ QFrame#ConsoleHeader QPushButton#GhostBtn, QFrame#StatusStrip QPushButton#Danger
 }
 QFrame#Console QTextEdit, QFrame#Console QPlainTextEdit { background: $BG_INPUT; border: none; padding: 9px 18px; }
 
+QTabBar#RadarTabs::tab:selected:focus {
+    color: $TEXT; background: $BG_SELECTED; border-bottom-color: $FOCUS;
+    border-top-left-radius: 6px; border-top-right-radius: 6px;
+}
+
 /* Keyboard focus must survive object-name rules. */
 QPushButton:focus, QToolButton:focus, QPushButton#GhostBtn:focus, QPushButton#Chip:focus,
 QPushButton#TabBtn:focus, QPushButton#SegBtn:focus, QPushButton#IconBtn:focus,

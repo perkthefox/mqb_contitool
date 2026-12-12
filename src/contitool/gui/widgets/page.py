@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QStackedWidget,
-    QStyleOptionButton,
     QVBoxLayout,
     QWidget,
 )
@@ -216,11 +215,16 @@ def vdivider() -> QFrame:
 
 
 class _CaptionButton(QPushButton):
-    """Treat standalone ampersands as punctuation only when painting the caption."""
+    """Use literal ampersands for both native layout and paint, keeping plain captions for callers."""
 
-    def initStyleOption(self, option: QStyleOptionButton) -> None:  # noqa: N802
-        super().initStyleOption(option)
-        option.text = option.text.replace(" & ", " && ")
+    def __init__(self, caption: str) -> None:
+        super().__init__(caption.replace(" & ", " && "))
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        super().setText(text.replace(" & ", " && "))
+
+    def text(self) -> str:
+        return super().text().replace(" && ", " & ")
 
 
 def button(text: str, kind: str = "", slot=None, *, symbol: str = "") -> QPushButton:  # noqa: ANN001

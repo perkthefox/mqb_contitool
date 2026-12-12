@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -511,3 +512,205 @@ def test_setup_explains_when_a_pending_operation_will_resume(desktop, monkeypatc
     monkeypatch.setattr(connection, "run_dialog", dismiss)
     assert not connection.ensure_ready(win.conn, win)
     assert seen == [("Save and continue", True, False)]
+
+
+@pytest.fixture
+def radar_workspace(desktop, monkeypatch, tmp_path):
+    """Populate a previously hidden 2Q0 page entirely from a saved report."""
+    app, win = desktop
+    monkeypatch.setattr(motion, "reduced_motion", lambda: True)
+
+    def unexpected_operation(*args, **kwargs):
+        pytest.fail("Viewing a report or changing a form must not start a device operation")
+
+    monkeypatch.setattr(win.runner, "run_task", unexpected_operation)
+    screen = win.ars4b_screen
+    rows = [
+        {"code": f"TEST000{i}", "label": f"Sample feature {i}", "level": 1, "licensed": True}
+        for i in range(4)
+    ]
+    report = {
+        "passport": {"part_number": "2Q0907572AA", "sw_version": "0396"},
+        "state": {
+            "cp_active": False,
+            "cp_counter": 0,
+            "code_flash_patch": {"swap_patched": True, "swap_rows": rows},
+        },
+    }
+    source = tmp_path / "report.json"
+    source.write_text(json.dumps(report), encoding="utf-8")
+    screen.open_offline(source)
+    screen.select("cp_keys")
+    win.switch_ecu_view("ars4b")
+    app.processEvents()
+    return app, screen, source
+
+
+@pytest.mark.parametrize("language", ["ru", "en"])
+def test_radar_overview_fits_without_editors_or_initial_nav_clipping(radar_workspace, language) -> None:
+    from PySide6.QtWidgets import QCheckBox, QComboBox, QLabel
+
+    from contitool.gui.screens.ars4b_overview import RadarOverview
+
+    app, screen, _ = radar_workspace
+    set_lang(language)
+    app.processEvents()
+    viewport = screen.nav.viewport().rect()
+    assert viewport.contains(screen.nav_selection.geometry())
+    assert screen.nav_selection.geometry() == screen.nav_rows["cp_keys"].geometry()
+    assert not screen.ledger_title.isChecked()
+    page = screen.page_area.widget()
+    overview = page.findChild(RadarOverview)
+    assert overview.isVisible()
+    assert screen.page_area.horizontalScrollBar().maximum() == 0
+    assert screen.page_area.verticalScrollBar().maximum() == 0
+    assert not any(w.isVisible() for kind in (QComboBox, QCheckBox) for w in page.findChildren(kind))
+    assert not any(btn.isVisible() for btn, *_ in screen._can_action_buttons)
+    codes = [w.text() for w in overview.findChildren(QLabel) if w.isVisible() and w.text().startswith("TEST")]
+    assert codes == [f"TEST000{i}" for i in range(4)]
+    assert not overview.details._body_wrap.isVisible()
+    overview.details.toggle.click()
+    assert overview.details._body_wrap.isVisible()
+
+
+def test_radar_settings_preserve_focus_and_disclosure_while_syncing(radar_workspace) -> None:
+    app, screen, source = radar_workspace
+    before = source.read_bytes()
+    page = screen.page_area.widget()
+    screen.cp_tabs.setFocus()
+    QTest.keyClick(screen.cp_tabs, Qt.Key.Key_Right)
+    app.processEvents()
+    selector = screen.cmb_swap_preset
+    assert selector.isVisible() and not screen._swap_group_combos[0].isVisible()
+    selector.setFocus()
+    selector.setCurrentIndex(selector.findData("custom"))
+    app.processEvents()
+    assert selector.hasFocus()
+    assert all(c.isVisible() for c in screen._swap_group_combos)
+    group = screen._swap_group_combos[-1]
+    group.setFocus()
+    app.processEvents()
+    scroll = screen.page_area.verticalScrollBar().value()
+    group.setCurrentIndex((group.currentIndex() + 1) % group.count())
+    app.processEvents()
+    assert group.hasFocus() and group.toolTip() == group.currentText()
+    assert screen.page_area.widget() is page
+    assert screen.page_area.verticalScrollBar().value() == scroll
+    values = [c.currentData() for c in screen._swap_group_combos]
+    screen.chk_swap_keep.click()
+    assert all(not c.isEnabled() for c in [selector, *screen._swap_group_combos])
+    screen.chk_swap_keep.click()
+    assert all(c.isEnabled() for c in [selector, *screen._swap_group_combos])
+    set_lang("ru")
+    app.processEvents()
+    assert screen._cp_view == "settings" and screen._group_toggle.isChecked()
+    assert [c.currentData() for c in screen._swap_group_combos] == values
+    screen.cp_tabs.setCurrentIndex(0)
+    assert not screen.cmb_swap_preset.isVisible()
+    assert source.read_bytes() == before
+
+
+def test_radar_does_not_conflate_memory_and_firmware_or_carry_views_to_another_report(radar_workspace) -> None:
+    from contitool.gui.screens.ars4b_overview import RadarOverview
+    from contitool.gui.widgets.page import Callout
+
+    app, screen, source = radar_workspace
+    overview = screen.page_area.widget().findChild(RadarOverview)
+    assert not overview.findChildren(Callout)
+    overview.details.toggle.click()
+    screen.cp_tabs.setCurrentIndex(1)
+    report = json.loads(source.read_text(encoding="utf-8"))
+    report["state"]["swap_table"] = [{"index": 0, "key": "100090", "level": 3, "licensed": True}]
+    source.write_text(json.dumps(report), encoding="utf-8")
+    screen.open_offline(source)
+    screen.select("cp_keys")
+    app.processEvents()
+    overview = screen.page_area.widget().findChild(RadarOverview)
+    assert overview.isVisible() and not overview.details.toggle.isChecked()
+    assert any("differ" in notice.label.text() and notice.isVisible() for notice in overview.findChildren(Callout))
+    assert screen.page_area.horizontalScrollBar().maximum() == 0
+
+
+def test_radar_long_selection_fits_in_one_or_two_lines(radar_workspace) -> None:
+    from PySide6.QtWidgets import QStyleOptionComboBox
+
+    app, screen, _ = radar_workspace
+    set_lang("ru")
+    screen.cp_tabs.setCurrentIndex(1)
+    selector = screen.cmb_swap_preset
+    for width in (940, 1280, 940):
+        screen.window().resize(width, 720)
+        for _ in range(3):
+            app.processEvents()
+        option = QStyleOptionComboBox()
+        selector.initStyleOption(option)
+        field = selector._label_rect(option)
+        for i in range(selector.count()):
+            text = selector.itemText(i)
+            assert selector.fontMetrics().boundingRect(field, selector._flags, text).height() <= field.height()
+        assert screen.page_area.horizontalScrollBar().maximum() == 0
+
+
+def test_radar_group_animation_includes_the_gap_above_the_footer(radar_workspace, monkeypatch) -> None:
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QPushButton
+
+    from contitool.gui.widgets.page import Section
+
+    app, screen, _ = radar_workspace
+    screen.window().resize(1180, 840)
+    screen.cp_tabs.setCurrentIndex(1)
+    app.processEvents()
+    monkeypatch.setattr(motion, "reduced_motion", lambda: False)
+    page = screen.page_area.widget()
+    panel = next(s for s in page.findChildren(Section) if s.isAncestorOf(screen.cmb_swap_preset))
+    footer = panel.findChild(QPushButton, "PrimaryBtn")
+    groups = panel.findChild(motion.Disclosure)
+    slide = groups.slide
+
+    def button_position() -> int:
+        for _ in range(4):
+            app.processEvents()
+        return footer.mapTo(screen, QPoint()).y()
+
+    closed = button_position()
+    screen._group_toggle.click()
+    slide.pause()
+    slide.setCurrentTime(0)
+    assert button_position() == closed
+    slide.setCurrentTime(slide.duration() // 2)
+    assert button_position() == closed + groups.height()
+    _finish(slide)
+    if slide.state() == QAbstractAnimation.State.Paused:
+        slide.resume()
+    opened = button_position()
+    assert opened > closed and opened == closed + groups.height()
+    screen._group_toggle.click()
+    _finish(slide)
+    assert button_position() == closed
+
+
+def test_literal_ampersands_fit_native_button_and_field_captions(desktop) -> None:
+    from PySide6.QtWidgets import QLabel, QLineEdit, QStyle, QStyleOptionButton
+
+    from contitool.gui.widgets.fields import field_box
+    from contitool.gui.widgets.page import button
+
+    app, win = desktop
+    text = "Reports & files…"
+    control = button(text)
+    control.setParent(win)
+    control.resize(control.sizeHint())
+    control.show()
+    app.processEvents()
+    option = QStyleOptionButton()
+    control.initStyleOption(option)
+    available = control.style().subElementRect(QStyle.SubElement.SE_PushButtonContents, option, control)
+    assert option.text == "Reports && files…"
+    assert control.text() == text
+    assert available.width() >= control.fontMetrics().horizontalAdvance(text)
+    field = QLineEdit()
+    box, _ = field_box(text, field)
+    label = box.findChild(QLabel, "GroupLabel")
+    assert label.text() == "Reports && files…"
+    assert label.buddy() is field and field.accessibleName() == text

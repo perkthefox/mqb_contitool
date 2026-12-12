@@ -190,6 +190,7 @@ The shared code lives under `src/contitool/gui/`.
 | Target names, addresses and selection | `targets.py`, `screens/start.py` and `widgets/vehicle_map.py` |
 | Scan results | `screens/bus.py` and `widgets/topology.py` |
 | ECU identity, navigation and summary | `widgets/unit_screen.py` and `assets/workspace.qss` |
+| 2Q0 radar data and pending settings | `screens/ars4b_overview.py` renders only observed data. `screens/ars4b.py` owns the draft and file views. |
 | Forms and command rows | `widgets/fields.py`, `widgets/action_row.py`, `widgets/commands.py` and `widgets/page.py` |
 | Paths and multiline checkboxes | `widgets/labels.py` |
 | Search in logs and reports | `widgets/find_bar.py` |

@@ -127,6 +127,10 @@ class UnitScreen(QWidget):
         return outer
 
     def _secondary_section(self, layout: QVBoxLayout, key: str, section: Section) -> None:
+        self._fold_section(key, section)
+        layout.addWidget(section)
+
+    def _fold_section(self, key: str, section: Section) -> None:
         """Preserve the disclosure state on refresh without saving it to user settings."""
 
         def remember(opened: bool) -> None:
@@ -136,7 +140,6 @@ class UnitScreen(QWidget):
                 self._expanded_sections.discard(key)
 
         section.make_collapsible(key in self._expanded_sections, remember)
-        layout.addWidget(section)
 
     def _identity_bar(self, family: str, actions: CommandMenu) -> QFrame:
         bar = QFrame()
@@ -243,6 +246,9 @@ class UnitScreen(QWidget):
         self._restore_summary = False
         self.nav.setObjectName("Nav")
         self.nav.setMinimumHeight(66)
+        # A document can be populated while still hidden. Relayout embedded rows
+        # when the viewport first receives its actual width.
+        self.nav.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.nav.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         self.nav_rows: dict[str, NavRow] = {}

@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSizePolicy,
+    QTabBar,
     QVBoxLayout,
     QWidget,
 )
@@ -69,7 +70,8 @@ from contitool.core.ars4b import (
     resolve_companion_db51_for_app_file,
     serialize_ars4b_db51_sidecar,
 )
-from contitool.gui import theme
+from contitool.gui import icons, motion, theme
+from contitool.gui.screens.ars4b_overview import RadarOverview, protection_badge
 from contitool.gui.connection import CanConnection, ensure_ready
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.page import (
@@ -87,7 +89,7 @@ from contitool.gui.widgets.page import (
     set_pill,
     status_readout,
 )
-from contitool.gui.widgets.fields import field_box, ledger_row, metric_strip
+from contitool.gui.widgets.fields import WrappingComboBox, field_box, ledger_row, metric_strip
 from contitool.gui.widgets.commands import CommandMenu
 from contitool.gui.widgets.unit_screen import UnitScreen
 from contitool.gui.worker import OperationRunner
@@ -686,6 +688,7 @@ class Ars4bScreen(UnitScreen):
         self._gateway_bridge = False
         self._gateway_channel = 2
         self._key = "cp_keys"
+        self._cp_view = "overview"
         self._last_rendered_key = ""
 
         self._passport: dict[str, Any] = {}
@@ -732,6 +735,7 @@ class Ars4bScreen(UnitScreen):
         self._swap_group_combos: list[QComboBox] = []
 
         self._build_workspace("13", ARS4B_GROUPS, self._workspace_actions())
+        self.ledger_title.setChecked(False)
 
         self.conn.changed.connect(self._on_conn_or_busy)
         self.runner.busy_changed.connect(self._on_busy_changed)
@@ -766,6 +770,9 @@ class Ars4bScreen(UnitScreen):
         return self._gateway_channel
 
     def _reset_session_state(self) -> None:
+        self._cp_view = "overview"
+        self._expanded_sections.clear()
+        self._last_rendered_key = ""
         self._session_gen += 1
         self._dpdu_xcp_capable = True
         self._passport = {}
@@ -936,6 +943,8 @@ class Ars4bScreen(UnitScreen):
             except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
                 self.note.emit(tr(f"Ошибка загрузки файла ARS4B: {exc}", f"Error loading ARS4B file: {exc}"))
         self._key = target_tab
+        if target_tab == "cp_keys" and self._patch_source_path is not None:
+            self._cp_view = "file"
         self.select(target_tab)
         self.refresh()
         self.changed.emit()
@@ -1187,7 +1196,7 @@ class Ars4bScreen(UnitScreen):
                     )
                 )
                 set_tone(self.pill_source, "warn")
-        elif self._xcp_available():
+        elif self._xcp_available() and not self._status.get("xcp_gate_locked"):
             self.pill_source.setText(tr("Прямой CAN (UDS + XCP)", "Direct CAN (UDS + XCP)"))
             set_tone(self.pill_source, "info")
         else:
@@ -1325,7 +1334,11 @@ class Ars4bScreen(UnitScreen):
         title.setObjectName("PageTitle")
         head_row.addWidget(title)
         head_row.addStretch(1)
-        if self._key in ("cp_keys", "memory"):
+        if self._key == "cp_keys":
+            head_row.insertWidget(1, protection_badge(self._status))
+            if not self._offline_mode and not self._xcp_available():
+                head_row.addWidget(status_readout(tr("Только UDS", "UDS only"), "warn"))
+        elif self._key == "memory":
             if not self._xcp_available():
                 head_row.addWidget(status_readout(tr("XCP недоступен (только UDS)", "XCP unavailable (UDS only)"), "warn"))
             elif bool(self._status.get("xcp_gate_locked")):
@@ -1515,10 +1528,7 @@ class Ars4bScreen(UnitScreen):
 
         # mode == "series_locked": stock unpatched non-X firmware (0155..0401, P380) with FEE block 0x0004 == 0x2345
         sec_mode = self._compact_section(
-            tr(
-                f"Стоковое серийное (не-X) ПО {sw_disp}: особенности чтения и патча",
-                f"Stock Series (non-X) SW {sw_disp}: Reading & Patching Guide",
-            ),
+            tr(f"Ограничения ПО {sw_disp}", f"Software {sw_disp} restrictions"),
             tr(
                 "Чем отличаются инженерные X-прошивки (X371..X390) и стоковые серийные не-X прошивки (0155..0401, P380)",
                 "How engineering X-firmwares (X371..X390) differ from stock series non-X firmwares (0155..0401, P380)",
@@ -1583,144 +1593,92 @@ class Ars4bScreen(UnitScreen):
         return sec_mode
 
     def _build_cp_keys_page(self, lay: QVBoxLayout) -> None:
-        st = self._status
-        keys = self._keys
-
-        fw_banner = self._build_fw_access_banner(page_key="cp_keys")
-        if fw_banner is not None:
-            lay.addWidget(fw_banner)
-
-        # ── Card 1: CP OFF + 4-group SWaP / FeC activation ──
-        sec_patch = self._compact_section(
-            tr(
-                "Деактивация защиты компонентов (CP) и активация SWaP / FeC",
-                "Component Protection (CP) Deactivation & SWaP / FeC Activation",
-            ),
-            tr(
-                "Прямой патч прошивки Code Flash (все версии ПО 2Q0 907 572: 0155..0401, P380, X371..X390): "
-                "отключает защиту компонентов и активирует выбранные функции из 4 групп MQB FeC (1000900x..1000930x).",
-                "Direct Code Flash patch (all 2Q0 907 572 SW versions: 0155..0401, P380, X371..X390): "
-                "disables Component Protection and activates selected features across the 4 MQB FeC groups (1000900x..1000930x).",
-            ),
+        """Show observed data first. Switching views never starts an operation."""
+        lay.setSpacing(12)
+        state = self._status
+        overview = RadarOverview(
+            state, version=str(self._passport.get("sw_version") or "").strip(), offline=self._offline_mode
         )
-        cp_active = st.get("cp_active")
-        if cp_active is True:
-            sec_patch.head.addWidget(status_readout(tr("CP АКТИВНА", "CP ACTIVE"), "err"))
-        elif cp_active is False or st.get("cp_counter") is not None:
-            sec_patch.head.addWidget(status_readout(tr("CP В НОРМЕ", "CP OK"), "ok"))
-        else:
-            sw_badge = str(self._passport.get("sw_version") or "").strip()
-            badge_txt = (
-                tr(f"ПО {sw_badge} · Code Flash", f"SW {sw_badge} · Code Flash")
-                if sw_badge
-                else tr("2Q0 907 572 · Code Flash", "2Q0 907 572 · Code Flash")
-            )
-            sec_patch.head.addWidget(status_readout(badge_txt, "info"))
-
-        cp_cnt = st.get("cp_counter")
-        if cp_cnt is not None:
-            if cp_active:
-                cp_kpi, cp_tone = tr(f"АКТИВНА (счётчик {cp_cnt})", f"ACTIVE (counter {cp_cnt})"), "err"
+        mode, _ = self._classify_fw_mode()
+        access = self._build_fw_access_banner(page_key="cp_keys")
+        if access is not None:
+            if mode == "series_locked" and isinstance(access, Section):
+                self._secondary_section(lay, "access", access)
+            elif mode in ("engineering_x", "series_open"):
+                overview.details.body.addWidget(access)
             else:
-                cp_kpi, cp_tone = tr(f"Норма (счётчик {cp_cnt})", f"OK (counter {cp_cnt})"), "ok"
-        elif cp_active is not None:
-            if cp_active:
-                cp_kpi, cp_tone = tr("АКТИВНА (U110100)", "ACTIVE (U110100)"), "err"
-            else:
-                cp_kpi, cp_tone = tr("Норма (UDS)", "OK (UDS)"), "ok"
-        else:
-            cp_kpi, cp_tone = tr("Не считано", "Not read"), "muted"
+                lay.addWidget(access)
+        if not self._offline_mode and self._xcp_available() and mode not in ("series_locked", "in_vfbl"):
+            overview.details.body.addWidget(hint(tr("XCP UPLOAD 0xF5 (240 Б)", "XCP UPLOAD 0xF5 (240 B)")))
+        self._fold_section("technical", overview.details)
 
-        live_swap_rows = ars4b_describe_swap_table(st.get("swap_table") or [])
-        if live_swap_rows:
-            act_live = [r["code"] for r in live_swap_rows if r["licensed"] and r["level"] > 0]
-            live_sw_kpi = ", ".join(c[-4:] for c in act_live) if act_live else tr("Нет активных", "None active")
-            live_sw_tone = "ok" if act_live else "warn"
-        else:
-            live_sw_kpi, live_sw_tone = tr("Не считано", "Not read"), "muted"
-
-        if self._draft_swap_keep:
-            target_kpi = tr("Не менять SWaP", "Keep factory SWaP")
-            target_tone = "muted"
-        else:
-            t_rows = ars4b_describe_swap_groups(self._draft_swap_groups)
-            t_codes = [r["fsid_short"][-4:] for r in t_rows if r["active"]]
-            target_kpi = ", ".join(t_codes) if t_codes else tr("Все выкл.", "All disabled")
-            target_tone = "info"
-
-        live_cf_patch = st.get("code_flash_patch") if isinstance(st.get("code_flash_patch"), dict) else None
-        if live_cf_patch is not None:
-            if live_cf_patch.get("swap_legacy_caller"):
-                leg_g = live_cf_patch.get("swap_legacy_groups") or []
-                leg_suffix = f" ({', '.join(str(x) for x in leg_g)})" if leg_g else ""
-                cf_kpi = tr(
-                    f"Устаревший SWaP{leg_suffix} — обновите",
-                    f"Legacy SWaP{leg_suffix} — re-flash",
-                )
-                cf_tone = "warn"
-            elif live_cf_patch.get("cp_patched") and live_cf_patch.get("swap_patched"):
-                sw_g_live = live_cf_patch.get("swap_groups") or []
-                cf_kpi = f"CP OFF + SWaP ({', '.join(str(x) for x in sw_g_live)})"
-                cf_tone = "ok"
-            elif live_cf_patch.get("cp_patched"):
-                cf_kpi, cf_tone = tr("Патч: только CP OFF", "Patched: CP OFF only"), "ok"
-            elif live_cf_patch.get("swap_patched"):
-                sw_g_live = live_cf_patch.get("swap_groups") or []
-                cf_kpi = f"Патч SWaP ({', '.join(str(x) for x in sw_g_live)})"
-                cf_tone = "ok"
-            elif int(live_cf_patch.get("patched_sites") or 0) == 0:
-                cf_kpi, cf_tone = tr("Заводской сток", "Factory stock"), "info"
-            else:
-                cf_kpi = tr(
-                    f"Частичный патч ({live_cf_patch.get('patched_sites', 0)}/{live_cf_patch.get('total_sites', 8)})",
-                    f"Partial patch ({live_cf_patch.get('patched_sites', 0)}/{live_cf_patch.get('total_sites', 8)})",
-                )
-                cf_tone = "warn"
-        elif st.get("xcp_gate_locked"):
-            cf_kpi, cf_tone = tr("Заводской сток (51CC)", "Factory stock (51CC)"), "info"
-        else:
-            cf_kpi, cf_tone = tr("Не проверено", "Not probed"), "muted"
-
-        sec_patch.body.addWidget(
-            metric_strip(
-                [
-                    (tr("СТАТУС CP В РАДАРЕ", "LIVE CP STATUS"), cp_kpi, cp_tone),
-                    (tr("ПАТЧ В ПРОШИВКЕ РАДАРА", "LIVE CODE FLASH PATCH"), cf_kpi, cf_tone),
-                    (tr("АКТИВНЫЕ FeC В ОЗУ (3C00)", "ACTIVE RAM FeC (3C00)"), live_sw_kpi, live_sw_tone),
-                    (tr("ЦЕЛЕВОЙ НАБОР FeC", "TARGET FeC SET"), target_kpi, target_tone),
-                ]
-            )
-        )
-
-        if live_cf_patch is not None and live_cf_patch.get("swap_legacy_caller"):
+        # Keep restrictions, unsupported states and outstanding work outside any hidden view.
+        live_cf_patch = state.get("code_flash_patch")
+        if isinstance(live_cf_patch, dict) and live_cf_patch.get("swap_legacy_caller"):
             leg_warn = Callout("warn")
             leg_warn.label.setText(
                 tr(
-                    "<b>Обнаружен устаревший патч SWaP (до rc27):</b> выбранные FeC не активировались в ОЗУ радара "
-                    "(при кодировании висят ошибки <code>U101400 FSAT_CODING2SWAP</code>, а в <code>0x3C00</code> "
-                    "остаются старые заводские коды). Нажмите «Деактивировать CP / SWaP…» или «Патч и прошивка ODX…», "
-                    "чтобы обновить патч.",
-                    "<b>Legacy SWaP patch detected (pre-rc27):</b> selected FeCs did not activate in radar RAM "
-                    "(causing <code>U101400 FSAT_CODING2SWAP</code> coding faults and stale <code>0x3C00</code> codes). "
-                    "Click 'Deactivate CP / activate SWaP…' or 'Patch & flash ODX…' to update the patch.",
+                    "<b>Устаревший патч SWaP (до rc27).</b> В памяти радара (0x3C00) остались заводские "
+                    "коды FeC. Они могут отличаться от прошивки и вызывать ошибку U101400.",
+                    "<b>Legacy SWaP patch (before rc27).</b> The factory FeC codes in radar memory (0x3C00) "
+                    "can differ from the firmware and cause fault U101400.",
                 )
             )
-            sec_patch.body.addWidget(leg_warn)
-
-        if live_cf_patch is not None and live_cf_patch.get("swap_patched"):
-            cf_rows = live_cf_patch.get("swap_rows") or ars4b_describe_patched_swap(live_cf_patch.get("swap_groups") or [])
-            if cf_rows:
-                lbl_cf_sw = group_label(
-                    tr(
-                        "ПРОПАТЧЕННЫЕ ФУНКЦИИ SWaP / FeC В CODE FLASH РАДАРА",
-                        "PATCHED SWaP / FeC FEATURES IN RADAR CODE FLASH",
-                    )
+            lay.addWidget(leg_warn)
+        resume_auto = self._peek_resume_dir("ars4b_auto", dumps=True, state_file="app_state.json")
+        if resume_auto is not None:
+            res_callout = Callout("info")
+            res_callout.label.setText(
+                tr(
+                    f"<b>Чтение было прервано.</b> При следующем запуске оно продолжится с сохранённой позиции "
+                    f"в папке <code>{resume_auto.name}</code>.",
+                    f"<b>Reading was interrupted.</b> The next read will resume from the position saved "
+                    f"in <code>{resume_auto.name}</code>.",
                 )
-                sec_patch.body.addWidget(lbl_cf_sw)
-                sec_patch.body.addWidget(self._build_swap_table(cf_rows))
-        elif live_swap_rows:
-            sec_patch.body.addWidget(self._build_swap_table(live_swap_rows))
+            )
+            lay.addWidget(res_callout)
 
+        views: list[tuple[str, str, QWidget]] = [
+            ("overview", tr("Обзор", "Overview"), overview),
+            ("settings", tr("Параметры", "Settings"), self._build_cp_settings()),
+        ]
+        if self._patch_source_path is not None or self._patch_report is not None:
+            views.append(("file", tr("Файл", "File"), self._build_local_image()))
+        views.append(("keys", tr("Ключи", "Keys"), self._build_radar_keys()))
+
+        self.cp_tabs = QTabBar()
+        self.cp_tabs.setObjectName("RadarTabs")
+        self.cp_tabs.setAccessibleName(tr("Разделы защиты компонентов", "Component protection views"))
+        self.cp_tabs.setExpanding(False)
+        self.cp_tabs.setDrawBase(False)
+        self.cp_tabs.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        lay.addWidget(self.cp_tabs)
+        for key, title, panel in views:
+            i = self.cp_tabs.addTab(title)
+            self.cp_tabs.setTabData(i, key)
+            if key == self._cp_view:
+                self.cp_tabs.setCurrentIndex(i)
+            lay.addWidget(panel)
+
+        def activate(index: int, *, animate: bool = True) -> None:
+            self._cp_view = views[index][0]
+            for i, (_, _, panel) in enumerate(views):
+                panel.setVisible(i == index)
+            if animate:
+                self.page_area.verticalScrollBar().setValue(0)
+                motion.reveal(views[index][2])
+
+        activate(self.cp_tabs.currentIndex(), animate=False)
+        self.cp_tabs.currentChanged.connect(activate)
+
+    def _build_cp_settings(self) -> Section:
+        sec_patch = self._compact_section(
+            tr("Защита и функции радара", "Protection and radar features"),
+            tr(
+                "Здесь показан выбранный набор. Текущие данные радара — на вкладке «Обзор».",
+                "This is your selection. See Overview for data read from the radar.",
+            ),
+        )
         # Simple checkboxes: CP OFF + Keep SWaP (stacked so narrow windows never clip)
         chk_col = QVBoxLayout()
         chk_col.setContentsMargins(0, 2, 0, 2)
@@ -1752,77 +1710,7 @@ class Ars4bScreen(UnitScreen):
         chk_col.addWidget(self.chk_swap_keep)
         sec_patch.body.addLayout(chk_col)
 
-        # Preset selector + 4 human-readable FeC group dropdowns (identical to MrrScreen)
-        self.cmb_swap_preset = QComboBox()
-        cur_tuple = tuple(int(x) for x in self._draft_swap_groups[:4])
-        matched_preset = "custom"
-        for pr in ARS4B_SWAP_PRESETS:
-            self.cmb_swap_preset.addItem(tr(pr["title_ru"], pr["title_en"]), pr["id"])
-            if tuple(pr["groups"]) == cur_tuple:
-                matched_preset = str(pr["id"])
-        self.cmb_swap_preset.addItem(
-            tr("Пользовательская комбинация групп (1000900x..1000930x)", "Custom 4-group combination (1000900x..1000930x)"),
-            "custom",
-        )
-        p_idx = self.cmb_swap_preset.findData(matched_preset)
-        if p_idx >= 0:
-            self.cmb_swap_preset.setCurrentIndex(p_idx)
-        self.cmb_swap_preset.setEnabled(not self._draft_swap_keep)
-        self.cmb_swap_preset.currentIndexChanged.connect(
-            lambda _i, c=self.cmb_swap_preset: self._on_swap_preset_changed(str(c.currentData() or "custom"))
-        )
-        cell_preset, _ = field_box(
-            tr("ГОТОВЫЙ НАБОР ФУНКЦИЙ SWaP / FeC (ПРЕСЕТ)", "SWaP / FeC FEATURE PRESET"),
-            self.cmb_swap_preset,
-            badge_text=f"({cur_tuple[0]}, {cur_tuple[1]}, {cur_tuple[2]}, {cur_tuple[3]})",
-            badge_tone="info",
-            tip=tr(
-                "Выберите готовый пакет под комплектацию автомобиля или настройте каждую из 4 групп FeC ниже. "
-                "Если в машине нет навигации MIB, выбирайте пресет «без pACC», чтобы не висела ошибка B163002.",
-                "Pick a preset matching the car's equipment or customize each of the 4 FeC groups below. "
-                "For cars without MIB navigation, pick a 'without pACC' preset to avoid fault B163002.",
-            ),
-        )
-        sec_patch.body.addWidget(cell_preset)
-
-        grp_grid = QGridLayout()
-        grp_grid.setHorizontalSpacing(12)
-        grp_grid.setVerticalSpacing(8)
-        grp_grid.setColumnStretch(0, 1)
-        grp_grid.setColumnStretch(1, 1)
-        self._swap_group_combos = []
-        for g_idx, g_meta in enumerate(ARS4B_SWAP_GROUPS):
-            cmb_g = QComboBox()
-            for var_code, (_fsid_int, ru_lbl, en_lbl) in g_meta["variants"].items():
-                cmb_g.addItem(tr(ru_lbl, en_lbl), int(var_code))
-            v_i = cmb_g.findData(int(self._draft_swap_groups[g_idx]))
-            if v_i >= 0:
-                cmb_g.setCurrentIndex(v_i)
-            cmb_g.setEnabled(not self._draft_swap_keep)
-            cmb_g.currentIndexChanged.connect(
-                lambda _i, gi=g_idx, c=cmb_g: self._on_swap_group_changed(gi, int(c.currentData() or 0))
-            )
-            self._swap_group_combos.append(cmb_g)
-            cell_g, _ = field_box(
-                tr(g_meta["title_ru"], g_meta["title_en"]),
-                cmb_g,
-            )
-            grp_grid.addWidget(cell_g, g_idx // 2, g_idx % 2)
-        sec_patch.body.addLayout(grp_grid)
-
-        resume_auto = self._peek_resume_dir("ars4b_auto", dumps=True, state_file="app_state.json")
-        if resume_auto is not None:
-            res_callout = Callout("info")
-            res_callout.label.setText(
-                tr(
-                    f"<b>Доступна докачка чтения:</b> предыдущее чтение в <code>{resume_auto.name}</code> "
-                    "было прервано и автоматически продолжится с сохранённого оффсета.",
-                    f"<b>Resumable read available:</b> the previous read in <code>{resume_auto.name}</code> "
-                    "was interrupted and will automatically continue from the saved offset.",
-                )
-            )
-            sec_patch.body.addWidget(res_callout)
-
+        self._add_group_settings(sec_patch)
         btn_auto = self._register_can_btn(
             button(
                 tr("Деактивировать CP / SWaP…", "Deactivate CP / activate SWaP…"),
@@ -1845,142 +1733,210 @@ class Ars4bScreen(UnitScreen):
             slot=self.action_choose_and_patch_file,
         )
         sec_patch.add_footer(btn_auto, btn_patch_flash_odx, btn_pick_offline)
-        lay.addWidget(sec_patch)
+        return sec_patch
 
-        # ── Compact Offline File Patch Card (shown when a file is loaded or patched) ──
-        if self._patch_source_path is not None or self._patch_report is not None:
-            sec_off = self._compact_section(
-                tr("Офлайн-образ приложения на диске", "Offline Application Image on Disk"),
-                tr(
-                    "Проверка, патч CP / SWaP и быстрая прошивка готового образа (.bin / .odx / .frf) без чтения из радара.",
-                    "Inspect, patch CP / SWaP, and flash a local image (.bin / .odx / .frf) without reading over CAN.",
-                ),
-            )
-            src_name = self._patch_source_path.name if self._patch_source_path else "—"
-            lbl_src = QLabel(src_name)
-            lbl_src.setFont(mono_font(12))
-            btn_chg = button(tr("Сменить файл…", "Change file…"), "InlineBtn", slot=self.action_choose_patch_image)
-            c_src, _ = field_box(
-                tr("ВЫБРАННЫЙ ФАЙЛ ОБРАЗА", "SELECTED IMAGE FILE"),
-                lbl_src,
-                trailing=(btn_chg,),
-            )
-            sec_off.body.addWidget(c_src)
+    def _add_group_settings(self, section: Section) -> None:
+        self.cmb_swap_preset = WrappingComboBox()
+        for pr in ARS4B_SWAP_PRESETS:
+            self.cmb_swap_preset.addItem(tr(pr["title_ru"], pr["title_en"]), pr["id"])
+        self.cmb_swap_preset.addItem(tr("Свой набор", "Custom selection"), "custom")
+        self.cmb_swap_preset.currentIndexChanged.connect(
+            lambda _i, c=self.cmb_swap_preset: self._on_swap_preset_changed(str(c.currentData() or "custom"))
+        )
+        cell_preset, _ = field_box(
+            tr("Набор функций SWaP / FeC", "SWaP / FeC preset"),
+            self.cmb_swap_preset,
+            tip=tr(
+                "Выберите готовый пакет под комплектацию автомобиля или настройте каждую из 4 групп FeC ниже. "
+                "Если в машине нет навигации MIB, выбирайте пресет «без pACC», чтобы не висела ошибка B163002.",
+                "Pick a preset matching the car's equipment or customize each of the 4 FeC groups below. "
+                "For cars without MIB navigation, pick a 'without pACC' preset to avoid fault B163002.",
+            ),
+        )
+        section.body.addWidget(cell_preset)
 
-            src_insp = (
-                self._inspect_file_cached(self._patch_source_path)
-                if self._patch_source_path is not None and self._patch_source_path.is_file()
-                else None
+        groups = motion.Disclosure(expanded="groups" in self._expanded_sections)
+        group_layout = QVBoxLayout(groups.content)
+        group_layout.setContentsMargins(0, 8, 0, 0)
+        group_layout.setSpacing(10)
+        self._swap_group_combos = []
+        for g_idx, g_meta in enumerate(ARS4B_SWAP_GROUPS):
+            cmb_g = WrappingComboBox()
+            for var_code, (_fsid_int, ru_lbl, en_lbl) in g_meta["variants"].items():
+                cmb_g.addItem(tr(ru_lbl, en_lbl), int(var_code))
+            cmb_g.currentIndexChanged.connect(
+                lambda _i, gi=g_idx, c=cmb_g: self._on_swap_group_changed(gi, int(c.currentData() or 0))
             )
-            if src_insp is not None:
-                cp_src_txt, cp_src_tone = (
-                    (tr("Отключена (CP OFF)", "Disabled (CP OFF)"), "ok")
-                    if src_insp.get("cp_patched")
-                    else (
-                        (tr("Заводской сток", "Factory stock"), "info")
-                        if src_insp.get("cp_state") == "stock"
-                        else (tr("Частичный патч", "Partial patch"), "warn")
-                    )
+            self._swap_group_combos.append(cmb_g)
+            cell_g, _ = field_box(
+                tr(g_meta["title_ru"], g_meta["title_en"]),
+                cmb_g,
+            )
+            group_layout.addWidget(cell_g)
+
+        self._selection_summary = hint()
+        self._selection_summary.setWordWrap(False)
+        self._sync_group_controls()
+        toggle = button(tr("Отдельные группы", "Individual groups"), "DisclosureBtn")
+        toggle.setCheckable(True)
+        toggle.setChecked("groups" in self._expanded_sections)
+
+        def refresh_caption(opened: bool) -> None:
+            if opened:
+                self._expanded_sections.add("groups")
+            else:
+                self._expanded_sections.discard("groups")
+            icons.decorate(toggle, "down" if opened else "next", size=15)
+
+        refresh_caption(toggle.isChecked())
+        toggle.toggled.connect(refresh_caption)
+        toggle.toggled.connect(groups.expand)
+        self._group_toggle = toggle
+        line = QHBoxLayout()
+        line.addWidget(toggle)
+        line.addStretch(1)
+        line.addWidget(self._selection_summary)
+        # Include the gap inside the clipped area so the footer never jumps on open or close.
+        foldout = QVBoxLayout()
+        foldout.setSpacing(0)
+        foldout.addLayout(line)
+        foldout.addWidget(groups)
+        section.body.addLayout(foldout)
+
+    def _build_local_image(self) -> Section:
+        sec_off = self._compact_section(
+            tr("Файл прошивки", "Firmware file"),
+            tr(
+                "Проверка, патч CP / SWaP и быстрая прошивка готового образа (.bin / .odx / .frf) без чтения из радара.",
+                "Inspect, patch CP / SWaP, and flash a local image (.bin / .odx / .frf) without reading over CAN.",
+            ),
+        )
+        src_name = self._patch_source_path.name if self._patch_source_path else "—"
+        lbl_src = QLabel(src_name)
+        lbl_src.setFont(mono_font(12))
+        btn_chg = button(tr("Сменить файл…", "Change file…"), "InlineBtn", slot=self.action_choose_patch_image)
+        c_src, _ = field_box(
+            tr("Выбранный файл", "Selected file"),
+            lbl_src,
+            trailing=(btn_chg,),
+        )
+        sec_off.body.addWidget(c_src)
+
+        src_insp = (
+            self._inspect_file_cached(self._patch_source_path)
+            if self._patch_source_path is not None and self._patch_source_path.is_file()
+            else None
+        )
+        if src_insp is not None:
+            cp_src_txt, cp_src_tone = (
+                (tr("Отключена (CP OFF)", "Disabled (CP OFF)"), "ok")
+                if src_insp.get("cp_patched")
+                else (
+                    (tr("Заводской сток", "Factory stock"), "info")
+                    if src_insp.get("cp_state") == "stock"
+                    else (tr("Частичный патч", "Partial patch"), "warn")
                 )
-                if src_insp.get("swap_patched"):
-                    sw_g_src = src_insp.get("swap_groups") or []
-                    mode_src = src_insp.get("swap_mode")
-                    if mode_src == "uniform":
-                        sw_src_txt = tr(
-                            f"Патч: уровень {sw_g_src[0]} для всех 4 групп ({', '.join(str(x) for x in sw_g_src)})",
-                            f"Patched: uniform level {sw_g_src[0]} ({', '.join(str(x) for x in sw_g_src)})",
-                        )
-                    else:
-                        sw_src_txt = tr(
-                            f"Патч 4 групп ({', '.join(str(x) for x in sw_g_src)})",
-                            f"Patched 4-group ({', '.join(str(x) for x in sw_g_src)})",
-                        )
-                    sw_src_tone = "ok"
-                elif src_insp.get("swap_legacy_caller"):
+            )
+            if src_insp.get("swap_patched"):
+                sw_g_src = src_insp.get("swap_groups") or []
+                mode_src = src_insp.get("swap_mode")
+                if mode_src == "uniform":
                     sw_src_txt = tr(
-                        "Устаревший патч SWaP (пересохраните для активации в ОЗУ)",
-                        "Legacy SWaP patch (re-save to activate RAM FeC)",
+                        f"Патч: уровень {sw_g_src[0]} для всех 4 групп ({', '.join(str(x) for x in sw_g_src)})",
+                        f"Patched: uniform level {sw_g_src[0]} ({', '.join(str(x) for x in sw_g_src)})",
                     )
-                    sw_src_tone = "warn"
-                elif src_insp.get("swap_state") == "stock":
-                    sw_src_txt, sw_src_tone = tr("Заводской сток", "Factory stock"), "info"
                 else:
-                    sw_src_txt, sw_src_tone = tr("Частичный патч", "Partial patch"), "warn"
-
-                sec_off.body.addWidget(
-                    metric_strip(
-                        [
-                            (tr("ЗАЩИТА CP В ФАЙЛЕ", "CP IN FILE"), cp_src_txt, cp_src_tone),
-                            (tr("ПАТЧ SWaP В ФАЙЛЕ", "SWaP IN FILE"), sw_src_txt, sw_src_tone),
-                            ("CRC-32", str(src_insp.get("crc32_calculated") or "—"), "ok" if src_insp.get("crc32_ok") else "err"),
-                        ]
+                    sw_src_txt = tr(
+                        f"Патч 4 групп ({', '.join(str(x) for x in sw_g_src)})",
+                        f"Patched 4-group ({', '.join(str(x) for x in sw_g_src)})",
                     )
+                sw_src_tone = "ok"
+            elif src_insp.get("swap_legacy_caller"):
+                sw_src_txt = tr(
+                    "Устаревший патч SWaP (пересохраните для активации в ОЗУ)",
+                    "Legacy SWaP patch (re-save to activate RAM FeC)",
                 )
-                src_sw_rows = src_insp.get("swap_rows") or (
-                    ars4b_describe_patched_swap(src_insp["swap_groups"])
-                    if isinstance(src_insp.get("swap_groups"), list)
-                    else []
+                sw_src_tone = "warn"
+            elif src_insp.get("swap_state") == "stock":
+                sw_src_txt, sw_src_tone = tr("Заводской сток", "Factory stock"), "info"
+            else:
+                sw_src_txt, sw_src_tone = tr("Частичный патч", "Partial patch"), "warn"
+
+            sec_off.body.addWidget(
+                metric_strip(
+                    [
+                        (tr("ЗАЩИТА CP В ФАЙЛЕ", "CP IN FILE"), cp_src_txt, cp_src_tone),
+                        (tr("ПАТЧ SWaP В ФАЙЛЕ", "SWaP IN FILE"), sw_src_txt, sw_src_tone),
+                        ("CRC-32", str(src_insp.get("crc32_calculated") or "—"), "ok" if src_insp.get("crc32_ok") else "err"),
+                    ]
                 )
-                if src_sw_rows:
-                    sec_off.body.addWidget(
-                        group_label(
-                            tr(
-                                "ПРОПАТЧЕННЫЕ ФУНКЦИИ SWaP / FeC В ВЫБРАННОЙ ПРОШИВКЕ",
-                                "PATCHED SWaP / FeC FEATURES IN SELECTED FIRMWARE",
-                            )
+            )
+            src_sw_rows = src_insp.get("swap_rows") or (
+                ars4b_describe_patched_swap(src_insp["swap_groups"])
+                if isinstance(src_insp.get("swap_groups"), list)
+                else []
+            )
+            if src_sw_rows:
+                sec_off.body.addWidget(
+                    group_label(
+                        tr(
+                            "ПРОПАТЧЕННЫЕ ФУНКЦИИ SWaP / FeC В ВЫБРАННОЙ ПРОШИВКЕ",
+                            "PATCHED SWaP / FeC FEATURES IN SELECTED FIRMWARE",
                         )
                     )
-                    sec_off.body.addWidget(self._build_swap_table(src_sw_rows))
-
-            if self._patch_report and self._patch_report.get("output"):
-                rep = self._patch_report
-                out_box = Callout("ok")
-                out_box.label.setText(
-                    tr(
-                        f"Сохранена новая пропатченная копия (выбрана для прошивки): <code>{rep['output']}</code>",
-                        f"Saved new patched copy (selected for flashing): <code>{rep['output']}</code>",
-                    )
                 )
-                sec_off.body.addWidget(out_box)
+                sec_off.body.addWidget(self._build_swap_table(src_sw_rows))
 
-            self.btn_apply_patch = button(
-                tr("Сохранить .bin…", "Save .bin…"),
-                "PrimaryBtn",
-                slot=self.action_apply_patch,
+        if self._patch_report and self._patch_report.get("output"):
+            rep = self._patch_report
+            out_box = Callout("ok")
+            out_box.label.setText(
+                tr(
+                    f"Сохранена новая пропатченная копия (выбрана для прошивки): <code>{rep['output']}</code>",
+                    f"Saved new patched copy (selected for flashing): <code>{rep['output']}</code>",
+                )
             )
-            self.btn_apply_patch.setEnabled(self._patch_source_path is not None)
-            self.btn_inspect_patch = button(
-                tr("Проверить патч", "Inspect patch"),
-                slot=self.action_inspect_patch,
-            )
-            self.btn_inspect_patch.setEnabled(self._patch_source_path is not None)
-            off_btns: list[QPushButton] = [self.btn_apply_patch]
-            if self._patch_source_path is not None:
-                btn_pf_loaded = self._register_can_btn(
-                    button(
-                        tr("Патч и прошивка…", "Patch & flash…"),
-                        slot=self.action_patch_and_flash_loaded_file,
-                    ),
-                    needs_xcp=True,
-                    needs_flash_write=True,
-                )
-                off_btns.append(btn_pf_loaded)
-            off_btns.append(self.btn_inspect_patch)
-            if self._app_image_path is not None:
-                odx_sel_off = self._app_image_path.suffix.lower() in (".odx", ".odx-f", ".frf")
-                btn_fl_now = self._register_can_btn(
-                    button(
-                        tr("Прошить образ…", "Flash image…"),
-                        slot=self.action_flash_app,
-                    ),
-                    needs_xcp=not odx_sel_off,
-                    needs_flash_write=not odx_sel_off,
-                )
-                off_btns.append(btn_fl_now)
-            sec_off.add_footer(*off_btns)
-            lay.addWidget(sec_off)
+            sec_off.body.addWidget(out_box)
 
-        # ── Card 2: Radar Keys (IKA / GFA) & Vehicle Pairing ──
+        self.btn_apply_patch = button(
+            tr("Сохранить .bin…", "Save .bin…"),
+            "PrimaryBtn",
+            slot=self.action_apply_patch,
+        )
+        self.btn_apply_patch.setEnabled(self._patch_source_path is not None)
+        self.btn_inspect_patch = button(
+            tr("Проверить патч", "Inspect patch"),
+            slot=self.action_inspect_patch,
+        )
+        self.btn_inspect_patch.setEnabled(self._patch_source_path is not None)
+        off_btns: list[QPushButton] = [self.btn_apply_patch]
+        if self._patch_source_path is not None:
+            btn_pf_loaded = self._register_can_btn(
+                button(
+                    tr("Патч и прошивка…", "Patch & flash…"),
+                    slot=self.action_patch_and_flash_loaded_file,
+                ),
+                needs_xcp=True,
+                needs_flash_write=True,
+            )
+            off_btns.append(btn_pf_loaded)
+        off_btns.append(self.btn_inspect_patch)
+        if self._app_image_path is not None:
+            odx_sel_off = self._app_image_path.suffix.lower() in (".odx", ".odx-f", ".frf")
+            btn_fl_now = self._register_can_btn(
+                button(
+                    tr("Прошить образ…", "Flash image…"),
+                    slot=self.action_flash_app,
+                ),
+                needs_xcp=not odx_sel_off,
+                needs_flash_write=not odx_sel_off,
+            )
+            off_btns.append(btn_fl_now)
+        sec_off.add_footer(*off_btns)
+        return sec_off
+
+    def _build_radar_keys(self) -> Section:
+        keys = self._keys
         sec_keys = self._compact_section(
             tr("Ключи радара (IKA + GFA) и привязка к автомобилю", "Radar Keys (IKA + GFA) & Vehicle Pairing"),
             tr(
@@ -2019,7 +1975,7 @@ class Ars4bScreen(UnitScreen):
         ed_ika = QLineEdit(ika.upper())
         ed_ika.setFont(mono_font(12))
         ed_ika.setReadOnly(True)
-        ed_ika.setPlaceholderText(tr("Нажмите «Считать ключи (XCP)»", "Click 'Read keys (XCP)'"))
+        ed_ika.setPlaceholderText(tr("Не считано", "Not read"))
         ed_ika.setCursorPosition(0)
         btn_cp_ika = copy_button(slot=lambda: self._copy_text(ika.upper(), "IKA"))
         c_ika, _ = field_box(
@@ -2034,7 +1990,7 @@ class Ars4bScreen(UnitScreen):
         ed_gfa = QLineEdit(gfa.upper())
         ed_gfa.setFont(mono_font(12))
         ed_gfa.setReadOnly(True)
-        ed_gfa.setPlaceholderText(tr("Нажмите «Считать ключи (XCP)»", "Click 'Read keys (XCP)'"))
+        ed_gfa.setPlaceholderText(tr("Не считано", "Not read"))
         ed_gfa.setCursorPosition(0)
         btn_cp_gfa = copy_button(slot=lambda: self._copy_text(gfa.upper(), "GFA"))
         c_gfa, _ = field_box(
@@ -2058,8 +2014,9 @@ class Ars4bScreen(UnitScreen):
         cur_ika_init = ika.upper() if self._draft_cur_ika is None else self._draft_cur_ika
         self.ed_cur_ika = QLineEdit(cur_ika_init)
         self.ed_cur_ika.setFont(mono_font(12))
-        self.ed_cur_ika.setPlaceholderText(
-            tr("Пусто = считать текущий IKA автоматически", "Blank = read current IKA automatically")
+        self.ed_cur_ika.setPlaceholderText(tr("Авточтение", "Automatic read"))
+        self.ed_cur_ika.setToolTip(
+            tr("Пустое поле означает автоматическое чтение.", "Leave this field blank to read the value automatically.")
         )
         self.ed_cur_ika.textChanged.connect(lambda t: setattr(self, "_draft_cur_ika", t))
         btn_use_ika = button(
@@ -2078,7 +2035,7 @@ class Ars4bScreen(UnitScreen):
 
         self.ed_new_ika = QLineEdit(self._draft_new_ika)
         self.ed_new_ika.setFont(mono_font(12))
-        self.ed_new_ika.setPlaceholderText(tr("Пусто = не менять IKA", "Blank = keep current IKA"))
+        self.ed_new_ika.setPlaceholderText(tr("Без изменений", "No change"))
         self.ed_new_ika.textChanged.connect(lambda t: setattr(self, "_draft_new_ika", t))
         c_new_ika, b_new_ika = field_box(
             tr("НОВЫЙ IKA (DID 0x00BE, ОПЦИОНАЛЬНО)", "NEW IKA (DID 0x00BE, OPTIONAL)"),
@@ -2128,7 +2085,7 @@ class Ars4bScreen(UnitScreen):
             button(tr("Записать ключи…", "Write keys (UDS)…"), "PrimaryBtn", slot=self.action_write_keys),
         )
         sec_keys.add_footer(btn_wr_keys, btn_rd_keys, btn_rd_keys_vfbl)
-        self._secondary_section(lay, "keys", sec_keys)
+        return sec_keys
 
     def _build_swap_table(self, decoded_rows: list[dict[str, Any]]) -> QFrame:
         wrap = QFrame()
@@ -2875,23 +2832,45 @@ class Ars4bScreen(UnitScreen):
 
     # ────────────────────────────── SWaP Option Handlers ──────────────────────────────
 
+    def _sync_group_controls(self) -> None:
+        """Synchronize the visible draft without replacing the panel, focus or scroll position."""
+        groups = tuple(self._draft_swap_groups)
+        preset = next((p["id"] for p in ARS4B_SWAP_PRESETS if tuple(p["groups"]) == groups), "custom")
+        for control, value in zip([self.cmb_swap_preset, *self._swap_group_combos], (preset, *groups), strict=True):
+            control.setEnabled(not self._draft_swap_keep)
+            index = control.findData(value)
+            if index >= 0 and index != control.currentIndex():
+                with QSignalBlocker(control):
+                    control.setCurrentIndex(index)
+            control.setToolTip(control.currentText())
+
+        if self._draft_swap_keep:
+            caption = tr("Без изменений", "Unchanged")
+        else:
+            values = ars4b_describe_swap_groups(groups)
+            codes = ", ".join(row["fsid_short"][-4:] for row in values if row["active"])
+            caption = tr("Выбранные FeC", "Selected FeCs") + "  " + (codes or tr("нет", "none"))
+        self._selection_summary.setText(caption)
+        self._selection_summary.setToolTip(tr("Значения групп", "Group values") + f"  {groups}")
+
     def _on_swap_keep_toggled(self, checked: bool) -> None:
         self._draft_swap_keep = bool(checked)
-        self._render_page()
+        self._sync_group_controls()
 
     def _on_swap_preset_changed(self, preset_id: str) -> None:
         if preset_id == "custom":
+            self._group_toggle.setChecked(True)
             return
         for pr in ARS4B_SWAP_PRESETS:
             if str(pr["id"]) == preset_id:
                 self._draft_swap_groups = [int(x) for x in pr["groups"]]
-                self._render_page()
+                self._sync_group_controls()
                 return
 
     def _on_swap_group_changed(self, group_idx: int, value: int) -> None:
         if 0 <= group_idx < 4 and self._draft_swap_groups[group_idx] != int(value):
             self._draft_swap_groups[group_idx] = int(value)
-            self._render_page()
+            self._sync_group_controls()
 
     def _effective_swap_groups(self) -> tuple[int, int, int, int] | None:
         if self._draft_swap_keep:
@@ -3609,6 +3588,7 @@ class Ars4bScreen(UnitScreen):
         if path is None or not self._validate_raw_binary_file(path):
             return
         self._patch_source_path = path
+        self._cp_view = "file"
         self.note.emit(tr(f"Выбран образ для патча: {path.name}", f"Image selected for patching: {path.name}"))
         self._render_page()
 
@@ -3788,6 +3768,7 @@ class Ars4bScreen(UnitScreen):
         if self._app_image_path is None:
             return
         self._patch_source_path = self._app_image_path
+        self._cp_view = "file"
         self.select("cp_keys")
         self.action_apply_patch()
 
