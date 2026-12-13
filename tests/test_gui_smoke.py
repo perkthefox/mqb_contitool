@@ -390,7 +390,17 @@ def test_system_language_detection_and_disclaimer_live_switch(monkeypatch) -> No
     for ru_loc in ("ru", "ru_RU", "ru-RU", "ru_RU.UTF-8", "Russian_Russia.1251"):
         assert lang_from_locale(ru_loc) == "ru"
         assert detect_system_lang(ru_loc) == "ru"
-    for other_loc in ("en_US", "en-GB", "de_DE", "tr_TR", "pl_PL", "zh_CN", "C", ""):
+    for locale, expected in (
+        ("tr_TR", "tr"),
+        ("tr-TR.UTF-8", "tr"),
+        ("Turkish_Turkey.1254", "tr"),
+        ("zh_CN", "zh"),
+        ("zh-Hans-CN", "zh"),
+        ("Chinese_China.936", "zh"),
+    ):
+        assert lang_from_locale(locale) == expected
+        assert detect_system_lang(locale) == expected
+    for other_loc in ("en_US", "en-GB", "de_DE", "pl_PL", "C", ""):
         assert lang_from_locale(other_loc) == "en"
         assert detect_system_lang(other_loc) == "en"
 

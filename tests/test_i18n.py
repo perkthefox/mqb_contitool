@@ -44,7 +44,7 @@ def test_bundled_languages_have_one_contract() -> None:
     reference = bundled()["en"]
     paths = sorted(BUNDLED_DIR.glob("*.json"))
     codes = {read_catalog(path).language for path in paths}
-    assert {"ru", "en"} <= codes
+    assert {"ru", "en", "tr", "zh"} <= codes
     assert len(codes) == len(paths)
     assert set(i18n.available_languages()) == codes
     assert not i18n.language_problems()
@@ -187,6 +187,46 @@ def test_language_specific_display_preserves_exported_records_and_codes(packs: P
     assert i18n.localized(*deepcopy(record)) == "Calculateur 0x11"
     assert i18n.localized(*i18n.source_pair("labels.targets.full_can_bus")) == "Bus CAN complet"
     assert i18n.source_text("common.file", "ru") == "Файл"
+
+
+def test_loaded_diagnostics_use_the_current_language_without_rewriting_history(packs: Path) -> None:
+    from contitool.gui.diagnostics import display_fault
+
+    i18n.set_lang("en")
+    code, (display, russian, english) = next(iter(dtc.BCM_DTCS.items()))
+    recorded = {
+        "code": f"0x{code:06X}",
+        "display": display,
+        "description": english,
+        "status": "0x0B",
+        "status_text": dtc.status_text(11),
+    }
+    saved = recorded.copy()
+    i18n.set_lang("ru")
+    current = display_fault(recorded, "bcm")
+    assert current["description"] == russian
+    assert current["status_text"] == dtc.status_text(11)
+    assert recorded == saved
+    vendor = {"description": "OEM", "code": "unrecognized", "status_text": "Custom status"}
+    assert display_fault(vendor, "bcm") == vendor
+
+
+def test_saved_radar_rows_retranslate_only_the_captions(packs: Path) -> None:
+    from contitool.core.ars4b import ars4b_describe_patched_swap
+    from contitool.gui.ars4b.reports import feature_rows
+
+    i18n.set_lang("en")
+    groups = [0, 0, 0, 0]
+    saved = ars4b_describe_patched_swap(groups)
+    original = deepcopy(saved)
+    i18n.set_lang("ru")
+    current = feature_rows({"swap_rows": saved, "swap_groups": groups})
+    assert current == ars4b_describe_patched_swap(groups)
+    assert saved == original
+    assert current[0]["status_text"] != original[0]["status_text"]
+    assert feature_rows({"swap_rows": saved}) == original
+    foreign = [{"code": "vendor", "label": "Custom label"}]
+    assert feature_rows({"swap_rows": foreign, "swap_groups": groups}) == foreign
 
 
 @pytest.mark.parametrize("value", ["", "../ru", "fr.json", "fr////", "a", "foo-", "EN@extra", "zh_CN/.."])

@@ -72,6 +72,26 @@ def _french(scan: str = "Analyser le bus") -> Path:
     return path
 
 
+def test_all_shipped_languages_are_selectable_without_losing_the_workspace(window) -> None:
+    app, win = window
+    switch = win.header.language
+    assert switch.selector.isVisible()
+    for code, name in (("en", "English"), ("tr", "Türkçe"), ("zh", "简体中文"), ("ru", "Русский")):
+        win.start_screen.set_target_kind("fpke")
+        action = switch.language_actions[code]
+        assert action.text() == name
+        action.trigger()
+        app.processEvents()
+        assert switch.selector.text() == code.upper()
+        assert action.isChecked()
+        assert i18n.get_lang() == resolve_startup_lang() == code
+        assert win.start_screen.selected_target_kind() == "fpke"
+        assert win.start_screen.btn_read.text() == bundled()[code].messages["ui.start.read_17_cluster"]
+        assert win.menu_file.title() == bundled()[code].messages["common.file"]
+        assert not win.runner.is_busy
+        assert not win.start_screen.scroll.horizontalScrollBar().maximum()
+
+
 def test_main_window_and_disclaimer_switch_together_and_save_the_selection(
     window, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -168,6 +188,24 @@ def test_translation_files_menu_and_non_destructive_cancel(
     finally:
         dialog.reject()
     assert QSettings().value(LANGUAGE_SETTING) == initial
+
+
+def test_narrow_picker_can_wrap_a_long_community_label(window) -> None:
+    app, win = window
+    title = "Centrale électrique et électronique de carrosserie"
+    pack = Catalog("fr", "Français", {"labels.targets.central_electrics": title})
+    directory = i18n.language_directory()
+    directory.mkdir(exist_ok=True, parents=True)
+    (directory / "fr.json").write_text(serialize(pack), encoding="utf-8")
+    i18n.reload_languages()
+    i18n.set_lang("fr")
+    app.processEvents()
+    start = win.start_screen
+    name = start._target_cards["bcm"].lbl_name
+    assert name.text() == title
+    assert name.wordWrap()
+    assert name.height() >= name.heightForWidth(name.width()) - 1
+    assert start.scroll.horizontalScrollBar().maximum() == 0
 
 
 def test_native_qt_button_captions_follow_contitool(window) -> None:
