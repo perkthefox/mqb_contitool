@@ -134,7 +134,7 @@ pip install -r requirements.txt
 python3 conti_cp_tool.py         # без аргументов — GUI; с подкомандой — CLI
 ```
 
-Сборка `.exe` / `.app` / `.dmg` локально: `pip install -r requirements-dev.txt && python3 scripts/build_release.py` (выход в `dist/release/`).
+Для сборки `.exe`, `.app` или `.dmg` выполните `pip install -r requirements-dev.txt`, затем `python3 scripts/build_release.py`. Архивы появятся в `dist/release/`. При повторном запуске используется кеш PyInstaller. Для чистой сборки добавьте `--clean`.
 
 ---
 

@@ -134,7 +134,7 @@ pip install -r requirements.txt
 python3 conti_cp_tool.py         # no args -> Desktop GUI; subcommand -> CLI
 ```
 
-Build standalone packages locally: `pip install -r requirements-dev.txt && python3 scripts/build_release.py` (output in `dist/release/`).
+Run `pip install -r requirements-dev.txt`, then `python3 scripts/build_release.py` to build standalone packages in `dist/release/`. Repeat builds reuse the PyInstaller cache. Add `--clean` for a clean build.
 
 ---
 

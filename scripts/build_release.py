@@ -2,11 +2,12 @@
 """Cross-platform standalone release builder for ContiTool (.exe / .app / .dmg / .zip).
 
 Usage:
-  python3 scripts/build_release.py
+  python3 scripts/build_release.py [--clean]
 """
 
 from __future__ import annotations
 
+import argparse
 import os
 from pathlib import Path
 import platform
@@ -92,16 +93,15 @@ def _zip_directory(source_dir: Path, zip_path: Path, arc_prefix: str = "") -> No
                 zf.write(item, arcname)
 
 
-def build() -> None:
+def build(*, clean: bool = False) -> None:
     import PyInstaller.__main__
 
-    build_dir = ROOT_DIR / "build"
+    # Only PyInstaller's work area belongs to this build. In particular,
+    # build/reskin previews and dist/*.whl must survive a desktop rebuild.
+    build_dir = ROOT_DIR / "build" / "standalone"
     dist_dir = ROOT_DIR / "dist"
     rel_dir = dist_dir / "release"
-    if build_dir.exists():
-        shutil.rmtree(build_dir)
-    if dist_dir.exists():
-        shutil.rmtree(dist_dir)
+    build_dir.mkdir(parents=True, exist_ok=True)
     rel_dir.mkdir(parents=True, exist_ok=True)
 
     icon_path = _generate_icons(build_dir / "icons")
@@ -112,7 +112,6 @@ def build() -> None:
         str(ROOT_DIR / "conti_cp_tool.py"),
         "--name=ContiTool",
         "--noconfirm",
-        "--clean",
         "--noupx",
         "--windowed",
         f"--paths={SRC_DIR}",
@@ -127,6 +126,8 @@ def build() -> None:
         "--hidden-import=usb",
         "--hidden-import=gs_usb",
     ]
+    if clean:
+        pyi_args.append("--clean")
     for pattern in ("*.qss", "*.svg", "*.webp"):
         source = SRC_DIR / "contitool/gui/assets" / pattern
         pyi_args.append(f"--add-data={source}{os.pathsep}contitool/gui/assets")
@@ -199,4 +200,6 @@ def _copy_legal_files(app_folder: Path) -> None:
 
 
 if __name__ == "__main__":
-    build()
+    parser = argparse.ArgumentParser(description="Build standalone ContiTool archives.")
+    parser.add_argument("--clean", action="store_true", help="Discard PyInstaller's cache before packaging.")
+    build(clean=parser.parse_args().clean)

@@ -20,10 +20,12 @@
    ```bash
    python -m venv .venv
    .venv/bin/pip install -e ".[dev]"          # Windows: .venv\Scripts\pip
-   QT_QPA_PLATFORM=offscreen .venv/bin/pytest -q
+   QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q -n 4 --dist worksteal --durations=10
    .venv/bin/python conti_cp_tool.py           # GUI; с аргументами — CLI
    ```
 3. Откройте pull request в `main` и заполните шаблон.
+
+Полный набор тестов в CI распределяется между четырьмя процессами. Для проверки одного теста или пошаговой отладки уберите `-n 4 --dist worksteal`. Если сборка приложения не нужна, для тестов достаточно `pip install -e ".[test]"`. В PowerShell задайте `$env:QT_QPA_PLATFORM = "offscreen"`, затем используйте `.venv\Scripts\python.exe -m pytest -q -n 4 --dist worksteal`.
 
 ### Правила кода
 
@@ -63,10 +65,12 @@
    ```bash
    python -m venv .venv
    .venv/bin/pip install -e ".[dev]"          # Windows: .venv\Scripts\pip
-   QT_QPA_PLATFORM=offscreen .venv/bin/pytest -q
+   QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q -n 4 --dist worksteal --durations=10
    .venv/bin/python conti_cp_tool.py           # GUI; with arguments — CLI
    ```
 3. Open a pull request against `main` and fill in the template.
+
+CI runs the full test suite across four worker processes. Omit `-n 4 --dist worksteal` for a single test or step-by-step debugging. For a test-only environment use `pip install -e ".[test]"`. In PowerShell, set `$env:QT_QPA_PLATFORM = "offscreen"` and run `.venv\Scripts\python.exe -m pytest -q -n 4 --dist worksteal`.
 
 ### Code rules
 
