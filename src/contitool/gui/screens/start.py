@@ -66,11 +66,11 @@ class _TargetButton(QPushButton):
         self.toggled.connect(self._mark_selected)
         self._mark_selected(False)
 
-    def enterEvent(self, event) -> None:  # noqa: ANN001, N802
+    def enterEvent(self, event) -> None:
         super().enterEvent(event)
         self.hovered.emit(self.target.code)
 
-    def leaveEvent(self, event) -> None:  # noqa: ANN001, N802
+    def leaveEvent(self, event) -> None:
         super().leaveEvent(event)
         self.hovered.emit("")
 
@@ -174,14 +174,14 @@ class StartScreen(QWidget):
         self._conn = conn
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        root.addWidget(self.scroll)
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        root.addWidget(self.scroll_area)
 
         canvas = QWidget()
         canvas.setObjectName("PageCanvas")
-        self.scroll.setWidget(canvas)
+        self.scroll_area.setWidget(canvas)
         outer = QHBoxLayout(canvas)
         outer.setContentsMargins(30, 18, 30, 14)
         column = QWidget()

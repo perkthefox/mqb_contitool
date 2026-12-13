@@ -8,7 +8,10 @@ from typing import TYPE_CHECKING, Any
 
 from PySide6.QtWidgets import QMessageBox
 
-from contitool.core.ars4b import is_ars4b_odx_or_frf_bytes, resolve_companion_db51_for_app_file
+from contitool.core.ars4b import (
+    is_ars4b_odx_or_frf_bytes,
+    resolve_companion_db51_for_app_file,
+)
 from contitool.gui.ars4b.actions.compat import call_ars4b
 from contitool.gui.ars4b.reports import format_result
 from contitool.gui.dialogs.ars4b import Ars4bAutoPatchDialog, Ars4bFlashDialog

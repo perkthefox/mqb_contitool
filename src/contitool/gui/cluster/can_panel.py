@@ -456,7 +456,10 @@ class ClusterCanPanel(QWidget):
 
         def task(rep: Any) -> dict[str, Any]:
             if is_kombi:
-                from contitool.can.kombi import _managed_kombi_session, kombi_run_procedure
+                from contitool.can.kombi import (
+                    _managed_kombi_session,
+                    kombi_run_procedure,
+                )
 
                 if via_gw and existing is None:
                     with _managed_kombi_session(port, interface=iface, keep_open=False, via_gateway=True) as lnk:
@@ -526,7 +529,10 @@ class ClusterCanPanel(QWidget):
         if self.runner.is_busy:
             return
         if self.kombi_mode:
-            from contitool.can.kombi import can_kombi_run_sl7_action, kombi_run_procedure
+            from contitool.can.kombi import (
+                can_kombi_run_sl7_action,
+                kombi_run_procedure,
+            )
 
             if self.via_gateway and proc_id in ("ensure_sl7", "ensure_level8"):
                 if not services.ensure_ready(self.conn, self) or not _qt_valid(self):

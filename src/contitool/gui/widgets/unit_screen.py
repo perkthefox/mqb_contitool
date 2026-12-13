@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -110,6 +110,8 @@ class NavRow(QWidget):
 
 class UnitScreen(QWidget):
     """One layout for all seven workspaces, including both cluster variants."""
+
+    close_requested = Signal()
 
     def _device_commands(
         self, poll: Callable[[], object], export: Callable[[], object], terminal: Callable[[], object]
@@ -328,7 +330,7 @@ class UnitScreen(QWidget):
     def _show_ledger_indicator(self, expanded: bool) -> None:
         icons.decorate(self.ledger_title, "down" if expanded else "next", size=16)
 
-    def _on_nav(self, item: QListWidgetItem | None, _prev: QListWidgetItem | None) -> None:
+    def _on_nav(self, item: QListWidgetItem | None, prev: QListWidgetItem | None) -> None:
         key = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
         if key not in self.nav_rows:
             return

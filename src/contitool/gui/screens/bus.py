@@ -44,7 +44,6 @@ from contitool.gui.worker import OperationRunner
 from contitool.i18n import subscribe_lang_change, tr
 
 
-
 class BusScreen(QWidget):
     """Interactive topology view of all ECUs discovered on Diagnosis CAN or a direct bench harness."""
 

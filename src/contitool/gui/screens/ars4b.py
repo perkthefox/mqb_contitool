@@ -82,7 +82,6 @@ class Ars4bScreen(UnitScreen):
     """Workspace for VAG MQB 13 ACC Radar — Continental ARS4B (2Q0 907 572)."""
 
     changed = Signal()
-    close_requested = Signal()
     open_terminal_requested = Signal(str)
     note = Signal(str)
 

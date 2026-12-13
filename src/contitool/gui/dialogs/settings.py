@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QButtonGroup, QCheckBox, QRadioButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QCheckBox,
+    QRadioButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from contitool import __version__
 from contitool.gui import motion
@@ -28,7 +34,7 @@ class SettingsDialog(Dialog):
         self.check_now_requested = False
 
         self.animations = QCheckBox(tr("ui.dialog.settings.smooth_transitions"))
-        self.animations.setChecked(QSettings().value(motion.SETTING, True, type=bool))
+        self.animations.setChecked(bool(QSettings().value(motion.SETTING, True, type=bool)))
         self.body.addWidget(self.animations)
         if motion.reduced_motion():
             self.animations.setChecked(False)

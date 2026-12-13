@@ -442,7 +442,6 @@ class MrrScreen(UnitScreen):
     """Unified architectural workspace for 13 ACC Radar (Bosch MRRevo14F Gen1 3Q0 & Gen2 5Q0/3QF)."""
 
     changed = Signal()
-    close_requested = Signal()
     open_terminal_requested = Signal(str)
     note = Signal(str)
 

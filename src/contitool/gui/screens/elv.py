@@ -559,7 +559,6 @@ class ElvScreen(UnitScreen):
     """Unified workspace for 2B ELV / J764 (Marquardt 3Q0 905 861) matching BcmScreen and MrrScreen."""
 
     changed = Signal()
-    close_requested = Signal()
     open_terminal_requested = Signal(str)
     note = Signal(str)
 

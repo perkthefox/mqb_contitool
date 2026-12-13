@@ -37,7 +37,7 @@ def reduced_motion() -> bool:
 
 
 def enabled(widget: QWidget) -> bool:
-    return widget.isVisible() and not reduced_motion() and QSettings().value(SETTING, True, type=bool)
+    return widget.isVisible() and not reduced_motion() and bool(QSettings().value(SETTING, True, type=bool))
 
 
 def transition(parent: QWidget, duration: int) -> QVariantAnimation:
@@ -105,13 +105,21 @@ class _Reveal(QWidget):
 
     def start(self) -> None:
         self.animation.stop()
-        self.setGeometry(self.parentWidget().rect())
+        view = self.parentWidget()
+        if view is None:
+            return
+        self.setGeometry(view.rect())
         self.raise_()
         self.show()
         self.animation.start()
 
     def _frame(self, _alpha: int) -> None:
-        self.setGeometry(self.parentWidget().rect())
+        view = self.parentWidget()
+        if view is None:
+            self.animation.stop()
+            self.hide()
+            return
+        self.setGeometry(view.rect())
         self.update()
 
     def paintEvent(self, event) -> None:

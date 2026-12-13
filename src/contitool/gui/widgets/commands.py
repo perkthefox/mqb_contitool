@@ -3,12 +3,25 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from weakref import ref
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QMenu, QPushButton
+from PySide6.QtWidgets import QMenu, QPushButton, QWidget
 
 from contitool.gui import icons
+
+
+class PageActions(dict[str, QPushButton | QAction]):
+    """Preserve both the gateway's actions[key] lookup and Qt's widget.actions() API."""
+
+    def __init__(self, owner: QWidget) -> None:
+        super().__init__()
+        self._owner = ref(owner)
+
+    def __call__(self) -> list[QAction]:
+        owner = self._owner()
+        return QWidget.actions(owner) if owner is not None else []
 
 
 class CommandMenu(QPushButton):

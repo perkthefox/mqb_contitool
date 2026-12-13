@@ -6,7 +6,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
 from contitool.core.ars4b import (
     ARS4B_APP_BASE,
@@ -17,7 +26,11 @@ from contitool.core.ars4b import (
     ARS4B_VFBL_BASE,
     ARS4B_VFBL_SIZE,
 )
-from contitool.gui.ars4b.fields import build_swap_table, compact_section, open_folder_on_disk
+from contitool.gui.ars4b.fields import (
+    build_swap_table,
+    compact_section,
+    open_folder_on_disk,
+)
 from contitool.gui.ars4b.pages.access import build_access_banner
 from contitool.gui.ars4b.reports import feature_rows, format_size
 from contitool.gui.theme import mono_font, set_tone

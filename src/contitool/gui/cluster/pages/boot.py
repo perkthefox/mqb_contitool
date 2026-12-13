@@ -5,13 +5,29 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
 from contitool.core.fpke import analyze_fpke_dflash_fbl_key
 from contitool.gui.cluster.fields import compact_section, copy_hex
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.fields import field_box
-from contitool.gui.widgets.page import Callout, Section, button, group_label, status_readout, vdivider
+from contitool.gui.widgets.page import (
+    Callout,
+    Section,
+    button,
+    group_label,
+    status_readout,
+    vdivider,
+)
 from contitool.i18n import tr
 
 if TYPE_CHECKING:

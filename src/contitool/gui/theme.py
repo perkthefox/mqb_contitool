@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from string import Template
-import sys
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (
@@ -160,7 +160,7 @@ class _Style(QProxyStyle):
         QStyle.PrimitiveElement.PE_IndicatorItemViewItemCheck,
     )
 
-    def sizeFromContents(self, ct, option, size, widget=None) -> QSize:  # noqa: ANN001, N802 (Qt override)
+    def sizeFromContents(self, ct, option, size, widget=None) -> QSize:
         sz = super().sizeFromContents(ct, option, size, widget)
         if ct == QStyle.ContentsType.CT_PushButton and widget is not None:
             name = widget.objectName()
@@ -169,7 +169,7 @@ class _Style(QProxyStyle):
                 sz.setWidth(sz.width() + extra)
         return sz
 
-    def drawPrimitive(self, element, option, painter, widget=None) -> None:  # noqa: N802 (Qt override)
+    def drawPrimitive(self, element, option, painter, widget=None) -> None:
         if element == QStyle.PrimitiveElement.PE_IndicatorRadioButton:
             self._draw_radio(option, painter)
             return
@@ -242,7 +242,7 @@ class _Style(QProxyStyle):
         painter.restore()
 
     @staticmethod
-    def _draw_radio(option, painter) -> None:  # noqa: ANN001 (Qt option types)
+    def _draw_radio(option, painter) -> None:
         r = QRectF(option.rect)
         side = min(r.width(), r.height(), 16.0) - 1
         box = QRectF(r.x() + 0.5, r.center().y() - side / 2, side, side)

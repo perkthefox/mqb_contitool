@@ -7,7 +7,11 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QVBoxLayout
 
-from contitool.core.ars4b import ARS4B_SWAP_GROUPS, ARS4B_SWAP_PRESETS, ars4b_describe_swap_groups
+from contitool.core.ars4b import (
+    ARS4B_SWAP_GROUPS,
+    ARS4B_SWAP_PRESETS,
+    ars4b_describe_swap_groups,
+)
 from contitool.gui import icons, motion
 from contitool.gui.ars4b.fields import compact_section
 from contitool.gui.widgets.fields import WrappingComboBox, field_box

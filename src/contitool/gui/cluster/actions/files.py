@@ -337,7 +337,10 @@ def compare_immo_with_file(screen: FpkeScreen, other_path: Path | None = None) -
             passport_b = json.loads(other_path.read_text(encoding="utf-8"))
         else:
             raw_b = other_path.read_bytes()
-            from contitool.core.kombi import extract_kombi_immo_passport, is_kombi_dflash
+            from contitool.core.kombi import (
+                extract_kombi_immo_passport,
+                is_kombi_dflash,
+            )
 
             if is_kombi_dflash(raw_b):
                 passport_b = extract_kombi_immo_passport(raw_b)

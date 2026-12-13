@@ -27,7 +27,13 @@ from contitool.gui.cluster.fields import (
 )
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.fields import field_box
-from contitool.gui.widgets.page import Section, button, copy_button, group_label, status_readout
+from contitool.gui.widgets.page import (
+    Section,
+    button,
+    copy_button,
+    group_label,
+    status_readout,
+)
 from contitool.i18n import tr
 
 if TYPE_CHECKING:

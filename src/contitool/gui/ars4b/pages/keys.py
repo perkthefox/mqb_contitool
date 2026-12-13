@@ -9,7 +9,13 @@ from PySide6.QtWidgets import QCheckBox, QGridLayout, QLineEdit, QWidget
 from contitool.gui.ars4b.fields import bind_hex_validator, compact_section, copy_text
 from contitool.gui.theme import mono_font
 from contitool.gui.widgets.fields import field_box
-from contitool.gui.widgets.page import Section, button, copy_button, divider, status_readout
+from contitool.gui.widgets.page import (
+    Section,
+    button,
+    copy_button,
+    divider,
+    status_readout,
+)
 from contitool.i18n import tr
 
 if TYPE_CHECKING:

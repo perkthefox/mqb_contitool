@@ -104,7 +104,7 @@ def test_narrow_picker_and_terminal_have_reachable_actions(desktop, language) ->
     for code, option in start._target_cards.items():
         start.set_target_kind(code)
         app.processEvents()
-        assert start.scroll.horizontalScrollBar().maximum() == 0
+        assert start.scroll_area.horizontalScrollBar().maximum() == 0
         assert option.accessibleName() and option.lbl_name.width() >= option.lbl_name.minimumSizeHint().width()
         action = start.btn_scan if code == "all" else start.btn_read
         assert action.width() >= action.sizeHint().width()

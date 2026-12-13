@@ -43,3 +43,23 @@ def test_theme_still_produces_status_icons() -> None:
     icon = theme.dot_icon(theme.OK)
     assert icon.availableSizes() == [QSize(12, 12)]
     assert theme.dot_icon("#ff4455", size=8).availableSizes() == [QSize(16, 16)]
+
+
+def test_reskin_keeps_native_widget_methods_and_screen_close_signals() -> None:
+    from PySide6.QtGui import QAction
+
+    from contitool.gui.app import create_window
+
+    app, window = create_window()
+    try:
+        assert callable(window.start_screen.scroll)
+        gateway = window.ecu_screen
+        assert isinstance(gateway.actions, dict)
+        action = QAction("Example", gateway)
+        gateway.addAction(action)
+        assert action in gateway.actions()
+        for screen in window._screens.values():
+            assert screen.metaObject().indexOfSignal("close_requested()") >= 0
+    finally:
+        window.close()
+        app.processEvents()

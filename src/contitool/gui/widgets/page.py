@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QGuiApplication, QShowEvent
+from PySide6.QtGui import QGuiApplication, QMouseEvent, QShowEvent
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -33,7 +33,7 @@ class CurrentStack(QStackedWidget):
         super().__init__()
         self.currentChanged.connect(self.updateGeometry)
 
-    def minimumSizeHint(self):  # noqa: N802
+    def minimumSizeHint(self):
         widget = self.currentWidget()
         return widget.minimumSizeHint() if widget is not None else super().minimumSizeHint()
 
@@ -95,7 +95,14 @@ class Section(QFrame):
         stack.setContentsMargins(0, 0, 0, 0)
         stack.setSpacing(0)
         while self._outer.count() > 1:
-            stack.addWidget(self._outer.takeAt(1).widget())
+            item = self._outer.takeAt(1)
+            if item is None:
+                break
+            child = item.widget()
+            if child is None:
+                stack.addItem(item)
+            else:
+                stack.addWidget(child)
         self._outer.addWidget(details)
         self.head.setContentsMargins(16, 9, 12, 9)
         self._head_bar.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -118,10 +125,15 @@ class Section(QFrame):
         self.toggle.toggled.connect(details.expand)
 
     def eventFilter(self, obj, event: QEvent) -> bool:
-        if obj is self._head_bar and event.type() == QEvent.Type.MouseButtonRelease:
-            if event.button() == Qt.MouseButton.LeftButton and obj.rect().contains(event.position().toPoint()):
-                self.toggle.click()
-                return True
+        if (
+            obj is self._head_bar
+            and isinstance(event, QMouseEvent)
+            and event.type() == QEvent.Type.MouseButtonRelease
+            and event.button() == Qt.MouseButton.LeftButton
+            and obj.rect().contains(event.position().toPoint())
+        ):
+            self.toggle.click()
+            return True
         return super().eventFilter(obj, event)
 
     def set_text(self, title: str, desc: str = "") -> None:
@@ -194,12 +206,14 @@ def clear_layout(layout: QLayout) -> None:
     widget keeps its parent and stays painted on top of whatever replaces it."""
     while layout.count():
         item = layout.takeAt(0)
+        if item is None:
+            break
         w = item.widget()
         if w is not None:
             w.setParent(None)
             w.deleteLater()
-        elif item.layout() is not None:
-            clear_layout(item.layout())
+        elif (nested := item.layout()) is not None:
+            clear_layout(nested)
 
 
 def divider() -> QFrame:
@@ -220,14 +234,14 @@ class _CaptionButton(QPushButton):
     def __init__(self, caption: str) -> None:
         super().__init__(caption.replace(" & ", " && "))
 
-    def setText(self, text: str) -> None:  # noqa: N802
+    def setText(self, text: str) -> None:
         super().setText(text.replace(" & ", " && "))
 
     def text(self) -> str:
         return super().text().replace(" && ", " & ")
 
 
-def button(text: str, kind: str = "", slot=None, *, symbol: str = "") -> QPushButton:  # noqa: ANN001
+def button(text: str, kind: str = "", slot=None, *, symbol: str = "") -> QPushButton:
     """QPushButton with an optional style kind (PrimaryBtn / DangerBtn / GhostBtn) and click handler."""
     b = _CaptionButton(text) if " & " in text else QPushButton(text)
     if kind:
@@ -240,7 +254,7 @@ def button(text: str, kind: str = "", slot=None, *, symbol: str = "") -> QPushBu
     return b
 
 
-def copy_button(slot) -> QPushButton:  # noqa: ANN001
+def copy_button(slot) -> QPushButton:
     """Compact copy command for a single field, with a keyboard and screen-reader label."""
     control = button("", "IconBtn", slot=slot, symbol="copy")
     label = tr("common.copy_value")
@@ -298,11 +312,11 @@ class Dialog(QDialog):
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
         self._scroll.setFrameShape(QFrame.Shape.NoFrame)
-        content = QWidget()
-        self.body = QVBoxLayout(content)
+        self._content = QWidget()
+        self.body = QVBoxLayout(self._content)
         self.body.setContentsMargins(24, 18, 24, 20)
         self.body.setSpacing(12)
-        self._scroll.setWidget(content)
+        self._scroll.setWidget(self._content)
         outer.addWidget(self._scroll, 1)
         self._footer = QWidget()
         self._footer.setObjectName("DialogFooter")
@@ -327,7 +341,7 @@ class Dialog(QDialog):
             self.buttons.addWidget(ok)
         self._footer.setHidden(False)
         self.ensurePolished()  # style-sheet fonts first
-        content = self._scroll.widget().sizeHint().width() + self._scroll.verticalScrollBar().sizeHint().width()
+        content = self._content.sizeHint().width() + self._scroll.verticalScrollBar().sizeHint().width()
         self.resize(max(content, self._footer.sizeHint().width(), self._min_width), self.height())
         self.fit_height()
 
@@ -337,7 +351,7 @@ class Dialog(QDialog):
         self._fit_screen()
         width = self.width()
         h = (self.body.totalHeightForWidth(width) if self.body.hasHeightForWidth()
-             else self._scroll.widget().sizeHint().height())
+             else self._content.sizeHint().height())
         h += self._heading.heightForWidth(width)
         if not self._footer.isHidden():
             h += self._footer.sizeHint().height()
@@ -356,7 +370,7 @@ class Dialog(QDialog):
         if (w, h) != (self.width(), self.height()):
             self.resize(w, h)
 
-    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt naming
+    def showEvent(self, event: QShowEvent) -> None:
         """Sizes set by a subclass (resize(940, 780)…) are checked against the screen here, and the window is moved
         fully onto it: centred over a parent near a screen edge it could open half outside."""
         super().showEvent(event)

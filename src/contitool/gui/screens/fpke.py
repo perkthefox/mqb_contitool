@@ -176,7 +176,6 @@ class FpkeScreen(UnitScreen):
     """Dedicated workspace for Continental FPK_E instrument clusters: CP/IKA & immo data, vehicle keys, MCU config, CAN read."""
 
     changed = Signal()
-    close_requested = Signal()
     note = Signal(str)
 
     # Built once by cluster.navigation.build_write_bar.

@@ -152,7 +152,6 @@ class BcmScreen(UnitScreen):
     """Unified workspace for 09 BCM / J519 matching EcuScreen (19 J533) and FpkeScreen (17 FPK_E)."""
 
     changed = Signal()
-    close_requested = Signal()
     open_terminal_requested = Signal(str)
     note = Signal(str)
 

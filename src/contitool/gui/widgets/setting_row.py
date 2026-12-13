@@ -25,6 +25,7 @@ class SettingRow(QPushButton):
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)
         line = QHBoxLayout(self)
+        self._row = line
         line.setContentsMargins(17, 12, 14, 12)
         line.setSpacing(14)
         icon = QLabel()
@@ -45,10 +46,10 @@ class SettingRow(QPushButton):
         line.addWidget(arrow)
 
     def minimumSizeHint(self) -> QSize:
-        return self.layout().minimumSize()
+        return self._row.minimumSize()
 
     def sizeHint(self) -> QSize:
-        return self.layout().sizeHint()
+        return self._row.sizeHint()
 
     def heightForWidth(self, width: int) -> int:
-        return self.layout().totalHeightForWidth(width)
+        return self._row.totalHeightForWidth(width)

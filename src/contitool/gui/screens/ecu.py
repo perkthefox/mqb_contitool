@@ -9,7 +9,7 @@ import time
 from typing import Any
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QDesktopServices, QFontMetrics
+from PySide6.QtGui import QDesktopServices, QFontMetrics
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -110,7 +110,7 @@ from contitool.gui.widgets.page import (
 )
 from contitool.gui.widgets.action_row import ActionRow
 from contitool.gui.widgets.fields import dump_size, ledger_row
-from contitool.gui.widgets.commands import CommandMenu
+from contitool.gui.widgets.commands import CommandMenu, PageActions
 from contitool.gui.widgets.setting_row import SettingRow
 from contitool.gui.widgets.unit_screen import UnitScreen
 from contitool.gui.worker import OperationRunner
@@ -143,7 +143,6 @@ class EcuScreen(UnitScreen):
 
     report_requested = Signal()
     restore_requested = Signal()
-    close_requested = Signal()
     terminal_requested = Signal(str)  # a UDS request to open in the CAN terminal
     note = Signal(str)  # a line for the log
 
@@ -166,7 +165,7 @@ class EcuScreen(UnitScreen):
         self._swap_at = ""
         self._key_file: Path | None = None  # last key generated or picked, offered again when signing
         self._folder: Path | None = None  # the gateway the three above belong to
-        self.actions: dict[str, QPushButton | QAction] = {}  # current page, including menu commands
+        self._page_actions = PageActions(self)
 
         outer = self._build_workspace("19", GROUPS, self._workspace_actions())
         self.changes = self._build_changes()
@@ -180,6 +179,10 @@ class EcuScreen(UnitScreen):
         self.refresh()
 
     # ────────────────────────────── layout ──────────────────────────────
+    @property
+    def actions(self) -> PageActions:
+        return self._page_actions
+
     def _workspace_actions(self) -> CommandMenu:
         menu = CommandMenu()
         self.btn_report = menu.add("file", self.report_requested.emit)
@@ -332,7 +335,7 @@ class EcuScreen(UnitScreen):
         if not self.ws.is_open:
             return
         page, lay = self._new_page()
-        self.actions = {}
+        self._page_actions = PageActions(self)
         pages = {
             "cp": self._page_cp,
             "eng": self._page_eng,

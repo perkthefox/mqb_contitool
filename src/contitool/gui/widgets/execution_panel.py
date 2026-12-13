@@ -130,7 +130,7 @@ class ExecutionPanel(QFrame):
         self.btn_copy = button("", "GhostBtn", slot=self._on_copy_logs, symbol="copy")
         self.btn_clear = button("", "GhostBtn", slot=self.clear_logs, symbol="trash")
         self.btn_hide = button("", "IconBtn", symbol="down")
-        self.find_bar = FindBar(self, lambda: self.views.currentWidget())
+        self.find_bar = FindBar(self, self._active_log)
         for b in (self.btn_open_dir, self.find_bar.trigger, self.btn_copy, self.btn_clear, self.btn_hide):
             hdr.addWidget(b, 0, Qt.AlignmentFlag.AlignVCenter)
         lay.addWidget(hdr_bar)
@@ -246,6 +246,9 @@ class ExecutionPanel(QFrame):
         symbol = {"idle": "history", "running": "wave", "ok": "check", "err": "alert", "cancel": "pause"}
         self.status_icon.setPixmap(icons.pixmap(symbol[self._state], theme.TONES[tone], 16))
         self.lbl_step.set_path(self._step_text)
+
+    def _active_log(self) -> QPlainTextEdit | QTextBrowser:
+        return self.txt_full if self.views.currentWidget() is self.txt_full else self.txt_short
 
     def _on_view_toggled(self, short: bool) -> None:
         self.views.setCurrentWidget(self.txt_short if short else self.txt_full)

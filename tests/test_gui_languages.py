@@ -89,7 +89,7 @@ def test_all_shipped_languages_are_selectable_without_losing_the_workspace(windo
         assert win.start_screen.btn_read.text() == bundled()[code].messages["ui.start.read_17_cluster"]
         assert win.menu_file.title() == bundled()[code].messages["common.file"]
         assert not win.runner.is_busy
-        assert not win.start_screen.scroll.horizontalScrollBar().maximum()
+        assert not win.start_screen.scroll_area.horizontalScrollBar().maximum()
 
 
 def test_main_window_and_disclaimer_switch_together_and_save_the_selection(
@@ -205,7 +205,7 @@ def test_narrow_picker_can_wrap_a_long_community_label(window) -> None:
     assert name.text() == title
     assert name.wordWrap()
     assert name.height() >= name.heightForWidth(name.width()) - 1
-    assert start.scroll.horizontalScrollBar().maximum() == 0
+    assert start.scroll_area.horizontalScrollBar().maximum() == 0
 
 
 def test_native_qt_button_captions_follow_contitool(window) -> None:
