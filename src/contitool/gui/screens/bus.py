@@ -301,7 +301,7 @@ class BusScreen(QWidget):
         layout = QVBoxLayout(card)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(14)
-        title = QLabel(f"{ecu.diag_addr}   {ecu.spec.short_name}")
+        title = QLabel(f"{ecu.diag_addr}   {ecu.display_name}")
         title.setObjectName("PageTitle")
         title.setWordWrap(True)
         layout.addWidget(title)
@@ -311,7 +311,7 @@ class BusScreen(QWidget):
         sec.lbl_title.setFont(mono_font(15, bold=True))
         if ecu.unsupported_reason:
             tone = "err"
-        elif ecu.in_fbl:
+        elif ecu.in_fbl or (ecu.kind in ("fpke", "kombi") and not ecu.officially_supported):
             tone = "warn"
         elif ecu.memory_access_available:
             tone = "ok"
@@ -326,10 +326,10 @@ class BusScreen(QWidget):
             un_box = Callout("err")
             un_box.label.setText(ecu.unsupported_reason)
             sec.body.addWidget(un_box)
-        elif ecu.support_warning:
+        elif warning := ecu.localized_support_warning:
             sup_tone = ecu.support_warning_tone if ecu.support_warning_tone in ("warn", "info") else "warn"
             sup_box = Callout(sup_tone)
-            sup_box.label.setText(ecu.support_warning)
+            sup_box.label.setText(warning)
             sec.body.addWidget(sup_box)
 
         # Compact tabular passport columns

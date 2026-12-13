@@ -26,7 +26,7 @@ def build_read_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
     busy = screen.runner.is_busy
     iface = screen.conn.interface or "slcan"
     blocker = screen._memory_blocker()
-    native_ok = blocker is None
+    native_ok = blocker is None and not screen._support_info().get("non_continental")
 
     if blocker:
         warn = Callout("err")
@@ -118,7 +118,7 @@ def _add_full_read(screen: FpkeScreen, lay: QVBoxLayout, *, busy: bool, native_o
                 "ui.cluster.navigation.via_j533_gateway_ram_bridge_ch_gateway",
                 gateway_channel=screen.document.gateway_channel,
             ),
-            "ok",
+            "ok" if screen._support_info()["verified"] else "warn",
         )
         gw_badge.setToolTip(
             tr("ui.cluster.memory.during_memory_read_write_j533_gateway_automatically")

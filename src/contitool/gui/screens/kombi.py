@@ -9,10 +9,12 @@ from typing import Any
 
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
+from contitool.can.ecus import cluster_support_info
 from contitool.can.fpke import FPKE_NATIVE_INTERFACES
 from contitool.can.kombi import can_kombi_full_read, can_kombi_write_dflash
 from contitool.core.fpke import detect_fpke_files, extract_fpke_immo_passport, is_fpke_dflash
 from contitool.core.kombi import (
+    KOMBI_EEL_2210_LOGICAL_SIZE,
     KOMBI_EEL_2220_LOGICAL_SIZE,
     KOMBI_EEL_LOGICAL_SIZE,
     analyze_kombi_dflash,
@@ -21,9 +23,8 @@ from contitool.core.kombi import (
     extract_kombi_immo_passport,
     format_kombi_report,
     format_kombi_transfer_plan,
-    get_kombi_sw_profile,
     is_kombi_dflash,
-    kombi_support_info,
+    kombi_eel_count,
     normalize_kombi_dflash_input,
     plan_kombi_a_to_b_transfer,
     summarize_kombi_dflash_changes,
@@ -79,14 +80,14 @@ class KombiScreen(FpkeScreen):
         eel_path = self.document.files.get("eel_logical")
         if eel_path is not None and eel_path.is_file():
             with contextlib.suppress(OSError):
-                if eel_path.stat().st_size == KOMBI_EEL_2220_LOGICAL_SIZE:
+                if eel_path.stat().st_size in (KOMBI_EEL_2210_LOGICAL_SIZE, KOMBI_EEL_2220_LOGICAL_SIZE):
                     return 130
         vals = {item.get("did", ""): item.get("value", "").strip() for item in self.document.ident_items}
         meta = (self.document.dflash_info or {}).get("metadata") or {}
         sw_v = vals.get("F189") or str(meta.get("sw_version_eel") or "")
         pn_v = vals.get("F187") or str(meta.get("part_number") or "")
         if sw_v or pn_v:
-            return int(get_kombi_sw_profile(sw_version=sw_v, part_number=pn_v).get("eel_total_ids", 132))
+            return kombi_eel_count(sw_v, pn_v)
         return 132
 
     def _supports_coil_key_learn(self) -> bool:
@@ -185,7 +186,8 @@ class KombiScreen(FpkeScreen):
 
     def _support_info(self) -> dict[str, Any]:
         meta = (self.document.dflash_info or {}).get("metadata") or {}
-        return kombi_support_info(
+        return cluster_support_info(
+            "kombi",
             self.document.ident_items,
             f187=meta.get("part_number"),
             f189=meta.get("sw_version_eel"),
@@ -203,6 +205,9 @@ class KombiScreen(FpkeScreen):
 
     def _refresh_identity(self) -> None:
         super()._refresh_identity()
+        support = self._support_info()
+        if support.get("non_continental"):
+            return
         vals = {item.get("did", ""): item.get("value", "").strip() for item in self.document.ident_items}
         sys_txt = vals.get("F197") or "KOMBI VDD (V850E2)"
         odx_txt = vals.get("F19E") or ""
@@ -210,7 +215,11 @@ class KombiScreen(FpkeScreen):
             sys_txt = f"{sys_txt} • {odx_txt}"
         self.lbl_sys.set_path(sys_txt)
         if self.document.via_gateway:
-            self.pill_source.setText(tr("ui.kombi.via_j533_gateway_uds_sl_7"))
+            self.pill_source.setText(
+                tr("ui.kombi.via_j533_gateway_uds_sl_7")
+                if support["verified"]
+                else tr("common.via_j533_gateway_uds")
+            )
 
     def _refresh_nav(self) -> None:
         super()._refresh_nav()

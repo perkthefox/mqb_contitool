@@ -170,6 +170,23 @@ def get_ecu_spec(kind: str) -> EcuSpec:
     return ECU_SPEC_BY_KIND[key]
 
 
+def cluster_support_info(
+    kind: str,
+    ident: list[dict[str, str]],
+    *,
+    f187: str | None = None,
+    f189: str | None = None,
+) -> dict[str, Any]:
+    """Keep the scan, confirmation and workspace consistent for either address 17 selection."""
+    from contitool.core.fpke import fpke_is_non_continental, fpke_support_info
+    from contitool.core.kombi import kombi_support_info
+
+    # A specific target selected before the scan is not evidence of the cluster's manufacturer.
+    if kind == "kombi" and not fpke_is_non_continental(ident):
+        return kombi_support_info(ident, f187=f187, f189=f189)
+    return fpke_support_info(ident, f187=f187, f189=f189)
+
+
 @dataclasses.dataclass
 class DiscoveredEcu:
     """One control unit discovered during a CAN bus scan."""
@@ -248,6 +265,23 @@ class DiscoveredEcu:
         return self.unsupported
 
     @property
+    def localized_support_warning(self) -> str | None:
+        """Render the current UI language without rewriting the recorded scan."""
+        if self.support_warning and self.kind in ("fpke", "kombi"):
+            return cluster_support_info(self.kind, self.ident)["warning"] or self.support_warning
+        return self.support_warning
+
+    @property
+    def display_name(self) -> str:
+        """Use a neutral name when the detected manufacturer contradicts the selected target."""
+        if self.kind in ("fpke", "kombi") and not self.officially_supported:
+            from contitool.core.fpke import fpke_is_non_continental
+
+            if fpke_is_non_continental(self.ident):
+                return tr("labels.targets.instrument_cluster")
+        return self.spec.short_name
+
+    @property
     def bus_label(self) -> str:
         if self.gateway_channel is not None:
             return bridge_bus_label(self.gateway_channel)
@@ -261,23 +295,26 @@ class DiscoveredEcu:
             return tr("can.ecus.fbl_bootloader_application_not_running")
         if self.kind == "j533":
             return tr("can.ecus.direct_can_ram_loader")
-        if self.kind == "fpke":
+        if self.kind in ("fpke", "kombi"):
+            if not self.can_read_memory:
+                return tr("can.ecus.via_gateway_uds_only") if self.via_gateway else tr("common.direct_can_uds_only")
+            if self.kind == "fpke" and self.via_gateway:
+                if not self.bridge_available:
+                    return tr("can.ecus.via_gateway_uds_only")
+                ch = 0 if self.gateway_channel is None else self.gateway_channel
+                route = tr("can.ecus.via_j533_gateway_ram_bridge_ch_ch", ch=ch)
+            else:
+                route = tr("common.via_j533_gateway_uds") if self.via_gateway else tr("common.direct_can")
+            if not self.officially_supported:
+                return tr("can.ecus.cluster_memory_unverified", route=route)
+            if self.kind == "fpke":
+                return route if self.via_gateway else tr("can.ecus.direct_can_full_access")
+            from contitool.core.kombi import kombi_eel_count
+
+            count = kombi_eel_count(self.sw_version, self.part_number)
             if self.via_gateway:
-                if self.bridge_available:
-                    ch = 0 if self.gateway_channel is None else self.gateway_channel
-                    return tr("can.ecus.via_j533_gateway_ram_bridge_ch_ch", ch=ch)
-                return tr("can.ecus.via_gateway_uds_only")
-            if self.can_read_memory:
-                return tr("can.ecus.direct_can_full_access")
-            return tr("common.direct_can_uds_only")
-        if self.kind == "kombi":
-            if self.via_gateway:
-                if self.can_read_memory:
-                    return tr("can.ecus.via_j533_gateway_uds_sl_7_132")
-                return tr("can.ecus.via_gateway_uds_only")
-            if self.can_read_memory:
-                return tr("can.ecus.direct_can_full_access_sl_7_132")
-            return tr("common.direct_can_uds_only")
+                return tr("can.ecus.via_j533_gateway_uds_sl_7_132", count=count)
+            return tr("can.ecus.direct_can_full_access_sl_7_132", count=count)
         if self.kind == "bcm":
             if self.via_gateway:
                 if self.bridge_available:
@@ -492,16 +529,10 @@ def _build_gateway_ecu(link: J533CanLink, in_fbl: bool, reporter: OperationRepor
 
 
 def _apply_slave_support(ecu: DiscoveredEcu) -> DiscoveredEcu:
-    """Populate `officially_supported` / `support_warning` on a discovered slave ECU without blocking reads."""
+    """Report ECU capabilities and warn on unverified variants without disabling their reads."""
     sup: dict[str, Any] | None = None
-    if ecu.kind == "fpke":
-        from contitool.core.fpke import fpke_support_info
-
-        sup = fpke_support_info(ecu.ident)
-    elif ecu.kind == "kombi":
-        from contitool.core.kombi import kombi_support_info
-
-        sup = kombi_support_info(ecu.ident)
+    if ecu.kind in ("fpke", "kombi"):
+        sup = cluster_support_info(ecu.kind, ecu.ident)
     elif ecu.kind == "bcm":
         from contitool.core.bcm import bcm_support_info
 
@@ -522,6 +553,10 @@ def _apply_slave_support(ecu: DiscoveredEcu) -> DiscoveredEcu:
         ecu.officially_supported = bool(sup.get("verified", True)) and not ecu.unsupported
         ecu.support_warning = sup.get("warning")
         ecu.support_warning_tone = str(sup.get("tone") or "warn")
+        # A usable CAN route does not make the Continental memory protocol applicable to another vendor.
+        if ecu.kind in ("fpke", "kombi") and sup.get("non_continental"):
+            ecu.capabilities = tuple(cap for cap in ecu.capabilities if cap not in ("memory", "bridge_memory"))
+            ecu.memory_unavailable_reason = ecu.support_warning
     return ecu
 
 
@@ -1109,7 +1144,12 @@ def can_scan_bus(
                     )
                     if ecu.support_warning:
                         reporter.warning(ecu.support_warning)
-                    if explicit_slave_only and ecu.memory_unavailable_reason and not ecu.can_read_memory:
+                    if (
+                        explicit_slave_only
+                        and ecu.memory_unavailable_reason
+                        and ecu.memory_unavailable_reason != ecu.support_warning
+                        and not ecu.can_read_memory
+                    ):
                         reporter.warning(ecu.memory_unavailable_reason)
                 if is_fixed_dpdu and uds_driver_refused and not any(not e.spec.is_gateway for e in ecus):
                     note = tr("can.ecus.d_pdu_adapter_opened_fixed_links_only")

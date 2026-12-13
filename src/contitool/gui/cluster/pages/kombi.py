@@ -18,30 +18,43 @@ if TYPE_CHECKING:
 def build_read_page(screen: KombiScreen, lay: QVBoxLayout) -> None:
     busy = screen.runner.is_busy
     iface = screen.conn.interface or "slcan"
-    native_ok = screen._memory_blocker() is None
+    support = screen._support_info()
+    adapter_ok = screen._memory_blocker() is None
+    other_vendor = bool(support.get("non_continental"))
+    native_ok = adapter_ok and not other_vendor
 
-    if not native_ok:
+    if not adapter_ok:
         warn = Callout("warn")
         warn.label.setText(
             tr("ui.cluster.kombi.adapter_iface_selected_reading_kombi_vdd_instrument", iface=iface)
         )
         lay.addWidget(warn)
 
-    tot_ids = screen._eel_total_ids()
-    max_id_hex = f"0x{tot_ids:04X}"
-    sec_full = Section()
-    sec_full.set_text(
-        tr("ui.cluster.kombi.read_kombi_vdd_memory_supplier_level_7"),
-        tr(
+    if other_vendor:
+        detail = tr("ui.dialog.identified.memory_read_unavailable")
+    elif support["verified"]:
+        tot_ids = screen._eel_total_ids()
+        detail = tr(
             "ui.cluster.kombi.extracts_personalized_16_byte_fd11_supplier_level",
             tot_ids=tot_ids,
-            max_id_hex=max_id_hex,
-        ),
-    )
+            max_id_hex=f"0x{tot_ids:04X}",
+        )
+    else:
+        detail = tr("ui.dialog.identified.supplier_level_7_sl_7_will_be")
+        pool = (screen.document.dflash_info or {}).get("pool") or {}
+        if pool.get("total_ids") or screen.document.files.get("eel_logical"):
+            # Report the layout already loaded, without promising that the
+            # connected unit will allow another read of this size.
+            count = screen._eel_total_ids()
+            detail += " " + tr("ui.cluster.kombi.loaded_records", count=count, max_id=f"0x{count:04X}")
+    sec_full = Section()
+    sec_full.set_text(tr("ui.cluster.kombi.read_kombi_vdd_memory_supplier_level_7"), detail)
     if screen.document.via_gateway and native_ok:
         gw_badge = status_readout(
-            tr("ui.cluster.kombi.via_j533_gateway_standard_11_bit_uds"),
-            "ok",
+            tr("ui.cluster.kombi.via_j533_gateway_standard_11_bit_uds")
+            if support["verified"]
+            else tr("common.via_j533_gateway_uds"),
+            "ok" if support["verified"] else "warn",
         )
         sec_full.head.addWidget(gw_badge, 0, Qt.AlignmentFlag.AlignVCenter)
 

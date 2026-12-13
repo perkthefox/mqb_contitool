@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QFrame, QGridLayout, QLabel, QWidget
 
 from contitool.can import unsupported_ecu_reason
 from contitool.can.bridge import BRIDGE_NATIVE_INTERFACES
+from contitool.can.ecus import cluster_support_info
 from contitool.core.elv import is_elv_ident
 from contitool.core.fpke import is_fpke_ident
 from contitool.core.kombi import is_kombi_ident
@@ -38,15 +39,15 @@ class EcuFoundDialog(Dialog):
                 else (unsupported_ecu_reason(ident.get("ident", [])) or "")
             )
         )
-        if (
-            not unsupported
-            and is_kombi
-            and not is_v850_kombi
-            and ident.get("via_gateway")
-            and not ident.get("bridge_available")
-            and mem_unavail
-        ):
-            unsupported = mem_unavail
+        support_warning = str(ident.get("support_warning") or "")
+        other_vendor = False
+        if is_kombi:
+            # A direct identification may omit the scan's capabilities or use an earlier UI language.
+            support = cluster_support_info("kombi" if is_v850_kombi else "fpke", ident.get("ident") or [])
+            support_warning = support["warning"] or support_warning
+            other_vendor = bool(support.get("non_continental"))
+            if not unsupported:
+                unsupported = support_warning if other_vendor else mem_unavail
         in_fbl = (
             bool(ident.get("in_fbl"))
             and not unsupported
@@ -61,7 +62,7 @@ class EcuFoundDialog(Dialog):
         if unsupported:
             title = (
                 tr("ui.dialog.identified.memory_read_unavailable")
-                if (is_bcm or is_mrr or is_ars4b or is_elv or (is_kombi and ident.get("via_gateway")))
+                if (is_bcm or is_mrr or is_ars4b or is_elv or is_kombi)
                 else tr("ui.dialog.identified.unsupported_ecu")
             )
             if is_bcm:
@@ -84,7 +85,7 @@ class EcuFoundDialog(Dialog):
                     "ui.dialog.identified.elv_2b_steering_column_lock_answered_display",
                     display=conn.display(),
                 )
-            elif is_v850_kombi:
+            elif is_v850_kombi and not other_vendor:
                 subtitle = tr(
                     "ui.dialog.identified.17_kombi_vdd_v850e2_instrument_cluster_answered",
                     display=conn.display(),
@@ -138,7 +139,6 @@ class EcuFoundDialog(Dialog):
         grid.setColumnStretch(1, 1)
         if ident.get("ident"):
             self.body.addWidget(identity)
-        support_warning = str(ident.get("support_warning") or "")
         support_tone = str(ident.get("support_warning_tone") or "warn")
         if support_warning and not unsupported:
             sup_box = Callout(support_tone if support_tone in ("warn", "info") else "warn")

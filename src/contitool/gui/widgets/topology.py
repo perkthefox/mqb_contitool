@@ -27,9 +27,9 @@ class _Node(QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setCheckable(True)
         self.setMinimumHeight(66)
-        detail = ecu.spec.short_name
+        detail = ecu.display_name
         self.setAccessibleName(f"{ecu.diag_addr} {detail} {ecu.part_number}")
-        self.setToolTip(ecu.unsupported_reason or ecu.support_warning or ecu.access_summary)
+        self.setToolTip(ecu.unsupported_reason or ecu.localized_support_warning or ecu.access_summary)
         line = QHBoxLayout(self)
         line.setContentsMargins(11, 6, 10, 6)
         line.setSpacing(12)

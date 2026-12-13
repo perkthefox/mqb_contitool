@@ -102,28 +102,35 @@ def update_write_bar(screen: FpkeScreen) -> None:
     screen.btn_save_df.setText(tr("ui.cluster.navigation.save_as"))
     screen.btn_save_df.setEnabled(not busy)
     screen.btn_write_ecu.setText(tr("common.write_ecu"))
-    screen.btn_write_ecu.setEnabled(not busy)
+    screen.btn_write_ecu.setEnabled(not busy and not screen._support_info().get("non_continental"))
 
 
 def update_identity(screen: FpkeScreen) -> None:
     vals = {item.get("did", ""): item.get("value", "").strip() for item in screen.document.ident_items}
     meta = (screen.document.dflash_info or {}).get("metadata") or {}
 
+    support = screen._support_info()
+    other_vendor = bool(support.get("non_continental"))
     screen.lbl_pn.setText(screen.part_number)
-    sys_txt = vals.get("F197") or "KOMBI FPK_E"
+    sys_txt = vals.get("F197") or (tr("labels.targets.instrument_cluster") if other_vendor else "KOMBI FPK_E")
     screen.lbl_sys.set_path(sys_txt)
 
     is_can = screen.document.source == "can"
     if screen.document.via_gateway:
+        show_bridge = screen.document.gateway_bridge and not other_vendor
         screen.pill_source.setText(
             tr(
                 "ui.cluster.navigation.via_j533_gateway_ram_bridge_ch_gateway",
                 gateway_channel=screen.document.gateway_channel,
             )
-            if screen.document.gateway_bridge
+            if show_bridge
             else tr("common.via_j533_gateway_uds")
         )
-        set_tone(screen.pill_source, "ok" if screen.document.gateway_bridge else "info")
+        tone = "ok" if show_bridge else "info"
+        set_tone(screen.pill_source, tone if support["verified"] else "warn")
+    elif is_can and not support["verified"]:
+        screen.pill_source.setText(tr("common.direct_can_uds_only") if other_vendor else tr("common.direct_can"))
+        set_tone(screen.pill_source, "warn")
     else:
         screen.pill_source.setText(
             tr("common.read_over_can") if is_can else tr("ui.cluster.navigation.files")
@@ -144,7 +151,7 @@ def update_identity(screen: FpkeScreen) -> None:
     screen.btn_restore.setToolTip(
         tr("ui.cluster.navigation.write_saved_64_kb_dataflash_backup_dump")
     )
-    screen.btn_restore.setEnabled(not screen.runner.is_busy)
+    screen.btn_restore.setEnabled(not screen.runner.is_busy and not other_vendor)
     screen.btn_export.setText(tr("ui.cluster.navigation.save_copy_dumps"))
     screen.btn_export.setToolTip(
         tr("ui.cluster.navigation.copies_dumps_folder_you_pick")

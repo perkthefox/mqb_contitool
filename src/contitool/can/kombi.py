@@ -3191,6 +3191,13 @@ def kombi_temporary_immo_mode0(
             )
 
 
+def _verification_failure_message(eid: int, *, current: bool, readback: Path) -> str:
+    """Explain a failed readback without exposing the record or private filesystem paths."""
+    heading = tr("can.kombi.post_write_verification_failed_eel_record_0x", eid=f"{eid:02X}")
+    reason = tr("can.kombi.verify_data_mismatch") if current else tr("can.kombi.verify_current_missing")
+    return f"{heading}\n{reason}\n{tr('can.kombi.readback_saved', file=readback.name)}"
+
+
 def can_kombi_write_dflash(
     port: str,
     candidate_dflash: bytes | Path,
@@ -3589,7 +3596,9 @@ def can_kombi_write_dflash(
                     rec_match = got_rec == expected_rec
                 if got_src.get("generation") != "current" or not rec_match:
                     raise RuntimeError(
-                        tr("can.kombi.post_write_verification_failed_eel_record_0x", eid=f'{eid:02X}')
+                        _verification_failure_message(
+                            eid, current=got_src.get("generation") == "current", readback=readback_path
+                        )
                     )
 
             reset_info: dict[str, Any] | None = None

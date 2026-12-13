@@ -538,6 +538,12 @@ def _kombi_crc32_ok(payload: bytes, expected_4: bytes) -> bool:
     return (zlib.crc32(payload) & 0xFFFFFFFF) == int.from_bytes(expected_4, "little")
 
 
+def kombi_eel_count(sw_version: str, part_number: str) -> int:
+    """Number of logical records for the layout selected by the existing firmware profile."""
+    profile = get_kombi_sw_profile(sw_version=sw_version, part_number=part_number)
+    return len(profile["eel_ids"])
+
+
 def is_kombi_ident(ident: list[dict[str, str]] | dict[str, Any] | None) -> bool:
     """True when UDS identification DIDs belong to a Continental V850E2 MQB `17 Kombi VDD` (not `FPK_E`)."""
     vals: dict[str, str] = {}
