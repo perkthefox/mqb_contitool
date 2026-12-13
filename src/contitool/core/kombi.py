@@ -557,11 +557,25 @@ def is_kombi_ident(ident: list[dict[str, str]] | dict[str, Any] | None) -> bool:
     odx = vals.get("F19E", "").upper()
     sys_name = vals.get("F197", "").upper()
     sw = "".join(vals.get("F189", "").split()).upper()
-    pn = "".join((vals.get("F187") or vals.get("F191") or "").split()).upper()
+    part = "".join(vals.get("F187", "").split()).upper()
+    hardware = "".join(vals.get("F191", "").split()).upper()
+    pn = part or hardware
     if "FPK" in odx or "FPK" in sys_name or "AU27" in odx:
         return False
     if pn in KOMBI_VERIFIED_PART_NUMBERS:
         return True
+
+    # This Passat passport shares the 920791 number pattern with FPK_E.
+    # Match the reported identity only. Hardware verification remains independent.
+    if (
+        part == "3G0920791D"
+        and sw == "4191"
+        and odx == "EV_DASHBOARDVDDMQBAB"
+        and hardware in ("", "3G0920791B")
+        and sys_name in ("", "KOMBI")
+    ):
+        return True
+
     if pn.startswith("83A920700") or (
         len(pn) >= 9
         and pn[3:9] in ("920320", "920790", "920791", "920794", "920795", "920890", "920891", "920894", "920895")

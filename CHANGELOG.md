@@ -2,6 +2,8 @@
 
 ## Тестовая ветка `candidate/2.3.0-reskin` · Unreleased
 
+- **Панель приборов.** Для `3G0920791D` с ПО `4191` и вариантом `EV_DashBoardVDDMQBAB` исправлено ошибочное определение FPK_E. Панель распознаётся как Kombi. Предупреждение о непроверенном сочетании оборудования и ПО сохранено.
+- **Instrument cluster.** The `3G0920791D` cluster with software `4191` and variant `EV_DashBoardVDDMQBAB` is now identified as Kombi. The warning for an unverified hardware and software combination remains in place.
 - **Интерфейс.** Обновлены подключение, выбор блока и рабочие экраны. В 2Q0 текущее состояние и настройки разделены. Второстепенные действия собраны в меню. Анимации можно отключить в настройках.
 - **Языки.** В комплекте русский, английский, турецкий и упрощённый китайский. Окно «Языки и переводы» позволяет добавить JSON-файл и обновить текст без перезапуска. [Инструкция для переводчиков](TRANSLATING.md)
 - **Interface.** Redesigned connection, ECU selection and workspaces. The 2Q0 screen separates current values from pending settings. Secondary actions share menus. Motion can be disabled in settings.
