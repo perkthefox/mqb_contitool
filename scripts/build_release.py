@@ -3,6 +3,7 @@
 
 Usage:
   python3 scripts/build_release.py [--clean]
+  python3 scripts/build_release.py --translation-kit OUTPUT_DIR
 """
 
 from __future__ import annotations
@@ -199,7 +200,56 @@ def _copy_legal_files(app_folder: Path) -> None:
             shutil.copy2(src, app_folder / name)
 
 
+def build_translation_kit(output: Path) -> Path:
+    """Package the guides and the dependency-free CLI once for all platforms."""
+    output.mkdir(parents=True, exist_ok=True)
+    target = output / f"ContiTool-v{__version__}-translations.zip"
+    files = [
+        ROOT_DIR / "TRANSLATING.md",
+        ROOT_DIR / "TRANSLATING.en.md",
+        ROOT_DIR / "translations.schema.json",
+        ROOT_DIR / "scripts/translations.py",
+        SRC_DIR / "contitool/__init__.py",
+        *sorted((SRC_DIR / "contitool/localization").glob("*.py")),
+        *sorted((SRC_DIR / "contitool/locales").glob("*.json")),
+        ROOT_DIR / "LICENSE",
+        ROOT_DIR / "THIRD_PARTY_NOTICES.md",
+        *sorted((ROOT_DIR / "LICENSES").glob("*.txt")),
+    ]
+    # Keep one source for the example copied by readers and the installable example.
+    guide = (ROOT_DIR / "TRANSLATING.md").read_text(encoding="utf-8")
+    example = guide.split("```json\n", 1)[1].split("\n```", 1)[0] + "\n"
+    introduction = (
+        "Русский — откройте TRANSLATING.md\n"
+        "English — start with TRANSLATING.en.md\n"
+        "Türkçe — İngilizce kılavuz için TRANSLATING.en.md dosyasını açın\n"
+        "简体中文 — 英文指南见 TRANSLATING.en.md\n\n"
+        "Python 3.12+\n"
+        "python3 scripts/translations.py check examples/fr.json\n"
+        "python3 scripts/translations.py check --strict\n"
+    )
+    with zipfile.ZipFile(target, "w") as archive:
+        def add(name: str, data: bytes) -> None:
+            # ZipInfo's fixed timestamp keeps identical checkouts reproducible.
+            entry = zipfile.ZipInfo(f"ContiTool-translations/{name}")
+            entry.create_system = 3
+            entry.external_attr = 0o100644 << 16
+            archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
+
+        add("README.txt", introduction.encode("utf-8"))
+        add("examples/fr.json", example.encode("utf-8"))
+        for path in files:
+            add(path.relative_to(ROOT_DIR).as_posix(), path.read_bytes())
+    return target
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Build standalone ContiTool archives.")
-    parser.add_argument("--clean", action="store_true", help="Discard PyInstaller's cache before packaging.")
-    build(clean=parser.parse_args().clean)
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--clean", action="store_true", help="Discard PyInstaller's cache before packaging.")
+    options.add_argument("--translation-kit", type=Path, metavar="OUTPUT_DIR", help="Only build the translation ZIP.")
+    args = parser.parse_args()
+    if args.translation_kit:
+        print(build_translation_kit(args.translation_kit))
+    else:
+        build(clean=args.clean)

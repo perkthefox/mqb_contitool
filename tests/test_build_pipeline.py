@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import runpy
+import subprocess
 import sys
 import types
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -48,6 +51,36 @@ def test_release_outputs_append_and_preserve_existing_steps(tmp_path: Path, tag:
     assert values["is_prerelease"] == str(prerelease).lower()
     assert values["make_latest"] == str(not prerelease).lower()
     assert values["release_name"].startswith(tag)
+
+
+def test_translation_kit_runs_without_the_app_and_matches_both_guides(tmp_path: Path) -> None:
+    from contitool import __version__
+
+    def package() -> bytes:
+        subprocess.run(
+            [sys.executable, "-I", "-S", str(SCRIPTS / "build_release.py"), "--translation-kit", str(tmp_path)],
+            cwd=tmp_path,
+            check=True,
+        )
+        return (tmp_path / f"ContiTool-v{__version__}-translations.zip").read_bytes()
+
+    binary = package()
+    assert package() == binary
+    with zipfile.ZipFile(io.BytesIO(binary)) as kit:
+        assert kit.testzip() is None
+        kit.extractall(tmp_path)
+    root = tmp_path / "ContiTool-translations"
+    example = (root / "examples/fr.json").read_text(encoding="utf-8").strip()
+    for name in ("TRANSLATING.md", "TRANSLATING.en.md"):
+        assert example in (root / name).read_text(encoding="utf-8")
+    assert (root / "translations.schema.json").is_file()
+    assert (root / "LICENSE").is_file()
+    for args in (["--strict"], ["examples/fr.json"]):
+        subprocess.run(
+            [sys.executable, "-I", "-S", "scripts/translations.py", "check", *args],
+            cwd=root,
+            check=True,
+        )
 
 
 def test_build_isolates_pyinstaller_work_and_keeps_other_outputs(

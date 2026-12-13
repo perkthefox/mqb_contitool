@@ -74,6 +74,13 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Package translation tools and verify release checksums
+        run: |
+          python3 scripts/build_release.py --translation-kit release-assets
+          cd release-assets
+          sha256sum ContiTool-"${GITHUB_REF_NAME}"-* > SHA256SUMS
+          sha256sum --check SHA256SUMS
+
       - name: Create / Update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
