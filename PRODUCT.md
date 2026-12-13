@@ -28,7 +28,7 @@ The address alone does not determine the variant.
 - Keep the selected ECU, the source of its data and the operation in progress identifiable.
 - Preserve the existing confirmation steps, connection checks and write protections.
 - Keep the log, reports, wiring reference and local files accessible.
-- Provide Russian and English text and support language changes during a session.
+- Include Russian, English, Turkish and Simplified Chinese. Let users switch languages during a session and install a local JSON translation without rebuilding.
 
 ## Evidence
 

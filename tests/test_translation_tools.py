@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,21 @@ from contitool.localization.catalog import (
     read_catalog,
     serialize,
 )
+
+
+def test_example_in_both_translation_guides_is_installable(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    samples = []
+    for name in ("TRANSLATING.md", "TRANSLATING.en.md"):
+        guide = (root / name).read_text(encoding="utf-8")
+        blocks = re.findall(r"```json\n(.*?)\n```", guide, re.DOTALL)
+        assert len(blocks) == 1
+        samples.append(blocks[0])
+    assert samples[0] == samples[1]
+    example = tmp_path / "fr.json"
+    example.write_text(samples[0], encoding="utf-8")
+    assert main(["check", str(example)]) == 0
+    assert read_catalog(example).messages["ui.start.scan_bus"] == "Analyser le bus CAN"
 
 
 def test_empty_template_is_editable_without_overwriting_existing_work(tmp_path: Path) -> None:

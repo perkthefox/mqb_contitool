@@ -1,5 +1,12 @@
 # Changelog / История изменений
 
+## Тестовая ветка `candidate/2.3.0-reskin` · Unreleased
+
+- **Интерфейс.** Обновлены подключение, выбор блока и рабочие экраны. В 2Q0 текущее состояние и настройки разделены. Второстепенные действия собраны в меню. Анимации можно отключить в настройках.
+- **Языки.** В комплекте русский, английский, турецкий и упрощённый китайский. Окно «Языки и переводы» позволяет добавить JSON-файл и обновить текст без перезапуска. [Инструкция для переводчиков](TRANSLATING.md)
+- **Interface.** Redesigned connection, ECU selection and workspaces. The 2Q0 screen separates current values from pending settings. Secondary actions share menus. Motion can be disabled in settings.
+- **Languages.** Russian, English, Turkish and Simplified Chinese are included. Install a JSON file and refresh the text in Languages and translations without restarting. [Translator guide](TRANSLATING.en.md)
+
 ## 2.3.0-rc27 — 2026-12-11
 
 > [!WARNING]

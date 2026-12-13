@@ -138,6 +138,12 @@ Build standalone packages locally: `pip install -r requirements-dev.txt && pytho
 
 ---
 
+## Languages and translations
+
+This test branch includes Russian, English, Turkish and Simplified Chinese. Select a language in the top right. Use **View → Languages and translations…** to install a JSON file and refresh the translation while the app is running.
+
+[Add a language, validate your translation and update it for a new release](TRANSLATING.en.md)
+
 ## Bench Wiring Reference
 
 ```mermaid

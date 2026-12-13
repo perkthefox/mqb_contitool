@@ -171,7 +171,7 @@ Use the smallest corners for status labels, slightly larger corners for inputs a
 - **Navigation and status.** Give the selected mode and workspace row a burgundy fill. A readout reports state in words. Keep the adapter control separate from the ECU identity and file source.
 - **Secondary commands.** Keep ECU details, the Actions menu and Close ECU together. Put infrequent file operations in a named menu. Keep the current operation, warnings and its destination visible.
 - **Editing.** Identify the working copy and the ECU separately. Mark factory previews and explain where saving puts the changes. Opening a section or selecting a target must never trigger CAN traffic. In the memory view, keep write and recovery controls in a separate section.
-- **Language.** Give an action a verb and an object in both languages. Reserve diagnostic IDs for the details, tooltips and logs when a plain caption is enough.
+- **Language.** Give an action a verb and an object in each language. Reserve diagnostic IDs for the details, tooltips and logs when a plain caption is enough.
 
 ### Motion
 
@@ -186,7 +186,8 @@ The shared code lives under `src/contitool/gui/`.
 | Change | Entry point |
 | --- | --- |
 | Colors, type and native controls | `theme.py` and `assets/controls.qss` |
-| Main modes, language and open units | `widgets/header.py` |
+| Main modes and open units | `widgets/header.py` |
+| Language preference, native Qt text, language menu and translation files | `language.py`, `widgets/language.py` and `dialogs/languages.py` |
 | Target names, addresses and selection | `targets.py`, `screens/start.py` and `widgets/vehicle_map.py` |
 | Scan results | `screens/bus.py` and `widgets/topology.py` |
 | ECU identity, navigation and summary | `widgets/unit_screen.py` and `assets/workspace.qss` |
@@ -211,5 +212,5 @@ The shared code lives under `src/contitool/gui/`.
 Page builders can run again on a language change. Keep form values in the owning document or draft, and keep long-running tasks on the worker. Before applying an asynchronous result, check the session that requested it. The document determines which files are available to the problem report dialog. The user chooses which ones to attach.
 
 Run `QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_gui_reskin.py tests/test_gui_documents.py` for focused checks.
-Review both languages at 940 × 640 and 1180 × 840 with the journal open and closed.
+Review all bundled languages at 940 × 640 and 1180 × 840 with the journal open and closed. Use [the translation guide](TRANSLATING.en.md) to check a local pack without rebuilding.
 Keep keyboard focus distinct from selection. Provide a text or symbol cue when a state changes.
