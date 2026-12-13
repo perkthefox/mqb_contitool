@@ -65,6 +65,7 @@ from contitool.core import (
 from contitool.gui import icons, theme
 from contitool.gui.connection import CanConnection, ensure_ready
 from contitool.gui.theme import mono_font
+from contitool.gui.widgets.action_row import ActionRow
 from contitool.gui.widgets.commands import CommandMenu
 from contitool.gui.widgets.page import Callout, Dialog, Section, button, divider, hint, row
 from contitool.gui.worker import OperationRunner
@@ -640,7 +641,12 @@ class FpaEditorDialog(Dialog):
         btn_sync = button(tr("ui.dialog.zdc.auto_match_coding_bits"), slot=self._sync_coding_bits)
         btn_write = button(tr("ui.dialog.zdc.write_coding_over_can"), "DangerBtn", slot=self._write_coding_live)
         lay.addWidget(self.ed_coding)
-        lay.addLayout(row(btn_read, btn_sync, btn_write))
+        actions = ActionRow()
+        actions.addWidget(btn_read)
+        actions.addWidget(btn_sync)
+        actions.align_remaining_right()
+        actions.addWidget(btn_write)
+        lay.addLayout(actions)
 
         self.coding_warn = Callout("warn")
         self.coding_warn.label.setTextFormat(Qt.TextFormat.PlainText)

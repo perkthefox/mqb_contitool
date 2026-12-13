@@ -455,7 +455,12 @@ def test_settings_list_and_menus_keep_their_commands_after_a_language_change(
 
 @pytest.mark.parametrize(
     ("language", "destination", "preview"),
-    [("en", "working copy", "factory defaults"), ("ru", "копию дампа", "заводские значения")],
+    [
+        ("en", "working copy", "factory defaults"),
+        ("ru", "копию дампа", "заводские значения"),
+        ("tr", "çalışma kopyası", "fabrika ayarları"),
+        ("zh", "工作副本", "出厂默认值"),
+    ],
 )
 def test_editors_distinguish_factory_preview_from_saved_values(
     desktop, synth_dflash, language, destination, preview
@@ -482,6 +487,12 @@ def test_editors_distinguish_factory_preview_from_saved_values(
             if isinstance(dlg, FpaEditorDialog):
                 assert "&" not in dlg.tabs.tabText(1)
                 assert any(destination in label.text() for label in dlg._footer.findChildren(QLabel))
+                # Even an inactive tab can force the entire dialog to scroll horizontally.
+                dlg.resize(740, 620)
+                for index in range(dlg.tabs.count()):
+                    dlg.tabs.setCurrentIndex(index)
+                    app.processEvents()
+                    assert dlg._scroll.horizontalScrollBar().maximum() == 0, (language, index)
             else:
                 notices = [notice.label.text() for notice in dlg.findChildren(Callout)]
                 assert any(preview in text and destination in text for text in notices)
