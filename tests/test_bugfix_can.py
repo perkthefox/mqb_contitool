@@ -223,3 +223,4 @@ def test_a_kept_link_that_dies_while_being_claimed_is_closed_not_left_claimed(mo
     second = dpdu.open_session("")
     assert second is not first
     assert first._is_shutdown and not first.claimed
+    dpdu.release_session(second)

@@ -181,6 +181,10 @@ class FakePduApi:
         if hcll in self.nonraw_links:  # fixed-id link: the payload travels alone, the ids come from its URID table
             hcop._obj.value = self.next_cop
             self.next_cop += 1
+            if cop == COPT_STOPCOMM:
+                # The fixed-ID fake must complete STOPCOMM on its own link,
+                # just as the raw and ISO-TP fakes already do.
+                self._queue_status(hcll, hcop._obj.value, dpdu.COPST_DONE[0])
             if cop != COPT_SENDRECV or not size:
                 return 0  # STARTCOMM/STOPCOMM and the receive-only primitive
             self.tx_open.append(hcop._obj.value)
@@ -220,6 +224,11 @@ class FakePduApi:
         hcop._obj.value = 0
         return 0
 
+    def _queue_status(self, link: int, operation: int, status: int) -> None:
+        st = C.c_uint32(status)
+        self.keep.append(st)
+        self.events.setdefault(link, []).append(EventItem(IT_STATUS, operation, None, 0, C.cast(C.pointer(st), C.c_void_p)))
+
     def _result(self, raw: bytes, flags: bytes, link: int | None = None) -> None:
         with self._lock:
             data, fl = (U8 * len(raw)).from_buffer_copy(raw), (U8 * 4).from_buffer_copy(flags)
@@ -240,9 +249,7 @@ class FakePduApi:
                 self.fail_next_send = False
                 self.events[hcll].append(EventItem(IT_ERROR, cop, None, 0, None))
             else:
-                st = C.c_uint32(0x8012)  # COPST_FINISHED
-                self.keep.append(st)
-                self.events[hcll].append(EventItem(IT_STATUS, cop, None, 0, C.cast(C.pointer(st), C.c_void_p)))
+                self._queue_status(hcll, cop, dpdu.COPST_DONE[0])
         for cid, data, flags in self.extra_rx:
             self._result(cid.to_bytes(4, "big") + data, flags)
         self.extra_rx.clear()
@@ -254,9 +261,7 @@ class FakePduApi:
     def PDUCancelComPrimitive(self, _hmod, hcll, hcop) -> int:  # noqa: N802
         self.calls.append(("cancel", hcll, hcop))
         with self._lock:  # as the driver does: the cancelled primitive reports PDU_COPST_CANCELLED on its link
-            st = C.c_uint32(0x8013)
-            self.keep.append(st)
-            self.events.setdefault(hcll, []).append(EventItem(IT_STATUS, hcop, None, 0, C.cast(C.pointer(st), C.c_void_p)))
+            self._queue_status(hcll, hcop, dpdu.COPST_DONE[1])
         return 0
 
     def PDUDisconnect(self, _hmod, hcll) -> int:  # noqa: N802
@@ -572,7 +577,9 @@ def test_the_monitor_link_stays_drained_while_no_operation_runs(monkeypatch) -> 
     assert len(bus._pending) == 3 and not api.events[api.monitor]  # taken with nobody polling
 
     assert dpdu.open_session("") is bus and not bus._pending  # and the next operation starts on a clean queue
+    dpdu.release_session(bus)
     dpdu.close_session()
+    assert api.destructed
 
 
 def test_a_module_failing_in_an_unexpected_way_does_not_hide_the_vci_behind_it() -> None:
@@ -683,8 +690,11 @@ def test_a_link_that_saw_a_vci_error_is_not_handed_out_again(monkeypatch) -> Non
     bus = dpdu.open_session("")
     bus.spent = True  # set wherever the VCI drops a link or refuses a frame
     dpdu.release_session(bus)
-    assert dpdu.open_session("") is not bus
+    fresh = dpdu.open_session("")
+    assert fresh is not bus
+    dpdu.release_session(fresh)
     dpdu.close_session()
+    assert fresh._rx_thread is None
 
 
 class UdsCapablePduApi(FakePduApi):
