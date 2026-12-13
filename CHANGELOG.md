@@ -1,19 +1,41 @@
 # Changelog / История изменений
 
-## Тестовая ветка `candidate/2.3.0-reskin` · Unreleased
+## 2.3.0-rc28 — 2026-12-13
 
-- **D-PDU.** Исправлены обработка потери адаптера и остановки приёмника, закрытие занятого канала и одновременное открытие адаптера. Отмена отправки драйвером теперь прерывает операцию.
-- **Панели 17.** Стандартная диагностика и поддержка памяти показываются отдельно. При ошибке контрольного чтения Kombi программа объясняет причину и указывает файл с результатом.
-- **Сборка.** Тесты в CI запускаются параллельно. Локальная пересборка сохраняет соседние файлы в `build` и `dist`.
-- **D-PDU.** Improved error handling for adapter disconnects, stopped receivers, concurrent opens and busy links during shutdown. A driver cancellation now interrupts transmission.
-- **Instrument clusters.** Standard diagnostics and memory support are shown separately. Failed Kombi readback checks explain the discrepancy and identify the saved file.
-- **Builds.** CI runs tests in parallel. Local rebuilds preserve unrelated files in `build` and `dist`.
-- **Панель приборов.** Для `3G0920791D` с ПО `4191` и вариантом `EV_DashBoardVDDMQBAB` исправлено ошибочное определение FPK_E. Панель распознаётся как Kombi. Предупреждение о непроверенном сочетании оборудования и ПО сохранено.
-- **Instrument cluster.** The `3G0920791D` cluster with software `4191` and variant `EV_DashBoardVDDMQBAB` is now identified as Kombi. The warning for an unverified hardware and software combination remains in place.
-- **Интерфейс.** Обновлены подключение, выбор блока и рабочие экраны. В 2Q0 текущее состояние и настройки разделены. Второстепенные действия собраны в меню. Анимации можно отключить в настройках.
-- **Языки.** В комплекте русский, английский, турецкий и упрощённый китайский. Окно «Языки и переводы» позволяет добавить JSON-файл и обновить текст без перезапуска. [Инструкция для переводчиков](TRANSLATING.md)
-- **Interface.** Redesigned connection, ECU selection and workspaces. The 2Q0 screen separates current values from pending settings. Secondary actions share menus. Motion can be disabled in settings.
-- **Languages.** Russian, English, Turkish and Simplified Chinese are included. Install a JSON file and refresh the text in Languages and translations without restarting. [Translator guide](TRANSLATING.en.md)
+> [!IMPORTANT]
+> **RC28** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC28** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+| Выбор блока · ECU selection | Обзор 2Q0 · Radar overview |
+|:---:|:---:|
+| [![Выбор блока на схеме автомобиля](https://raw.githubusercontent.com/perkthefox/mqb_contitool/v2.3.0-rc28/assets/screenshots/ru_reskin_start.png)](https://raw.githubusercontent.com/perkthefox/mqb_contitool/v2.3.0-rc28/assets/screenshots/ru_reskin_start.png) | [![2Q0 radar overview](https://raw.githubusercontent.com/perkthefox/mqb_contitool/v2.3.0-rc28/assets/screenshots/en_reskin_radar.png)](https://raw.githubusercontent.com/perkthefox/mqb_contitool/v2.3.0-rc28/assets/screenshots/en_reskin_radar.png) |
+
+### 🇷🇺 Что изменилось после RC27
+
+- **Интерфейс.** Выбирайте блок на схеме автомобиля или в списке. Для работы без адаптера перетащите папку или файлы в окно. Основное действие видно сразу, дополнительные команды собраны в меню. Плавные переходы можно отключить в настройках.
+- **Радар 2Q0.** Вкладка «Обзор» показывает функции в прошивке. Выбор новых значений вынесен в «Параметры», работа с ключами — в отдельную вкладку. Технические данные раскрываются по запросу.
+- **Четыре языка.** Русский, английский, турецкий и упрощённый китайский входят в сборку. Сменить язык можно в правом верхнем углу. Через «Вид → Языки и переводы…» можно добавить JSON без перезапуска. [Инструкция](https://github.com/perkthefox/mqb_contitool/blob/v2.3.0-rc28/TRANSLATING.md) · [Набор переводчика](https://github.com/perkthefox/mqb_contitool/releases/download/v2.3.0-rc28/ContiTool-v2.3.0-rc28-translations.zip)
+- **Сканирование и ошибки.** После смены языка обновляются предупреждения о совместимости и описания известных ошибок. Запоздалый ответ от предыдущего сканирования больше не заменяет результаты другого блока с тем же адресом.
+- **Панели 17.** Исправлено определение `3G0920791D` с ПО `4191` и вариантом `EV_DashBoardVDDMQBAB`. Теперь выбирается Kombi. Ответ по UDS и проверенная поддержка памяти отображаются отдельно. Для панели другого производителя остаётся стандартная диагностика. [#329](https://github.com/perkthefox/mqb_contitool/issues/329) · [#332](https://github.com/perkthefox/mqb_contitool/issues/332)
+- **Контроль записи Kombi.** Если проверка не прошла, сообщение различает отсутствие актуальной записи и несовпадение данных, а также указывает файл контрольного чтения. В обоих случаях запись остаётся неподтверждённой. [#327](https://github.com/perkthefox/mqb_contitool/issues/327)
+- **D-PDU.** Вторая операция больше не перехватывает занятый адаптер. При закрытии программа ждёт завершения работы с драйвером. Исправлена обработка остановки приёмника, потери связи и отмены отправки. Подтверждения на разных каналах учитываются раздельно.
+- **Сборка.** Тесты выполняются параллельно. Повторная локальная сборка использует кеш. В файле `SHA256SUMS` собраны контрольные суммы архивов и образа DMG.
+
+**Ограничения.** Статус «Доступ к памяти не проверен» означает, что совместимость конкретной панели ещё не подтверждена. Отказы и тайм-ауты из [#326](https://github.com/perkthefox/mqb_contitool/issues/326), [#328](https://github.com/perkthefox/mqb_contitool/issues/328), [#331](https://github.com/perkthefox/mqb_contitool/issues/331) и [#332](https://github.com/perkthefox/mqb_contitool/issues/332) требуют повторной проверки на оборудовании.
+
+### 🇬🇧 Changes since RC27
+
+- **Desktop interface.** Select an ECU in the list or on the vehicle diagram. Drop files or a folder into the window to work offline. The main action stays in view, with additional commands in menus. You can turn off transitions in Settings.
+- **2Q0 radar.** Overview shows the features found in the firmware. Settings and Keys have their own tabs. Expand Technical details when you need them.
+- **Four languages.** Russian, English, Turkish and Simplified Chinese are included. Switch languages in the top right or add a JSON translation under **View → Languages and translations** without restarting. [Guide](https://github.com/perkthefox/mqb_contitool/blob/v2.3.0-rc28/TRANSLATING.en.md) · [Translation kit](https://github.com/perkthefox/mqb_contitool/releases/download/v2.3.0-rc28/ContiTool-v2.3.0-rc28-translations.zip)
+- **Bus scans and faults.** Compatibility warnings and known fault descriptions follow the selected language. A late reply from an earlier scan can no longer overwrite results for another ECU at the same address.
+- **Instrument clusters.** Corrected detection of `3G0920791D` with software `4191` and variant `EV_DashBoardVDDMQBAB` as Kombi. The UI distinguishes a UDS response from verified memory support. Standard diagnostics remain available for other manufacturers. [#329](https://github.com/perkthefox/mqb_contitool/issues/329) · [#332](https://github.com/perkthefox/mqb_contitool/issues/332)
+- **Kombi write verification.** A failed readback now distinguishes a missing current record from a data mismatch and names the saved readback file. In both cases the write remains unconfirmed. [#327](https://github.com/perkthefox/mqb_contitool/issues/327)
+- **D-PDU.** A second operation can no longer take over a busy adapter. Closing a session respects outstanding driver calls. ContiTool detects a stopped receiver, connection loss and cancelled sends, and tracks completions separately for each link.
+- **Builds.** Tests run in parallel and local rebuilds reuse cached work. `SHA256SUMS` includes the checksums for all archives and the disk image.
+
+**Known limitations.** “Memory access unverified” means compatibility with that cluster still needs confirmation. The rejections and timeouts in [#326](https://github.com/perkthefox/mqb_contitool/issues/326), [#328](https://github.com/perkthefox/mqb_contitool/issues/328), [#331](https://github.com/perkthefox/mqb_contitool/issues/331) and [#332](https://github.com/perkthefox/mqb_contitool/issues/332) still need hardware testing.
 
 ## 2.3.0-rc27 — 2026-12-11
 
