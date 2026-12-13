@@ -12,21 +12,39 @@ runs:
   using: composite
   steps:
     - name: Set up Python
+      # For Linux packaging use the interpreter supplied by the Debian image.
+      if: runner.os != 'Linux' || inputs.packaging != 'true'
       uses: actions/setup-python@v6
       with:
         python-version: ${{ inputs.python-version }}
         cache: pip
         cache-dependency-path: pyproject.toml
 
+    - name: Cache Linux packaging dependencies
+      if: runner.os == 'Linux' && inputs.packaging == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/pip
+        key: pip-bookworm-${{ inputs.python-version }}-${{ hashFiles('pyproject.toml') }}
+
     - name: Install missing Linux Qt libraries
       if: runner.os == 'Linux'
       shell: bash
+      env:
+        PACKAGING: ${{ inputs.packaging }}
+        DEBIAN_FRONTEND: noninteractive
       run: |
         package_installed() {
           dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'ok installed'
         }
+        packages=(libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1 fonts-dejavu-core)
+        if [[ "$PACKAGING" == true ]]; then
+          # Include dependencies of the desktop plugins in PyInstaller's scan.
+          packages+=(binutils libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0
+                     libxkbcommon-x11-0 libwayland-client0 libwayland-cursor0 libwayland-egl1)
+        fi
         missing=()
-        for package in libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1 fonts-dejavu-core; do
+        for package in "${packages[@]}"; do
           package_installed "$package" || missing+=("$package")
         done
         # QtCore needs GLib even in offscreen mode. The runtime package
@@ -38,7 +56,9 @@ runs:
         if (( ${#missing[@]} == 0 )) && [[ "$glib_missing" == false ]]; then
           exit 0
         fi
-        sudo apt-get update -qq
+        elevate=()
+        if (( EUID != 0 )); then elevate=(sudo); fi
+        "${elevate[@]}" apt-get update -qq
         if [[ "$glib_missing" == true ]]; then
           if apt-cache show libglib2.0-0t64 >/dev/null 2>&1; then
             missing+=(libglib2.0-0t64)
@@ -46,7 +66,7 @@ runs:
             missing+=(libglib2.0-0)
           fi
         fi
-        sudo apt-get install -y --no-install-recommends "${missing[@]}"
+        "${elevate[@]}" apt-get install -y --no-install-recommends "${missing[@]}"
 
     - name: Install dependencies
       shell: bash
