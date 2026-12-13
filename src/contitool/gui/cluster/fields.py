@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QVBoxLayout
 
 from contitool.core.fpke import fpke_derive_k_ffb
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.fields import field_box
-from contitool.gui.widgets.page import Callout, Section, copy_button
+from contitool.gui.widgets.page import Callout, Section, button, copy_button
 from contitool.i18n import tr
 
 if TYPE_CHECKING:
@@ -71,6 +72,13 @@ def build_calculator(screen: FpkeScreen, lay: QVBoxLayout, initial_kc: str = "")
         tr("ui.cluster.fields.radio_channel_secret_k_ffb_calculator"),
         tr("ui.cluster.fields.derives_16_byte_remote_key_secret_k"),
     )
+    if hasattr(screen, "open_sync_calculator_dialog"):
+        btn_open_sync = button(
+            tr("Калькулятор S0 / S1 и Sync (AKL)...", "S0 / S1 & Sync Calculator (AKL)..."),
+            "InlineBtn",
+            slot=screen.open_sync_calculator_dialog,
+        )
+        sec_calc.head.addWidget(btn_open_sync, 0, Qt.AlignmentFlag.AlignVCenter)
     row_calc = QHBoxLayout()
     row_calc.setSpacing(10)
 

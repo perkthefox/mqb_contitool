@@ -202,6 +202,14 @@ T4_ELV_BENCH_PINS: tuple[tuple[int, str, str, str], ...] = (
     (4, "KL31 (GND)", *source_pair("labels.core.constants.ground_psu_minus_can_adapter_gnd")),
 )
 
+# Official VAG MQB 13 ACC Radar / J428 (Bosch MRR: 3Q0 / 5Q0 / 3QF, 8-pin T8 4F0 972 708) bench pinout
+T8_MRR_BENCH_PINS: tuple[tuple[int, str, str, str], ...] = (
+    (8, "KL15 (+12V)", *source_pair("labels.core.constants.mrr_t8_pin8_kl15_12v")),
+    (1, "KL31 (GND)", *source_pair("labels.core.constants.ground_psu_minus_can_adapter_gnd")),
+    (2, "Ext CAN-H", *source_pair("labels.core.constants.mrr_t8_pin2_ext_can_h")),
+    (3, "Ext CAN-L", *source_pair("labels.core.constants.mrr_t8_pin3_ext_can_l")),
+)
+
 
 @dataclasses.dataclass(frozen=True)
 class SlotSpec:

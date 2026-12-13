@@ -24,12 +24,19 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid as _qt_valid
 
-from contitool.can import SUPPORTED_CAN_INTERFACES, FoundAdapter, can_identify, discover_adapters, unsupported_ecu_reason
+from contitool.can import (
+    SUPPORTED_CAN_INTERFACES,
+    FoundAdapter,
+    can_identify,
+    discover_adapters,
+    is_vnci_adapter,
+    unsupported_ecu_reason,
+)
 from contitool.can import dpdu, canhacker
 from contitool.gui import icons, motion, theme
 from contitool.gui.theme import set_tone
 from contitool.gui.widgets.labels import PathLabel, WrapCheckBox
-from contitool.gui.widgets.page import Dialog, button, divider, hint, row, run_dialog
+from contitool.gui.widgets.page import Callout, Dialog, button, divider, hint, row, run_dialog
 from contitool.gui.worker import OperationWorker
 from contitool.i18n import localized, tr
 from contitool.report import Failure
@@ -60,6 +67,10 @@ class CanConnection(QObject):
         if any(w.isRunning() for w in _ORPHANS if w.objectName() == "link-check"):
             return tr("ui.connection.link_check_still_running_wait_few_seconds")
         return self.in_use()
+
+    @property
+    def is_vnci(self) -> bool:
+        return is_vnci_adapter(self.interface, self.port, self.title, dpdu.last_module)
 
     @property
     def ready(self) -> bool:
@@ -252,6 +263,9 @@ class ConnectionDialog(Dialog):
         checks.addWidget(self.chk_driver)
         self.lbl_vnci = hint(tr("ui.connection.d_pdu_driver_reflashes_vci_30_s"))
         checks.addWidget(self.lbl_vnci)
+        self.vnci_callout = Callout("warn")
+        self.vnci_callout.label.setText(tr("common.vnci_instability_warning"))
+        checks.addWidget(self.vnci_callout)
         self.body.addWidget(self.checks)
 
     def _build_folder(self) -> None:
@@ -405,7 +419,8 @@ class ConnectionDialog(Dialog):
         return self.chk_120ohm.isChecked()
 
     def _sync(self) -> None:
-        iface, port, _title = self.selection()
+        iface, port, title = self.selection()
+        is_vnci = is_vnci_adapter(iface, port, title)
         self.cmb_iface.setToolTip(self.cmb_iface.currentData(Qt.ItemDataRole.ToolTipRole) or "")
         builtin = iface in BUILTIN_TERMINATION  # VAS 6154 / VNCI and J2534 terminate the bus themselves: nothing to ask
         is_canhacker = iface == "canhacker"
@@ -417,7 +432,7 @@ class ConnectionDialog(Dialog):
             if is_canhacker
             else tr("ui.connection.120_resistor_between_can_h_can_l")
         )
-        self.checks.setVisible(bool(iface) and iface != "j2534")
+        self.checks.setVisible(bool(iface) and (iface != "j2534" or is_vnci))
         self.chk_120ohm.setVisible(not hide_reminder)
         self.lbl_term_help.setVisible(not hide_reminder)
         self.chk_120ohm.blockSignals(True)
@@ -428,6 +443,8 @@ class ConnectionDialog(Dialog):
         self.chk_canhacker_term.setChecked(canhacker.default_terminator)
         self.chk_canhacker_term.blockSignals(False)
         self.lbl_vnci.setVisible(iface == "dpdu")  # only a D-PDU driver reflashes its adapter and shares it with ODIS
+        self.vnci_callout.label.setText(tr("common.vnci_instability_warning"))
+        self.vnci_callout.setVisible(is_vnci)
         drv = self._unverified_driver()
         self.chk_driver.setVisible(drv is not None)
         if dpdu.driver_unstable(drv or ""):

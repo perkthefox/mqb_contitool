@@ -11,7 +11,9 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 from contitool.core.fpke import (
     detect_fpke_files,
     extract_fpke_immo_passport,
+    extract_mqb_immo_passport,
     is_fpke_dflash,
+    is_mqb_immo_bin,
     plan_fpke_a_to_b_transfer,
 )
 from contitool.gui.widgets.page import TextResultDialog
@@ -42,7 +44,12 @@ def set_donor_source(screen: FpkeScreen, path: Path) -> None:
             normalize_kombi_dflash_input,
         )
 
-        if is_kombi_dflash(raw):
+        if is_mqb_immo_bin(raw):
+            screen.transfer.donor_path = path
+            screen.transfer.donor_dflash = None
+            screen.transfer.donor_cflash = None
+            screen.transfer.donor_passport = extract_mqb_immo_passport(raw)
+        elif is_kombi_dflash(raw):
             norm = normalize_kombi_dflash_input(raw)
             sib = detect_kombi_files([path.parent])
             cf_path = sib.get("cflash")
@@ -108,13 +115,13 @@ def swap_transfer_roles(screen: FpkeScreen) -> None:
 
 def _current_transfer_plan(screen: FpkeScreen) -> dict[str, Any] | None:
     df_open, cf_open = screen._own_dflash_and_cflash()
-    if df_open is None or screen.transfer.donor_dflash is None:
+    if df_open is None or screen.transfer.donor_passport is None:
         return None
     from contitool.core.kombi import is_kombi_dflash, plan_kombi_a_to_b_transfer
 
-    if is_kombi_dflash(screen.transfer.donor_dflash) and screen.transfer.donor_passport is not None:
+    if screen.transfer.donor_dflash is None or is_kombi_dflash(screen.transfer.donor_dflash):
         target_passport = extract_fpke_immo_passport(df_open, cf_open)
-        if screen.transfer.swap_ab:
+        if screen.transfer.swap_ab and screen.transfer.donor_dflash is not None:
             return plan_kombi_a_to_b_transfer(target_passport, screen.transfer.donor_passport)
         return plan_kombi_a_to_b_transfer(screen.transfer.donor_passport, target_passport)
     if screen.transfer.swap_ab:

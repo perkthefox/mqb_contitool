@@ -26,6 +26,10 @@ from contitool.can.fpke import (
     fpke_prepare_additive_coil_learning,
     fpke_start_coil_key_learning,
 )
+from contitool.core.fpke import (
+    fpke_compute_dealer_key_sync,
+    fpke_s0_s1_from_dealer_key_sync,
+)
 from contitool.gui.cluster.learning_form import build_form
 from contitool.gui.cluster.services import ClusterServices
 from contitool.gui.connection import CanConnection
@@ -55,6 +59,7 @@ class ClusterLearningDialog(Dialog):
     chk_sync_ch3: WrapCheckBox
     btn_poll_coil: QPushButton
     btn_extract_s01: QPushButton
+    btn_calc_sync: QPushButton
     btn_prepare_additive: QPushButton
     btn_start_02f7: QPushButton
     btn_learn_key: QPushButton
@@ -69,6 +74,7 @@ class ClusterLearningDialog(Dialog):
         part_number: str = "83A920700E",
         initial_s0_hex: str = "",
         initial_s1_hex: str = "",
+        initial_elv_cs_hex: str = "",
         on_s0_s1_cached: Callable[[str, str], None] | None = None,
         on_learned_keys_synced: Callable[[list[str], int, int], None] | None = None,
         via_gateway: bool = False,
@@ -81,6 +87,8 @@ class ClusterLearningDialog(Dialog):
         self.gateway_bridge = bool(gateway_bridge)
         self.gateway_channel = int(gateway_channel)
         self._kombi_mode = bool(kombi_mode)
+        self._dflash_info = dflash_info
+        self._initial_elv_cs_hex = initial_elv_cs_hex
         by_id = {it["key_id"]: it for it in dflash_info.get("items", [])}
         meta = dflash_info.get("metadata") or {}
         immo_cfg = dflash_info.get("immo_config") or {}
@@ -147,13 +155,43 @@ class ClusterLearningDialog(Dialog):
         if not _qt_valid(self):
             return
         idle = not self.runner.is_busy
-        for btn in (self.btn_poll_coil, self.btn_extract_s01, self.btn_learn_key, self.btn_finish_learn):
+        for btn in (
+            self.btn_poll_coil,
+            self.btn_extract_s01,
+            self.btn_calc_sync,
+            self.btn_learn_key,
+            self.btn_finish_learn,
+        ):
             if _qt_valid(btn):
                 btn.setEnabled(idle)
         self._update_s01_validation()
 
+    def open_sync_calculator(self) -> None:
+        from contitool.gui.dialogs.sync_calculator import ClusterSyncCalculatorDialog
+
+        def _apply_calculated(s0_hex: str, s1_hex: str) -> None:
+            self.ed_s0.setText(s0_hex)
+            self.ed_s1.setText(s1_hex)
+            if self._on_s0_s1_cached is not None:
+                self._on_s0_s1_cached(s0_hex, s1_hex)
+
+        dlg = ClusterSyncCalculatorDialog(
+            self,
+            conn=self.conn,
+            runner=self.runner,
+            dflash_info=self._dflash_info,
+            initial_elv_cs_hex=self._initial_elv_cs_hex,
+            via_gateway=self.via_gateway,
+            on_apply_s0_s1=_apply_calculated,
+        )
+        dlg.note.connect(self.note.emit)
+        self.services().run_dialog(dlg)
+
     def _clean_hex(self, txt: str) -> str:
         return "".join(txt.split()).replace("0x", "").replace("0X", "").upper()
+
+    def _ecu_kind(self) -> str:
+        return "kombi" if self._kombi_mode else "fpke"
 
     def _update_s01_validation(self) -> None:
         services = self.services()
@@ -161,6 +199,20 @@ class ClusterLearningDialog(Dialog):
             return
         s0_h = self._clean_hex(self.ed_s0.text())
         s1_h = self._clean_hex(self.ed_s1.text())
+        if len(self._kc_hex) == 32 and not getattr(self, "_decoding_dealer_sync", False):
+            for cand_sync in (s0_h, s1_h):
+                if len(cand_sync) == 64 and all(c in "0123456789ABCDEF" for c in cand_sync):
+                    with contextlib.suppress(ValueError):
+                        dec_s0, dec_s1 = fpke_s0_s1_from_dealer_key_sync(self._kc_hex, cand_sync)
+                        s0_h = dec_s0.hex().upper()
+                        s1_h = dec_s1.hex().upper()
+                        self._decoding_dealer_sync = True
+                        try:
+                            self.ed_s0.setText(s0_h)
+                            self.ed_s1.setText(s1_h)
+                        finally:
+                            self._decoding_dealer_sync = False
+                    break
         if len(s0_h) != 32 or len(s1_h) != 32 or not all(c in "0123456789ABCDEF" for c in s0_h + s1_h):
             self.lbl_crc_state.setText(tr("ui.dialog.cluster_learning.s0_s1_missing"))
             set_tone(self.lbl_crc_state, "warn")
@@ -195,15 +247,18 @@ class ClusterLearningDialog(Dialog):
             self.btn_prepare_additive.setEnabled(False)
             self.btn_start_02f7.setEnabled(False)
             return
-        self.lbl_slots_preview.setText(
-            tr(
-                "ui.dialog.cluster_learning.slot_preview",
-                slot_a=ver["slot_a_hex"],
-                crc_a=ver["crc_a_le_hex"],
-                slot_b=ver["slot_b_hex"],
-                crc_b=ver["crc_b_le_hex"],
-            )
+        preview_text = tr(
+            "ui.dialog.cluster_learning.slot_preview",
+            slot_a=ver["slot_a_hex"],
+            crc_a=ver["crc_a_le_hex"],
+            slot_b=ver["slot_b_hex"],
+            crc_b=ver["crc_b_le_hex"],
         )
+        if len(self._kc_hex) == 32:
+            with contextlib.suppress(ValueError):
+                sync_hex = fpke_compute_dealer_key_sync(self._kc_hex, s0_h, s1_h).hex().upper()
+                preview_text += f"\nDealer Sync (32 B): {sync_hex}"
+        self.lbl_slots_preview.setText(preview_text)
         if ver["valid"]:
             self.lbl_crc_state.setText(tr("ui.dialog.cluster_learning.crc_b_match_0x68"))
             set_tone(self.lbl_crc_state, "ok")
@@ -223,7 +278,7 @@ class ClusterLearningDialog(Dialog):
         port = self.conn.port
         iface = self.conn.interface or "slcan"
         via_gw = self.via_gateway
-        existing = services.active_link(port or None, iface or None)
+        existing = services.active_link(port or None, iface or None, ecu_kind=self._ecu_kind())
         if existing is not None and existing.via_gateway == via_gw:
             return existing, port, iface, via_gw
         if not services.ensure_ready(self.conn, self):
@@ -279,11 +334,13 @@ class ClusterLearningDialog(Dialog):
                 return
             existing, port, iface, via_gw = params
 
+            ecu_kind = self._ecu_kind()
+
             def task(rep: Any) -> dict[str, Any]:
                 lnk = (
                     existing
                     if existing is not None
-                    else services.open_link(port, interface=iface, via_gateway=via_gw)
+                    else services.open_link(port, interface=iface, via_gateway=via_gw, ecu_kind=ecu_kind)
                 )
                 return fn(lnk, rep)
 
@@ -321,11 +378,13 @@ class ClusterLearningDialog(Dialog):
                 return
             existing, port, iface, via_gw = params
 
+            ecu_kind = self._ecu_kind()
+
             def task(rep: Any) -> dict[str, Any]:
                 lnk = (
                     existing
                     if existing is not None
-                    else services.open_link(port, interface=iface, via_gateway=via_gw)
+                    else services.open_link(port, interface=iface, via_gateway=via_gw, ecu_kind=ecu_kind)
                 )
                 return fpke_coil_poll_transponder(lnk, reporter=rep)
 

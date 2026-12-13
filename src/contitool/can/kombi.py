@@ -237,20 +237,88 @@ def _is_virgin_or_wiped_fd11_id(fd11_id: bytes | bytearray | memoryview | str | 
     return raw_hex in (KOMBI_VIRGIN_ROM_FD11_ID.hex(), "ff" * 15, "00" * 15)
 
 
+def _kombi_clean_vin(vin: str | None) -> str:
+    cleaned = "".join(str(vin or "").split()).upper()
+    if cleaned in ("", "—", "-") or set(cleaned) <= {"F"} or set(cleaned) <= {"0"}:
+        return ""
+    return cleaned
+
+
+def _kombi_cache_firmware_matches(
+    saved: dict[str, Any],
+    *,
+    pn: str,
+    sw: str,
+) -> bool:
+    """Return True when cached runtime RAM layout belongs to the exact same `(PN, SW)` firmware build."""
+    saved_pn = "".join(str(saved.get("_ident_pn") or "").split()).upper()
+    saved_sw = "".join(str(saved.get("_ident_sw") or "").split()).upper()
+    cur_pn = "".join(str(pn or "").split()).upper()
+    cur_sw = "".join(str(sw or "").split()).upper()
+    return bool(saved_pn and cur_pn and saved_pn == cur_pn and saved_sw and cur_sw and saved_sw == cur_sw)
+
+
+def _kombi_cache_secrets_match(
+    saved: dict[str, Any],
+    *,
+    pn: str,
+    sw: str,
+    vin: str,
+) -> bool:
+    """Return True only when cached per-unit FD11/SL7 secrets belong to the exact same physical unit (`PN` + `SW` + `VIN`)."""
+    if not _kombi_cache_firmware_matches(saved, pn=pn, sw=sw):
+        return False
+    saved_vin = _kombi_clean_vin(saved.get("_ident_vin"))
+    cur_vin = _kombi_clean_vin(vin)
+    return bool(saved_vin and cur_vin and saved_vin == cur_vin)
+
+
+def _kombi_cache_identity_matches(
+    saved: dict[str, Any],
+    *,
+    pn: str,
+    sw: str,
+    vin: str,
+) -> bool:
+    """Return True when saving updates onto an existing port-cache entry for the same `(PN, SW)` without conflicting VIN."""
+    if not _kombi_cache_firmware_matches(saved, pn=pn, sw=sw):
+        return False
+    saved_vin = _kombi_clean_vin(saved.get("_ident_vin"))
+    cur_vin = _kombi_clean_vin(vin)
+    if saved_vin and cur_vin and saved_vin != cur_vin:
+        return False
+    return True
+
+
 def _save_discovered_kombi_layout(link: FpkeCanLink, prof: dict[str, Any]) -> None:
     link._kombi_sw_profile = prof
     if _is_fake_test_bus(link):
         return
     key = _kombi_port_cache_key(link)
-    entry = dict(_DISCOVERED_KOMBI_LAYOUT_BY_PORT.get(key) or {})
+    cur_pn = str(getattr(link, "_last_ident_pn", "") or "").strip()
+    cur_sw = str(getattr(link, "_last_ident_sw", "") or "").strip()
+    cur_vin = _kombi_clean_vin(getattr(link, "_last_ident_vin", ""))
+    prev = _DISCOVERED_KOMBI_LAYOUT_BY_PORT.get(key)
+    if isinstance(prev, dict) and _kombi_cache_identity_matches(prev, pn=cur_pn, sw=cur_sw, vin=cur_vin):
+        entry = dict(prev)
+    else:
+        entry = {}
+    if cur_pn:
+        entry["_ident_pn"] = cur_pn
+    if cur_sw:
+        entry["_ident_sw"] = cur_sw
+    if cur_vin:
+        entry["_ident_vin"] = cur_vin
     for k in _KOMBI_PRESERVED_RUNTIME_KEYS:
         if k in prof:
             entry[k] = prof[k]
+    has_id_attr = "_kombi_fd11_id_15b" in link.__dict__
     id_15b = getattr(link, "_kombi_fd11_id_15b", None)
     if isinstance(id_15b, bytes) and len(id_15b) == 15 and not _is_virgin_or_wiped_fd11_id(id_15b):
         entry["_kombi_fd11_id_15b"] = id_15b
-    elif getattr(link, "_kombi_virgin_fd11", False):
+    elif getattr(link, "_kombi_virgin_fd11", False) or (has_id_attr and id_15b is None):
         entry.pop("_kombi_fd11_id_15b", None)
+    has_key_attr = "_kombi_sl7_key" in link.__dict__
     sl7_key = getattr(link, "_kombi_sl7_key", None)
     if (
         isinstance(sl7_key, bytes)
@@ -259,7 +327,7 @@ def _save_discovered_kombi_layout(link: FpkeCanLink, prof: dict[str, Any]) -> No
         and sl7_key not in (b"\x00" * 16, b"\xff" * 16, KOMBI_VIRGIN_ROM_SL7_KEY, KOMBI_VIRGIN_ROM_SL6_KEY)
     ):
         entry["_kombi_sl7_key"] = sl7_key
-    elif getattr(link, "_kombi_virgin_fd11", False):
+    elif getattr(link, "_kombi_virgin_fd11", False) or (has_key_attr and sl7_key is None):
         entry.pop("_kombi_sl7_key", None)
     _DISCOVERED_KOMBI_LAYOUT_BY_PORT[key] = entry
 
@@ -280,39 +348,53 @@ def _get_link_kombi_profile(
         f189_str = vals.get("F189") or f189_str
         f187_str = vals.get("F187") or vals.get("F191") or f187_str
         f190_str = vals.get("F190") or f190_str
-    if not f189_str and not f187_str:
+    if not f189_str or not f187_str:
+        if not f189_str:
+            with contextlib.suppress(Exception):
+                r89 = link.request_uds(b"\x22\xf1\x89", 0x62, timeout=0.8)
+                f189_str = r89[3:].decode("latin1", errors="ignore").strip("\x00 ")
+        if not f187_str:
+            with contextlib.suppress(Exception):
+                r87 = link.request_uds(b"\x22\xf1\x87", 0x62, timeout=0.8)
+                f187_str = r87[3:].decode("latin1", errors="ignore").strip("\x00 ")
+    port_key = _kombi_port_cache_key(link)
+    saved_rt = None if _is_fake_test_bus(link) else _DISCOVERED_KOMBI_LAYOUT_BY_PORT.get(port_key)
+    if not f190_str and isinstance(saved_rt, dict):
         with contextlib.suppress(Exception):
-            r89 = link.request_uds(b"\x22\xf1\x89", 0x62, timeout=0.8)
-            f189_str = r89[3:].decode("latin1", errors="ignore").strip("\x00 ")
-        with contextlib.suppress(Exception):
-            r87 = link.request_uds(b"\x22\xf1\x87", 0x62, timeout=0.8)
-            f187_str = r87[3:].decode("latin1", errors="ignore").strip("\x00 ")
+            r90 = link.request_uds(b"\x22\xf1\x90", 0x62, timeout=0.8)
+            f190_str = r90[3:].decode("latin1", errors="ignore").strip("\x00 ")
     if f189_str:
         link._last_ident_sw = f189_str
     if f187_str:
         link._last_ident_pn = f187_str
-    if f190_str:
-        link._last_ident_vin = f190_str
+    if _kombi_clean_vin(f190_str):
+        link._last_ident_vin = _kombi_clean_vin(f190_str)
     prof = get_kombi_sw_profile(sw_version=f189_str, part_number=f187_str)
     if isinstance(cached, dict) and cached.get("sw_profile") == prof.get("sw_profile"):
         for k in _KOMBI_PRESERVED_RUNTIME_KEYS:
             if k in cached:
                 prof[k] = cached[k]
-    elif not _is_fake_test_bus(link):
-        port_key = _kombi_port_cache_key(link)
-        saved_rt = _DISCOVERED_KOMBI_LAYOUT_BY_PORT.get(port_key)
-        if isinstance(saved_rt, dict):
+    elif isinstance(saved_rt, dict):
+        if _kombi_cache_firmware_matches(saved_rt, pn=f187_str, sw=f189_str):
             for k in _KOMBI_PRESERVED_RUNTIME_KEYS:
                 if k in saved_rt:
                     prof[k] = saved_rt[k]
-            if not isinstance(getattr(link, "_kombi_fd11_id_15b", None), bytes) and isinstance(
-                saved_rt.get("_kombi_fd11_id_15b"), bytes
-            ):
-                link._kombi_fd11_id_15b = saved_rt["_kombi_fd11_id_15b"]
-            if not isinstance(getattr(link, "_kombi_sl7_key", None), bytes) and isinstance(
-                saved_rt.get("_kombi_sl7_key"), bytes
-            ):
-                link._kombi_sl7_key = saved_rt["_kombi_sl7_key"]
+            if _kombi_cache_secrets_match(saved_rt, pn=f187_str, sw=f189_str, vin=f190_str):
+                if not isinstance(getattr(link, "_kombi_fd11_id_15b", None), bytes) and isinstance(
+                    saved_rt.get("_kombi_fd11_id_15b"), bytes
+                ):
+                    link._kombi_fd11_id_15b = saved_rt["_kombi_fd11_id_15b"]
+                if not isinstance(getattr(link, "_kombi_sl7_key", None), bytes) and isinstance(
+                    saved_rt.get("_kombi_sl7_key"), bytes
+                ):
+                    link._kombi_sl7_key = saved_rt["_kombi_sl7_key"]
+            elif _kombi_clean_vin(saved_rt.get("_ident_vin")) and _kombi_clean_vin(f190_str):
+                # Same (PN, SW) firmware on a different physical cluster VIN: keep layout, drop previous unit's secrets.
+                saved_rt.pop("_kombi_fd11_id_15b", None)
+                saved_rt.pop("_kombi_sl7_key", None)
+                saved_rt["_ident_vin"] = _kombi_clean_vin(f190_str)
+        elif f187_str or f189_str:
+            _DISCOVERED_KOMBI_LAYOUT_BY_PORT.pop(port_key, None)
     if f189_str or f187_str or isinstance(cached, dict):
         link._kombi_sw_profile = prof
     return prof
@@ -4057,11 +4139,18 @@ def kombi_prepare_additive_coil_learning(
     )
     r68_payload_len = _kombi_staged_eel_payload_len(0x0068, eel_ids) if staged_68 else (eel_ids[0x0068] - 2)
     r68_payload = bytearray(rec_68_orig[2 : 2 + r68_payload_len])
-    if r68_payload[0x42] == 0xFF:
-        r68_payload[0x42] = 0x01
+    # V850E2 Kombi EEL 0x0068 payload layout (verified @ 0x000B002C on SW 0310/0312 & 0x000A3AF6 on SW 2220):
+    #   +0x42 (rec+0x44): extra config byte (preserve; normalize 0xFF/0xAA -> 0x00)
+    #   +0x43 (rec+0x45): immo_flags (bit 0 := 1 -> S0/S1 valid in EEL 0x0069; checked before writing Sync0/Sync1 & LOCK!)
+    #   +0x44..+0x48 (rec+0x46..+0x4A): 5 lockout timers
+    #   +0x49 (rec+0x4B): immo_mode (5 = additive key learning mode)
+    if r68_payload[0x42] in (0xAA, 0xFF):
+        r68_payload[0x42] = 0x00
+    if r68_payload[0x43] in (0xAA, 0xFF):
+        r68_payload[0x43] = 0x01
     else:
-        r68_payload[0x42] |= 0x01  # immo_flags bit 0 := 1 (S0/S1 present in EEL 0x0069)
-    r68_payload[0x43:0x49] = b"\x00" * 6  # clear any lockout counters
+        r68_payload[0x43] |= 0x01  # immo_flags bit 0 := 1 (S0/S1 present in EEL 0x0069)
+    r68_payload[0x44:0x49] = b"\x00" * 5  # clear 5 lockout counters without touching immo_flags at +0x43
     r68_payload[0x49] = 0x05  # immo_mode := 5 (additive key learning mode 5)
 
     kessy_saved = False
@@ -4105,16 +4194,21 @@ def kombi_prepare_additive_coil_learning(
             pending_fde3.discard(0x0067)
 
         # Populate live RAM mirrors & Slot A/B buffers while immo_mode == 0 in RAM
-        # (2E FD 3A 00 4E only updates r69_base, NOT s0_addr / flag_addr, so we must populate s0_addr and flag_addr=0x03!)
+        # (2E FD 3A 00 4E only updates r69_base, NOT s0_addr / flag_addr, so we must populate s0_addr and flag_addr=0x03,
+        #  and also write r68_base+0x43..0x49 + kessy_off so 0x000B002C sees immo_flags bit 0 == 1 immediately in RAM!)
         if not prof.get("auto_discovered_ram") or prof.get("secdata_derived"):
-            for w_addr, w_data in (
+            ram_writes: list[tuple[int, bytes]] = [
                 (r69_base, s0 + s1),
                 (r67_base, bytes(r67_payload)),
+                (r68_base + 0x43, bytes(r68_payload[0x43:0x49])),
                 (slot_a_addr, slot_a),
                 (slot_b_addr, slot_b),
                 (s0_addr, s0 + s1),
                 (flag_addr, b"\x03"),
-            ):
+            ]
+            if kessy_off < len(r68_payload):
+                ram_writes.append((r68_base + kessy_off, bytes([r68_payload[kessy_off]])))
+            for w_addr, w_data in ram_writes:
                 with contextlib.suppress(Exception):
                     fpke_write_memory_0x3d(link, w_addr, w_data, timeout=3.0)
 
@@ -4228,9 +4322,11 @@ def kombi_finish_coil_key_learning(
             if len(rec_68) > 0x4B:
                 if rec_68[0x44] in (0xAA, 0xFF):
                     rec_68[0x44] = 0x00
+                if rec_68[0x45] in (0xAA, 0xFF):
+                    rec_68[0x45] = 0x00
                 else:
-                    rec_68[0x44] &= ~0x01  # clear immo_flags bit 0 (S0/S1 erased)
-                rec_68[0x45:0x4B] = b"\x00" * 6
+                    rec_68[0x45] &= ~0x01  # clear immo_flags bit 0 (rec+0x45 / payload+0x43, S0/S1 erased)
+                rec_68[0x46:0x4B] = b"\x00" * 5
                 rec_68[0x4B] = 0x01  # immo_mode := 1 (normal mode)
             if eff_restore_flags is not None and (eff_restore_flags & 0x80) and 2 + kessy_off < len(rec_68):
                 cur_b = rec_68[2 + kessy_off]
@@ -4361,6 +4457,12 @@ def kombi_finish_coil_key_learning(
         link._saved_coil_key_flags = None
 
     poll = fpke_coil_poll_transponder(link, reporter=reporter)
+    if not direct_sl7_finalized and poll.get("mode_family") in (2, 3, "learning"):
+        # If 2E 02E1 80 00 returned positive 0x6E without exiting Key mode X-Y (e.g. mode 5 / learned < target),
+        # finalize immo_mode := 1 directly via SL 7 so the cluster never remains stuck on "Key mode X-Y".
+        if _direct_sl7_exit_learning_mode():
+            link._saved_coil_key_flags = None
+            poll = fpke_coil_poll_transponder(link, reporter=reporter)
     learned = poll["learned_keys"]
     ids_str = ", ".join(poll["learned_key_ids"]) if poll["learned_key_ids"] else "—"
     msg = tr("can.kombi.key_learning_completed_mode_1_s0_s1", learned=learned, ids_str=ids_str)

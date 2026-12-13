@@ -16,9 +16,12 @@ from contitool.core.fpke import (
     analyze_fpke_extra_area,
     compare_fpke_immo_passports,
     detect_fpke_files,
+    export_mqb_immo_bin,
     extract_fpke_immo_passport,
+    extract_mqb_immo_passport,
     format_fpke_immo_comparison,
     is_fpke_dflash,
+    is_mqb_immo_bin,
 )
 from contitool.gui.cluster.state import ClusterDocument
 from contitool.gui.widgets.page import TextResultDialog
@@ -304,6 +307,46 @@ def export_immo_passport(screen: FpkeScreen) -> None:
     screen.note.emit(tr("ui.cluster.files.immo_passport_saved_out_path", out_path=out_path))
 
 
+def export_mqb_immo_file(screen: FpkeScreen) -> None:
+    df_bytes, cf_bytes = screen._own_dflash_and_cflash()
+    if df_bytes is None:
+        return
+    try:
+        blob, parsed = export_mqb_immo_bin(df_bytes, cf_bytes)
+    except Exception as exc:
+        QMessageBox.warning(screen, tr("common.save_error"), str(exc))
+        return
+    vin = str((parsed.get("metadata") or {}).get("vin") or "").strip().upper()
+    default_dir = screen.document.folder or Path.home()
+    default_name = f"MQB-IMMO-{vin}.bin" if vin else f"MQB-IMMO-{screen.part_number}.bin"
+    dest, _ = QFileDialog.getSaveFileName(
+        screen,
+        tr(
+            "Сохранить иммо-дату приборки (189 Б для VVDI2 / Key Tool / Autel)",
+            "Save Cluster Immo Data (189 B for VVDI2 / Key Tool / Autel)",
+        ),
+        str(default_dir / default_name),
+        tr(
+            "Иммо-дата MQB 189 Б — VVDI / Autel (*.bin);;Все файлы (*)",
+            "MQB Immo Data 189 B — VVDI / Autel (*.bin);;All files (*)",
+        ),
+    )
+    if not dest:
+        return
+    out_path = Path(dest)
+    try:
+        atomic_write(out_path, blob)
+    except OSError as exc:
+        QMessageBox.warning(screen, tr("common.save_error"), str(exc))
+        return
+    screen.note.emit(
+        tr(
+            f"Сохранена иммо-дата приборки (189 Б, VVDI / Autel): {out_path}",
+            f"Saved cluster immo data (189 B, VVDI / Autel): {out_path}",
+        )
+    )
+
+
 def compare_immo_with_file(screen: FpkeScreen, other_path: Path | None = None) -> None:
     df_a, cf_a = screen._own_dflash_and_cflash()
     if df_a is None:
@@ -342,7 +385,9 @@ def compare_immo_with_file(screen: FpkeScreen, other_path: Path | None = None) -
                 is_kombi_dflash,
             )
 
-            if is_kombi_dflash(raw_b):
+            if is_mqb_immo_bin(raw_b):
+                passport_b = extract_mqb_immo_passport(raw_b)
+            elif is_kombi_dflash(raw_b):
                 passport_b = extract_kombi_immo_passport(raw_b)
             else:
                 sib_cf = detect_fpke_files([other_path.parent]).get("cflash")

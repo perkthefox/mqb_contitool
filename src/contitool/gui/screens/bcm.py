@@ -44,6 +44,7 @@ from contitool.core.bcm import (
     bcm_derive_k_ffb,
     bcm_detect_profile,
     bcm_extract_cluster_ffb_material,
+    bcm_merge_cluster_and_bcm_ffb_keys,
     bcm_support_info,
 )
 from contitool.core.fpke import is_fpke_dflash
@@ -1262,32 +1263,27 @@ class BcmScreen(UnitScreen):
                     self._draft_ffb_gfa = None
             elif self._draft_ffb_gfa is None:
                 self._draft_ffb_gfa = cm_gfa
-        bcm_by_slot = {
-            int(s["slot"]): s
-            for s in (self._status.get("ffb_slots") or [])
-            if s.get("populated")
-        }
-        bcm_by_serial = {
-            str(s.get("display_id") or "").upper(): s
-            for s in bcm_by_slot.values()
-        }
-        active_tp = {int(t["slot_number"]): t for t in (mat.get("active_transponders") or [])}
+        merged_keys, merge_origin = bcm_merge_cluster_and_bcm_ffb_keys(
+            mat,
+            self._status.get("ffb_slots"),
+            freq_code=int(self._status.get("freq_code", self._draft_ffb_freq)),
+        )
+        merged_by_slot = {int(k["slot_number"]): k for k in merged_keys}
+        row_source = "bcm" if merge_origin == "bcm_preserved" else "cluster"
         for idx in range(7):
-            tp = active_tp.get(idx + 1)
-            if tp is not None:
-                ser_str = str(tp.get("display_id") or "").upper()
-                cnt_val = int(tp.get("rolling_counter", 0))
-                b_match = bcm_by_serial.get(ser_str) or bcm_by_slot.get(idx + 1)
-                in_bcm = bool(b_match and str(b_match.get("display_id") or "").upper() == ser_str)
-                if in_bcm and int(b_match.get("rolling_counter", 0)) > cnt_val:
-                    cnt_val = int(b_match["rolling_counter"])
-                self._draft_ffb_rows[idx] = {
+            mk = merged_by_slot.get(idx + 1)
+            if mk is not None:
+                row_entry: dict[str, Any] = {
                     "enabled": True,
-                    "serial": ser_str,
-                    "counter": cnt_val,
-                    "source": "cluster",
-                    "in_bcm": in_bcm,
+                    "serial": str(mk.get("display_id") or "").upper(),
+                    "counter": int(mk.get("rolling_counter", 0)),
+                    "source": row_source,
+                    "in_bcm": bool(mk.get("in_bcm")),
                 }
+                if merge_origin == "bcm_preserved":
+                    row_entry["bcm_synced"] = bool(mk.get("bcm_synced"))
+                    row_entry["desynced"] = bool(mk.get("desynced"))
+                self._draft_ffb_rows[idx] = row_entry
             else:
                 self._draft_ffb_rows[idx] = {
                     "enabled": False,
@@ -2048,6 +2044,8 @@ class BcmScreen(UnitScreen):
             self._status = res["status_after"]
         if isinstance(res.get("cluster_material"), dict):
             self._apply_cluster_material_to_drafts(res["cluster_material"])
+            if self._status.get("ffb_slots"):
+                self._apply_bcm_slots_to_drafts(refresh_ui=False)
         else:
             adapted_kffb = str(res.get("k_ffb_hex") or "").strip().upper()
             self._sync_ffb_drafts_from_state()

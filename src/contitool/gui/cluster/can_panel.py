@@ -167,13 +167,27 @@ class ClusterCanPanel(QWidget):
         self._last_dtcs = list(dtcs)
         self.btn_dtc_details.setVisible(bool(self._last_dtcs))
 
+    def _ecu_kind(self) -> str:
+        return "kombi" if self.kombi_mode else "fpke"
+
+    def _active_cluster_link(self, port: str | None = None, iface: str | None = None) -> Any:
+        return self.services().active_link(port, iface, ecu_kind=self._ecu_kind())
+
+    def _open_cluster_link(self, port: str, *, interface: str, via_gateway: bool) -> Any:
+        return self.services().open_link(
+            port,
+            interface=interface,
+            via_gateway=via_gateway,
+            ecu_kind=self._ecu_kind(),
+        )
+
     def _prepare_link_params(self) -> tuple[Any | None, str, str, bool] | None:
         """Check in-memory reusable link or validate adapter readiness on the GUI thread without blocking CAN I/O."""
         services = self.services()
         port = self.conn.port
         iface = self.conn.interface or "slcan"
         via_gw = self.via_gateway
-        existing = services.active_link(port or None, iface or None)
+        existing = self._active_cluster_link(port or None, iface or None)
         if existing is not None and existing.via_gateway == via_gw:
             return existing, port, iface, via_gw
         if not services.ensure_ready(self.conn, self):
@@ -207,7 +221,7 @@ class ClusterCanPanel(QWidget):
             self._refresh_ui()
             return
         if not checked:
-            link = services.active_link()
+            link = self._active_cluster_link()
             self._sweep_timer.stop()
             if link is None:
                 self._set_status(tr("ui.cluster.can_panel.kl15_ignition_turned_off"), "muted")
@@ -239,7 +253,7 @@ class ClusterCanPanel(QWidget):
 
         def task_on(_rep: Any) -> bool:
             lnk = (
-                existing if existing is not None else services.open_link(port, interface=iface, via_gateway=via_gw)
+                existing if existing is not None else self._open_cluster_link(port, interface=iface, via_gateway=via_gw)
             )
             lnk.set_kl15(True)
             return True
@@ -262,7 +276,7 @@ class ClusterCanPanel(QWidget):
             self._refresh_ui()
             return
         if not checked:
-            link = services.active_link()
+            link = self._active_cluster_link()
             self._sweep_timer.stop()
             if link is None:
                 self._set_status(tr("ui.cluster.can_panel.drive_simulation_stopped"), "muted")
@@ -299,7 +313,7 @@ class ClusterCanPanel(QWidget):
 
         def task_start(_rep: Any) -> bool:
             lnk = (
-                existing if existing is not None else services.open_link(port, interface=iface, via_gateway=via_gw)
+                existing if existing is not None else self._open_cluster_link(port, interface=iface, via_gateway=via_gw)
             )
             lnk.set_drive_targets(speed_kmh=speed_val, rpm=rpm_val, auto_sweep=auto)
             lnk.start_drive_simulation(auto_sweep=auto)
@@ -323,7 +337,7 @@ class ClusterCanPanel(QWidget):
         if self.btn_auto_sweep.isChecked():
             self.btn_auto_sweep.setChecked(False)
         self._update_gauge_labels()
-        link = services.active_link()
+        link = self._active_cluster_link()
         if link is not None:
             link.set_drive_targets(
                 speed_kmh=float(self.sld_speed.value()),
@@ -332,9 +346,8 @@ class ClusterCanPanel(QWidget):
             )
 
     def _on_auto_sweep_clicked(self) -> None:
-        services = self.services()
         auto = self.btn_auto_sweep.isChecked()
-        link = services.active_link()
+        link = self._active_cluster_link()
         if link is not None:
             link.set_drive_targets(
                 speed_kmh=float(self.sld_speed.value()),
@@ -347,10 +360,9 @@ class ClusterCanPanel(QWidget):
                 self._sweep_timer.stop()
 
     def _sync_sweep_readouts(self) -> None:
-        services = self.services()
         if not _qt_valid(self):
             return
-        link = services.active_link()
+        link = self._active_cluster_link()
         if link is None or not link.is_drive_simulation_running() or not link.sim_auto_sweep:
             self._sweep_timer.stop()
             return
@@ -380,7 +392,7 @@ class ClusterCanPanel(QWidget):
 
         def task(_rep: Any) -> bool:
             lnk = (
-                existing if existing is not None else services.open_link(port, interface=iface, via_gateway=via_gw)
+                existing if existing is not None else self._open_cluster_link(port, interface=iface, via_gateway=via_gw)
             )
             lnk.send_mfl_button(code, event, hold_s=0.15)
             return True
@@ -419,7 +431,7 @@ class ClusterCanPanel(QWidget):
 
         def task(_rep: Any) -> bool:
             lnk = (
-                existing if existing is not None else services.open_link(port, interface=iface, via_gateway=via_gw)
+                existing if existing is not None else self._open_cluster_link(port, interface=iface, via_gateway=via_gw)
             )
             lnk.send_frame(arb_id, data, extended=extended)
             return True
@@ -467,11 +479,11 @@ class ClusterCanPanel(QWidget):
                 lnk = (
                     existing
                     if existing is not None
-                    else services.open_link(port, interface=iface, via_gateway=via_gw)
+                    else self._open_cluster_link(port, interface=iface, via_gateway=via_gw)
                 )
                 return kombi_run_procedure(lnk, "clear_dtc", reporter=rep)
             lnk = (
-                existing if existing is not None else services.open_link(port, interface=iface, via_gateway=via_gw)
+                existing if existing is not None else self._open_cluster_link(port, interface=iface, via_gateway=via_gw)
             )
             return fpke_run_procedure(lnk, "clear_dtc", reporter=rep)
 
@@ -559,7 +571,7 @@ class ClusterCanPanel(QWidget):
                     lnk = (
                         existing
                         if existing is not None
-                        else services.open_link(port, interface=iface, via_gateway=via_gw)
+                        else self._open_cluster_link(port, interface=iface, via_gateway=via_gw)
                     )
                     return kombi_run_procedure(lnk, proc_id, reporter=rep)
         else:
@@ -593,7 +605,7 @@ class ClusterCanPanel(QWidget):
                     lnk = (
                         existing
                         if existing is not None
-                        else services.open_link(port, interface=iface, via_gateway=via_gw)
+                        else self._open_cluster_link(port, interface=iface, via_gateway=via_gw)
                     )
                     return fpke_run_procedure(lnk, proc_id, reporter=rep)
 
@@ -634,10 +646,9 @@ class ClusterCanPanel(QWidget):
         )
 
     def _refresh_ui(self) -> None:
-        services = self.services()
         if not _qt_valid(self) or not _qt_valid(self.sw_kl15):
             return
-        link = services.active_link()
+        link = self._active_cluster_link()
         direct_only = not self.via_gateway
         gw_tip = (
             tr("ui.cluster.can_panel.available_only_direct_connection_cluster_can_bus")

@@ -235,6 +235,64 @@ def aes128_ecb_encrypt(key: bytes, plaintext: bytes) -> bytes:
     return bytes(out)
 
 
+_AES_INV_SBOX: tuple[int, ...] = tuple(
+    next(idx for idx, val in enumerate(_AES_SBOX) if val == target) for target in range(256)
+)
+
+
+def _gf_mul(a: int, b: int) -> int:
+    res = 0
+    for _ in range(8):
+        if b & 1:
+            res ^= a
+        a = _xtime(a)
+        b >>= 1
+    return res
+
+
+def _aes128_decrypt_block(block: bytes, round_keys: list[list[int]]) -> bytes:
+    s = [block[i] ^ round_keys[10][i] for i in range(16)]
+    for r in range(9, 0, -1):
+        s = [
+            s[0], s[13], s[10], s[7],
+            s[4], s[1], s[14], s[11],
+            s[8], s[5], s[2], s[15],
+            s[12], s[9], s[6], s[3],
+        ]
+        s = [_AES_INV_SBOX[b] for b in s]
+        rk = round_keys[r]
+        s = [s[i] ^ rk[i] for i in range(16)]
+        out = [0] * 16
+        for c in range(4):
+            i = c * 4
+            a0, a1, a2, a3 = s[i], s[i + 1], s[i + 2], s[i + 3]
+            out[i] = _gf_mul(a0, 0x0E) ^ _gf_mul(a1, 0x0B) ^ _gf_mul(a2, 0x0D) ^ _gf_mul(a3, 0x09)
+            out[i + 1] = _gf_mul(a0, 0x09) ^ _gf_mul(a1, 0x0E) ^ _gf_mul(a2, 0x0B) ^ _gf_mul(a3, 0x0D)
+            out[i + 2] = _gf_mul(a0, 0x0D) ^ _gf_mul(a1, 0x09) ^ _gf_mul(a2, 0x0E) ^ _gf_mul(a3, 0x0B)
+            out[i + 3] = _gf_mul(a0, 0x0B) ^ _gf_mul(a1, 0x0D) ^ _gf_mul(a2, 0x09) ^ _gf_mul(a3, 0x0E)
+        s = out
+    s = [
+        s[0], s[13], s[10], s[7],
+        s[4], s[1], s[14], s[11],
+        s[8], s[5], s[2], s[15],
+        s[12], s[9], s[6], s[3],
+    ]
+    s = [_AES_INV_SBOX[b] for b in s]
+    rk0 = round_keys[0]
+    return bytes(s[i] ^ rk0[i] for i in range(16))
+
+
+def aes128_ecb_decrypt(key: bytes, ciphertext: bytes) -> bytes:
+    """Decrypt `ciphertext` (multiple of 16 bytes) with AES-128-ECB (no padding)."""
+    if len(ciphertext) % 16 != 0:
+        raise ValueError(f"AES-128-ECB ciphertext must be a multiple of 16 bytes, got {len(ciphertext)}")
+    rks = _aes128_expand_key(key)
+    out = bytearray()
+    for off in range(0, len(ciphertext), 16):
+        out.extend(_aes128_decrypt_block(ciphertext[off : off + 16], rks))
+    return bytes(out)
+
+
 # 10-byte ROM constant for `2E 02E1` MAC block (SW 1703 `0x19D1D8`, SW 83A `0x196E68`)
 FPKE_02E1_C10 = bytes.fromhex("01020304050607080910")
 
@@ -319,6 +377,700 @@ def fpke_s0_s1_from_slots(slot_a: bytes, slot_b: bytes) -> tuple[bytes, bytes]:
     if len(slot_a) != 16 or len(slot_b) != 16:
         raise ValueError("Slot A and Slot B must each be 16 bytes")
     return fpke_slots_from_s0_s1(slot_a, slot_b)
+
+
+def _swap_8x16_words(block16: bytes) -> bytes:
+    """Reverse the order of eight 16-bit words (`0x002146E2` in V850E2 Kombi ROM) for Megamos AES pages."""
+    if len(block16) != 16:
+        raise ValueError(f"Expected 16-byte block, got {len(block16)} bytes")
+    return b"".join(block16[i : i + 2] for i in range(14, -1, -2))
+
+
+def fpke_compute_dealer_key_sync(
+    kc: bytes | str,
+    s0: bytes | str,
+    s1: bytes | str,
+) -> bytes:
+    """Compute the 32-byte Megamos AES Dealer Key Sync (`Sync0 || Sync1`, transponder pages 7 & 8).
+
+    Matches `0x00214F02` + `0x002146E2` in V850E2 Kombi ROM (`5NA920850B` SW 0310):
+      - `Slot A, Slot B = fpke_slots_from_s0_s1(S0, S1)`
+      - `Sync0 = word_swap_8x16(AES128_ECB_ENC(K_c, Slot A))`
+      - `Sync1 = word_swap_8x16(AES128_ECB_ENC(K_c, Slot B))`
+    """
+    kc_b = _parse_exact_hex(kc, 16, "K_c", allow_empty=False) if isinstance(kc, str) else bytes(kc)
+    s0_b = _parse_exact_hex(s0, 16, "S0", allow_empty=False) if isinstance(s0, str) else bytes(s0)
+    s1_b = _parse_exact_hex(s1, 16, "S1", allow_empty=False) if isinstance(s1, str) else bytes(s1)
+    if len(kc_b) != 16 or len(s0_b) != 16 or len(s1_b) != 16:
+        raise ValueError("K_c, S0, and S1 must each be 16 bytes")
+    slot_a, slot_b = fpke_slots_from_s0_s1(s0_b, s1_b)
+    sync0 = _swap_8x16_words(aes128_ecb_encrypt(kc_b, slot_a))
+    sync1 = _swap_8x16_words(aes128_ecb_encrypt(kc_b, slot_b))
+    return sync0 + sync1
+
+
+def fpke_s0_s1_from_dealer_key_sync(
+    kc: bytes | str,
+    sync32: bytes | str,
+) -> tuple[bytes, bytes]:
+    """Recover `(S0, S1)` from 16-byte `Dash CS` (`K_c`) and 32-byte Megamos AES Dealer Key Sync (`Sync0 || Sync1`)."""
+    kc_b = _parse_exact_hex(kc, 16, "K_c", allow_empty=False) if isinstance(kc, str) else bytes(kc)
+    sync_b = _parse_exact_hex(sync32, 32, "Dealer Sync", allow_empty=False) if isinstance(sync32, str) else bytes(sync32)
+    if len(kc_b) != 16:
+        raise ValueError(f"K_c must be 16 bytes, got {len(kc_b)}")
+    if len(sync_b) != 32:
+        raise ValueError(f"Dealer Sync must be 32 bytes (64 hex digits), got {len(sync_b)}")
+    slot_a = aes128_ecb_decrypt(kc_b, _swap_8x16_words(sync_b[:16]))
+    slot_b = aes128_ecb_decrypt(kc_b, _swap_8x16_words(sync_b[16:32]))
+    return fpke_s0_s1_from_slots(slot_a, slot_b)
+
+
+# ─────────────── WFS5 Partner CS Slicing & GF(2) CRC-32 S0/S1 / Dealer Sync Solver ───────────────
+
+# Exact byte-slicing map for each WFS5 slave partner's 16-byte key `K_n` from `(S0[0..15], S1[0..15])`:
+# Proven identically in RH850 FPK_E (`0x0013FD6E`) and V850E2 Kombi VDD (`0x00215042`).
+# Each tuple has 16 `(source_index, byte_offset)` pairs where `source_index == 0` is `S0` and `1` is `S1`.
+WFS5_PARTNER_CS_SLICES: dict[str, tuple[tuple[int, int], ...]] = {
+    "ecu": tuple((0, i) for i in range(16)),  # Partner 0 (01 Engine, MSG_1, bit 0x01): S0[0:16]
+    "tcu": tuple((1, i) for i in range(7)) + tuple((0, i) for i in range(7, 16)),  # Partner 1 (02 TCU, GSG, bit 0x02): S1[0:7] || S0[7:16]
+    "msg2": (  # Partner 2 (Inverter / Alt. TCU, MSG_2, bit 0x04): S1[0:2] || S0[2:14] || S1[14:16]
+        *((1, i) for i in range(2)),
+        *((0, i) for i in range(2, 14)),
+        *((1, i) for i in range(14, 16)),
+    ),
+    "msg3": (  # Partner 3 (MSG_3, bit 0x08): S0[0:4] || S1[4:6] || S0[6:10] || S1[10:12] || S0[12:16]
+        *((0, i) for i in range(4)),
+        *((1, i) for i in range(4, 6)),
+        *((0, i) for i in range(6, 10)),
+        *((1, i) for i in range(10, 12)),
+        *((0, i) for i in range(12, 16)),
+    ),
+    "msg4": (  # Partner 4 (MSG_4, bit 0x10): S1[0:1] || S0[1:7] || S1[7:9] || S0[9:15] || S1[15:16]
+        (1, 0),
+        *((0, i) for i in range(1, 7)),
+        (1, 7),
+        (1, 8),
+        *((0, i) for i in range(9, 15)),
+        (1, 15),
+    ),
+    "elv": (  # Partner 5 (2B ELV / ESCL, bit 0x20): Slot A = S0[0:4] || S1[4:12] || S0[12:16]
+        *((0, i) for i in range(4)),
+        *((1, i) for i in range(4, 12)),
+        *((0, i) for i in range(12, 16)),
+    ),
+    "ocu": tuple((0, i) for i in range(9)) + tuple((1, i) for i in range(9, 16)),  # Partner 6 (OCU, n=13, bit 0x40): S0[0:9] || S1[9:16]
+    "vts": (  # Partner 7 (VTS, n=14, bit 0x80): S0[0:2] || S1[2:6] || S0[6:10] || S1[10:14] || S0[14:16]
+        *((0, i) for i in range(2)),
+        *((1, i) for i in range(2, 6)),
+        *((0, i) for i in range(6, 10)),
+        *((1, i) for i in range(10, 14)),
+        *((0, i) for i in range(14, 16)),
+    ),
+}
+
+WFS5_PARTNER_MASK_BITS: dict[str, tuple[int, str, str, str]] = {
+    "ecu": (0x01, "MSG_1", "01 ECU двигателя", "01 Engine ECU"),
+    "tcu": (0x02, "GSG", "02 КПП (TCU/DSG)", "02 Gearbox (TCU/DSG)"),
+    "msg2": (0x04, "MSG_2", "Инвертор / ECU 2", "Inverter / ECU 2"),
+    "msg3": (0x08, "MSG_3", "ECU 3", "ECU 3"),
+    "msg4": (0x10, "MSG_4", "ECU 4", "ECU 4"),
+    "elv": (0x20, "ELV", "2B Защёлка руля (ELV)", "2B Steering Lock (ELV)"),
+    "ocu": (0x40, "OCU", "75 Телематика (OCU)", "75 Telematics (OCU)"),
+    "vts": (0x80, "VTS", "VTS спутниковый поиск", "VTS Vehicle Tracking"),
+}
+
+
+def _norm_opt_hex(val: bytes | str | None, byte_len: int, label: str) -> bytes | None:
+    if val is None:
+        return None
+    if isinstance(val, (bytes, bytearray, memoryview)):
+        raw = bytes(val)
+        if not raw:
+            return None
+    else:
+        cleaned = "".join(str(val).split()).replace("0x", "").replace("0X", "")
+        if not cleaned or cleaned in ("—", "-"):
+            return None
+        if len(cleaned) != byte_len * 2 or not all(c in "0123456789abcdefABCDEF" for c in cleaned):
+            raise ValueError(
+                tr(
+                    f"{label}: ожидается {byte_len * 2} HEX-символов ({byte_len} Б), получено {val!r}",
+                    f"{label}: expected {byte_len * 2} hex digits ({byte_len} B), got {val!r}",
+                )
+            )
+        raw = bytes.fromhex(cleaned)
+    if len(raw) != byte_len:
+        raise ValueError(
+            tr(
+                f"{label}: ожидается {byte_len} байт, получено {len(raw)} байт",
+                f"{label}: expected {byte_len} bytes, got {len(raw)} bytes",
+            )
+        )
+    return raw
+
+
+def _norm_crc32_le_u32(val: bytes | str | int | None, label: str) -> int | None:
+    if val is None:
+        return None
+    if isinstance(val, int) and not isinstance(val, bool):
+        return val & 0xFFFFFFFF
+    raw = _norm_opt_hex(val, 4, label)
+    if raw is None:
+        return None
+    return int.from_bytes(raw, "little")
+
+
+def fpke_derive_partner_cs(s0: bytes | str, s1: bytes | str) -> dict[str, str]:
+    """Derive all 8 WFS5 slave partner 16-byte CS keys (`K0..K7`) from `(S0, S1)` (`0x0013FD6E` / `0x00215042`)."""
+    s0_b = _norm_opt_hex(s0, 16, "S0")
+    s1_b = _norm_opt_hex(s1, 16, "S1")
+    if s0_b is None or s1_b is None:
+        raise ValueError("S0 and S1 must each be 16 bytes")
+    pair = (s0_b, s1_b)
+    return {
+        name: bytes(pair[src_idx][off] for src_idx, off in spec).hex().upper()
+        for name, spec in WFS5_PARTNER_CS_SLICES.items()
+    }
+
+
+def fpke_describe_sync_modules_mask(partners_mask: int | None) -> dict[str, Any]:
+    """Decode `EEL 0x0068[0x41]` (`partners_mask`) into sync configuration code (`00, 01, 02, 03, 20, 21, 22, 23`) and labels."""
+    if partners_mask is None:
+        return {
+            "mask": None,
+            "mask_hex": "",
+            "primary_code": "",
+            "required_partners": [],
+            "label_ru": "Не указана",
+            "label_en": "Not specified",
+        }
+    m = int(partners_mask) & 0xFF
+    req_keys: list[str] = []
+    names_ru: list[str] = ["Dash"]
+    names_en: list[str] = ["Dash"]
+    short_names = {
+        "ecu": ("ECU", "ECU"),
+        "tcu": ("TCU", "TCU"),
+        "msg2": ("MSG_2", "MSG_2"),
+        "msg3": ("MSG_3", "MSG_3"),
+        "msg4": ("MSG_4", "MSG_4"),
+        "elv": ("ELV", "ELV"),
+        "ocu": ("OCU", "OCU"),
+        "vts": ("VTS", "VTS"),
+    }
+    for key, (bit, _code, _lru, _len) in WFS5_PARTNER_MASK_BITS.items():
+        if m & bit:
+            req_keys.append(key)
+            s_ru, s_en = short_names[key]
+            names_ru.append(s_ru)
+            names_en.append(s_en)
+    primary_code = f"{m:02X}"
+    if m == 0:
+        lbl_ru = "00 — Только приборка (Only Dash)"
+        lbl_en = "00 — Only immo data dash"
+    else:
+        lbl_ru = f"{primary_code} — {' + '.join(names_ru)}"
+        lbl_en = f"{primary_code} — {' + '.join(names_en)}"
+    return {
+        "mask": m,
+        "mask_hex": f"0x{m:02X}",
+        "primary_code": primary_code,
+        "required_partners": req_keys,
+        "label_ru": lbl_ru,
+        "label_en": lbl_en,
+    }
+
+
+def _solve_slot_crc32_gf2(
+    known_slot: list[int | None],
+    target_crc_u32: int,
+    slot_label: str,
+) -> tuple[bytes, str]:
+    """Solve unknown bytes in a 16-byte WFS5 `Slot` (`A` or `B`) so `zlib.crc32(slot) == target_crc_u32` over `GF(2)`.
+
+    Returns `(slot_16b, mode)` where `mode` is:
+      - `'exact_known'`: 0 unknown bytes, CRC-32 verified against `target_crc_u32`;
+      - `'exact_crc32_recovered'`: 1..4 unknown bytes (8..32 bits), uniquely recovered via linear `GF(2)` inversion;
+      - `'synthetic_crc32_matched'`: 5..16 unknown bytes, matched to `target_crc_u32` (prefers symmetric 4-byte cyclic
+        tie `X_{j mod 4}` when full-rank 32 so `ECU+ELV` mode `21` reproduces `B[0:4] == B[12:16]` byte-for-byte).
+    """
+    if len(known_slot) != 16:
+        raise ValueError("Slot template must have 16 elements")
+    unknown = [idx for idx, val in enumerate(known_slot) if val is None]
+    base = bytearray(0 if val is None else (int(val) & 0xFF) for val in known_slot)
+    if not unknown:
+        got = zlib.crc32(bytes(base)) & 0xFFFFFFFF
+        if got != target_crc_u32:
+            got_le = struct.pack("<I", got).hex().upper()
+            exp_le = struct.pack("<I", target_crc_u32).hex().upper()
+            raise ValueError(
+                tr(
+                    f"Контрольная сумма CRC-32({slot_label}) не совпадает с дампом приборки: получилось {got_le}, в приборке {exp_le}. Проверьте правильность введённых CS.",
+                    f"CRC-32({slot_label}) does not match cluster dump: calculated {got_le}, expected {exp_le}. Check the entered CS values.",
+                )
+            )
+        return bytes(base), "exact_known"
+
+    c0 = zlib.crc32(bytes(base)) & 0xFFFFFFFF
+    rhs = (target_crc_u32 ^ c0) & 0xFFFFFFFF
+
+    def _run_gf2(col_setters: list[Any], *, require_rank32: bool = False) -> bytes | None:
+        n_cols = len(col_setters)
+        cols: list[int] = []
+        for setter in col_setters:
+            probe = bytearray(base)
+            setter(probe)
+            cols.append((zlib.crc32(bytes(probe)) & 0xFFFFFFFF) ^ c0)
+        rows: list[list[int]] = []
+        for r in range(32):
+            mask = 0
+            for c in range(n_cols):
+                if (cols[c] >> r) & 1:
+                    mask |= 1 << c
+            rows.append([mask, (rhs >> r) & 1])
+        pivots: list[tuple[int, int]] = []
+        cur_row = 0
+        for c in range(n_cols):
+            if cur_row >= 32:
+                break
+            piv = next((r for r in range(cur_row, 32) if (rows[r][0] >> c) & 1), None)
+            if piv is None:
+                continue
+            rows[cur_row], rows[piv] = rows[piv], rows[cur_row]
+            for r in range(32):
+                if r != cur_row and ((rows[r][0] >> c) & 1):
+                    rows[r][0] ^= rows[cur_row][0]
+                    rows[r][1] ^= rows[cur_row][1]
+            pivots.append((cur_row, c))
+            cur_row += 1
+        if require_rank32 and len(pivots) < 32:
+            return None
+        for r in range(cur_row, 32):
+            if rows[r][0] == 0 and rows[r][1] != 0:
+                return None
+        out = bytearray(base)
+        for r_idx, c_idx in pivots:
+            if rows[r_idx][1]:
+                col_setters[c_idx](out)
+        if (zlib.crc32(bytes(out)) & 0xFFFFFFFF) != target_crc_u32:
+            return None
+        return bytes(out)
+
+    if len(unknown) > 4:
+        cyc_setters = []
+        for bit in range(32):
+            v_idx, b_idx = bit // 8, bit % 8
+
+            def _make_cyc(vi: int = v_idx, bi: int = b_idx) -> Any:
+                def _apply(buf: bytearray) -> None:
+                    for j, pos in enumerate(unknown):
+                        if (j % 4) == vi:
+                            buf[pos] ^= 1 << bi
+
+                return _apply
+
+            cyc_setters.append(_make_cyc())
+        cyc_sol = _run_gf2(cyc_setters, require_rank32=True)
+        if cyc_sol is not None:
+            return cyc_sol, "synthetic_crc32_matched"
+
+    full_setters = []
+    for pos in unknown:
+        for b_idx in range(8):
+
+            def _make_bit(p: int = pos, bi: int = b_idx) -> Any:
+                def _apply(buf: bytearray) -> None:
+                    buf[p] ^= 1 << bi
+
+                return _apply
+
+            full_setters.append(_make_bit())
+    sol = _run_gf2(full_setters, require_rank32=False)
+    if sol is None:
+        exp_le = struct.pack("<I", target_crc_u32).hex().upper()
+        raise ValueError(
+            tr(
+                f"Несовместимые байты CS и CRC-32({slot_label}) = {exp_le}: система GF(2) не имеет решения (проверьте введённые CS и дамп приборки).",
+                f"Inconsistent CS bytes and CRC-32({slot_label}) = {exp_le}: GF(2) system has no solution (check entered CS values and cluster dump).",
+            )
+        )
+    mode = "exact_crc32_recovered" if len(unknown) <= 4 else "synthetic_crc32_matched"
+    return sol, mode
+
+
+def fpke_calculate_s0_s1_from_cs(
+    *,
+    dash_cs: bytes | str | None = None,
+    crc_a_le: bytes | str | int | None = None,
+    crc_b_le: bytes | str | int | None = None,
+    ecu_cs: bytes | str | None = None,
+    tcu_cs: bytes | str | None = None,
+    elv_cs: bytes | str | None = None,
+    msg2_cs: bytes | str | None = None,
+    msg3_cs: bytes | str | None = None,
+    msg4_cs: bytes | str | None = None,
+    ocu_cs: bytes | str | None = None,
+    vts_cs: bytes | str | None = None,
+    partners_mask: int | None = None,
+) -> dict[str, Any]:
+    """Calculate WFS5 `(S0, S1)`, `(Slot A, Slot B)`, and 32-byte Megamos AES `Dealer Sync` from known ECU CS values.
+
+    Supports all 8 sync configurations (`00, 01, 02, 03, 20, 21, 22, 23`) plus `MSG_2..MSG_4` / `OCU` / `VTS`:
+      - Cross-checks every overlapping byte between provided CS values to catch typos / mismatched dumps immediately.
+      - Uniquely recovers up to 4 unknown bytes per slot (`Slot A` / `Slot B`) with 100% factory accuracy via `GF(2)`
+        CRC-32 inversion (`EEL 0x0068[0x38:0x40]`).
+      - Synthesizes unused partner bytes to match `CRC-32(A)` / `CRC-32(B)` when fewer CS values exist on the vehicle
+        (reproducing commercial MQB sync generator output `B[0:4] == B[12:16]` on `ECU + ELV` vehicles).
+      - Checks `partners_mask` (`EEL 0x0068[0x41]`) and warns explicitly if an adapted ECU in the car was omitted.
+    """
+    kc_b = _norm_opt_hex(dash_cs, 16, "Dash CS (K_c)")
+    crc_a_u32 = _norm_crc32_le_u32(crc_a_le, "CRC-32(Slot A)")
+    crc_b_u32 = _norm_crc32_le_u32(crc_b_le, "CRC-32(Slot B)")
+
+    provided_inputs: list[tuple[str, str, bytes]] = []
+    for key, label, raw_val in (
+        ("ecu", "ECU CS (01)", ecu_cs),
+        ("tcu", "TCU CS (02)", tcu_cs),
+        ("elv", "ELV CS (2B)", elv_cs),
+        ("msg2", "MSG_2 CS", msg2_cs),
+        ("msg3", "MSG_3 CS", msg3_cs),
+        ("msg4", "MSG_4 CS", msg4_cs),
+        ("ocu", "OCU CS", ocu_cs),
+        ("vts", "VTS CS", vts_cs),
+    ):
+        parsed = _norm_opt_hex(raw_val, 16, label)
+        if parsed is not None:
+            provided_inputs.append((key, label, parsed))
+
+    s_known: tuple[list[int | None], list[int | None]] = ([None] * 16, [None] * 16)
+    s_owner: tuple[list[str | None], list[str | None]] = ([None] * 16, [None] * 16)
+    input_mode_mask = 0
+    provided_keys: list[str] = []
+
+    for key, label, cs_bytes in provided_inputs:
+        provided_keys.append(key)
+        input_mode_mask |= WFS5_PARTNER_MASK_BITS[key][0]
+        spec = WFS5_PARTNER_CS_SLICES[key]
+        for cs_idx, (arr_idx, byte_off) in enumerate(spec):
+            b_val = cs_bytes[cs_idx]
+            prev = s_known[arr_idx][byte_off]
+            if prev is not None and prev != b_val:
+                prev_owner = s_owner[arr_idx][byte_off] or "CS"
+                arr_name = "S0" if arr_idx == 0 else "S1"
+                raise ValueError(
+                    tr(
+                        f"Конфликт байтов между {prev_owner} и {label} в {arr_name}[{byte_off}]: 0x{prev:02X} != 0x{b_val:02X}. Блоки от разных машин или ошибка ввода HEX.",
+                        f"Byte conflict between {prev_owner} and {label} at {arr_name}[{byte_off}]: 0x{prev:02X} != 0x{b_val:02X}. Dumps belong to different vehicles or hex typo.",
+                    )
+                )
+            s_known[arr_idx][byte_off] = b_val
+            if s_owner[arr_idx][byte_off] is None:
+                s_owner[arr_idx][byte_off] = label
+
+    known_s0_count = sum(1 for v in s_known[0] if v is not None)
+    known_s1_count = sum(1 for v in s_known[1] if v is not None)
+
+    # Partition (S0, S1) into disjoint 16-byte templates for Slot A and Slot B:
+    # Slot A = S0[0:4] + S1[4:12] + S0[12:16]
+    # Slot B = S1[0:4] + S0[4:12] + S1[12:16]
+    tmpl_a: list[int | None] = [*s_known[0][0:4], *s_known[1][4:12], *s_known[0][12:16]]
+    tmpl_b: list[int | None] = [*s_known[1][0:4], *s_known[0][4:12], *s_known[1][12:16]]
+
+    unk_a = sum(1 for v in tmpl_a if v is None)
+    unk_b = sum(1 for v in tmpl_b if v is None)
+
+    if unk_a > 0 and crc_a_u32 is None:
+        raise ValueError(
+            tr(
+                "Для вычисления недостающих байт Slot A требуется CRC-32(Slot A) из дампа приборки (EEL 0x0068+0x38).",
+                "CRC-32(Slot A) from the cluster dump (EEL 0x0068+0x38) is required to solve missing Slot A bytes.",
+            )
+        )
+    if unk_b > 0 and crc_b_u32 is None:
+        raise ValueError(
+            tr(
+                "Для вычисления недостающих байт Slot B требуется CRC-32(Slot B) из дампа приборки (EEL 0x0068+0x3C).",
+                "CRC-32(Slot B) from the cluster dump (EEL 0x0068+0x3C) is required to solve missing Slot B bytes.",
+            )
+        )
+
+    if crc_a_u32 is not None:
+        slot_a, slot_a_mode = _solve_slot_crc32_gf2(tmpl_a, crc_a_u32, "Slot A")
+    else:
+        slot_a = bytes(int(v) for v in tmpl_a if v is not None)
+        slot_a_mode = "exact_known"
+
+    if crc_b_u32 is not None:
+        slot_b, slot_b_mode = _solve_slot_crc32_gf2(tmpl_b, crc_b_u32, "Slot B")
+    else:
+        slot_b = bytes(int(v) for v in tmpl_b if v is not None)
+        slot_b_mode = "exact_known"
+
+    s0_b, s1_b = fpke_s0_s1_from_slots(slot_a, slot_b)
+
+    # Mark which exact (S0, S1) byte positions are factory-exact (either directly from CS or uniquely recovered by CRC-32 with <= 4 unknown bytes in that slot)
+    exact_a = unk_a <= 4
+    exact_b = unk_b <= 4
+    exact_s0 = [
+        (s_known[0][i] is not None) or (exact_a if (i < 4 or i >= 12) else exact_b)
+        for i in range(16)
+    ]
+    exact_s1 = [
+        (s_known[1][i] is not None) or (exact_b if (i < 4 or i >= 12) else exact_a)
+        for i in range(16)
+    ]
+    exact_mask = (exact_s0, exact_s1)
+    exact_factory = all(exact_s0) and all(exact_s1)
+
+    missing_adapted: list[str] = []
+    missing_labels_ru: list[str] = []
+    missing_labels_en: list[str] = []
+    if partners_mask is not None:
+        pm = int(partners_mask) & 0xFF
+        for p_key, (p_bit, _p_code, lbl_ru, lbl_en) in WFS5_PARTNER_MASK_BITS.items():
+            if pm & p_bit:
+                spec = WFS5_PARTNER_CS_SLICES[p_key]
+                if not all(exact_mask[arr_i][off_i] for arr_i, off_i in spec):
+                    missing_adapted.append(p_key)
+                    missing_labels_ru.append(lbl_ru)
+                    missing_labels_en.append(lbl_en)
+
+    warnings_ru: list[str] = []
+    warnings_en: list[str] = []
+    if missing_adapted:
+        pm_desc = fpke_describe_sync_modules_mask(partners_mask)
+        warnings_ru.append(
+            f"Внимание: в приборке прописана конфигурация {pm_desc['label_ru']}, но не введён CS для: "
+            f"{', '.join(missing_labels_ru)}. Приборка примет ключ как дилерский, но без родного CS "
+            f"эти блоки останутся заблокированы иммобилайзером (если они не обнулены / не immo-off)."
+        )
+        warnings_en.append(
+            f"Warning: cluster sync configuration is {pm_desc['label_en']}, but CS was not provided for: "
+            f"{', '.join(missing_labels_en)}. The cluster will accept the dealer key, but those modules "
+            f"will remain immobilized unless virginized/re-adapted or immo-off."
+        )
+
+    calc_crc_a_le = struct.pack("<I", zlib.crc32(slot_a) & 0xFFFFFFFF).hex().upper()
+    calc_crc_b_le = struct.pack("<I", zlib.crc32(slot_b) & 0xFFFFFFFF).hex().upper()
+
+    sync32 = fpke_compute_dealer_key_sync(kc_b, s0_b, s1_b) if kc_b is not None else b""
+    k_ffb_hex = fpke_derive_k_ffb(kc_b).hex().upper() if kc_b is not None else ""
+    input_desc = fpke_describe_sync_modules_mask(input_mode_mask)
+    cluster_desc = fpke_describe_sync_modules_mask(partners_mask)
+
+    return {
+        "s0_hex": s0_b.hex().upper(),
+        "s1_hex": s1_b.hex().upper(),
+        "slot_a_hex": slot_a.hex().upper(),
+        "slot_b_hex": slot_b.hex().upper(),
+        "crc_a_le_hex": calc_crc_a_le,
+        "crc_b_le_hex": calc_crc_b_le,
+        "dash_cs_hex": kc_b.hex().upper() if kc_b is not None else "",
+        "k_ffb_hex": k_ffb_hex,
+        "dealer_sync_hex": sync32.hex().upper(),
+        "sync0_hex": sync32[:16].hex().upper() if sync32 else "",
+        "sync1_hex": sync32[16:32].hex().upper() if sync32 else "",
+        "provided_cs": provided_keys,
+        "input_mode_mask": input_mode_mask,
+        "input_mode_code": f"{input_mode_mask:02X}",
+        "input_mode_label_ru": input_desc["label_ru"],
+        "input_mode_label_en": input_desc["label_en"],
+        "cluster_partners_mask": int(partners_mask) & 0xFF if partners_mask is not None else None,
+        "cluster_mode_label_ru": cluster_desc["label_ru"],
+        "cluster_mode_label_en": cluster_desc["label_en"],
+        "slot_a_mode": slot_a_mode,
+        "slot_b_mode": slot_b_mode,
+        "unknown_slot_a_bytes": unk_a,
+        "unknown_slot_b_bytes": unk_b,
+        "known_s0_bytes": known_s0_count,
+        "known_s1_bytes": known_s1_count,
+        "exact_factory_s0_s1": exact_factory,
+        "elv_256_recoverable": (unk_a == 5 and "ecu" in provided_keys and "tcu" in provided_keys),
+        "missing_adapted_partners": missing_adapted,
+        "all_adapted_partners_covered": len(missing_adapted) == 0,
+        "derived_partner_cs": fpke_derive_partner_cs(s0_b, s1_b),
+        "warnings_ru": warnings_ru,
+        "warnings_en": warnings_en,
+    }
+
+
+def fpke_enumerate_elv_cs_candidates(
+    ecu_cs: bytes | str,
+    tcu_cs: bytes | str,
+    crc_a_le: bytes | str | int,
+) -> list[bytes]:
+    """Return all 256 exact 16-byte `2B ELV CS` (`Slot A`) candidates given `ECU CS`, `TCU CS`, and `CRC-32(Slot A)`.
+
+    With `ECU CS` (`S0[0:16]`) and `TCU CS` (`S1[0:7] || S0[7:16]`), 11 of 16 bytes of `Slot A` are known
+    (`A[0:4] = S0[0:4]`, `A[4:7] = TCU_CS[4:7]`, `A[12:16] = S0[12:16]`), leaving 5 bytes `A[7:12]`.
+    `CRC-32(Slot A)` eliminates 32 of those 40 bits via a single 32x32 `GF(2)` inverse, yielding 256 candidates in <1 ms.
+    """
+    ecu_b = _norm_opt_hex(ecu_cs, 16, "ECU CS (01)")
+    tcu_b = _norm_opt_hex(tcu_cs, 16, "TCU CS (02)")
+    target_crc = _norm_crc32_le_u32(crc_a_le, "CRC-32(Slot A)")
+    if ecu_b is None or tcu_b is None or target_crc is None:
+        raise ValueError("ECU CS, TCU CS, and CRC-32(Slot A) are required")
+    if ecu_b[7:16] != tcu_b[7:16]:
+        raise ValueError(
+            tr(
+                "Конфликт байтов между ECU CS и TCU CS в S0[7..15]: блоки от разных машин или ошибка ввода HEX.",
+                "Byte conflict between ECU CS and TCU CS at S0[7..15]: dumps belong to different vehicles or hex typo.",
+            )
+        )
+
+    base = bytearray(16)
+    base[0:4] = ecu_b[0:4]
+    base[4:7] = tcu_b[4:7]
+    base[12:16] = ecu_b[12:16]
+    c0 = zlib.crc32(bytes(base)) & 0xFFFFFFFF
+
+    # Precompute CRC delta for each of the 8 bits of A[7]
+    b7_deltas: list[int] = []
+    for bit in range(8):
+        p = bytearray(base)
+        p[7] = 1 << bit
+        b7_deltas.append(((zlib.crc32(bytes(p)) & 0xFFFFFFFF) ^ c0))
+
+    # Invert 32x32 GF(2) matrix for the 32 bits of A[8:12] once!
+    cols32: list[int] = []
+    for bit in range(32):
+        p = bytearray(base)
+        p[8 + (bit // 8)] = 1 << (bit % 8)
+        cols32.append(((zlib.crc32(bytes(p)) & 0xFFFFFFFF) ^ c0))
+
+    # Augment 32x32 matrix with 32x32 identity to get exact 32-bit inverse rows
+    aug: list[list[int]] = []
+    for r in range(32):
+        m = 0
+        for c in range(32):
+            if (cols32[c] >> r) & 1:
+                m |= 1 << c
+        aug.append([m, 1 << r])
+    for c in range(32):
+        piv = next((r for r in range(c, 32) if (aug[r][0] >> c) & 1), None)
+        if piv is None:
+            raise RuntimeError("Unexpected rank deficiency on 4 contiguous CRC-32 bytes")
+        aug[c], aug[piv] = aug[piv], aug[c]
+        for r in range(32):
+            if r != c and ((aug[r][0] >> c) & 1):
+                aug[r][0] ^= aug[c][0]
+                aug[r][1] ^= aug[c][1]
+    inv_rows = [aug[c][1] for c in range(32)]
+
+    base_rhs = target_crc ^ c0
+    candidates: list[bytes] = []
+    for b7 in range(256):
+        rhs = base_rhs
+        for bit in range(8):
+            if (b7 >> bit) & 1:
+                rhs ^= b7_deltas[bit]
+        sol32 = 0
+        for c in range(32):
+            if (inv_rows[c] & rhs).bit_count() & 1:
+                sol32 |= 1 << c
+        cand = bytearray(base)
+        cand[7] = b7
+        cand[8] = sol32 & 0xFF
+        cand[9] = (sol32 >> 8) & 0xFF
+        cand[10] = (sol32 >> 16) & 0xFF
+        cand[11] = (sol32 >> 24) & 0xFF
+        candidates.append(bytes(cand))
+    return candidates
+
+
+def fpke_recover_elv_cs_from_02f9(
+    ecu_cs: bytes | str,
+    tcu_cs: bytes | str,
+    crc_a_le: bytes | str | int,
+    *,
+    response_02f9: bytes | str,
+    fazit: bytes | str,
+    vin: bytes | str,
+    did_02ed: bytes | str,
+    did_02ee: bytes | str,
+    c_diag: bytes | str,
+) -> dict[str, Any]:
+    """Pinpoint the exact factory `2B ELV CS` (`Slot A`) out of 256 `CRC-32(A)` candidates using one `UDS 22 02F9` read."""
+    from contitool.core.elv import elv_compute_02f9_mac
+
+    resp_b = _norm_opt_hex(response_02f9, 5, "DID 0x02F9")
+    d_ed = _norm_opt_hex(did_02ed, 10, "DID 0x02ED")
+    d_ee = _norm_opt_hex(did_02ee, 10, "DID 0x02EE")
+    d_e0 = _norm_opt_hex(c_diag, 4, "DID 0x02E0")
+    if resp_b is None or d_ed is None or d_ee is None or d_e0 is None:
+        raise ValueError("DIDs 0x02F9 (5 B), 0x02ED (10 B), 0x02EE (10 B), and 0x02E0 (4 B) are required")
+    target_mac4 = resp_b[1:5]
+
+    candidates = fpke_enumerate_elv_cs_candidates(ecu_cs, tcu_cs, crc_a_le)
+    matches: list[bytes] = []
+    for cand in candidates:
+        mac5 = elv_compute_02f9_mac(
+            cand,
+            fazit=fazit,
+            vin=vin,
+            did_02ed=d_ed,
+            did_02ee=d_ee,
+            c_diag=d_e0,
+        )
+        if mac5[1:5] == target_mac4:
+            matches.append(cand)
+
+    if len(matches) != 1:
+        raise ValueError(
+            tr(
+                f"Не удалось однозначно подобрать ELV CS по ответу 22 02F9 (совпадений среди 256 кандидатов: {len(matches)}). Проверьте, что 2B ELV адаптирована к этой машине и DID считаны без задержки.",
+                f"Could not uniquely recover ELV CS from 22 02F9 response (matches among 256 candidates: {len(matches)}). Verify that 2B ELV is adapted to this vehicle and DIDs were read atomically.",
+            )
+        )
+    elv_key = matches[0]
+    return {
+        "elv_cs_hex": elv_key.hex().upper(),
+        "candidates_tested": len(candidates),
+        "did_02f9_hex": resp_b.hex().upper(),
+    }
+
+
+def format_wfs5_sync_summary(
+    calc: dict[str, Any],
+    *,
+    vin: str = "",
+    power_class: str | int | None = None,
+) -> str:
+    """Format a clean text report (`[Sync]_<VIN>.txt`) with `Dealer Sync (32 B)`, `S0 / S1`, and all CS values."""
+    lines: list[str] = []
+    if calc.get("dealer_sync_hex"):
+        lines.append(f"Sync (32 B) : {calc['dealer_sync_hex']}")
+        lines.append(f"  Sync0 (P7): {calc.get('sync0_hex', '')}")
+        lines.append(f"  Sync1 (P8): {calc.get('sync1_hex', '')}")
+        lines.append("")
+    if vin:
+        lines.append(f"VIN         : {vin}")
+    if power_class is not None and str(power_class).strip():
+        pc_txt = f"0x{power_class:02X}" if isinstance(power_class, int) else str(power_class).strip().upper()
+        lines.append(f"Power Class : {pc_txt}")
+    if calc.get("cluster_partners_mask") is not None:
+        lines.append(f"Cluster 0x41: {localized(calc['cluster_mode_label_ru'], calc['cluster_mode_label_en'])}")
+    lines.append(f"Input Mode  : {localized(calc['input_mode_label_ru'], calc['input_mode_label_en'])}")
+    lines.append("")
+    if calc.get("dash_cs_hex"):
+        lines.append(f"Dash CS     : {calc['dash_cs_hex']}")
+    if calc.get("k_ffb_hex"):
+        lines.append(f"K_ffb (09)  : {calc['k_ffb_hex']}")
+    lines.append(f"CRC-32 A/B  : {calc.get('crc_a_le_hex', '')} / {calc.get('crc_b_le_hex', '')}")
+    lines.append("")
+    lines.append(f"S0 (16 B)   : {calc['s0_hex']}")
+    lines.append(f"S1 (16 B)   : {calc['s1_hex']}")
+    lines.append(f"Slot A      : {calc['slot_a_hex']}  [{calc['slot_a_mode']}]")
+    lines.append(f"Slot B      : {calc['slot_b_hex']}  [{calc['slot_b_mode']}]")
+    lines.append("")
+    drv = calc.get("derived_partner_cs") or {}
+    lines.append(f"ECU CS (01) : {drv.get('ecu', '')}")
+    lines.append(f"TCU CS (02) : {drv.get('tcu', '')}")
+    lines.append(f"ELV CS (2B) : {drv.get('elv', '')}")
+    for w in (calc.get("warnings_ru") if localized("ru", "en") == "ru" else calc.get("warnings_en")) or []:
+        lines.append("")
+        lines.append(w)
+    return "\n".join(lines) + "\n"
 
 
 def fpke_verify_s0_s1(
@@ -1595,6 +2347,8 @@ def parse_fpke_immo_config(
     r66: bytes | None,
     r68: bytes | None,
     r6e: bytes | None = None,
+    *,
+    is_kombi: bool = False,
 ) -> dict[str, Any]:
     """Decode immobilizer configuration, PowerClass (`r68[0x40]`), MAC4 (`r66[0x02:0x06]`), and 8 partner slots."""
     has_68 = r68 is not None and len(r68) >= 0x4E
@@ -1620,8 +2374,10 @@ def parse_fpke_immo_config(
         key_over_can = bool(key_transport & 0x80) if key_transport is not None else False
         restart_window_disabled = bool(key_transport & 0x40) if key_transport is not None else False
     lf_cfg = r68[0x42] if (r68 is not None and len(r68) > 0x42) else None
-    immo_flags = r68[0x44] if (r68 is not None and len(r68) > 0x44) else None
-    lockouts = list(r68[0x45:0x4B]) if (r68 is not None and len(r68) >= 0x4B) else []
+    flags_off = 0x45 if (is_kombi or is_sw2220_layout) else 0x44
+    cp_def_mask = 0x04 if (is_kombi or is_sw2220_layout) else 0x02
+    immo_flags = r68[flags_off] if (r68 is not None and len(r68) > flags_off) else None
+    lockouts = list(r68[flags_off + 1 : 0x4B]) if (r68 is not None and len(r68) >= 0x4B) else []
     immo_mode = r68[0x4B] if (r68 is not None and len(r68) > 0x4B and r68[0x4B] != 0xFF) else None
     identity_cnt = r68[0x4C] if (r68 is not None and len(r68) > 0x4C and r68[0x4C] != 0xFF) else None
     status_5b = (
@@ -1692,7 +2448,7 @@ def parse_fpke_immo_config(
         "lf_reader_config": lf_cfg if (lf_cfg is not None and lf_cfg != 0xFF) else None,
         "immo_flags": immo_flags if (immo_flags is not None and immo_flags != 0xFF) else None,
         "s0_s1_stored_in_0x69": bool(immo_flags & 0x01) if (immo_flags is not None and immo_flags != 0xFF) else False,
-        "cp_deferred": bool(immo_flags & 0x02) if (immo_flags is not None and immo_flags != 0xFF) else False,
+        "cp_deferred": bool(immo_flags & cp_def_mask) if (immo_flags is not None and immo_flags != 0xFF) else False,
         "lockout_counters": lockouts,
         "lock_mode_0x6e": r6e[0x02:0x04].hex().upper() if (r6e is not None and len(r6e) >= 4) else "",
         "cluster_mac_id": cluster_mac_id,
@@ -2502,6 +3258,8 @@ def extract_fpke_immo_passport(
     - Keeps Component Protection (`0x6B..0x6D`) and Odometer (`0x60`, `0x35`) strictly separate from the Immo form.
     - Performs zero write operations.
     """
+    if is_mqb_immo_bin(dflash):
+        return extract_mqb_immo_passport(dflash)
     info = analyze_fpke_dflash(dflash, cflash)
     lay = fpke_eel_layout(cflash, dflash)
 
@@ -2651,6 +3409,254 @@ def extract_fpke_immo_passport(
     }
 
 
+# ─────────────── 189-Byte `MQB-IMMO-*.bin` (VVDI2 / Key Tool Plus / Autel) Import & Export ───────────────
+
+MQB_IMMO_BIN_SIZE = 189  # 128 B (EEL 0x0068) + 39 B (EEL 0x0067) + 22 B (EEL 0x0066)
+
+
+def _split_mqb_immo_records(data: bytes) -> tuple[bytes, bytes, bytes] | None:
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        return None
+    raw = bytes(data)
+    if not (176 <= len(raw) <= 256):
+        return None
+    len_68 = int.from_bytes(raw[0:2], "little")
+    if not (124 <= len_68 <= 132) or len_68 + 4 > len(raw):
+        return None
+    off_67 = len_68
+    len_67 = int.from_bytes(raw[off_67 : off_67 + 2], "little")
+    if not (37 <= len_67 <= 44) or off_67 + len_67 + 4 > len(raw):
+        return None
+    off_66 = off_67 + len_67
+    len_66 = int.from_bytes(raw[off_66 : off_66 + 2], "little")
+    if not (16 <= len_66 <= 28) or off_66 + len_66 > len(raw):
+        return None
+    tail = raw[off_66 + len_66 :]
+    if tail and any(b not in (0x00, 0xFF) for b in tail):
+        return None
+    r68 = raw[0:len_68]
+    r67 = raw[off_67 : off_67 + len_67]
+    r66 = raw[off_66 : off_66 + len_66]
+    # Sanity-check EEL 0x0068 structure: brand byte @ 0x16 in {0x00..0x0F, 0xFF} and immo_mode @ 0x4B in {0..8, 0xFF}
+    if r68[0x16] not in (*range(16), 0xFF) or r68[0x4B] not in (*range(9), 0xFF):
+        return None
+    return r68, r67, r66
+
+
+def is_mqb_immo_bin(data: bytes) -> bool:
+    """True when `data` is a 189-byte (or 184..192 B) `MQB-IMMO-*.bin` (`EEL 0x0068 || EEL 0x0067 || EEL 0x0066`) file."""
+    return _split_mqb_immo_records(data) is not None
+
+
+def parse_mqb_immo_bin(data: bytes) -> dict[str, Any]:
+    """Parse a `MQB-IMMO-*.bin` file into structured `dflash_info`-compatible metadata, CS, CRCs, MACs, and keys."""
+    split = _split_mqb_immo_records(data)
+    if split is None:
+        raise ValueError(
+            tr(
+                f"Файл ({len(data)} Б) не является корректным контейнером MQB-IMMO.bin (ожидается EEL 0x68 + 0x67 + 0x66, 189 Б).",
+                f"File ({len(data)} B) is not a valid MQB-IMMO.bin container (expected EEL 0x68 + 0x67 + 0x66, 189 B).",
+            )
+        )
+    r68_raw, r67_raw, r66_raw = split
+    r68 = struct.pack("<H", 128) + r68_raw[2:128].ljust(126, b"\xff")
+    r67 = struct.pack("<H", 39) + r67_raw[2:39].ljust(37, b"\xff")
+    r66 = struct.pack("<H", 22) + r66_raw[2:22].ljust(20, b"\xff")
+
+    immo_cfg = parse_fpke_immo_config(r66, r68, None, is_kombi=True)
+    tp = parse_fpke_transponders(r67, None)
+
+    vin_bytes = r68[0x17:0x28]
+    vin = (
+        vin_bytes.decode("ascii", errors="ignore").strip()
+        if vin_bytes not in (b"\xff" * 17, b"\x00" * 17, b"-" * 17)
+        and all(32 <= b < 127 for b in vin_bytes)
+        else ""
+    )
+    cs_bytes = r68[0x28:0x38]
+    dash_cs_hex = "" if cs_bytes in (b"\xff" * 16, b"\x00" * 16, b"\xaa" * 16) else cs_bytes.hex().upper()
+    crc_a_hex = "" if r68[0x38:0x3C] in (b"\xff" * 4, b"\x00" * 4) else r68[0x38:0x3C].hex().upper()
+    crc_b_hex = "" if r68[0x3C:0x40] in (b"\xff" * 4, b"\x00" * 4) else r68[0x3C:0x40].hex().upper()
+    sync_desc = fpke_describe_sync_modules_mask(immo_cfg.get("partners_mask"))
+
+    items: list[dict[str, Any]] = []
+    if dash_cs_hex:
+        items.append(
+            {
+                "key_id": "kc",
+                "name": "CS / K_c (Immo master key)",
+                "hex": dash_cs_hex.lower(),
+                "crc_valid": None,
+                "role": "EEL 0x68 + 0x28..0x37 (16 B)",
+            }
+        )
+
+    return {
+        "platform": "MQB-IMMO-BIN",
+        "source_format": "mqb_immo_bin",
+        "read_only": True,
+        "sha256": hashlib.sha256(bytes(data)).hexdigest(),
+        "metadata": {
+            "vin": vin,
+            "part_number": "MQB-IMMO",
+            "immo_mode": immo_cfg.get("immo_mode"),
+        },
+        "items": items,
+        "immo_config": immo_cfg,
+        "sync_modules": sync_desc,
+        "slot_secrets": {
+            "S0": "ff" * 16,
+            "S1": "ff" * 16,
+            "A_crc32_le": crc_a_hex.lower(),
+            "B_crc32_le": crc_b_hex.lower(),
+        },
+        "transponder_records": tp,
+        "component_protection_state": {
+            "error_counter": None,
+            "active": False,
+            "adapted": False,
+            "prng_0": "",
+            "record_2_first_10": "",
+        },
+        "records_raw": {
+            0x68: r68,
+            0x67: r67,
+            0x66: r66,
+        },
+    }
+
+
+def extract_mqb_immo_passport(data: bytes) -> dict[str, Any]:
+    """Convert a 189-byte `MQB-IMMO-*.bin` file into ContiTool's `contitool.fpke.immo_passport.v1` dictionary."""
+    info = parse_mqb_immo_bin(data)
+    r68 = info["records_raw"][0x68]
+    immo_cfg = info["immo_config"]
+    tp = info["transponder_records"]
+    vin = info["metadata"]["vin"] or None
+    vin_state = "present" if vin else "empty"
+    cs_val = next((it["hex"].upper() for it in info["items"] if it["key_id"] == "kc"), None)
+    cs_state = "present" if cs_val else "empty"
+    crc_a = (info["slot_secrets"]["A_crc32_le"] or "").upper() or None
+    crc_b = (info["slot_secrets"]["B_crc32_le"] or "").upper() or None
+    vdo_cs_plus = (crc_a + crc_b) if (crc_a and crc_b) else None
+    vdo_state = "present" if vdo_cs_plus else "empty"
+
+    return {
+        "schema": "contitool.fpke.immo_passport.v1",
+        "read_only": True,
+        "platform": "MQB-IMMO-BIN",
+        "eel_total_ids": 3,
+        "dflash_sha256": info["sha256"],
+        "cflash_sha256": None,
+        "record_sources": {
+            "0x68": {"generation": "current", "vb": 0, "top": 0, "ref": 0, "state": "active", "ec": 0, "fee_size_valid": True},
+            "0x67": {"generation": "current", "vb": 0, "top": 128, "ref": 0, "state": "active", "ec": 0, "fee_size_valid": True},
+            "0x66": {"generation": "current", "vb": 0, "top": 167, "ref": 0, "state": "active", "ec": 0, "fee_size_valid": True},
+        },
+        "immo": {
+            "personalized": cs_state == "present",
+            "vin": vin,
+            "vin_state": vin_state,
+            "cs": cs_val,
+            "kc": cs_val,
+            "k_ffb": immo_cfg.get("k_ffb_hex") or None,
+            "cs_state": cs_state,
+            "vdo_cs_plus": vdo_cs_plus,
+            "crc32_a_le": crc_a,
+            "crc32_b_le": crc_b,
+            "vdo_cs_plus_state": vdo_state,
+            "power_class": immo_cfg.get("power_class_byte"),
+            "power_class_hex": immo_cfg.get("power_class_hex"),
+            "power_class_int": immo_cfg.get("power_class"),
+            "status": immo_cfg.get("status_5b") or None,
+            "mac_fields": dict(immo_cfg.get("mac_fields") or {}),
+            "mac4": immo_cfg.get("mac4") or None,
+            "keys": list(tp.get("display_ids") or []),
+            "key_slots": list(tp.get("key_ids") or []),
+            "counts": {
+                "allowed_keys": tp.get("allowed_keys", 0),
+                "learned_keys": tp.get("learned_keys", 0),
+                "session_xor_flags": tp.get("session_xor_flags", 0),
+                "queue_count": tp.get("queue_count", 0),
+                "queue_pending_mask": tp.get("queue_pending_mask", 0),
+                "queue_flags": tp.get("queue_flags", 0),
+            },
+            "mode_and_flags": {
+                "immo_mode": immo_cfg.get("immo_mode"),
+                "identity_counter": immo_cfg.get("identity_counter"),
+                "partners_mask": immo_cfg.get("partners_mask"),
+                "partners_mask_hex": immo_cfg.get("partners_mask_hex"),
+                "adapted_partner_codes": list(immo_cfg.get("adapted_partner_codes") or []),
+                "learning_partners_mask": immo_cfg.get("learning_partners_mask", 0),
+                "lf_reader_config": immo_cfg.get("lf_reader_config"),
+                "immo_flags": immo_cfg.get("immo_flags"),
+                "s0_s1_stored_in_0x69": False,
+                "cp_deferred": immo_cfg.get("cp_deferred", False),
+                "key_transport_raw": immo_cfg.get("key_transport_raw"),
+                "key_over_can": immo_cfg.get("key_over_can", False),
+                "restart_window_disabled": immo_cfg.get("restart_window_disabled", False),
+                "lockout_counters": list(immo_cfg.get("lockout_counters") or []),
+                "lock_mode_0x6e": None,
+            },
+            "partners": list(immo_cfg.get("partners") or []),
+            "s0_s1": {"state": "missing", "S0": None, "S1": None},
+            "key_queue_0x6a": {"present": False, "usable_key_data": False, "entries": []},
+        },
+        "component_protection_separate": info["component_protection_state"],
+        "cluster_metadata": {
+            "vin": vin or "",
+            "part_number": "MQB-IMMO",
+            "immo_mode": r68[0x4B] if r68[0x4B] != 0xFF else None,
+        },
+    }
+
+
+def export_mqb_immo_bin(
+    dflash: bytes,
+    cflash: bytes | None = None,
+) -> tuple[bytes, dict[str, Any]]:
+    """Export any `17 FPK_E` or `17 Kombi VDD` DataFlash / `EelLogical.bin` dump to 189-byte `MQB-IMMO-<VIN>.bin` format."""
+    if is_mqb_immo_bin(dflash):
+        parsed = parse_mqb_immo_bin(dflash)
+        blob = parsed["records_raw"][0x68] + parsed["records_raw"][0x67] + parsed["records_raw"][0x66]
+        return blob, parsed
+
+    from contitool.core.kombi import is_kombi_dflash, kombi_eel_layout, normalize_kombi_dflash_input
+
+    if is_kombi_dflash(dflash):
+        norm_df = normalize_kombi_dflash_input(dflash)
+        lay = kombi_eel_layout(norm_df)
+    else:
+        norm_df, _ = normalize_fpke_dflash_for_faci(dflash, cflash)
+        lay = fpke_eel_layout(cflash, norm_df)
+
+    raw_recs: dict[int, bytes] = {}
+    for ident in (0x68, 0x67, 0x66):
+        if ident in lay["ids"]:
+            with contextlib.suppress(KeyError):
+                rec, _ = eel_read_record_any(lay, norm_df, ident)
+                raw_recs[ident] = rec
+
+    if 0x68 not in raw_recs:
+        raise ValueError(
+            tr(
+                "В дампе приборки отсутствует блок иммобилайзера EEL 0x0068 (невозможно экспортировать MQB-IMMO.bin).",
+                "Cluster dump does not contain immobilizer block EEL 0x0068 (cannot export MQB-IMMO.bin).",
+            )
+        )
+
+    r68_src = raw_recs[0x68]
+    r67_src = raw_recs.get(0x67, struct.pack("<H", 39) + (b"\xff" * 37))
+    r66_src = raw_recs.get(0x66, struct.pack("<H", 22) + (b"\xff" * 20))
+
+    r68_128 = struct.pack("<H", 128) + r68_src[2:128].ljust(126, b"\xff")
+    r67_39 = struct.pack("<H", 39) + r67_src[2:39].ljust(37, b"\xff")
+    r66_22 = struct.pack("<H", 22) + r66_src[2:22].ljust(20, b"\xff")
+    blob = r68_128 + r67_39 + r66_22
+    assert len(blob) == MQB_IMMO_BIN_SIZE
+    return blob, parse_mqb_immo_bin(blob)
+
+
 def _partner_mac_map(immo: dict[str, Any], *, secondary_only: bool = False) -> dict[str, str]:
     primary = {"MSG_1", "GSG", "ELV"}
     out: dict[str, str] = {}
@@ -2676,8 +3682,20 @@ def compare_fpke_immo_passports(
 
     Does NOT require the full raw 64 KiB DFlash images or physical EEL `vb/top/ref` offsets to be equal.
     """
-    p1 = extract_fpke_immo_passport(first, cflash_first) if isinstance(first, (bytes, bytearray)) else first
-    p2 = extract_fpke_immo_passport(second, cflash_second) if isinstance(second, (bytes, bytearray)) else second
+    def _to_passport(obj: dict[str, Any] | bytes, cf: bytes | None) -> dict[str, Any]:
+        if not isinstance(obj, (bytes, bytearray)):
+            return obj
+        raw_b = bytes(obj)
+        if is_mqb_immo_bin(raw_b):
+            return extract_mqb_immo_passport(raw_b)
+        from contitool.core.kombi import extract_kombi_immo_passport, is_kombi_dflash
+
+        if is_kombi_dflash(raw_b):
+            return extract_kombi_immo_passport(raw_b, cf)
+        return extract_fpke_immo_passport(raw_b, cf)
+
+    p1 = _to_passport(first, cflash_first)
+    p2 = _to_passport(second, cflash_second)
     im1, im2 = p1["immo"], p2["immo"]
     c1, c2 = im1["counts"], im2["counts"]
     mf1, mf2 = im1["mode_and_flags"], im2["mode_and_flags"]

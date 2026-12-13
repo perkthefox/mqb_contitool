@@ -3262,6 +3262,131 @@ def test_mrr_gen1_naming_vs_vw372_mrr1plus_and_mqbj428_support() -> None:
     assert sup_mqbj428["verified"] is False
 
 
+def test_mrr_swap_rsa_check_patch_all_profiles_and_zero_signature_fsc(tmp_path: Path) -> None:
+    """FES Cry_RsaSignatureVerifyMainFunction disable/restore patch across all 8 profiles + zero-signature FSC."""
+    from contitool.cli.main import main as cli_main
+    from contitool.core.mrr import (
+        MRR_ZERO_SWAP_SIGNATURE,
+        mrr_build_zero_signed_swap_fsc,
+        mrr_extract_swap_rsa_check_affected_sectors,
+        mrr_inspect_swap_rsa_check,
+        mrr_patch_swap_rsa_check,
+        mrr_verify_swap_fsc,
+    )
+
+    for sw in ("0130", "0192", "0194", "0196", "0682", "X720", "0771", "0780"):
+        prof = MRR_PROFILES[sw]
+        addr, stock_hex, patched_hex = prof["swap_rsa_verify_patch"]
+        cflash_size = 0x180000 if prof["mcu"] == "MPC5674K" else 0x200000
+        cflash = bytearray(b"\xff" * cflash_size)
+        off = int(addr)
+        stock_b = bytes.fromhex(stock_hex)
+        patch_b = bytes.fromhex(patched_hex)
+        cflash[off : off + len(stock_b)] = stock_b
+
+        st0 = mrr_inspect_swap_rsa_check(bytes(cflash), profile=sw)
+        assert st0["verified"] is True
+        assert st0["state"] == "stock"
+
+        patched_img, rep_off = mrr_patch_swap_rsa_check(bytes(cflash), restore_stock=False, profile=sw)
+        assert rep_off["changed"] is True
+        assert rep_off["state"] == "rsa_disabled"
+        assert patched_img[off : off + len(patch_b)] == patch_b
+        assert mrr_inspect_swap_rsa_check(patched_img, profile=sw)["state"] == "rsa_disabled"
+
+        secs = mrr_extract_swap_rsa_check_affected_sectors(patched_img, profile=sw)
+        assert len(secs) == 1
+        sec_base, sec_data = secs[0]
+        assert sec_base in (0x00140000, 0x00180000, 0x001C0000)
+        assert len(sec_data) == 0x40000
+
+        restored_img, rep_on = mrr_patch_swap_rsa_check(patched_img, restore_stock=True, profile=sw)
+        assert rep_on["changed"] is True
+        assert rep_on["state"] == "stock"
+        assert restored_img == bytes(cflash)
+
+    # Zero-signature 11 02 (171 B) and 11 07 (35 + 4*N + 128 B) FSC containers
+    stock_mod_0682 = bytes.fromhex(MRR_PROFILES["0682"]["swap_rsa_stock_modulus_hex"])
+    raw_02 = mrr_build_zero_signed_swap_fsc(
+        [0x10009008],
+        bytes.fromhex("1122334455"),
+        "WVWZZZAUZGW012345",
+        timestamp_unix=1700000000,
+    )
+    assert len(raw_02) == 171
+    assert raw_02[:2] == b"\x11\x02"
+    assert raw_02[-128:] == MRR_ZERO_SWAP_SIGNATURE
+    ver_02_strict = mrr_verify_swap_fsc(raw_02, stock_mod_0682)
+    assert ver_02_strict["zero_signature"] is True
+    assert ver_02_strict["signature_valid"] is False
+    ver_02_patched = mrr_verify_swap_fsc(raw_02, allow_zero_signature=True)
+    assert ver_02_patched["zero_signature"] is True
+    assert ver_02_patched["signature_valid"] is True
+
+    raw_07 = mrr_build_zero_signed_swap_fsc(
+        [0x10009008, 0x10009204],
+        bytes.fromhex("1122334455"),
+        "",
+        timestamp_unix=1700000000,
+    )
+    assert len(raw_07) == 35 + 8 + 128
+    assert raw_07[:2] == b"\x11\x07"
+    assert raw_07[-128:] == MRR_ZERO_SWAP_SIGNATURE
+    assert mrr_verify_swap_fsc(raw_07, allow_zero_signature=True)["signature_valid"] is True
+
+    # CLI offline patch & zero-signature sign-fsc round-trip
+    cf_path = tmp_path / "cflash_0682.bin"
+    cf_out = tmp_path / "cflash_0682_swap_rsa_off.bin"
+    cf_restored = tmp_path / "cflash_0682_swap_rsa_stock.bin"
+    fsc_out = tmp_path / "fsc_zero.fsc"
+    cflash_0682 = bytearray(b"\xff" * 0x200000)
+    addr_682, stock_682, _ = MRR_PROFILES["0682"]["swap_rsa_verify_patch"]
+    stock_682_b = bytes.fromhex(stock_682)
+    cflash_0682[addr_682 : addr_682 + len(stock_682_b)] = stock_682_b
+    cf_path.write_bytes(cflash_0682)
+
+    assert cli_main(["mrr", "patch-swap-rsa", "--cflash", str(cf_path), "--profile", "0682", "-o", str(cf_out)]) == 0
+    assert mrr_inspect_swap_rsa_check(cf_out.read_bytes(), profile="0682")["state"] == "rsa_disabled"
+    assert (
+        cli_main(
+            [
+                "mrr",
+                "patch-swap-rsa",
+                "--cflash",
+                str(cf_out),
+                "--profile",
+                "0682",
+                "--restore-stock",
+                "-o",
+                str(cf_restored),
+            ]
+        )
+        == 0
+    )
+    assert mrr_inspect_swap_rsa_check(cf_restored.read_bytes(), profile="0682")["state"] == "stock"
+    assert (
+        cli_main(
+            [
+                "mrr",
+                "sign-fsc",
+                "--zero-signature",
+                "--fec",
+                "10009008",
+                "--vcrn",
+                "1122334455",
+                "--vin",
+                "WVWZZZAUZGW012345",
+                "-o",
+                str(fsc_out),
+            ]
+        )
+        == 0
+    )
+    assert len(fsc_out.read_bytes()) == 171
+    assert fsc_out.read_bytes()[-128:] == MRR_ZERO_SWAP_SIGNATURE
+
+
+
 
 
 

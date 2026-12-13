@@ -135,6 +135,35 @@ class FoundAdapter:
 _DETECTED_NAMES = {"pcan": "PEAK PCAN-USB", "kvaser": "Kvaser", "vector": "Vector", "socketcan": "SocketCAN"}
 
 
+def is_vnci_adapter(interface: str, port: str = "", title: str = "", module: str = "") -> bool:
+    """True when using a VNCI / D-PDU adapter (`dpdu` interface or any J2534/serial adapter matching VNCI)."""
+    iface_norm = (interface or "").strip().lower()
+    if iface_norm == "dpdu":
+        return True
+    blob = f"{port} {title} {module}".lower()
+    if "vnci" in blob:
+        return True
+    if iface_norm == "j2534":
+        try:
+            from contitool.can.j2534 import discover_j2534
+
+            devs = discover_j2534()
+        except Exception:  # noqa: BLE001
+            devs = []
+        port_clean = (port or "").strip().lower()
+        usable = [d for d in devs if getattr(d, "usable", False)]
+        candidates = (
+            [d for d in devs if port_clean in str(getattr(d, "name", "")).lower()]
+            if port_clean
+            else usable[:1]
+        )
+        for d in candidates:
+            d_blob = f"{getattr(d, 'name', '')} {getattr(d, 'vendor', '')} {getattr(d, 'dll', '')}".lower()
+            if "vnci" in d_blob:
+                return True
+    return False
+
+
 def _serial_title(p: DetectedCanPort) -> str:
     if "github" in p.description.lower():  # CANable firmware: "CANable2 b158aa7 github.com/normaldotcom/canable2.git"
         return p.description.split()[0]

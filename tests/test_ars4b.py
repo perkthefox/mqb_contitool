@@ -3203,6 +3203,237 @@ def test_swap_ram_activation_caller_r3_1_bounds_checked_stub_and_legacy_upgrade(
         assert upgraded[c_off : c_off + 4] == ars4b._encode_vle_e_li(3, 1)
 
 
+def test_issue_340_xcp_unlock_uses_get_seed_dto_and_resolves_shifted_vfbl_ram_layout() -> None:
+    """Issue #340 (2Q0907572E HW H01 SW X150): older 2016 VFBL has shifted .bss so 0x4000884C holds unrelated data
+    (producing bogus key 0xFF182D5B -> XCP error 0x25). xcp_unlock must take the 4-byte seed from GET_SEED (0xF8) DTO
+    and protection mask from UNLOCK (0xF7) DTO, and dynamically locate Fee_Global & erase_cache from VFBL VLE code."""
+    shifted_nvm_base = 0x40007424
+    shifted_erase_cache = 0x40005910
+    real_seed = 0x12345678
+    expected_key = ars4b.vfbl_xcp_key(real_seed)
+
+    # Synthetic VFBL CodeFlash window with GRMST header @ 0x00FA0400, Fee_Write @ 0x00FA5DF2, erase_cache @ 0x00FB609C
+    vfbl_flash = bytearray(b"\xff" * 0x20000)
+    vfbl_flash[0x400:0x410] = b"GRMSTRM\x00\x00\x80\x0b\x20\xaa\x5a\xa5\x55"
+    vfbl_flash[0x5DF2 : 0x5DF2 + 16] = (
+        b"\x70\x88\xe0\x00\x1c\x84"
+        + struct.pack(">h", shifted_nvm_base - 0x40000000)
+        + b"\x30\x04\x00\xae\x55\x44\x00\x88"
+    )
+    vfbl_flash[0x1609C : 0x1609C + 14] = (
+        b"\x73\xc8\xe0\x00\x1f\xde"
+        + struct.pack(">h", shifted_erase_cache - 0x40000000)
+        + b"\x7c\x1e\x00\xae\x2a\x10"
+    )
+
+    layout = ars4b.resolve_ars4b_vfbl_ram_layout(vfbl_flash)
+    assert layout["nvm_job_base"] == shifted_nvm_base
+    assert layout["erase_cache_addr"] == shifted_erase_cache
+
+    class _EarlyVfblXcpSlave:
+        def __init__(self) -> None:
+            self.memory: dict[int, int] = {}
+            self.writes: list[tuple[int, bytes]] = []
+            self.mta = 0
+            self.prot = 0x1D  # bit 0 (DOWNLOAD) and bit 4 (PGM) locked after CONNECT
+            self.pending_res = 0
+            self._rx: list[_Msg] = []
+            # Poison 0x4000884C with 0x7F8C16AC (whose T3 transform is 0xFF182D5B from Issue #340!)
+            for i, b in enumerate(bytes.fromhex("7f8c16ac")):
+                self.memory[ars4b.ARS4B_XCP_SEED_ADDR + i] = b
+            # Populate shifted erase_cache with 1 (already erased flag set)
+            self.memory[shifted_erase_cache] = 1
+
+        def _read(self, address: int, count: int) -> bytes:
+            if ars4b.ARS4B_VFBL_BASE <= address < ars4b.ARS4B_VFBL_BASE + len(vfbl_flash):
+                rel = address - ars4b.ARS4B_VFBL_BASE
+                return bytes(vfbl_flash[rel : rel + count]).ljust(count, b"\xff")
+            return bytes(self.memory.get(address + i, 0) for i in range(count))
+
+        def send_frame(self, identifier: int, data: bytes, pad: int | None = None) -> None:  # noqa: ARG002
+            raw = bytes(data).ljust(8, b"\x00")
+            cmd = raw[0]
+            if cmd == 0xFF:  # CONNECT resets protection to 0x1D
+                self.prot = 0x1D
+                self.pending_res = 0
+                self._rx.append(_Msg(b"\xff\x1d\xc1\x08\x08\x01\x01\x00"))
+            elif cmd == 0xF8:  # GET_SEED
+                res = raw[2]
+                if (self.prot & res) == 0:
+                    self.pending_res = 0
+                    self._rx.append(_Msg(b"\xff\x00\x00\x00\x00\x00\x00\x00"))
+                else:
+                    self.pending_res = res
+                    self._rx.append(_Msg(b"\xff\x04" + real_seed.to_bytes(4, "big") + b"\x00\x00"))
+            elif cmd == 0xF7:  # UNLOCK
+                got_len = raw[1]
+                got_key = int.from_bytes(raw[2:6], "big")
+                if got_len != 4 or self.pending_res == 0 or got_key != expected_key:
+                    self.prot = 0x1D
+                    self.pending_res = 0
+                    self._rx.append(_Msg(b"\xfe\x25\x00\x00\x00\x00\x00\x00"))
+                else:
+                    self.prot &= ~self.pending_res
+                    self.pending_res = 0
+                    self._rx.append(_Msg(bytes([0xFF, self.prot]) + bytes(6)))
+            elif cmd == 0xF6:  # SET_MTA
+                self.mta = int.from_bytes(raw[4:8], "big")
+                self._rx.append(_Msg(b"\xff" + bytes(7)))
+            elif cmd == 0xF4:  # SHORT_UPLOAD
+                self._rx.append(_Msg((b"\xff" + self._read(int.from_bytes(raw[4:8], "big"), raw[1])).ljust(8, b"\x00")))
+            elif cmd == 0xF5:  # UPLOAD
+                cnt = raw[1]
+                blob = self._read(self.mta, cnt)
+                for off in range(0, cnt, 7):
+                    self._rx.append(_Msg((b"\xff" + blob[off : off + 7]).ljust(8, b"\x00")))
+            elif cmd == 0xF0:  # DOWNLOAD
+                if self.prot & 0x01:
+                    self._rx.append(_Msg(b"\xfe\x25" + bytes(6)))
+                    return
+                cnt = raw[1]
+                chunk = raw[2 : 2 + cnt]
+                for i, v in enumerate(chunk):
+                    self.memory[self.mta + i] = v
+                self.writes.append((self.mta, chunk))
+                self.mta += cnt
+                self._rx.append(_Msg(b"\xff" + bytes(7)))
+
+        def receive_frame(self, identifier: int | None = None, timeout: float = 2.0) -> _Msg:  # noqa: ARG002
+            return self._rx.pop(0)
+
+    slave = _EarlyVfblXcpSlave()
+    link = _link(slave, in_fbl=True)  # type: ignore[arg-type]
+
+    # 1) prepare_erase unlocks XCP via GET_SEED DTO (no 0x25) and clears shifted erase_cache @ 0x40005910
+    link.prepare_erase()
+    assert slave.memory[shifted_erase_cache] == 0
+
+    # 2) Calling xcp_unlock again while already unlocked receives FF 00 and returns True without sending bogus 0xF7
+    assert link.xcp_unlock(0x01) is True
+
+    # 3) Re-connect (locks 0x1D) and forge_launch_gate -> writes NvM block 6 to shifted Fee_Global @ 0x40007424
+    link.xcp_connect()
+    link.forge_launch_gate()
+    shifted_fields = ars4b.ars4b_nvm_job_fields(shifted_nvm_base)
+    written = {addr: data for addr, data in slave.writes}
+    assert written[shifted_fields["buffer"]] == ars4b.ARS4B_RAM_NVM_BUFFER.to_bytes(4, "big")
+    assert written[shifted_fields["block"]] == (6).to_bytes(2, "big")
+    assert slave.writes[-1] == (shifted_fields["state"], b"\x02")
+
+
+def test_vfbl_ram_layout_ha_signed16_boundary_and_forge_launch_gate_autoconnect() -> None:
+    """1) `resolve_ars4b_vfbl_ram_layout` supports VLE `e_lis ..., @ha` across `0x40008000` (`w1 = 0xE001` / `0xE002`
+          with negative `simm16`, e.g. `0x40018400 = (0x4002 << 16) - 0x7C00` and `0x40018200 = (0x4002 << 16) - 0x7E00`);
+    2) `_queue_vfbl_nvm_write` / `forge_launch_gate` auto-calls `xcp_connect()` even if the XCP session was reset
+       by `PROGRAM_RESET`, and `_resolve_vfbl_ram_layout` sends `3E 00` keepalive during VFBL CodeFlash scan."""
+    ha_nvm_base = 0x40018400
+    ha_erase_cache = 0x40018200
+    real_seed = 0x55AA1122
+    expected_key = ars4b.vfbl_xcp_key(real_seed)
+
+    vfbl_flash = bytearray(b"\xff" * 0x20000)
+    vfbl_flash[0x400:0x410] = b"GRMSTRM\x00\x00\x80\x0b\x20\xaa\x5a\xa5\x55"
+    vfbl_flash[0x5DF2 : 0x5DF2 + 16] = (
+        b"\x70\x88\xe0\x02\x1c\x84"
+        + struct.pack(">h", ha_nvm_base - 0x40020000)
+        + b"\x30\x04\x00\xae\x55\x44\x00\x88"
+    )
+    vfbl_flash[0x1609C : 0x1609C + 14] = (
+        b"\x73\xc8\xe0\x02\x1f\xde"
+        + struct.pack(">h", ha_erase_cache - 0x40020000)
+        + b"\x7c\x1e\x00\xae\x2a\x10"
+    )
+
+    layout = ars4b.resolve_ars4b_vfbl_ram_layout(vfbl_flash)
+    assert layout == {"nvm_job_base": ha_nvm_base, "erase_cache_addr": ha_erase_cache}
+
+    class _DisconnectedAfterProgramResetSlave:
+        def __init__(self) -> None:
+            self.connected = False
+            self.prot = 0x1D
+            self.pending_res = 0
+            self.mta = 0
+            self.memory: dict[int, int] = {ha_erase_cache: 1}
+            self.writes: list[tuple[int, bytes]] = []
+            self.uds_keepalives = 0
+            self._rx: list[_Msg] = []
+
+        def _read(self, address: int, count: int) -> bytes:
+            if ars4b.ARS4B_VFBL_BASE <= address < ars4b.ARS4B_VFBL_BASE + len(vfbl_flash):
+                rel = address - ars4b.ARS4B_VFBL_BASE
+                return bytes(vfbl_flash[rel : rel + count]).ljust(count, b"\xff")
+            return bytes(self.memory.get(address + i, 0) for i in range(count))
+
+        def send_frame(self, identifier: int, data: bytes, pad: int | None = None) -> None:  # noqa: ARG002
+            raw = bytes(data).ljust(8, b"\x00")
+            if identifier == ars4b.ARS4B_UDS_TX_ID:
+                if raw[:3] == b"\x02\x3e\x00":
+                    self.uds_keepalives += 1
+                    self._rx.append(_Msg(b"\x02\x7e\x00\x00\x00\x00\x00\x00"))
+                return
+            cmd = raw[0]
+            if cmd == 0xFF:
+                self.connected = True
+                self.prot = 0x1D
+                self.pending_res = 0
+                self._rx.append(_Msg(b"\xff\x1d\xc1\x08\x08\x01\x01\x00"))
+                return
+            if not self.connected:
+                raise AssertionError("XCP command sent while disconnected (missing xcp_connect())!")
+            if cmd == 0xF8:
+                res = raw[2]
+                if (self.prot & res) == 0:
+                    self.pending_res = 0
+                    self._rx.append(_Msg(b"\xff\x00" + bytes(6)))
+                else:
+                    self.pending_res = res
+                    self._rx.append(_Msg(b"\xff\x04" + real_seed.to_bytes(4, "big") + b"\x00\x00"))
+            elif cmd == 0xF7:
+                got_key = int.from_bytes(raw[2:6], "big")
+                assert got_key == expected_key
+                self.prot &= ~self.pending_res
+                self.pending_res = 0
+                self._rx.append(_Msg(bytes([0xFF, self.prot]) + bytes(6)))
+            elif cmd == 0xF6:
+                self.mta = int.from_bytes(raw[4:8], "big")
+                self._rx.append(_Msg(b"\xff" + bytes(7)))
+            elif cmd == 0xF5:
+                cnt = raw[1]
+                blob = self._read(self.mta, cnt)
+                for off in range(0, cnt, 7):
+                    self._rx.append(_Msg((b"\xff" + blob[off : off + 7]).ljust(8, b"\x00")))
+            elif cmd == 0xF0:
+                cnt = raw[1]
+                chunk = raw[2 : 2 + cnt]
+                for i, v in enumerate(chunk):
+                    self.memory[self.mta + i] = v
+                self.writes.append((self.mta, chunk))
+                self.mta += cnt
+                self._rx.append(_Msg(b"\xff" + bytes(7)))
+
+        def receive_frame(self, identifier: int | None = None, timeout: float = 2.0) -> _Msg:  # noqa: ARG002
+            return self._rx.pop(0)
+
+    slave = _DisconnectedAfterProgramResetSlave()
+    link = _link(slave, in_fbl=True)  # type: ignore[arg-type]
+
+    def _fake_uds(payload: bytes, expected_sid: int | None = None, **_kw: object) -> bytes:  # noqa: ARG001
+        if payload == b"\x3e\x00":
+            slave.uds_keepalives += 1
+            return b"\x7e\x00"
+        raise AssertionError(f"Unexpected UDS payload: {payload.hex()}")
+
+    link.uds = _fake_uds  # type: ignore[method-assign]
+    # Call forge_launch_gate WITHOUT prior xcp_connect() (exact post-PROGRAM_RESET condition)
+    link.forge_launch_gate()
+    assert slave.connected is True
+    assert slave.uds_keepalives >= 1
+    ha_fields = ars4b.ars4b_nvm_job_fields(ha_nvm_base)
+    assert slave.writes[-1] == (ha_fields["state"], b"\x02")
+
+
+
+
 
 
 

@@ -41,6 +41,9 @@ from contitool.core.fpke import (
     FPKE_DFLASH_FBL_RSAKEY_SIZE,
     FPKE_DFLASH_SIZE,
     FPKE_IMMO_PARTNERS,
+    MQB_IMMO_BIN_SIZE,
+    WFS5_PARTNER_CS_SLICES,
+    WFS5_PARTNER_MASK_BITS,
     _clean_ascii,
     _crc32_le_ok,
     _eel_record_bytes,
@@ -52,13 +55,25 @@ from contitool.core.fpke import (
     eel_cs24,
     eel_parse_pool,
     eel_read_record_any,
+    export_mqb_immo_bin,
+    extract_mqb_immo_passport,
     format_fpke_immo_comparison,
+    format_wfs5_sync_summary,
+    fpke_calculate_s0_s1_from_cs,
+    fpke_compute_dealer_key_sync,
     fpke_crc16_ccitt,
     fpke_derive_k_ffb,
+    fpke_derive_partner_cs,
+    fpke_describe_sync_modules_mask,
+    fpke_enumerate_elv_cs_candidates,
+    fpke_recover_elv_cs_from_02f9,
+    fpke_s0_s1_from_dealer_key_sync,
     fpke_verify_s0_s1,
     is_fpke_dflash,
+    is_mqb_immo_bin,
     parse_fpke_immo_config,
     parse_fpke_transponders,
+    parse_mqb_immo_bin,
     vote_fpke_odometer,
 )
 from contitool.i18n import localized, tr
@@ -444,13 +459,14 @@ def get_kombi_sw_profile(
             "eel68_kessy_payload_offset": 0x3F,
             "secdata_scan_range": KOMBI_2220_SECDATA_SCAN_RANGE,
         }
-    if sw_norm == "0312" or pn_norm.startswith(("5F0920750", "5F0920759")):
+    if sw_norm == "0312" or pn_norm.startswith(("5F0920750", "5F0920759", "5NA920850")):
         lbl_sw = sw_norm or "0310"
         lbl_pn = pn_norm or "5F0920750E"
+        brand_lbl = "VW" if lbl_pn.startswith("5NA") else "SEAT"
         return {
             "sw_profile": "0310",
             "platform": f"V850E2-KOMBI-{lbl_sw}",
-            "target_label": f"SEAT Kombi MQB V850E2 SW {lbl_sw} ({lbl_pn})",
+            "target_label": f"{brand_lbl} Kombi MQB V850E2 SW {lbl_sw} ({lbl_pn})",
             "sa1_delta": KOMBI_SA1_DELTA,
             "sa1_lockout_reset_delta": KOMBI_SA1_LOCKOUT_RESET_DELTA,
             "ram_staging_addr": KOMBI_0312_RAM_STAGING_ADDR,
@@ -1446,7 +1462,7 @@ def analyze_kombi_dflash(dflash: bytes, cflash: bytes | None = None) -> dict[str
 
     r66_raw = records.get(0x66)
     r66_for_immo = r66_raw.ljust(0x16, b"\xff") if (r66_raw is not None and 0x11 <= len(r66_raw) < 0x16) else r66_raw
-    immo_cfg = parse_fpke_immo_config(r66_for_immo, records.get(0x68), records.get(0x6E))
+    immo_cfg = parse_fpke_immo_config(r66_for_immo, records.get(0x68), records.get(0x6E), is_kombi=True)
     odo_info = vote_fpke_odometer(records.get(0x60), records.get(0x35))
 
     meta: dict[str, Any] = {}
@@ -1547,6 +1563,8 @@ def analyze_kombi_dflash(dflash: bytes, cflash: bytes | None = None) -> dict[str
 
 def extract_kombi_immo_passport(dflash: bytes, cflash: bytes | None = None) -> dict[str, Any]:
     """Build the read-only ContiTool Immo / WFS5 JSON passport for a Continental V850E2 Kombi (`5NA 920 740 B` / `8V0 920 860 E`)."""
+    if is_mqb_immo_bin(dflash):
+        return extract_mqb_immo_passport(dflash)
     norm_df = normalize_kombi_dflash_input(dflash)
     info = analyze_kombi_dflash(norm_df, cflash)
     lay = kombi_eel_layout(norm_df)
@@ -1791,7 +1809,7 @@ def apply_kombi_dflash_edits(
             else:
                 r68[0x41] = int(partners_mask) & 0xFF
         if clear_lockouts:
-            r68[0x45:0x4B] = b"\x00" * 6
+            r68[0x46:0x4B] = b"\x00" * 5
         if immo_mode is not None:
             r68[0x4B] = int(immo_mode) & 0xFF
             if r68[0x4C] == 0xFF:
@@ -1885,7 +1903,7 @@ def apply_kombi_dflash_edits(
             r67[0x26] = 0
         updates[0x67] = bytes(r67)
 
-    # 3b. EEL 0x69 (34 B): Temporary slot secret S0 / S1 and synchronized EEL 0x68[0x44] bit 0 flag
+    # 3b. EEL 0x69 (34 B): Temporary slot secret S0 / S1 and synchronized EEL 0x68[0x45] (payload+0x43) bit 0 flag
     if slot_s0_hex is not None or slot_s1_hex is not None:
         r69 = _base_record(0x69)
         if slot_s0_hex is not None:
@@ -1895,10 +1913,10 @@ def apply_kombi_dflash_edits(
         updates[0x69] = bytes(r69)
         s0_s1_present = r69[0x02:0x12] != b"\xff" * 16 or r69[0x12:0x22] != b"\xff" * 16
         r68_sync = bytearray(updates[0x68]) if 0x68 in updates else _base_record(0x68)
-        cur_flags = 0x00 if r68_sync[0x44] == 0xFF else r68_sync[0x44]
+        cur_flags = 0x00 if r68_sync[0x45] == 0xFF else r68_sync[0x45]
         new_flags = (cur_flags | 0x01) if s0_s1_present else (cur_flags & ~0x01)
-        if r68_sync[0x44] != new_flags or 0x68 in updates:
-            r68_sync[0x44] = new_flags
+        if r68_sync[0x45] != new_flags or 0x68 in updates:
+            r68_sync[0x45] = new_flags
             updates[0x68] = bytes(r68_sync)
 
     # 4. EEL 0x6B (50 B) & 0x6D (18 B): V850E2 Component Protection keys & status
@@ -2119,10 +2137,12 @@ def summarize_kombi_dflash_changes(before_dflash: bytes, after_dflash: bytes) ->
 
 
 def _extract_donor_passport_any(donor: bytes | dict[str, Any], donor_cflash: bytes | None = None) -> dict[str, Any]:
-    """Accept a Kombi DataFlash (`64 KiB` or `9,533 B`), an FPK_E DataFlash (`64 KiB`), or an already-parsed Immo JSON passport."""
+    """Accept a Kombi DataFlash (`64 KiB` or `9,533 B`), an FPK_E DataFlash (`64 KiB`), a 189-byte `MQB-IMMO.bin`, or an already-parsed Immo JSON passport."""
     if isinstance(donor, dict):
         return donor
     raw = bytes(donor)
+    if is_mqb_immo_bin(raw):
+        return extract_mqb_immo_passport(raw)
     if is_kombi_dflash(raw):
         return extract_kombi_immo_passport(raw, donor_cflash)
     if is_fpke_dflash(raw):
@@ -2595,6 +2615,9 @@ __all__ = [
     "KOMBI_VIRGIN_ROM_SL6_KEY",
     "KOMBI_VIRGIN_ROM_SL7_KEY",
     "KOMBI_WR_PRIVILEGED_EEL_IDS",
+    "MQB_IMMO_BIN_SIZE",
+    "WFS5_PARTNER_CS_SLICES",
+    "WFS5_PARTNER_MASK_BITS",
     "analyze_kombi_dflash",
     "apply_kombi_dflash_edits",
     "build_fd11_proof",
@@ -2602,20 +2625,32 @@ __all__ = [
     "compare_fpke_immo_passports",
     "detect_kombi_files",
     "eel_read_record_any",
+    "export_mqb_immo_bin",
     "extract_kombi_eel_updates",
     "extract_kombi_immo_passport",
+    "extract_mqb_immo_passport",
     "format_fpke_immo_comparison",
     "format_kombi_report",
     "format_kombi_transfer_plan",
+    "format_wfs5_sync_summary",
+    "fpke_calculate_s0_s1_from_cs",
+    "fpke_compute_dealer_key_sync",
     "fpke_derive_k_ffb",
+    "fpke_derive_partner_cs",
+    "fpke_describe_sync_modules_mask",
+    "fpke_enumerate_elv_cs_candidates",
+    "fpke_recover_elv_cs_from_02f9",
+    "fpke_s0_s1_from_dealer_key_sync",
     "fpke_verify_s0_s1",
     "get_kombi_sw_profile",
     "is_kombi_dflash",
     "is_kombi_ident",
+    "is_mqb_immo_bin",
     "kombi_crc16_ccitt",
     "kombi_eel_layout",
     "kombi_support_info",
     "normalize_kombi_dflash_input",
+    "parse_mqb_immo_bin",
     "plan_kombi_a_to_b_transfer",
     "summarize_kombi_dflash_changes",
     "transfer_kombi_donor_to_target",

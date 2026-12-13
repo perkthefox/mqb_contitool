@@ -148,18 +148,21 @@ class Callout(QFrame):
     def __init__(self, tone: str = "info", parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("Callout")
-        set_tone(self, tone)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(14, 11, 14, 11)
         lay.setSpacing(10)
-        marker = QLabel()
-        symbol = {"warn": "alert", "err": "alert", "ok": "check"}.get(tone, "info")
-        marker.setPixmap(icons.pixmap(symbol, theme.TONES.get(tone, theme.INFO), 18))
-        lay.addWidget(marker, 0, Qt.AlignmentFlag.AlignTop)
+        self.marker = QLabel()
+        lay.addWidget(self.marker, 0, Qt.AlignmentFlag.AlignTop)
         self.label = QLabel()
         self.label.setWordWrap(True)
         self.label.setTextFormat(Qt.TextFormat.RichText)
         lay.addWidget(self.label, 1)
+        self.set_tone(tone)
+
+    def set_tone(self, tone: str) -> None:
+        set_tone(self, tone)
+        symbol = {"warn": "alert", "err": "alert", "ok": "check"}.get(tone, "info")
+        self.marker.setPixmap(icons.pixmap(symbol, theme.TONES.get(tone, theme.INFO), 18))
 
 
 def pill(text: str = "", tone: str = "muted") -> QLabel:

@@ -726,6 +726,8 @@ def test_issue_122_sw0570_112_blocks_nvm_block_delta_autodiscovery_and_oob_guard
             if req[:4] == b"\x2e\xfd\x11\x04":
                 self.sl_level = 7
                 return b"\x6e\xfd\x11"
+            if req == b"\x2e\xfd\x11\x01":
+                return bytes([0x6E, 0xFD, 0x11, self.sl_level])
             if req[:4] == b"\x2e\xfd\x11\x0a":
                 idx = req[4]
                 r63, r64 = self.records[0x0063], self.records[0x0064]
@@ -2022,4 +2024,375 @@ def test_issue_303_full_recovery_of_wiped_eel_0063_cluster_before_and_after_rebo
     # 3) After recovery + 11 02 reboot, normal personalized FD11 SL 7 authentication works with the original cluster key!
     auth_id = kombi_authenticate_fd11(wiped_link, orig_sl7_key, level=7)  # type: ignore[arg-type]
     assert auth_id == orig_fd11_id.hex()
+
+
+def test_issue_337_port_layout_cache_isolated_by_cluster_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue #337: swapping clusters on the same COM port must not leak cached _kombi_sl7_key or wrong RAM layout;
+    two identical-firmware clusters (same PN+SW, different VIN via 22 F1 90) may share RAM layout but never secrets."""
+    monkeypatch.setattr(can_kombi_mod, "_is_fake_test_bus", lambda _link: False)
+    can_kombi_mod._DISCOVERED_KOMBI_LAYOUT_BY_PORT.clear()
+
+    class _PortLink:
+        def __init__(self, pn: str, sw: str, vin: str = "", *, uds_vin: str = "") -> None:
+            self.port = "COM3"
+            self.interface = "slcan"
+            self._last_ident_pn = pn
+            self._last_ident_sw = sw
+            self._last_ident_vin = vin
+            self._uds_vin = uds_vin
+            self._kombi_fd11_id_15b: bytes | None = None
+            self._kombi_sl7_key: bytes | None = None
+            self._kombi_virgin_fd11 = False
+
+        def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+            if req == b"\x22\xf1\x90" and self._uds_vin:
+                return b"\x62\xf1\x90" + self._uds_vin.encode("ascii")
+            raise UdsNegativeResponse(req[0], 0x31, b"\x7f")
+
+    try:
+        link_a = _PortLink("5G1920958A", "6420", "WVWZZZAUZGW000001")
+        link_a._kombi_fd11_id_15b = bytes.fromhex("100e100606003f0001101519295543")
+        link_a._kombi_sl7_key = bytes.fromhex("112233445566778899aabbccddeeff00")
+        prof_a = can_kombi_mod._get_link_kombi_profile(link_a)  # type: ignore[arg-type]
+        prof_a["ram_staging_addr"] = 0xFEDD5708
+        prof_a["ram_sl7_key_addr"] = 0xFEDD5730
+        can_kombi_mod._save_discovered_kombi_layout(link_a, prof_a)  # type: ignore[arg-type]
+
+        # Reconnecting the SAME cluster (queried via 22 F1 90 when _last_ident_vin is empty) restores SL7 key & layout
+        link_a2 = _PortLink("5G1920958A", "6420", "", uds_vin="WVWZZZAUZGW000001")
+        prof_a2 = can_kombi_mod._get_link_kombi_profile(link_a2)  # type: ignore[arg-type]
+        assert prof_a2["ram_staging_addr"] == 0xFEDD5708
+        assert link_a2._kombi_sl7_key == link_a._kombi_sl7_key
+
+        # Swapping to a second unit with the SAME PN+SW but DIFFERENT VIN reuses firmware RAM layout, NOT secrets!
+        link_same_sw_other_vin = _PortLink("5G1920958A", "6420", "", uds_vin="WVWZZZAUZGW000002")
+        prof_other_vin = can_kombi_mod._get_link_kombi_profile(link_same_sw_other_vin)  # type: ignore[arg-type]
+        assert prof_other_vin["ram_staging_addr"] == 0xFEDD5708
+        assert link_same_sw_other_vin._kombi_sl7_key is None
+        assert link_same_sw_other_vin._kombi_fd11_id_15b is None
+
+        # Clearing SL7 key on the original cluster evicts the cached secret
+        link_a2._kombi_sl7_key = None
+        link_a2._kombi_fd11_id_15b = None
+        can_kombi_mod._save_discovered_kombi_layout(link_a2, prof_a2)  # type: ignore[arg-type]
+        link_a3 = _PortLink("5G1920958A", "6420", "WVWZZZAUZGW000001")
+        can_kombi_mod._get_link_kombi_profile(link_a3)  # type: ignore[arg-type]
+        assert link_a3._kombi_sl7_key is None
+
+        # Swapping to a DIFFERENT firmware cluster (565920740B SW 2501) on COM3 evicts the stale cache entry
+        link_b = _PortLink("565920740B", "2501", "WVWZZZAUZGW000002")
+        prof_b = can_kombi_mod._get_link_kombi_profile(link_b)  # type: ignore[arg-type]
+        assert link_b._kombi_sl7_key is None
+        assert link_b._kombi_fd11_id_15b is None
+        assert prof_b["ram_staging_addr"] != 0xFEDD5708
+    finally:
+        can_kombi_mod._DISCOVERED_KOMBI_LAYOUT_BY_PORT.clear()
+
+
+def test_kombi_5na920850b_s0_s1_dealer_key_sync_immo_flags_offset_and_mode_exit() -> None:
+    """V850E2 Kombi VDD (`5NA920850B` SW 0310):
+    1) 32-byte Megamos AES dealer-key sync <-> (S0, S1) round-trip under K_c;
+    2) `5NA920850*` RAM profile maps to `0xFEDD6138` / `0xFEDC84AC` / `0xFEDC88E8`;
+    3) `immo_flags` is at `rec_68[0x45]` (`r68_payload[0x43]`, `0xFEDC892B`) — NOT `rec_68[0x44]`,
+       and `kombi_prepare_additive_coil_learning` writes bit 0 = 1 to both EEL `0x0068+0x45` and RAM `0xFEDC892B`;
+    4) `kombi_finish_coil_key_learning` clears `rec_68[0x45]` bit 0 and exits `Key mode 1-1` (`immo_mode = 1`)
+       even when `2E 02E1 00 00 80 00` returns positive `0x6E` while leaving the cluster in mode 5;
+    5) `ClusterLearningDialog(..., kombi_mode=True)` passes `ecu_kind='kombi'` to link callbacks and decodes
+       a 64-hex `Dealer Sync` pasted into `ed_s0`."""
+    from contitool.can.kombi import kombi_finish_coil_key_learning, kombi_prepare_additive_coil_learning
+    from contitool.core.fpke import (
+        aes128_ecb_encrypt,
+        fpke_compute_dealer_key_sync,
+        fpke_s0_s1_from_dealer_key_sync,
+        fpke_slots_from_s0_s1,
+        fpke_verify_s0_s1,
+    )
+    from contitool.gui.app import create_window
+    from contitool.gui.cluster.services import ClusterServices
+    from contitool.gui.dialogs.cluster_learning import ClusterLearningDialog
+
+    # 1) Cryptographic round-trip of 32-byte dealer-key sync <-> (S0, S1)
+    kc = bytes.fromhex("00112233445566778899aabbccddeeff")
+    s0 = bytes.fromhex("102030405060708090a0b0c0d0e0f001")
+    s1 = bytes.fromhex("a1b2c3d4e5f60718293a4b5c6d7e8f90")
+    sync32 = fpke_compute_dealer_key_sync(kc, s0, s1)
+    slot_a, slot_b = fpke_slots_from_s0_s1(s0, s1)
+    ct_a = aes128_ecb_encrypt(kc, slot_a)
+    ct_b = aes128_ecb_encrypt(kc, slot_b)
+    exp_sync0 = b"".join(ct_a[i : i + 2] for i in range(14, -1, -2))
+    exp_sync1 = b"".join(ct_b[i : i + 2] for i in range(14, -1, -2))
+    assert sync32 == exp_sync0 + exp_sync1
+    assert fpke_s0_s1_from_dealer_key_sync(kc, sync32) == (s0, s1)
+
+    # 2) 5NA920850B SW 0310 RAM layout
+    prof = get_kombi_sw_profile("0310", "5NA920850B")
+    assert prof["ram_staging_addr"] == 0xFEDD6138
+    assert prof["ram_eel_phys_table_addr"] == 0xFEDC84AC
+    assert prof["ram_immo_mode_addr"] == 0xFEDC8931
+    assert prof["ram_eel68_addr"] == 0xFEDC88E8
+
+    # 3) Build 5NA920850B EEL records with rec_68[0x44]=0x03 (extra config byte), rec_68[0x45]=0x04 (cp_deferred),
+    # and non-zero lockout timers at rec_68[0x46:0x4B]
+    sl6_key = bytes.fromhex("112233445566778899aabbccddeeff10")
+    sl7_key = bytes.fromhex("2132435465768798a9bacbdcedfe0f10")
+    fd11_id = bytes.fromhex("10000000000000000000000000005a")
+    recs = _build_records_for_table(
+        EEL_KOMBI_0310_IDS,
+        vin="WVWZZZAUZGW000001",
+        part_number="5NA920850B  ",
+        sw_version="0310",
+        fd11_id=fd11_id,
+        sl6_key=sl6_key,
+        sl7_key=sl7_key,
+        r68_kessy_byte=0x80,
+    )
+    slot_a, slot_b = fpke_slots_from_s0_s1(s0, s1)
+    crc_a_le = struct.pack("<I", zlib.crc32(slot_a) & 0xFFFFFFFF)
+    crc_b_le = struct.pack("<I", zlib.crc32(slot_b) & 0xFFFFFFFF)
+    r68_init = bytearray(recs[0x0068])
+    r68_init[0x28:0x38] = kc  # Dash CS / K_c in EEL 0x0068+0x28..0x37
+    r68_init[0x38:0x3C] = crc_a_le
+    r68_init[0x3C:0x40] = crc_b_le
+    r68_init[0x44] = 0x03  # r68_payload[0x42] config byte (must NOT be mistaken for immo_flags!)
+    r68_init[0x45] = 0x04  # r68_payload[0x43] immo_flags: bit 2 = cp_deferred, bit 0 = 0
+    r68_init[0x46:0x4B] = bytes([5, 4, 3, 2, 1])  # 5 lockout timers
+    r68_init[0x4B] = 0x01  # immo_mode = 1
+    recs[0x0068] = bytes(r68_init)
+
+    df_init = build_kombi_eel_dflash(recs)
+    parsed_init = analyze_kombi_dflash(df_init)
+    assert parsed_init["immo_config"]["immo_flags"] == 0x04
+    assert parsed_init["immo_config"]["s0_s1_stored_in_0x69"] is False
+    assert parsed_init["immo_config"]["cp_deferred"] is True
+    assert parsed_init["immo_config"]["lockout_counters"] == [5, 4, 3, 2, 1]
+
+    df_edited = apply_kombi_dflash_edits(
+        df_init,
+        slot_s0_hex=s0.hex(),
+        slot_s1_hex=s1.hex(),
+        clear_lockouts=True,
+    )
+    parsed_edited = analyze_kombi_dflash(df_edited)
+    assert parsed_edited["immo_config"]["immo_flags"] == 0x05
+    assert parsed_edited["immo_config"]["s0_s1_stored_in_0x69"] is True
+    assert parsed_edited["immo_config"]["cp_deferred"] is True
+    assert parsed_edited["immo_config"]["lockout_counters"] == [0, 0, 0, 0, 0]
+
+    # 4) Live coil learning on 5NA920850B SW 0310 fake link verifying RAM 0xFEDC892B (0xFEDC88E8 + 0x43) bit 0 = 1
+    # and automatic exit from Key mode 1-1 when 2E 02E1 00 00 80 00 returns 0x6E without changing immo_mode!
+    class _Fake5NA850Link:
+        def __init__(self) -> None:
+            self.records = {k: bytes(v) for k, v in recs.items()}
+            self.via_gateway = False
+            self.level8_active = False
+            self._last_ident_pn = "5NA920850B"
+            self._last_ident_sw = "0310"
+            self._last_ident_vin = "WVWZZZAUZGW000001"
+            self._kombi_sl7_key = sl7_key
+            self._kombi_fd11_id_15b = fd11_id
+            self.session = 0x01
+            self.sl_level = 0
+            self.ram_immo_mode = 0x01
+            self.ram_r68 = bytearray(self.records[0x0068][2:78])
+            self.ram_staging = bytearray(256)
+            self.ram_writes: dict[int, bytes] = {}
+            self.dealer_key_programmed = False
+            self.nvm_to_eel = {nvm_id: (eid, plen) for eid, (nvm_id, plen) in KOMBI_NVM_STAGED_EEL_MAP.items()}
+
+        def start_keepalive(self, _s: float = 0.0) -> None:
+            return None
+
+        def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+            if req == b"\x10\x60":
+                self.session = 0x60
+                return b"\x50\x60\x00\x32\x00\xc8"
+            if req == b"\x10\x03":
+                self.session = 0x03
+                return b"\x50\x03\x00\x32\x00\xc8"
+            if req == b"\x22\xf1\x87":
+                return b"\x62\xf1\x875NA920850B  "
+            if req == b"\x22\xf1\x89":
+                return b"\x62\xf1\x890310"
+            if req == b"\x2e\xfd\x11\x0e":
+                return b"\x6e\xfd\x11\x00\x00\x00"
+            if req == b"\x2e\xfd\x11\x08\x00":
+                sub = self.records[0x0063][0x02:0x16]
+                self.ram_staging[: len(sub)] = sub
+                return b"\x6e\xfd\x11"
+            if req[:4] == b"\x2e\xfd\x11\x0a":
+                idx = req[4]
+                r63, r64 = self.records[0x0063], self.records[0x0064]
+                sub = {
+                    1: r63[0x16:0x2A],
+                    2: r63[0x2A:0x3E],
+                    3: r63[0x3E:0x52],
+                    4: r63[0x76:0x7E],
+                    5: r64[0x02:0x16],
+                    6: r64[0x16:0x2A],
+                }[idx]
+                self.ram_staging[: len(sub)] = sub
+                return b"\x6e\xfd\x11"
+            if req == b"\x2e\xfd\x11\x06":
+                sub = self.records[0x0063][0x52:0x76]
+                self.ram_staging[: len(sub)] = sub
+                return b"\x6e\xfd\x11"
+            if req[:4] == b"\x2e\xfd\x11\x03":
+                return b"\x6e\xfd\x11" + bytes(range(8)) + fd11_id
+            if req[:4] == b"\x2e\xfd\x11\x04":
+                self.sl_level = 7
+                return b"\x6e\xfd\x11"
+            if req == b"\x2e\xfd\x11\x01":
+                return bytes([0x6E, 0xFD, 0x11, self.sl_level])
+            if req == b"\x2e\xfd\xe3":
+                self.ram_immo_mode = 0x00
+                return b"\x6e\xfd\xe3"
+            if req[:3] == b"\x2e\xfd\x3a" and len(req) == 5:
+                nvm_blk = int.from_bytes(req[3:5], "big")
+                if nvm_blk in self.nvm_to_eel:
+                    eid, plen = self.nvm_to_eel[nvm_blk]
+                    self.ram_staging[:plen] = self.records[eid][2 : 2 + plen]
+                if nvm_blk == 0x004D:
+                    # Mirrors real V850E2 behavior: 2E FD 3A updates immo_mode, while 0x000B002C reads RAM[0xFEDC88E8+0x43]
+                    self.ram_immo_mode = self.records[0x0068][0x4B]
+                    self.ram_r68[0x49] = self.ram_immo_mode
+                return b"\x6e\xfd\x3a\x01"
+            if req == b"\x22\x02\xe4":
+                return b"\x62\x02\xe4\x99\x88\x77\x66"
+            if req == b"\x22\x02\xed":
+                r67_cur = self.records[0x0067]
+                allowed = r67_cur[0x22] & 0x0F
+                learned = r67_cur[0x23] & 0x0F
+                rem = max(0, allowed - learned)
+                life_st = 1 if self.ram_immo_mode == 0 else (2 if self.ram_immo_mode in (1, 2) else 3)
+                return bytes([0x62, 0x02, 0xED, life_st, 1, 0, self.records[0x0068][0x40], learned, rem, rem, 0, 0, 0])
+            if req == b"\x22\x02\xef":
+                dealer_bits = 0x07 if self.dealer_key_programmed else 0x04
+                return bytes([0x62, 0x02, 0xEF, 1, dealer_bits, 0, 0, 0, 0])
+            if req == b"\x22\x02\xe0":
+                return b"\x62\x02\xe0\x11\x22\x33\x44"
+            if req == b"\x22\x02\xee":
+                return b"\x62\x02\xee\x00\x00"
+            if len(req) == 3 and req[0] == 0x22 and 0x02E5 <= int.from_bytes(req[1:3], "big") <= 0x02EC:
+                k_idx = int.from_bytes(req[1:3], "big") - 0x02E5
+                raw_id = self.records[0x0067][2 + k_idx * 4 : 6 + k_idx * 4]
+                return req[:3].replace(b"\x22", b"\x62", 1) + raw_id[::-1]
+            if req == b"\x2e\x02\xe1\x00\x00\x40\x00":
+                # Exact firmware gate @ 0x00214F02 -> 0x000B002C(): checks RAM[0xFEDC88E8 + 0x43] & 1!
+                if self.ram_r68[0x43] & 0x01:
+                    self.dealer_key_programmed = True
+                return b"\x6e\x02\xe1"
+            if req == b"\x2e\x02\xe1\x00\x00\x80\x00":
+                # Simulates cluster returning positive 0x6E while still remaining in mode 5 ("Key mode 1-1")
+                return b"\x6e\x02\xe1"
+            if req[:2] == b"\x23\x44" and len(req) == 10:
+                addr, sz = struct.unpack(">II", req[2:10])
+                if 0xFEDD6138 <= addr and addr + sz <= 0xFEDD6138 + 256:
+                    off = addr - 0xFEDD6138
+                    return b"\x63" + bytes(self.ram_staging[off : off + sz])
+                if addr == 0xFEDC8931 and sz == 1:
+                    return bytes([0x63, self.ram_immo_mode])
+                if (addr >> 16) == 0xEF00:
+                    blk = (addr >> 8) & 0xFF
+                    off = addr & 0xFF
+                    return b"\x63" + self.records[blk][off : off + sz]
+            if req[:2] == b"\x3d\x44" and len(req) > 10:
+                addr, sz = struct.unpack(">II", req[2:10])
+                payload = req[10 : 10 + sz]
+                if self.sl_level < 7:
+                    raise UdsNegativeResponse(0x3D, 0x33, b"\x7f\x3d\x33")
+                if (addr >> 16) == 0xEF00:
+                    blk = (addr >> 8) & 0xFF
+                    off = addr & 0xFF
+                    mut = bytearray(self.records[blk])
+                    mut[off : off + sz] = payload
+                    self.records[blk] = bytes(mut)
+                    return b"\x7d"
+                if 0xFEDC88E8 <= addr and addr + sz <= 0xFEDC88E8 + len(self.ram_r68):
+                    if self.ram_immo_mode != 0:
+                        raise UdsNegativeResponse(0x3D, 0x33, b"\x7f\x3d\x33")
+                    off = addr - 0xFEDC88E8
+                    self.ram_r68[off : off + sz] = payload
+                    self.ram_writes[addr] = bytes(payload)
+                    return b"\x7d"
+                if (addr >> 16) in (0xFEDC, 0xFEDD):
+                    if self.ram_immo_mode != 0:
+                        raise UdsNegativeResponse(0x3D, 0x33, b"\x7f\x3d\x33")
+                    self.ram_writes[addr] = bytes(payload)
+                    return b"\x7d"
+            raise UdsNegativeResponse(req[0], 0x31, b"\x7f")
+
+    link_850 = _Fake5NA850Link()
+    prep = kombi_prepare_additive_coil_learning(
+        link_850,  # type: ignore[arg-type]
+        s0_hex=s0.hex(),
+        s1_hex=s1.hex(),
+        allowed_keys=3,
+        expected_crc_a_le=crc_a_le.hex(),
+        expected_crc_b_le=crc_b_le.hex(),
+        sl7_key=sl7_key,
+        wake_seconds=0.0,
+    )
+    assert prep["ok"] is True
+    assert link_850.records[0x0068][0x44] == 0x03  # preserved!
+    assert (link_850.records[0x0068][0x45] & 0x01) == 0x01  # immo_flags bit 0 set!
+    assert link_850.records[0x0068][0x46:0x4B] == b"\x00" * 5
+    assert (link_850.ram_r68[0x43] & 0x01) == 0x01  # RAM 0xFEDC892B bit 0 set so 0x000B002C() returns 1!
+
+    # Trigger 2E 02E1 00 00 40 00 -> cluster writes Sync0/Sync1/LOCK because RAM[0xFEDC892B] & 1 == 1
+    link_850.request_uds(b"\x2e\x02\xe1\x00\x00\x40\x00")
+    assert link_850.dealer_key_programmed is True
+
+    fin = kombi_finish_coil_key_learning(link_850, sl7_key=sl7_key)  # type: ignore[arg-type]
+    assert fin["ok"] is True
+    assert link_850.ram_immo_mode == 0x01
+    assert fin["poll"]["mode_family"] == 2
+    assert (link_850.records[0x0068][0x45] & 0x01) == 0x00  # S0/S1 staging flag cleared on exit!
+    assert link_850.records[0x0068][0x44] == 0x03  # extra byte still untouched!
+
+    # 5) ClusterLearningDialog kombi_mode passes ecu_kind="kombi" and decodes 64-hex Dealer Sync paste
+    app, win = create_window()
+    try:
+        seen_ecu_kinds: list[str] = []
+
+        def _fake_active(*_a: Any, ecu_kind: str = "fpke") -> Any:
+            seen_ecu_kinds.append(ecu_kind)
+            return None
+
+        def _fake_open(*_a: Any, ecu_kind: str = "fpke", **_kw: Any) -> Any:
+            seen_ecu_kinds.append(ecu_kind)
+            raise RuntimeError("no hardware")
+
+        svc = ClusterServices(
+            active_link=_fake_active,
+            open_link=_fake_open,
+            ensure_ready=lambda *_a, **_kw: False,
+            run_dialog=lambda *_a, **_kw: 0,
+            validate=fpke_verify_s0_s1,
+            finish=lambda *_a, **_kw: None,
+        )
+        class _TestKombiLearnDlg(ClusterLearningDialog):
+            services = staticmethod(lambda: svc)
+
+        dlg = _TestKombiLearnDlg(
+            win.conn,
+            win.runner,
+            dflash_info=parsed_init,
+            part_number="5NA920850B",
+            kombi_mode=True,
+            parent=win,
+        )
+        dlg._prepare_link_params()
+        assert seen_ecu_kinds == ["kombi"]
+
+        # Paste 64-hex Dealer Sync into ed_s0 -> auto-populates S0 & S1 and renders Dealer Sync in preview!
+        dlg.ed_s0.setText(sync32.hex().upper())
+        app.processEvents()
+        assert dlg.ed_s0.text() == s0.hex().upper()
+        assert dlg.ed_s1.text() == s1.hex().upper()
+        assert sync32.hex().upper() in dlg.lbl_slots_preview.text()
+        dlg.close()
+    finally:
+        win.close()
+
+
 

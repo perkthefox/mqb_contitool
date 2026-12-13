@@ -130,6 +130,8 @@ def _add_fields(
 
     dialog.lbl_slots_preview = QLabel("")
     dialog.lbl_slots_preview.setFont(mono_font(10))
+    dialog.lbl_slots_preview.setWordWrap(True)
+    dialog.lbl_slots_preview.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     set_tone(dialog.lbl_slots_preview, "muted")
     sec_s01.body.addWidget(dialog.lbl_slots_preview)
 
@@ -138,7 +140,12 @@ def _add_fields(
         "PrimaryBtn",
         slot=dialog.run_extract_s0_s1,
     )
-    sec_s01.add_footer(dialog.btn_extract_s01)
+    dialog.btn_calc_sync = button(
+        tr("Калькулятор по CS (AKL)...", "Calculate from CS (AKL)..."),
+        "GhostBtn",
+        slot=dialog.open_sync_calculator,
+    )
+    sec_s01.add_footer(dialog.btn_extract_s01, dialog.btn_calc_sync)
     dialog.body.addWidget(sec_s01)
 
 

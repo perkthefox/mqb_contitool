@@ -82,6 +82,7 @@ from contitool.core.elv_spc import (
     elv_spc_refuse_foreign_variant,
     elv_spc_require_variant,
 )
+from contitool.core.fpke import fpke_enumerate_elv_cs_candidates, fpke_recover_elv_cs_from_02f9
 from contitool.i18n import localized, source_pair, source_text, tr
 from contitool.progress import NULL_REPORTER, OperationReporter
 
@@ -1715,6 +1716,156 @@ def can_elv_status(
         "profile": prof,
         "officially_supported": bool(prof["verified"]),
         "support_warning": prof["warning"],
+    }
+
+
+def can_elv_recover_cs_via_02f9(
+    port: str,
+    *,
+    ecu_cs: bytes | str,
+    tcu_cs: bytes | str,
+    crc_a_le: bytes | str | int,
+    interface: str = "slcan",
+    via_gateway: bool = False,
+    gateway_bridge: bool = False,
+    gateway_channel: int = 0,
+    log_path: Path | None = None,
+    bus: Any | None = None,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, Any]:
+    """Recover the exact factory 16-byte `2B ELV CS` (`Slot A`) over CAN via read-only `UDS 22 02F9`.
+
+    Given `ECU CS (01)`, `TCU CS (02)`, and `CRC-32(Slot A)` from the cluster dump, only 256 mathematical
+    candidates exist for `ELV CS`. One standard read-only `UDS 22 02E0 -> 22 02F9` query over OBD-II
+    (`via_gateway=True`, `0x731 -> 0x79B`) or direct Komfort CAN pinpoints the unique factory `ELV CS`
+    without opening the steering column lock or reading its Data Flash.
+    """
+    # Validate CS overlap and pre-check 256-candidate GF(2) solvability before touching CAN
+    candidates = fpke_enumerate_elv_cs_candidates(ecu_cs, tcu_cs, crc_a_le)
+
+    reporter.step(
+        1,
+        2,
+        tr(
+            "Чтение паспорта 2B ELV и счётчика c_diag / MAC (22 02E0 -> 22 02F9)...",
+            "Reading 2B ELV passport and c_diag / MAC (22 02E0 -> 22 02F9)...",
+        ),
+    )
+    with _managed_elv_session(
+        port,
+        interface=interface,
+        log_path=log_path,
+        bus=bus,
+        via_gateway=via_gateway,
+        gateway_bridge=gateway_bridge,
+        gateway_channel=gateway_channel,
+        needs_raw_komfort=False,
+        reporter=reporter,
+    ) as (link, _used_bridge):
+        passport, status, raw_dids, _dtcs = _read_elv_passport_and_status(link, read_dtcs=False)
+        if passport.get("in_bootloader"):
+            raise RuntimeError(
+                tr(
+                    "Защёлка 2B ELV находится в режиме бутлоадера (DID 0x02F9 недоступен). Перезагрузите ELV в приложение.",
+                    "2B ELV is currently in bootloader mode (DID 0x02F9 unavailable). Reset ELV back to application mode.",
+                )
+            )
+        if elv_spc_detect_variant(passport) == ELV_VARIANT_SPC560D:
+            raise RuntimeError(
+                tr(
+                    "Подбор ELV CS через UDS 22 02F9 поддерживается для защёлок Marquardt V850 (3Q0/5Q0 905 861). Для защёлки SPC560D считайте Data Flash напрямую.",
+                    "ELV CS recovery via UDS 22 02F9 is supported on Marquardt V850 units (3Q0/5Q0 905 861). For SPC560D units, read Data Flash directly.",
+                )
+            )
+
+        fazit_val: bytes | str = raw_dids.get(0xF17C, b"") or str(passport.get("fazit") or "")
+        vin_val: bytes | str = raw_dids.get(0xF190, b"") or str(passport.get("vin") or ("-" * 17))
+        did_02ed = raw_dids.get(0x02ED, b"")
+        did_02ee = raw_dids.get(0x02EE, b"")
+        if not fazit_val or len(did_02ed) != 10 or len(did_02ee) != 10:
+            raise RuntimeError(
+                tr(
+                    "2B ELV не вернула обязательные DID для расчёта 02F9 (F17C FAZIT, 02ED, 02EE).",
+                    "2B ELV did not return required DIDs for 02F9 verification (F17C FAZIT, 02ED, 02EE).",
+                )
+            )
+
+        reporter.step(
+            2,
+            2,
+            tr(
+                f"Криптографический подбор ELV CS среди {len(candidates)} кандидатов CRC-32(Slot A)...",
+                f"Cryptographically matching ELV CS across {len(candidates)} CRC-32(Slot A) candidates...",
+            ),
+        )
+        last_err: Exception | None = None
+        c_diag = b""
+        resp_02f9 = b""
+        rec: dict[str, Any] | None = None
+        for _attempt in range(2):
+            try:
+                c_diag = link.request_uds(b"\x22\x02\xe0", 0x62, timeout=1.2)[3:]
+                resp_02f9 = link.request_uds(b"\x22\x02\xf9", 0x62, timeout=1.5)[3:]
+            except UdsNegativeResponse as exc:
+                raise RuntimeError(
+                    tr(
+                        f"2B ELV отклонила чтение DID 02E0/02F9 (NRC 0x{exc.nrc:02X}).",
+                        f"2B ELV rejected DID 02E0/02F9 read (NRC 0x{exc.nrc:02X}).",
+                    )
+                ) from exc
+            if len(c_diag) < 4 or len(resp_02f9) < 5:
+                raise RuntimeError(
+                    tr(
+                        f"Некорректная длина ответа 02E0 ({len(c_diag)} Б) или 02F9 ({len(resp_02f9)} Б).",
+                        f"Unexpected response length for 02E0 ({len(c_diag)} B) or 02F9 ({len(resp_02f9)} B).",
+                    )
+                )
+            try:
+                rec = fpke_recover_elv_cs_from_02f9(
+                    ecu_cs,
+                    tcu_cs,
+                    crc_a_le,
+                    response_02f9=resp_02f9[:5],
+                    fazit=fazit_val,
+                    vin=vin_val,
+                    did_02ed=did_02ed,
+                    did_02ee=did_02ee,
+                    c_diag=c_diag[:4],
+                )
+                break
+            except ValueError as exc:
+                last_err = exc
+                # Re-read 02ED / 02EE once in case slave status byte changed mid-query
+                with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+                    got_ed = link.request_uds(b"\x22\x02\xed", 0x62, timeout=1.2)[3:]
+                    if len(got_ed) == 10:
+                        did_02ed = got_ed
+                    got_ee = link.request_uds(b"\x22\x02\xee", 0x62, timeout=1.2)[3:]
+                    if len(got_ee) == 10:
+                        did_02ee = got_ee
+
+        if rec is None:
+            assert last_err is not None
+            raise RuntimeError(str(last_err)) from last_err
+
+    reporter.info(
+        tr(
+            f"ELV CS успешно подобран и подтверждён по 22 02F9: {rec['elv_cs_hex']}",
+            f"ELV CS recovered and verified via 22 02F9: {rec['elv_cs_hex']}",
+        )
+    )
+    return {
+        "ecu_kind": "elv",
+        "diag_addr": "2B",
+        "via_gateway": via_gateway,
+        "elv_cs_hex": rec["elv_cs_hex"],
+        "candidates_tested": rec["candidates_tested"],
+        "did_02f9_hex": rec["did_02f9_hex"],
+        "c_diag_hex": c_diag[:4].hex().upper(),
+        "vin": _clean_ascii(vin_val) if isinstance(vin_val, (bytes, bytearray)) else str(vin_val),
+        "fazit": _clean_ascii(fazit_val) if isinstance(fazit_val, (bytes, bytearray)) else str(fazit_val),
+        "passport": passport,
+        "status": status,
     }
 
 

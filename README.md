@@ -10,7 +10,7 @@
 
 [![English](https://img.shields.io/badge/English-README-2563EB?style=for-the-badge)](README.en.md)
 [![Stable v2.2.1a](https://img.shields.io/badge/Stable-v2.2.1a-16A34A?style=for-the-badge)](https://github.com/perkthefox/mqb_contitool/releases/latest)
-[![Next v2.3.0-rc28](https://img.shields.io/badge/Next%20RC-v2.3.0--rc28-D97706?style=for-the-badge)](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc28)
+[![Next v2.3.0-rc29](https://img.shields.io/badge/Next%20RC-v2.3.0--rc29-D97706?style=for-the-badge)](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc29)
 [![Platforms](https://img.shields.io/badge/GUI%20%2B%20CLI-Windows%20%7C%20macOS%20%7C%20Linux-0F172A?style=for-the-badge)](#быстрый-запуск)
 [![License](https://img.shields.io/badge/License-PolyForm%20NC-0284C7?style=for-the-badge)](#лицензия)
 
@@ -25,11 +25,11 @@
 
 <br>
 
-| Стабильный релиз · **`v2.2.1a`** *(основной)* | Релиз-кандидат · **`v2.3.0-rc28`** *(ветка 2.3)* |
+| Стабильный релиз · **`v2.2.1a`** *(основной)* | Релиз-кандидат · **`v2.3.0-rc29`** *(ветка 2.3)* |
 | :--- | :--- |
 | Основная рабочая версия для шлюзов **`19 J533`** (`3Q0 907 530`). Проверена на реальных блоках и адаптерах. | Крупное обновление на **все шесть адресов ЭБУ MQB**: приборки `17 FPK_E` и `17 Kombi VDD`, `09 BCM`, радары `13 ACC MRR` и `13 ACC ARS4B (2Q0)`, `2B ELV (V850 / SPC560D)`, сканер шины и прозрачный RAM-мост `J533`. |
 | **Выбирайте её**, если нужна спокойная ежедневная работа со шлюзами J533. В «Настройках» можно в любой момент переключиться на канал `candidate`. | **Нестабильный канал:** часть функций может не работать, вести себя криво или быть сломана. Работайте только на столе с полным бэкапом и присылайте баги в [Issues](https://github.com/perkthefox/mqb_contitool/issues). |
-| 👉 **[Скачать стабильный v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest)** | 👉 **[Попробовать v2.3.0-rc28](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc28)** |
+| 👉 **[Скачать стабильный v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest)** | 👉 **[Попробовать v2.3.0-rc29](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc29)** |
 
 **Новый интерфейс в `v2.3.0-rc28`.** Выберите блок в списке или на схеме автомобиля. Чтобы работать без адаптера, перетащите в окно папку или файлы. Снимки сделаны на тестовых данных.
 
@@ -132,11 +132,11 @@
 
 Все архивы лежат в **[GitHub Releases](https://github.com/perkthefox/mqb_contitool/releases)**. В Windows-сборку уже вложен проверенный драйвер D-PDU `27.2` (`dpdu/VW_PDUAPI_27.2`).
 
-| ОС | Стабильный **`v2.2.1a`** *(основной)* | Релиз-кандидат **`v2.3.0-rc28`** *(нестабильный)* |
+| ОС | Стабильный **`v2.2.1a`** *(основной)* | Релиз-кандидат **`v2.3.0-rc29`** *(нестабильный)* |
 | :--- | :--- | :--- |
-| **Windows x64** | `ContiTool-v2.2.1a-windows-amd64.zip` → `ContiTool.exe` | `ContiTool-v2.3.0-rc28-windows-amd64.zip` → `ContiTool.exe` |
-| **macOS Apple Silicon** | `ContiTool-v2.2.1a-macos-arm64.dmg` → `ContiTool.app` | `ContiTool-v2.3.0-rc28-macos-arm64.dmg` → `ContiTool.app` |
-| **Linux x86_64** | `ContiTool-v2.2.1a-linux-x86_64.tar.gz` → `ContiTool/ContiTool` | `ContiTool-v2.3.0-rc28-linux-x86_64.tar.gz` → `ContiTool/ContiTool` |
+| **Windows x64** | `ContiTool-v2.2.1a-windows-amd64.zip` → `ContiTool.exe` | `ContiTool-v2.3.0-rc29-windows-amd64.zip` → `ContiTool.exe` |
+| **macOS Apple Silicon** | `ContiTool-v2.2.1a-macos-arm64.dmg` → `ContiTool.app` | `ContiTool-v2.3.0-rc29-macos-arm64.dmg` → `ContiTool.app` |
+| **Linux x86_64** | `ContiTool-v2.2.1a-linux-x86_64.tar.gz` → `ContiTool/ContiTool` | `ContiTool-v2.3.0-rc29-linux-x86_64.tar.gz` → `ContiTool/ContiTool` |
 
 ### Запуск из исходного кода (`Python 3.12+`)
 
@@ -154,9 +154,9 @@ python3 conti_cp_tool.py         # без аргументов — GUI; с по�
 
 ## Языки и переводы
 
-В RC28 доступны русский, английский, турецкий и упрощённый китайский. Выберите язык в правом верхнем углу. Через **Вид → Языки и переводы…** можно установить свой JSON-файл и обновить перевод без перезапуска.
+В RC29 доступны русский, английский, турецкий и упрощённый китайский. Выберите язык в правом верхнем углу. Через **Вид → Языки и переводы…** можно установить свой JSON-файл и обновить перевод без перезапуска.
 
-[Как добавить язык, проверить перевод и обновить его для новой версии](TRANSLATING.md) · [Скачать набор переводчика для RC28](https://github.com/perkthefox/mqb_contitool/releases/download/v2.3.0-rc28/ContiTool-v2.3.0-rc28-translations.zip)
+[Как добавить язык, проверить перевод и обновить его для новой версии](TRANSLATING.md) · [Скачать набор переводчика для RC29](https://github.com/perkthefox/mqb_contitool/releases/download/v2.3.0-rc29/ContiTool-v2.3.0-rc29-translations.zip)
 
 ## Стендовое подключение (распиновки)
 
@@ -195,6 +195,16 @@ flowchart LR
 | **Pin 2** | `CAN-L` | `CAN Komfort Low` (`500 кбит/с`) — **терминатор `120 Ом` к Pin 1** |
 | **Pin 3** | `KL30 (+12V)` | Постоянное питание `+12 В` (пробуждение по CAN `0x1B000010`) |
 | **Pin 4** | `KL31 (GND)` | Общий минус блока питания и `GND` адаптера |
+
+### Радар `13 ACC Bosch MRR (J428: 3Q0 / 5Q0 / 3QF)` — разъём `T8` (`4F0 972 708`)
+
+| Пин `T8` | Цепь | Назначение |
+| :---: | :--- | :--- |
+| **Pin 8** | `KL15 (+12V)` | Питание зажигания `+12 В` (`12.5–13.8 В`) |
+| **Pin 1** | `KL31 (GND)` | Общий минус блока питания и `GND` адаптера |
+| **Pin 2** | `Ext CAN-H` | `CAN-Extended High` (`500 кбит/с`, к J533 `T20 Pin 17` или напрямую к адаптеру) |
+| **Pin 3** | `Ext CAN-L` | `CAN-Extended Low` (`500 кбит/с`, к J533 `T20 Pin 7`) — **терминатор `120 Ом` к Pin 2** |
+| **Pin 5 / 6** | `Sub-CAN H / L` | Приватная шина к камере ассистентов `A5 (R242)` — **на столе не подключать** |
 
 > [!IMPORTANT]
 > При прямом подключении на столе всегда проверяйте терминатор **`120 Ом`** между `CAN-H` и `CAN-L` (`VAS 6154 / VNCI` и `J2534` обычно терминируют линию сами, а на `CANable / SLCAN` нужно включить перемычку `120 Ω` или повесить резистор). **`CAN Hacker 3.x`** умеет включать свой встроенный терминатор `120 Ом` сам: в GUI — галочка «включить встроенный терминатор», в CLI — `contitool canhacker terminator --port COMx --on` (на шине автомобиля терминатор должен быть выключен).
@@ -258,8 +268,8 @@ python3 conti_cp_tool.py elv status --port /dev/ttyACM0
 
 ## Частые вопросы (FAQ)
 
-**Какую версию ставить: `v2.2.1a` или `v2.3.0-rc28`?**
-Для спокойной работы со шлюзами **`19 J533`** — стабильный **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)** (в окне **«Настройки»** можно выбрать канал автообновлений `stable` или `candidate`). Если нужны приборки `FPK_E` / `Kombi VDD`, `BCM`, `MRR` / `ARS4B`, `ELV` или RAM-мост `J533` — пробуйте релиз-кандидат **[`v2.3.0-rc28`](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc28)**, но помните, что это тестовая сборка и бэкапы обязательны.
+**Какую версию ставить: `v2.2.1a` или `v2.3.0-rc29`?**
+Для спокойной работы со шлюзами **`19 J533`** — стабильный **[`v2.2.1a`](https://github.com/perkthefox/mqb_contitool/releases/latest)** (в окне **«Настройки»** можно выбрать канал автообновлений `stable` или `candidate`). Если нужны приборки `FPK_E` / `Kombi VDD`, `BCM`, `MRR` / `ARS4B`, `ELV` или RAM-мост `J533` — пробуйте релиз-кандидат **[`v2.3.0-rc29`](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc29)**, но помните, что это тестовая сборка и бэкапы обязательны.
 
 **Можно ли залить `Dflash.bin` от `FPK_E / AID`, считанный ContiTool, внешним программатором (VVDI / Multiprog / UPA)?**
 Да, начиная с `2.3.0-rc1`. При чтении `FPK_E` ContiTool прогоняет аппаратный RV40F FACI Blank-Check (`0x71`) по всем 64 КБ и очищает пустые ячейки в честный `0xFF` (`fpke_report.json` → `dflash.blank_checked: true`). Если на неподтверждённом ПО Blank-Check был пропущен (`blank_checked: false`), программа прямо предупредит — такой сырой дамп программатором лить нельзя (обратно через ContiTool по CAN всё равно безопасно).

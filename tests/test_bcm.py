@@ -2219,3 +2219,126 @@ def test_issue_164_end_to_end_dg_0312_job3_key_read_and_cli_profile(tmp_path: Pa
     assert (tmp_path / "bcm_dg_0312" / "bcm_keys.json").is_file()
 
 
+def test_bcm_preserve_distinct_ffb_remote_serials_and_cross_freq_eel_6a(tmp_path: Path) -> None:
+    """1) When 09 BCM has distinct learned UHF RF remote Serial IDs (e.g. 7913E013, 7913E024) while 17 Kombi/FPK_E
+          EEL 0x006A has no RF records and EEL 0x0067 has 4 LF immobilizer transponder UIDs (0A046B5F, 0A0358E0,
+          B886FEA2, 09021E1F), both `can_bcm_adapt_ffb_from_cluster` and `BcmScreen` preserve BCM's RF Serial IDs
+          and rolling counters under the cluster's `K_ffb` instead of overwriting them with LF transponder IDs.
+    2) When EEL 0x006A contains CRC-valid UHF remote records encrypted for freq 0x03 (434.42 MHz) and 09 BCM uses
+       freq 0x02 (433.92 MHz), `bcm_extract_cluster_ffb_material` re-encrypts those exact UHF remote records for
+       0x02 (`keys_source == 'eel_0x6a'`) rather than falling back to EEL 0x0067 transponder IDs."""
+    import struct
+    from contitool.can.bcm import can_bcm_adapt_ffb_from_cluster
+    from contitool.core.bcm import bcm_encrypt_ffb_key_record, bcm_merge_cluster_and_bcm_ffb_keys
+    from contitool.core.kombi import EEL_KOMBI_0310_IDS, build_kombi_eel_dflash
+    from contitool.gui.app import create_window
+    from test_kombi_issues import _build_records_for_table
+
+    sl6_key = bytes.fromhex("112233445566778899aabbccddeeff10")
+    sl7_key = bytes.fromhex("2132435465768798a9bacbdcedfe0f10")
+    fd11_id = bytes.fromhex("100000000000000000000000000077")
+    recs = _build_records_for_table(
+        EEL_KOMBI_0310_IDS,
+        vin="WVWZZZAUZGW000001",
+        part_number="5NA920740B  ",
+        sw_version="0310",
+        fd11_id=fd11_id,
+        sl6_key=sl6_key,
+        sl7_key=sl7_key,
+    )
+    # 4 LF immobilizer transponder UIDs in EEL 0x0067 (stored reversed per VAG EEL 0x0067 convention)
+    r67 = bytearray(struct.pack("<H", 39) + (b"\xff" * 37))
+    lf_uids = ("0A046B5F", "0A0358E0", "B886FEA2", "09021E1F")
+    for idx, uid_hex in enumerate(lf_uids):
+        r67[2 + idx * 4 : 6 + idx * 4] = bytes.fromhex(uid_hex)[::-1]
+    r67[0x22] = 4
+    r67[0x23] = 4
+    r67[0x24:0x27] = bytes([0, 0, 3])
+    recs[0x0067] = bytes(r67)
+    # Blank EEL 0x006A (no UHF records in cluster)
+    recs[0x006A] = struct.pack("<H", 121) + (b"\xaa" * 119)
+    kombi_df_no_6a = build_kombi_eel_dflash(recs)
+
+    mat_no_6a = bcm_extract_cluster_ffb_material(kombi_df_no_6a, freq_code=0x02)
+    assert mat_no_6a["keys_source"] == "eel_0x67_transponders"
+    assert [t["display_id"] for t in mat_no_6a["active_transponders"]] == list(lf_uids)
+
+    # Case 1: BCM has 2 distinct UHF remotes (7913E013, 7913E024) -> preserved by merge, CAN adapt, and GUI!
+    init_ika = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
+    init_gfa = bytes.fromhex(mat_no_6a["gfa_hex"])
+    bus = FakeBcmBus(profile_id="ea_0511", ika=init_ika, gfa=init_gfa, freq_code=0x02)
+    bus.ffb_serials[1] = bytes.fromhex("7913E013")
+    bus.ffb_counters[1] = (1420).to_bytes(4, "big")
+    bus.ffb_serials[2] = bytes.fromhex("7913E024")
+    bus.ffb_counters[2] = (915).to_bytes(4, "big")
+    bus.ffb_learned_mask = (1 << 1) | (1 << 2)
+    bus.ffb_synced_mask = (1 << 1) | (1 << 2)
+    bus._sync_ffb_ram_mirror()
+
+    st_before = can_bcm_status("fake", interface="slcan", bus=bus)
+    merged, origin = bcm_merge_cluster_and_bcm_ffb_keys(
+        mat_no_6a,
+        st_before["status"]["ffb_slots"],
+        freq_code=0x02,
+    )
+    assert origin == "bcm_preserved"
+    assert [(m["slot_number"], m["display_id"], m["rolling_counter"]) for m in merged] == [
+        (1, "7913E013", 1420),
+        (2, "7913E024", 915),
+    ]
+
+    # Check GUI BcmScreen draft preservation when status is loaded first and cluster material is applied
+    app, win = create_window()
+    try:
+        scr = win.bcm_screen
+        scr.open_from_discovered(None)
+        scr._on_status_read(st_before)
+        scr._apply_cluster_material_to_drafts(mat_no_6a)
+        assert scr._draft_ffb_rows[0]["serial"] == "7913E013"
+        assert scr._draft_ffb_rows[0]["counter"] == 1420
+        assert scr._draft_ffb_rows[0]["enabled"] is True
+        assert scr._draft_ffb_rows[1]["serial"] == "7913E024"
+        assert scr._draft_ffb_rows[1]["counter"] == 915
+        assert scr._draft_ffb_rows[1]["enabled"] is True
+        assert scr._draft_ffb_rows[2]["enabled"] is False
+        assert scr._draft_ffb_rows[3]["enabled"] is False
+    finally:
+        win.close()
+
+    # Check live CAN `can_bcm_adapt_ffb_from_cluster` updates K_ffb while keeping 7913E013 & 7913E024!
+    adapt_res = can_bcm_adapt_ffb_from_cluster(
+        "fake",
+        fpke_dflash=kombi_df_no_6a,
+        sync_bcm_gfa_to_cluster=False,
+        interface="slcan",
+        bus=bus,
+        session_dir=tmp_path / "bcm_preserve_remotes",
+    )
+    assert adapt_res["k_ffb_hex"] == mat_no_6a["k_ffb_hex"]
+    assert bus.k_ffb == bytes.fromhex(mat_no_6a["k_ffb_hex"])
+    pop_after = [s for s in adapt_res["status_after"]["ffb_slots"] if s["populated"]]
+    assert [(s["slot"], s["display_id"], s["rolling_counter"]) for s in pop_after] == [
+        (1, "7913E013", 1420),
+        (2, "7913E024", 915),
+    ]
+
+    # Case 2: EEL 0x006A has CRC-valid 17-byte UHF remote records (key_num + 16B AES) encrypted for freq 0x03, extracted for BCM freq 0x02
+    k_ffb_bytes = bytes.fromhex(mat_no_6a["k_ffb_hex"])
+    r6a = bytearray(struct.pack("<H", 121) + (b"\xaa" * 119))
+    r6a[2:19] = b"\x01" + bcm_encrypt_ffb_key_record(k_ffb_bytes, bytes.fromhex("88112233")[::-1], freq_code=0x03)
+    r6a[19:36] = b"\x02" + bcm_encrypt_ffb_key_record(k_ffb_bytes, bytes.fromhex("88445566")[::-1], freq_code=0x03)
+    recs_with_6a = dict(recs)
+    recs_with_6a[0x006A] = bytes(r6a)
+    kombi_df_with_6a = build_kombi_eel_dflash(recs_with_6a)
+
+    mat_cross_freq = bcm_extract_cluster_ffb_material(kombi_df_with_6a, freq_code=0x02)
+    assert mat_cross_freq["keys_source"] == "eel_0x6a"
+    assert mat_cross_freq["raw_6a_matches_freq"] is False
+    assert [k["display_id"] for k in mat_cross_freq["valid_ffb_keys"]] == ["88112233", "88445566"]
+    for k_rec in mat_cross_freq["valid_ffb_keys"]:
+        dec = bcm_parse_ffb_key_plaintext(bcm_aes128_ecb_decrypt(k_ffb_bytes, bytes.fromhex(k_rec["cipher_hex"])))
+        assert dec["crc_ok"] is True
+        assert dec["freq_code"] == 0x02
+
+
+

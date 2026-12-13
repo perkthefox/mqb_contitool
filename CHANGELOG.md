@@ -1,5 +1,32 @@
 # Changelog / История изменений
 
+## 2.3.0-rc29 — 2026-12-14
+
+> [!IMPORTANT]
+> **RC29** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC29** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC28
+
+- **Калькулятор WFS5 `S0 / S1` и 32 Б `Dealer Sync` по известным `CS` (`AKL`) + иммо-дата VVDI / Autel.** Расчёт `S0 / S1` и 32-байтной строки синхронизации дилерского ключа Megamos AES по `CS` блоков для всех конфигураций `00..23` (`ECU`, `TCU`, `ELV`, `OCU`, `MSG_2..MSG_4`, `VTS`) с проверкой пересечений байтов, линейным обращением `CRC-32` над `GF(2)` и контролем покрытия `partners_mask` (`0x41`). Доступен из меню «Файл», вкладок иммобилайзера и ключей `17 FPK_E` / `17 Kombi`, мастера обучения ключей через катушку LF и из CLI (`fpke calc-sync`, `kombi calc-sync`).
+- **Подбор `2B ELV CS` по CAN без вскрытия защёлки (`UDS 22 02F9`).** При известных `ECU CS + TCU CS + CRC-32(Slot A)` остаётся ровно 256 кандидатов `ELV CS` — один read-only запрос `22 02E0 -> 22 02F9` по Komfort CAN или через OBD-II (`via_gateway`) находит родной `ELV CS` без чтения DataFlash защёлки (кнопка в калькуляторе и `elv recover-cs`).
+- **Импорт и сохранение 189-байтной иммо-даты приборки (формат VVDI2 / Key Tool Plus / Autel).** Прямое открытие контейнеров `EEL 0x68 + 0x67 + 0x66` (`189 Б`), кнопка «Сохранить иммо-дату» (`fpke/kombi export-mqb-immo`), сравнение паспортов и перенос донора `A -> B`.
+- **Панели `17 Kombi VDD` и обучение ключей.** Исправлено смещение `immo_flags` (`EEL 0x68+0x45` / `RAM +0x43`) и адреса ОЗУ `5NA 920 850 *` (`SW 0310 / 0312`), чтобы обученный ключ получал признак дилерского и панель корректно выходила из `Key mode 1-1`. Исправлена регрессия `RC28` с разделением кеша сессии `ecu_kind="kombi"`, добавлены показ/вставка 64-HEX строки `Dealer Sync` и новые идентификаторы панелей `Kombi`. [#337](https://github.com/perkthefox/mqb_contitool/issues/337) · [#341](https://github.com/perkthefox/mqb_contitool/pull/341) (спасибо `@zzHAMZAzz`!)
+- **Блок `09 BCM` (радиопульты `FFB`).** При адаптации пультов по приборке сохраняются оригинальные серийные ID брелоков в `09 BCM`, если очередь `EEL 0x006A` в приборке пуста (`0xFF`), а при смене частоты записи `0x006A` перешифровываются под выбранную частоту.
+- **Радары `13 ACC MRR` (Bosch) и `13 ACC ARS4B` (`2Q0`).** Исправлена работа с радарами `3QF 907 561 D` (`SW 0650..0780`) ([#340](https://github.com/perkthefox/mqb_contitool/issues/340)). Для `13 MRR` добавлены распиновка разъёма `T8`, рекомендации совместимых `.frf` для неподдерживаемых версий ПО, патч проверки RSA в бутлоадере `FBLV` (для прошивки неподписанных `.odx`), патч проверки RSA `SWaP / FSC` (приём строк активации с нулевой подписью `00..00`) и замена публичного ключа `SWaP RSA-1024` с генерацией `FSC`. Расширен поиск точек `CP` и ОЗУ `VFBL` на неподтверждённых прошивках `2Q0 ARS4B` ([#336](https://github.com/perkthefox/mqb_contitool/issues/336)).
+- **Адаптеры `VNCI`.** При выборе или обнаружении клонов `VNCI` в GUI и CLI выводится предупреждение о нестабильной работе драйвера, риске повреждения блока при записи и минимальном приоритете рассмотрения обращений по сбоям `VNCI`.
+
+### 🇬🇧 Changes since RC28
+
+- **WFS5 `S0 / S1` & 32-Byte `Dealer Sync` Calculator from Module `CS` (`AKL`) + VVDI / Autel Immo Data.** Solves `S0 / S1` and the 32-byte Megamos AES dealer key sync string from known module `CS` values across all `00..23` configurations (`ECU`, `TCU`, `ELV`, `OCU`, `MSG_2..MSG_4`, `VTS`) with byte-overlap verification, linear `GF(2)` `CRC-32` inversion, and `partners_mask` (`0x41`) coverage warnings. Available from the File menu, `17 FPK_E` / `17 Kombi` tabs, the stock LF coil key learning wizard, and CLI (`fpke calc-sync`, `kombi calc-sync`).
+- **Live CAN `2B ELV CS` Recovery without Opening the Lock (`UDS 22 02F9`).** When `ECU CS + TCU CS + CRC-32(Slot A)` are known, only 256 mathematical `ELV CS` candidates remain — one read-only `22 02E0 -> 22 02F9` query over Komfort CAN or OBD-II (`via_gateway`) pinpoints the exact factory `ELV CS` without reading ELV DataFlash (calculator button and `elv recover-cs`).
+- **189-Byte Cluster Immo Data Import & Save (VVDI2 / Key Tool Plus / Autel format).** Directly open `EEL 0x68 + 0x67 + 0x66` (`189 B`) containers, export via “Save Immo Data” (`fpke/kombi export-mqb-immo`), compare passports, and use as a Donor `A -> B` source.
+- **`17 Kombi VDD` Clusters & Key Learning.** Fixed V850E2 `immo_flags` offset (`EEL 0x68+0x45` / `RAM +0x43`) and `5NA 920 850 *` (`SW 0310 / 0312`) RAM addresses so learned keys retain dealer-key status and clusters exit `Key mode 1-1` cleanly. Fixed the `RC28` `ecu_kind="kombi"` cached-link regression, added 64-HEX `Dealer Sync` display/paste, and expanded recognized `Kombi` identifiers. [#337](https://github.com/perkthefox/mqb_contitool/issues/337) · [#341](https://github.com/perkthefox/mqb_contitool/pull/341) (thanks `@zzHAMZAzz`!)
+- **`09 BCM` Remote Controls (`FFB`).** Syncing from the cluster now preserves existing `09 BCM` remote serial IDs when cluster queue `EEL 0x006A` is empty (`0xFF`) and re-encrypts `0x006A` entries when changing RF frequency.
+- **`13 ACC MRR` (Bosch) & `13 ACC ARS4B` (`2Q0`) Radars.** Fixed detection and key readout on `3QF 907 561 D` (`SW 0650..0780`) ([#340](https://github.com/perkthefox/mqb_contitool/issues/340)). Added `T8` Bosch MRR bench pinout, compatible `.frf` upgrade suggestions for unsupported firmware, `FBLV` bootloader RSA signature check bypass (for custom `.odx` flashing), `SWaP / FSC` RSA check bypass (accepting zero-signature `00..00` activation strings), and custom `SWaP RSA-1024` public key replacement with `FSC` signing. Expanded heuristic `CP` site and `VFBL` RAM probing on unverified `2Q0 ARS4B` builds ([#336](https://github.com/perkthefox/mqb_contitool/issues/336)).
+- **`VNCI` Adapters.** Selecting or detecting a `VNCI` clone in GUI or CLI displays an explicit warning about driver instability, bricking risks during flash writes, and lowest issue-triage priority for `VNCI`-related failures.
+
 ## 2.3.0-rc28 — 2026-12-13
 
 > [!IMPORTANT]

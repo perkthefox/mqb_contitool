@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import secrets as _py_secrets
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -34,16 +35,24 @@ from contitool.can.mrr import (
     can_mrr_activate_swap,
     can_mrr_deactivate_cp,
     can_mrr_flash_frf,
+    can_mrr_patch_fblv_rsa,
+    can_mrr_patch_swap_rsa_check,
     can_mrr_read_keys,
     can_mrr_read_memory,
     can_mrr_reset_cp_counter,
     can_mrr_restore_cp_stock,
     can_mrr_restore_swap_stock,
+    can_mrr_set_swap_rsa_key,
     can_mrr_status,
     can_mrr_swap_status,
     can_mrr_write_keys,
 )
 from contitool.core.bcm import bcm_extract_cluster_ffb_material
+from contitool.core.crypto import (
+    generate_rsa1024_e3_keypair,
+    load_rsa1024_key_material,
+    save_rsa1024_keypair_bundle,
+)
 from contitool.core.fpke import is_fpke_dflash
 from contitool.core.kombi import is_kombi_dflash
 from contitool.core.mrr import (
@@ -52,6 +61,8 @@ from contitool.core.mrr import (
     MRR_BOOT_SIZE,
     MRR_DFLASH_ADDR,
     MRR_DFLASH_SIZE,
+    MRR_FBLV_SECTOR_ADDR,
+    MRR_FBLV_SECTOR_SIZE,
     MRR_GEN1_SWAP_PACKAGES,
     MRR_GEN2_SWAP_GROUPS,
     MRR_GEN2_SWAP_PRESETS,
@@ -59,17 +70,25 @@ from contitool.core.mrr import (
     MRR_UDS_RX_ID,
     MRR_UDS_TX_ID,
     MrrFrfImage,
+    mrr_build_signed_swap_fsc,
     mrr_describe_gen2_swap_groups,
     mrr_detect_profile,
     mrr_frf_compatibility,
     mrr_get_swap_patch_stats,
     mrr_inspect_cflash_cp_state,
     mrr_inspect_cflash_swap_state,
+    mrr_inspect_fblv_rsa_state,
+    mrr_inspect_swap_rsa_check,
+    mrr_inspect_swap_rsa_key,
     mrr_parse_dflash_fee,
+    mrr_patch_fblv_rsa_check,
+    mrr_patch_swap_rsa_check,
     mrr_read_frf,
+    mrr_set_swap_rsa_key,
     mrr_support_info,
 )
 from contitool.gui.connection import CanConnection, WrapCheckBox, ensure_ready
+from contitool.gui.dialogs.crypto import MrrFscDialog, RsaKeyDialog
 from contitool.gui.diagnostics import RADAR_CP_CODES, display_fault
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.commands import CommandMenu
@@ -485,6 +504,12 @@ class MrrScreen(UnitScreen):
         self._ecu_boot_sum_hex: str = ""
         self._cflash_cp: dict[str, Any] = {}
         self._cflash_swap: dict[str, Any] = {}
+        self._cflash_swap_rsa: dict[str, Any] = {}
+        self._cflash_swap_rsa_check: dict[str, Any] = {}
+        self._fblv_rsa: dict[str, Any] = {}
+        self._key_file: Path | None = None
+        self._offline_cflash_path: Path | None = None
+        self._frf_allow_unsigned: bool = False
         self._dflash_fee: dict[str, Any] = {}
         self._sram_mirrors: dict[str, Any] = {}
         self._last_mem_report: dict[str, Any] = {}
@@ -548,12 +573,18 @@ class MrrScreen(UnitScreen):
         self._ecu_boot_sum_hex = ""
         self._cflash_cp = {}
         self._cflash_swap = {}
+        self._cflash_swap_rsa = {}
+        self._cflash_swap_rsa_check = {}
+        self._fblv_rsa = {}
+        self._key_file = None
+        self._offline_cflash_path = None
         self._dflash_fee = {}
         self._sram_mirrors = {}
         self._last_mem_report = {}
         self._selected_frf: MrrFrfImage | None = None
         self._selected_frf_path: Path | None = None
         self._frf_recovery_mode = False
+        self._frf_allow_unsigned = False
         self._last_frf_report: dict[str, Any] = {}
         self._dtcs = None
         self._draft_cur_ika = None
@@ -697,7 +728,7 @@ class MrrScreen(UnitScreen):
         raw = path.read_bytes()
         sibling_dflash: Path | None = None
         sibling_cflash: Path | None = None
-        if len(raw) == MRR_DFLASH_SIZE:
+        if len(raw) == MRR_DFLASH_SIZE and raw[:4] != b"FBLv":
             fee = mrr_parse_dflash_fee(raw)
             self._apply_dflash_fee(fee)
             for cand in ("Cflash.bin", "Application.bin"):
@@ -705,7 +736,10 @@ class MrrScreen(UnitScreen):
                 if p_cf.is_file():
                     sibling_cflash = p_cf
                     break
+        elif len(raw) in (MRR_FBLV_SECTOR_SIZE, MRR_BOOT_SIZE):
+            self._fblv_rsa = mrr_inspect_fblv_rsa_state(raw)
         else:
+            self._offline_cflash_path = path
             self._apply_cflash_bytes(raw)
             p_df = path.parent / "Dflash.bin"
             if p_df.is_file() and p_df.stat().st_size == MRR_DFLASH_SIZE:
@@ -715,6 +749,7 @@ class MrrScreen(UnitScreen):
                 self._apply_dflash_fee(mrr_parse_dflash_fee(sibling_dflash.read_bytes()))
         if sibling_cflash is not None:
             with contextlib.suppress(OSError, ValueError):
+                self._offline_cflash_path = sibling_cflash
                 self._apply_cflash_bytes(sibling_cflash.read_bytes())
 
     def _apply_dflash_fee(self, fee: dict[str, Any]) -> None:
@@ -749,6 +784,13 @@ class MrrScreen(UnitScreen):
                 if isinstance(grps, (list, tuple)) and len(grps) == 4:
                     self._draft_swap_gen2_groups = [int(x) for x in grps]
 
+        with contextlib.suppress(ValueError):
+            self._cflash_swap_rsa = mrr_inspect_swap_rsa_key(raw, profile=self._selected_sw_profile())
+        with contextlib.suppress(ValueError):
+            self._cflash_swap_rsa_check = mrr_inspect_swap_rsa_check(raw, profile=self._selected_sw_profile())
+        if len(raw) in (0x00180000, 0x00200000):
+            with contextlib.suppress(ValueError):
+                self._fblv_rsa = mrr_inspect_fblv_rsa_state(raw)
     def close_mrr(self) -> None:
         self._is_open = False
         self._offline_mode = False
@@ -1177,6 +1219,16 @@ class MrrScreen(UnitScreen):
             sup_tone = sup_info["tone"] if sup_info["tone"] in ("warn", "info") else "warn"
             sup_box = Callout(sup_tone)
             sup_box.label.setText(sup_info["warning"])
+            if sup_info.get("can_upgrade_via_frf"):
+                self.btn_suggest_frf = button(
+                    tr("ui.mrr.flash_supported_frf_btn"),
+                    "PrimaryBtn" if self._key != "memory" else "InlineBtn",
+                    slot=self.action_jump_to_frf_upgrade,
+                )
+                self.btn_suggest_frf.setCursor(Qt.CursorShape.PointingHandCursor)
+                sup_box_lay = sup_box.layout()
+                if sup_box_lay is not None:
+                    sup_box_lay.addWidget(self.btn_suggest_frf, 0, Qt.AlignmentFlag.AlignVCenter)
             lay.addWidget(sup_box)
 
         if self._key == "cp_keys":
@@ -1433,6 +1485,9 @@ class MrrScreen(UnitScreen):
 
         # ── Card 1B: Direct Code Flash SWaP / FSC Feature Activation (Gen 1 & Gen 2) ──
         self._build_swap_card(lay)
+
+        # ── Card 1C: Custom SWaP RSA-1024 (e=3) Key & Signed FSC Activation String ──
+        self._build_swap_rsa_card(lay)
 
         # ── Card 2: Extracted Radar Keys (DFLASH0 Fee + SRAM) ──
         sec_keys = self._compact_section(
@@ -1827,6 +1882,146 @@ class MrrScreen(UnitScreen):
         sec_swap.add_footer(*swap_footer_btns)
         self._secondary_section(lay, "swap", sec_swap)
 
+    def _build_swap_rsa_card(self, lay: QVBoxLayout) -> None:
+        prof = self._profile
+        rsa_info = self._cflash_swap_rsa
+        chk_info = self._cflash_swap_rsa_check
+        uds_mod_hex = str(self._swap_uds.get("rsa_modulus_hex") or "")
+        dump_mod_hex = str(rsa_info.get("modulus_hex") or "")
+        active_mod_hex = (dump_mod_hex or uds_mod_hex).upper()
+        key_pa = rsa_info.get("physical_address") or (
+            f"0x{int(prof['swap_rsa_key_pa']):08X}" if prof.get("swap_rsa_key_pa") is not None else "—"
+        )
+        patch_spec = prof.get("swap_rsa_verify_patch")
+        chk_pa = chk_info.get("physical_address") or (
+            f"0x{int(patch_spec[0]):08X}" if patch_spec else "—"
+        )
+        rsa_sectors = prof.get("swap_rsa_affected_sectors") or ()
+        sec_txt = (
+            ", ".join(f"0x{a:06X} ({_fmt_size_kib(sz)})" for a, sz in rsa_sectors)
+            if rsa_sectors
+            else "—"
+        )
+
+        chk_state = str(chk_info.get("state") or "")
+        if chk_state == "rsa_disabled":
+            chk_lbl, chk_tone = tr("ui.mrr.swap_rsa_check_disabled_badge"), "ok"
+        elif chk_state == "stock":
+            chk_lbl, chk_tone = tr("common.factory_stock"), "info"
+        elif chk_state == "unsupported_sw":
+            chk_lbl, chk_tone = tr("ui.mrr.unverified_sw"), "warn"
+        elif chk_state == "unknown":
+            chk_lbl, chk_tone = tr("ui.mrr.mismatch_3"), "err"
+        else:
+            chk_lbl, chk_tone = tr("common.not_read_3"), "muted"
+
+        state = str(rsa_info.get("state") or "")
+        if not state and self._swap_uds.get("rsa_key_kind"):
+            rk = str(self._swap_uds["rsa_key_kind"])
+            if rk in ("series_0780", "series_gen1", "dev_x720"):
+                state = "stock"
+            else:
+                state = "custom"
+
+        if state == "custom":
+            st_lbl, st_tone = tr("ui.mrr.swap_rsa_state_custom"), "ok"
+        elif state in ("stock", "known_vag"):
+            st_lbl, st_tone = tr("common.factory_stock"), "info"
+        elif state == "unsupported_sw":
+            st_lbl, st_tone = tr("ui.mrr.unverified_sw"), "warn"
+        else:
+            st_lbl, st_tone = tr("common.not_read_3"), "muted"
+
+        head_lbl, head_tone = (chk_lbl, chk_tone) if chk_state == "rsa_disabled" else (st_lbl, st_tone)
+        sec_rsa = self._compact_section(
+            tr("ui.mrr.swap_rsa_card_title"),
+            tr("ui.mrr.swap_rsa_card_desc"),
+        )
+        sec_rsa.head.addWidget(status_readout(head_lbl, head_tone), 0, Qt.AlignmentFlag.AlignVCenter)
+
+        sec_rsa.body.addWidget(
+            metric_strip(
+                [
+                    (tr("ui.mrr.swap_rsa_check_label"), f"{chk_lbl} · {chk_pa}", chk_tone),
+                    (tr("common.swap_key"), st_lbl, st_tone),
+                    (tr("common.address"), str(key_pa), "info"),
+                    (tr("ui.mrr.gen_sector"), sec_txt, "info"),
+                ]
+            )
+        )
+
+        ed_mod = QLineEdit(active_mod_hex)
+        ed_mod.setReadOnly(True)
+        ed_mod.setFont(mono_font(10))
+        ed_mod.setCursorPosition(0)
+        ed_mod.setPlaceholderText(tr("ui.mrr.swap_rsa_modulus_placeholder"))
+        btn_cp_mod = copy_button(slot=lambda: self._copy_text(ed_mod.text(), "SWaP RSA-1024 N"))
+        btn_cp_mod.setEnabled(bool(active_mod_hex))
+        c_mod, _ = field_box(
+            tr("ui.mrr.swap_rsa_active_modulus_label"),
+            ed_mod,
+            badge_text="128 B" if active_mod_hex else "",
+            badge_tone="ok" if state == "custom" else ("info" if active_mod_hex else "muted"),
+            trailing=(btn_cp_mod,),
+        )
+        sec_rsa.body.addWidget(c_mod)
+
+        btn_chk_live = self._register_can_btn(
+            button(
+                tr("ui.mrr.swap_rsa_check_restore_live_btn")
+                if chk_state == "rsa_disabled"
+                else tr("ui.mrr.swap_rsa_check_disable_live_btn"),
+                "PrimaryBtn" if chk_state != "rsa_disabled" else "",
+                slot=lambda: self.action_patch_swap_rsa_check_live(restore_stock=(chk_state == "rsa_disabled")),
+            ),
+            needs_xcp=True,
+            needs_flash_write=True,
+        )
+        btn_chk_file = button(
+            tr("ui.mrr.swap_rsa_check_restore_file_btn")
+            if chk_state == "rsa_disabled"
+            else tr("ui.mrr.swap_rsa_check_disable_file_btn"),
+            slot=lambda: self.action_patch_swap_rsa_check_file(restore_stock=(chk_state == "rsa_disabled")),
+        )
+        btn_chk_file.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        btn_sign_fsc = button(
+            tr("ui.mrr.swap_rsa_issue_fsc_btn"),
+            "PrimaryBtn" if chk_state == "rsa_disabled" else "",
+            slot=self.action_issue_mrr_fsc,
+        )
+        btn_sign_fsc.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        btn_live_key = self._register_can_btn(
+            button(tr("ui.mrr.swap_rsa_replace_live_btn"), slot=self.action_replace_swap_rsa_live),
+            needs_xcp=True,
+            needs_flash_write=True,
+        )
+        btn_file_key = button(
+            tr("ui.mrr.swap_rsa_replace_file_btn"),
+            slot=lambda: self.action_replace_swap_rsa_file(restore_stock=False),
+        )
+        btn_file_key.setCursor(Qt.CursorShape.PointingHandCursor)
+        footer_btns: list[QWidget] = [btn_chk_live, btn_sign_fsc, btn_chk_file]
+        if chk_state != "rsa_disabled":
+            btn_chk_rst_file = button(
+                tr("ui.mrr.swap_rsa_check_restore_file_btn"),
+                "GhostBtn",
+                slot=lambda: self.action_patch_swap_rsa_check_file(restore_stock=True),
+            )
+            btn_chk_rst_file.setCursor(Qt.CursorShape.PointingHandCursor)
+            footer_btns.append(btn_chk_rst_file)
+        footer_btns.extend([btn_live_key, btn_file_key])
+        if state == "custom":
+            btn_rst_live = self._register_can_btn(
+                button(tr("ui.mrr.swap_rsa_restore_live_btn"), "GhostBtn", slot=self.action_restore_swap_rsa_live),
+                needs_xcp=True,
+                needs_flash_write=True,
+            )
+            footer_btns.append(btn_rst_live)
+        sec_rsa.add_footer(*footer_btns)
+        self._secondary_section(lay, "swap_rsa", sec_rsa)
+
     @staticmethod
     def _build_swap_uds_panel(swap_uds: dict[str, Any], *, swap_patch_state: str | None = None) -> QFrame:
         wrap = QFrame()
@@ -2170,6 +2365,72 @@ class MrrScreen(UnitScreen):
         lay.addWidget(sec_live)
         self._secondary_section(lay, "regions", regions)
         self._secondary_section(lay, "firmware", firmware)
+        self._secondary_section(lay, "fblv_rsa", self._build_fblv_rsa_card())
+
+    def _build_fblv_rsa_card(self) -> Section:
+        sec_fbl = self._compact_section(
+            tr("ui.mrr.fblv_rsa_card_title"),
+            tr("ui.mrr.fblv_rsa_card_desc"),
+        )
+        fbl_state = str(self._fblv_rsa.get("fblv_rsa_state") or "")
+        if fbl_state == "rsa_disabled":
+            st_txt, st_tone = tr("ui.mrr.fblv_rsa_state_disabled"), "ok"
+        elif fbl_state == "stock":
+            st_txt, st_tone = tr("ui.mrr.fblv_rsa_state_stock"), "info"
+        elif fbl_state == "unknown":
+            st_txt, st_tone = tr("ui.mrr.bytes_mismatch"), "err"
+        else:
+            st_txt, st_tone = tr("common.not_read_3"), "muted"
+        sec_fbl.head.addWidget(status_readout(st_txt, st_tone))
+
+        fn_pa = str(self._fblv_rsa.get("verify_fn_pa") or "0x00028A14 / 0x00028C14")
+        boot_sum = str(self._fblv_rsa.get("ecu_boot_sum_hex") or self._ecu_boot_sum_hex or "").upper()
+        boot_sum_short = (boot_sum[:12] + "…") if len(boot_sum) > 12 else (boot_sum or tr("ui.mrr.fblv_unchanged"))
+        sec_fbl.body.addWidget(
+            metric_strip(
+                [
+                    (tr("ui.mrr.fblv_signature"), st_txt, st_tone),
+                    (tr("common.address"), fn_pa, "info"),
+                    (tr("ui.mrr.gen_sector"), "0x020000 (64 KiB)", "info"),
+                    ("ECU_BOOT_SUM", boot_sum_short, "ok"),
+                ]
+            )
+        )
+
+        note_box = Callout("info")
+        note_box.label.setText(tr("ui.mrr.fblv_rsa_patch_explanation"))
+        sec_fbl.body.addWidget(note_box)
+
+        btn_patch_file = button(
+            tr("ui.mrr.fblv_patch_file_btn"),
+            "PrimaryBtn",
+            slot=lambda: self.action_patch_fblv_file(restore_stock=False),
+        )
+        btn_patch_file.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_restore_file = button(
+            tr("ui.mrr.fblv_restore_file_btn"),
+            slot=lambda: self.action_patch_fblv_file(restore_stock=True),
+        )
+        btn_restore_file.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_live_off = self._register_can_btn(
+            button(tr("ui.mrr.fblv_patch_live_btn"), slot=lambda: self.action_patch_fblv_live(restore_stock=False)),
+            needs_xcp=True,
+            needs_flash_write=True,
+        )
+        fbl_btns: list[QWidget] = [btn_patch_file, btn_restore_file, btn_live_off]
+        if fbl_state == "rsa_disabled":
+            btn_live_rst = self._register_can_btn(
+                button(
+                    tr("ui.mrr.fblv_restore_live_btn"),
+                    "GhostBtn",
+                    slot=lambda: self.action_patch_fblv_live(restore_stock=True),
+                ),
+                needs_xcp=True,
+                needs_flash_write=True,
+            )
+            fbl_btns.append(btn_live_rst)
+        sec_fbl.add_footer(*fbl_btns)
+        return sec_fbl
 
     def _build_last_read_summary(self, rep: dict[str, Any]) -> QFrame:
         wrap = QFrame()
@@ -2261,6 +2522,7 @@ class MrrScreen(UnitScreen):
                 frf,
                 self._passport,
                 recovery_mode=self._frf_recovery_mode,
+                allow_unsigned=self._frf_allow_unsigned,
             )
             badge_txt = f"{frf.part_number} · {frf.sw_version} · {frf.mcu}"
             badge_tone = "err" if hard_errs else ("warn" if soft_warns else "ok")
@@ -2362,6 +2624,14 @@ class MrrScreen(UnitScreen):
         chk_rec.setChecked(self._frf_recovery_mode)
         chk_rec.toggled.connect(self._on_frf_recovery_toggled)
         sec_frf.body.addWidget(chk_rec)
+
+        chk_unsigned = WrapCheckBox()
+        chk_unsigned.setText(
+            tr("ui.mrr.allow_unsigned_odx_requires_patched_fblv")
+        )
+        chk_unsigned.setChecked(self._frf_allow_unsigned)
+        chk_unsigned.toggled.connect(self._on_frf_allow_unsigned_toggled)
+        sec_frf.body.addWidget(chk_unsigned)
 
         if self._last_frf_report.get("complete"):
             sec_frf.body.addWidget(self._build_last_frf_summary(self._last_frf_report))
@@ -2773,10 +3043,23 @@ class MrrScreen(UnitScreen):
         )
 
     def _apply_live_result(self, res: dict[str, Any], *, keep_offline: bool = False) -> None:
+        was_offline = self._offline_mode
         if isinstance(res.get("passport"), dict) and res["passport"]:
             self._passport = dict(res["passport"])
             if not keep_offline:
                 self._offline_mode = False
+                if was_offline:
+                    self._offline_cflash_path = None
+                    if not res.get("cflash_cp"):
+                        self._cflash_cp = {}
+                    if not res.get("cflash_swap"):
+                        self._cflash_swap = {}
+                    if not res.get("cflash_swap_rsa"):
+                        self._cflash_swap_rsa = {}
+                    if not res.get("cflash_swap_rsa_check"):
+                        self._cflash_swap_rsa_check = {}
+                    if not res.get("fblv_rsa"):
+                        self._fblv_rsa = {}
         if isinstance(res.get("status"), dict) and res["status"]:
             self._status = dict(res["status"])
         if isinstance(res.get("swap_uds"), dict) and res["swap_uds"]:
@@ -2803,6 +3086,12 @@ class MrrScreen(UnitScreen):
                 self._draft_new_gfa = self._gfa_hex.upper()
         if res.get("ecu_boot_sum_hex"):
             self._ecu_boot_sum_hex = str(res["ecu_boot_sum_hex"]).lower()
+        if isinstance(res.get("cflash_swap_rsa"), dict) and res["cflash_swap_rsa"]:
+            self._cflash_swap_rsa = dict(res["cflash_swap_rsa"])
+        if isinstance(res.get("cflash_swap_rsa_check"), dict) and res["cflash_swap_rsa_check"]:
+            self._cflash_swap_rsa_check = dict(res["cflash_swap_rsa_check"])
+        if isinstance(res.get("fblv_rsa"), dict) and res["fblv_rsa"]:
+            self._fblv_rsa = dict(res["fblv_rsa"])
         if isinstance(res.get("dflash_fee"), dict) and res["dflash_fee"]:
             self._dflash_fee = dict(res["dflash_fee"])
         if isinstance(res.get("sram_mirrors"), dict) and res["sram_mirrors"]:
@@ -2943,6 +3232,9 @@ class MrrScreen(UnitScreen):
             "swap_uds": self._swap_uds,
             "cflash_cp": self._cflash_cp,
             "cflash_swap": self._cflash_swap,
+            "cflash_swap_rsa": self._cflash_swap_rsa,
+            "cflash_swap_rsa_check": self._cflash_swap_rsa_check,
+            "fblv_rsa": self._fblv_rsa,
             "dflash_fee": self._dflash_fee,
             "dtcs": self._dtcs,
         }
@@ -3185,6 +3477,12 @@ class MrrScreen(UnitScreen):
     def _on_keys_written(self, res: dict[str, Any], *, expected_gen: int | None = None) -> None:
         if not self._callback_valid(expected_gen):
             return
+        if isinstance(res.get("cflash_swap_rsa"), dict) and res["cflash_swap_rsa"]:
+            self._cflash_swap_rsa = dict(res["cflash_swap_rsa"])
+        if isinstance(res.get("cflash_swap_rsa_check"), dict) and res["cflash_swap_rsa_check"]:
+            self._cflash_swap_rsa_check = dict(res["cflash_swap_rsa_check"])
+        if isinstance(res.get("fblv_rsa"), dict) and res["fblv_rsa"]:
+            self._fblv_rsa = dict(res["fblv_rsa"])
         if isinstance(res.get("dflash_fee"), dict) and res["dflash_fee"]:
             self._dflash_fee = dict(res["dflash_fee"])
         status_after = res.get("status_after") if isinstance(res.get("status_after"), dict) else {}
@@ -3462,6 +3760,12 @@ class MrrScreen(UnitScreen):
             self._cflash_cp = dict(res["cflash_cp"])
         if isinstance(res.get("cflash_swap"), dict) and res["cflash_swap"]:
             self._cflash_swap = dict(res["cflash_swap"])
+        if isinstance(res.get("cflash_swap_rsa"), dict) and res["cflash_swap_rsa"]:
+            self._cflash_swap_rsa = dict(res["cflash_swap_rsa"])
+        if isinstance(res.get("cflash_swap_rsa_check"), dict) and res["cflash_swap_rsa_check"]:
+            self._cflash_swap_rsa_check = dict(res["cflash_swap_rsa_check"])
+        if isinstance(res.get("fblv_rsa"), dict) and res["fblv_rsa"]:
+            self._fblv_rsa = dict(res["fblv_rsa"])
         s_dir = res.get("session_dir")
         if s_dir:
             p_dir = Path(str(s_dir))
@@ -3473,6 +3777,11 @@ class MrrScreen(UnitScreen):
 
     def _on_frf_recovery_toggled(self, checked: bool) -> None:
         self._frf_recovery_mode = bool(checked)
+        if self._key == "memory":
+            self._render_page()
+
+    def _on_frf_allow_unsigned_toggled(self, checked: bool) -> None:
+        self._frf_allow_unsigned = bool(checked)
         if self._key == "memory":
             self._render_page()
 
@@ -3519,6 +3828,16 @@ class MrrScreen(UnitScreen):
         self._selected_frf_path = None
         self.refresh()
 
+    def action_jump_to_frf_upgrade(self) -> None:
+        """Switch directly to Memory & FRF, expand the FRF card, and open the FRF/ODX file picker."""
+        self._expanded_sections.add("firmware")
+        if self._key != "memory":
+            self.select("memory")
+        else:
+            self._render_page()
+        if self._selected_frf is None:
+            self.action_choose_frf()
+
     def action_flash_frf(self) -> None:
         if not ensure_ready(self.conn, self):
             return
@@ -3527,7 +3846,13 @@ class MrrScreen(UnitScreen):
                 return
         frf = self._selected_frf
         recovery = bool(self._frf_recovery_mode)
-        hard_errs, soft_warns = mrr_frf_compatibility(frf, self._passport, recovery_mode=recovery)
+        allow_unsigned = bool(self._frf_allow_unsigned)
+        hard_errs, soft_warns = mrr_frf_compatibility(
+            frf,
+            self._passport,
+            recovery_mode=recovery,
+            allow_unsigned=allow_unsigned,
+        )
         if hard_errs:
             QMessageBox.critical(
                 self,
@@ -3564,6 +3889,7 @@ class MrrScreen(UnitScreen):
                 port,
                 frf,
                 allow_mismatch=allow_mis,
+                allow_unsigned=allow_unsigned,
                 recovery_mode=recovery,
                 interface=iface,
                 via_gateway=via_gw,
@@ -3592,6 +3918,8 @@ class MrrScreen(UnitScreen):
         # Flashing a stock FRF replaces Code Flash application, invalidating cached patch inspections.
         self._cflash_cp = {}
         self._cflash_swap = {}
+        self._cflash_swap_rsa = {}
+        self._cflash_swap_rsa_check = {}
         new_sw = self._passport.get("sw_version") or (res.get("frf") or {}).get("sw_version") or "—"
         self.note.emit(
             tr(
@@ -3669,3 +3997,515 @@ class MrrScreen(UnitScreen):
             tag = tr("common.active_2") if d.get("active") else tr("common.stored_2")
             lines.append(f"[{tag}] {d.get('display')} ({d.get('code')}, {d.get('status')}) — {d.get('description')}")
         self._copy_text("\n".join(lines), tr("ui.mrr.dtc_list"))
+
+    # ────────────────────────────── FBLv Bootloader RSA & SWaP RSA / FSC Actions ──────────────────────────────
+
+    def action_patch_fblv_file(self, *, restore_stock: bool = False) -> None:
+        """Disable or restore the RSA-1024 signature check in a local Bootloader.bin / FBLv / Cflash.bin dump."""
+        start_dir = str(self._offline_cflash_path.parent) if self._offline_cflash_path else str(self.conn.out_dir)
+        in_str, _ = QFileDialog.getOpenFileName(
+            self,
+            tr("ui.mrr.fblv_select_input_dump"),
+            start_dir,
+            "Binary (*.bin *.raw);;All Files (*)",
+        )
+        if not in_str:
+            return
+        in_path = Path(in_str)
+        try:
+            raw = in_path.read_bytes()
+            patched, manifest = mrr_patch_fblv_rsa_check(raw, restore_stock=restore_stock)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, tr("ui.mrr.fblv_patch_error"), str(exc))
+            return
+
+        suffix = "_rsa_stock" if restore_stock else "_no_rsa"
+        default_out = in_path.with_name(f"{in_path.stem}{suffix}{in_path.suffix or '.bin'}")
+        out_str, _ = QFileDialog.getSaveFileName(
+            self,
+            tr("ui.mrr.fblv_save_patched_dump"),
+            str(default_out),
+            "Binary (*.bin *.raw);;All Files (*)",
+        )
+        if not out_str:
+            return
+        out_path = Path(out_str)
+        if out_path.resolve() == in_path.resolve():
+            QMessageBox.warning(self, tr("common.save_error"), tr("cli.main.refusing_overwrite_input_dump"))
+            return
+        try:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(patched)
+        except OSError as exc:
+            QMessageBox.warning(self, tr("common.save_error"), str(exc))
+            return
+
+        if self._offline_mode:
+            self._fblv_rsa = mrr_inspect_fblv_rsa_state(patched)
+        self._expanded_sections.add("fblv_rsa")
+        self.note.emit(
+            tr(
+                "ui.mrr.fblv_file_patched_note",
+                out_path=out_path,
+                pa=manifest["verify_fn_pa"],
+                state=manifest["fblv_rsa_state"],
+            )
+        )
+        self.refresh()
+
+    def action_patch_fblv_live(self, *, restore_stock: bool = False) -> None:
+        """Disable or restore the RSA-1024 signature check in live FBLv sector 0x00020000 over CAN/XCP."""
+        if not ensure_ready(self.conn, self):
+            return
+        msg = (
+            tr("ui.mrr.fblv_confirm_live_restore")
+            if restore_stock
+            else tr("ui.mrr.fblv_confirm_live_disable")
+        )
+        if (
+            QMessageBox.question(
+                self,
+                tr("ui.mrr.fblv_rsa_card_title"),
+                msg,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
+            return
+        s_dir = self._mrr_session_dir("mrr_fblv_restore" if restore_stock else "mrr_fblv_no_rsa", dumps=False)
+        if s_dir is None:
+            return
+        port, iface, via_gw, gw_br, gw_ch, sw_prof = self._snapshot_routing()
+        gen = self._session_gen
+        task_title = (
+            tr("ui.mrr.fblv_restoring_live_task")
+            if restore_stock
+            else tr("ui.mrr.fblv_disabling_live_task")
+        )
+        self.runner.run_task(
+            task_title,
+            lambda rep: can_mrr_patch_fblv_rsa(
+                port,
+                restore_stock=restore_stock,
+                interface=iface,
+                via_gateway=via_gw,
+                gateway_bridge=gw_br,
+                gateway_channel=gw_ch,
+                sw_profile=sw_prof,
+                session_dir=s_dir,
+                reporter=rep,
+            ),
+            on_success=lambda res, g=gen: self._on_fblv_flashed(res, expected_gen=g),
+        )
+
+    def _on_fblv_flashed(self, res: dict[str, Any], *, expected_gen: int | None = None) -> None:
+        if not self._callback_valid(expected_gen):
+            return
+        if isinstance(res.get("fblv_rsa"), dict) and res["fblv_rsa"]:
+            self._fblv_rsa = dict(res["fblv_rsa"])
+        if res.get("dtcs") is not None:
+            self._dtcs = list(res.get("dtcs") or [])
+        self._expanded_sections.add("fblv_rsa")
+        self.refresh()
+        self.changed.emit()
+
+    def _resolve_mrr_rsa_modulus(
+        self,
+        key_path: Path | None,
+        *,
+        base_dir: Path,
+        rep: Any,
+    ) -> tuple[bytes, Path]:
+        if key_path is None:
+            bundle = base_dir / "ContiTool_keys" / f"mrr_swap_{time.strftime('%Y%m%d_%H%M%S')}.json"
+            kp = generate_rsa1024_e3_keypair(reporter=rep)
+            for p in save_rsa1024_keypair_bundle(bundle, kp):
+                rep.success(tr("ui.cluster.boot.key_saved_p", p=p))
+            modulus, _ = load_rsa1024_key_material(bundle)
+            return modulus, bundle
+        modulus, _ = load_rsa1024_key_material(key_path)
+        return modulus, key_path
+
+    def action_replace_swap_rsa_live(self) -> None:
+        if not ensure_ready(self.conn, self):
+            return
+        dlg = RsaKeyDialog("swap", self)
+        if not run_dialog(dlg):
+            return
+        chosen_key = dlg.key_path
+        if (
+            QMessageBox.question(
+                self,
+                tr("common.swap_key"),
+                tr("ui.mrr.swap_rsa_confirm_live_replace"),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
+            return
+        s_dir = self._mrr_session_dir("mrr_swap_rsa", dumps=False)
+        if s_dir is None:
+            return
+        port, iface, via_gw, gw_br, gw_ch, sw_prof = self._snapshot_routing()
+        gen = self._session_gen
+        out_root = self.conn.out_dir
+
+        def task(rep: Any) -> dict[str, Any]:
+            modulus, saved_key_path = self._resolve_mrr_rsa_modulus(chosen_key, base_dir=out_root, rep=rep)
+            res = can_mrr_set_swap_rsa_key(
+                port,
+                modulus_128b=modulus,
+                restore_stock=False,
+                interface=iface,
+                via_gateway=via_gw,
+                gateway_bridge=gw_br,
+                gateway_channel=gw_ch,
+                sw_profile=sw_prof,
+                session_dir=s_dir,
+                reporter=rep,
+            )
+            res["key_file"] = str(saved_key_path)
+            return res
+
+        self.runner.run_task(
+            tr("ui.mrr.swap_rsa_flashing_live_task"),
+            task,
+            on_success=lambda res, g=gen: self._on_swap_rsa_flashed(res, expected_gen=g),
+        )
+
+    def action_restore_swap_rsa_live(self) -> None:
+        if not ensure_ready(self.conn, self):
+            return
+        if (
+            QMessageBox.question(
+                self,
+                tr("common.swap_key"),
+                tr("ui.mrr.swap_rsa_confirm_live_restore"),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
+            return
+        s_dir = self._mrr_session_dir("mrr_swap_rsa_restore", dumps=False)
+        if s_dir is None:
+            return
+        port, iface, via_gw, gw_br, gw_ch, sw_prof = self._snapshot_routing()
+        gen = self._session_gen
+        self.runner.run_task(
+            tr("ui.mrr.swap_rsa_restoring_live_task"),
+            lambda rep: can_mrr_set_swap_rsa_key(
+                port,
+                restore_stock=True,
+                interface=iface,
+                via_gateway=via_gw,
+                gateway_bridge=gw_br,
+                gateway_channel=gw_ch,
+                sw_profile=sw_prof,
+                session_dir=s_dir,
+                reporter=rep,
+            ),
+            on_success=lambda res, g=gen: self._on_swap_rsa_flashed(res, expected_gen=g),
+        )
+
+    def _on_swap_rsa_flashed(self, res: dict[str, Any], *, expected_gen: int | None = None) -> None:
+        if not self._callback_valid(expected_gen):
+            return
+        if res.get("key_file"):
+            self._key_file = Path(str(res["key_file"]))
+        if isinstance(res.get("cflash_swap_rsa"), dict) and res["cflash_swap_rsa"]:
+            self._cflash_swap_rsa = dict(res["cflash_swap_rsa"])
+        if isinstance(res.get("cflash_swap_rsa_check"), dict) and res["cflash_swap_rsa_check"]:
+            self._cflash_swap_rsa_check = dict(res["cflash_swap_rsa_check"])
+        if isinstance(res.get("swap_uds"), dict) and res["swap_uds"]:
+            self._swap_uds = dict(res["swap_uds"])
+        if res.get("dtcs") is not None:
+            self._dtcs = list(res.get("dtcs") or [])
+        self._expanded_sections.add("swap_rsa")
+        self.refresh()
+        self.changed.emit()
+
+    def action_replace_swap_rsa_file(self, *, restore_stock: bool = False) -> None:
+        """Replace or restore the 128-byte SWaP RSA-1024 (e=3) modulus in a local Cflash.bin / Application.bin dump."""
+        chosen_key: Path | None = None
+        if not restore_stock:
+            dlg = RsaKeyDialog("swap", self)
+            if not run_dialog(dlg):
+                return
+            chosen_key = dlg.key_path
+
+        start_dir = str(self._offline_cflash_path) if self._offline_cflash_path else str(self.conn.out_dir)
+        in_str, _ = QFileDialog.getOpenFileName(
+            self,
+            tr("ui.mrr.swap_rsa_select_input_dump"),
+            start_dir,
+            "Binary (*.bin *.raw);;All Files (*)",
+        )
+        if not in_str:
+            return
+        in_path = Path(in_str)
+        suffix = "_swap_rsa_stock" if restore_stock else "_swap_rsa_custom"
+        default_out = in_path.with_name(f"{in_path.stem}{suffix}{in_path.suffix or '.bin'}")
+        out_str, _ = QFileDialog.getSaveFileName(
+            self,
+            tr("ui.mrr.swap_rsa_save_patched_dump"),
+            str(default_out),
+            "Binary (*.bin *.raw);;All Files (*)",
+        )
+        if not out_str:
+            return
+        out_path = Path(out_str)
+        if out_path.resolve() == in_path.resolve():
+            QMessageBox.warning(self, tr("common.save_error"), tr("cli.main.refusing_overwrite_input_dump"))
+            return
+
+        sw_prof = self._selected_sw_profile()
+        gen = self._session_gen
+
+        def task(rep: Any) -> dict[str, Any]:
+            raw = in_path.read_bytes()
+            saved_key: Path | None = None
+            modulus: bytes | None = None
+            if not restore_stock:
+                modulus, saved_key = self._resolve_mrr_rsa_modulus(
+                    chosen_key,
+                    base_dir=out_path.parent,
+                    rep=rep,
+                )
+            patched, manifest = mrr_set_swap_rsa_key(
+                raw,
+                modulus,
+                restore_stock=restore_stock,
+                profile=sw_prof,
+            )
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(patched)
+            return {
+                "out_path": str(out_path),
+                "key_file": str(saved_key) if saved_key else None,
+                "manifest": manifest,
+                "cflash_swap_rsa": mrr_inspect_swap_rsa_key(patched, profile=manifest["sw"]),
+            }
+
+        def done(res: dict[str, Any]) -> None:
+            if not self._callback_valid(gen):
+                return
+            if res.get("key_file"):
+                self._key_file = Path(str(res["key_file"]))
+            if self._offline_mode:
+                if isinstance(res.get("cflash_swap_rsa"), dict):
+                    self._cflash_swap_rsa = dict(res["cflash_swap_rsa"])
+                self._offline_cflash_path = Path(str(res["out_path"]))
+            self._expanded_sections.add("swap_rsa")
+            self.note.emit(
+                tr("ui.mrr.swap_rsa_file_patched_note", out_path=res["out_path"])
+            )
+            self.refresh()
+
+        self.runner.run_task(tr("common.swap_key"), task, on_success=done)
+
+    def _prefilled_mrr_vcrn_hex(self) -> str:
+        fes_v = str(self._swap_uds.get("fes_vcrn_hex") or "").strip().upper()
+        if len(fes_v) == 10 and not self._swap_uds.get("fes_vcrn_virgin") and fes_v != "FFFFFFFFFF":
+            return fes_v
+        ks_v = str(self._status.get("ks_vcrn_hex") or "").strip().upper()
+        if len(ks_v) == 10 and ks_v != "FFFFFFFFFF":
+            return ks_v
+        return ""
+
+    def action_patch_swap_rsa_check_live(self, *, restore_stock: bool = False) -> None:
+        if not ensure_ready(self.conn, self):
+            return
+        confirm_key = (
+            "ui.mrr.swap_rsa_check_confirm_live_restore"
+            if restore_stock
+            else "ui.mrr.swap_rsa_check_confirm_live_disable"
+        )
+        if (
+            QMessageBox.question(
+                self,
+                tr("ui.mrr.swap_rsa_check_label"),
+                tr(confirm_key),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
+            return
+        s_dir = self._mrr_session_dir(
+            "mrr_swap_rsa_check_restore" if restore_stock else "mrr_swap_rsa_check_off",
+            dumps=False,
+        )
+        if s_dir is None:
+            return
+        port, iface, via_gw, gw_br, gw_ch, sw_prof = self._snapshot_routing()
+        gen = self._session_gen
+        self.runner.run_task(
+            tr("ui.mrr.swap_rsa_check_flashing_live_task"),
+            lambda rep: can_mrr_patch_swap_rsa_check(
+                port,
+                restore_stock=restore_stock,
+                interface=iface,
+                via_gateway=via_gw,
+                gateway_bridge=gw_br,
+                gateway_channel=gw_ch,
+                sw_profile=sw_prof,
+                session_dir=s_dir,
+                reporter=rep,
+            ),
+            on_success=lambda res, g=gen: self._on_swap_rsa_flashed(res, expected_gen=g),
+        )
+
+    def action_patch_swap_rsa_check_file(self, *, restore_stock: bool = False) -> None:
+        """Disable or restore FES SWaP RSA-1024 signature verification in a local Cflash.bin / Application.bin dump."""
+        start_dir = str(self._offline_cflash_path) if self._offline_cflash_path else str(self.conn.out_dir)
+        in_str, _ = QFileDialog.getOpenFileName(
+            self,
+            tr("ui.mrr.swap_rsa_select_input_dump"),
+            start_dir,
+            "Binary (*.bin *.raw);;All Files (*)",
+        )
+        if not in_str:
+            return
+        in_path = Path(in_str)
+        suffix = "_swap_rsa_check_stock" if restore_stock else "_swap_rsa_off"
+        default_out = in_path.with_name(f"{in_path.stem}{suffix}{in_path.suffix or '.bin'}")
+        out_str, _ = QFileDialog.getSaveFileName(
+            self,
+            tr("ui.mrr.swap_rsa_save_patched_dump"),
+            str(default_out),
+            "Binary (*.bin *.raw);;All Files (*)",
+        )
+        if not out_str:
+            return
+        out_path = Path(out_str)
+        if out_path.resolve() == in_path.resolve():
+            QMessageBox.warning(self, tr("common.save_error"), tr("cli.main.refusing_overwrite_input_dump"))
+            return
+
+        sw_prof = self._selected_sw_profile()
+        gen = self._session_gen
+
+        def task(_rep: Any) -> dict[str, Any]:
+            raw = in_path.read_bytes()
+            patched, manifest = mrr_patch_swap_rsa_check(
+                raw,
+                restore_stock=restore_stock,
+                profile=sw_prof,
+            )
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(patched)
+            return {
+                "out_path": str(out_path),
+                "manifest": manifest,
+                "cflash_swap_rsa_check": mrr_inspect_swap_rsa_check(patched, profile=manifest["sw"]),
+            }
+
+        def done(res: dict[str, Any]) -> None:
+            if not self._callback_valid(gen):
+                return
+            if self._offline_mode:
+                if isinstance(res.get("cflash_swap_rsa_check"), dict):
+                    self._cflash_swap_rsa_check = dict(res["cflash_swap_rsa_check"])
+                self._offline_cflash_path = Path(str(res["out_path"]))
+            self._expanded_sections.add("swap_rsa")
+            self.note.emit(
+                tr("ui.mrr.swap_rsa_check_file_patched_note", out_path=res["out_path"])
+            )
+            self.refresh()
+
+        self.runner.run_task(tr("ui.mrr.swap_rsa_check_label"), task, on_success=done)
+
+    def action_issue_mrr_fsc(self) -> None:
+        """Open MrrFscDialog, build a signed or zero-signature `11 02` / `11 07` SWaP FSC string, save `.fsc`, and display HEX."""
+        swap_cfg = self._profile.get("swap_config") or {}
+        gen = int(swap_cfg.get("generation") or (1 if self._profile.get("mcu") == "MPC5674K" else 2))
+        default_zero = self._cflash_swap_rsa_check.get("state") == "rsa_disabled"
+        dlg = MrrFscDialog(
+            vcrn=self._prefilled_mrr_vcrn_hex(),
+            vin=str(self._passport.get("vin") or ""),
+            generation=gen,
+            key_path=self._key_file,
+            zero_signature=default_zero,
+            parent=self,
+        )
+        if not run_dialog(dlg):
+            return
+        zero_sig = dlg.zero_signature
+        key_path = dlg.key_path
+        fecs = dlg.selected_fecs
+        vcrn = dlg.vcrn
+        vin = dlg.vin
+        if (not zero_sig and key_path is None) or not fecs or len(vcrn) != 5:
+            return
+
+        base_folder = self._offline_cflash_path.parent if self._offline_cflash_path else self.conn.out_dir
+        sig_suffix = "_ZERO" if zero_sig else ""
+        fname = (
+            f"FSC_MRR_{fecs[0]:08X}{sig_suffix}.fsc"
+            if len(fecs) == 1
+            else f"FSC_MRR_MULTI_{len(fecs)}FEC_{vcrn.hex().upper()}{sig_suffix}.fsc"
+        )
+        out_file = base_folder / fname
+
+        def task(rep: Any) -> bytes:
+            if zero_sig:
+                fsc = mrr_build_signed_swap_fsc(fecs, vcrn, vin, zero_signature=True)
+            else:
+                assert key_path is not None
+                modulus, d_int = load_rsa1024_key_material(key_path)
+                if d_int is None:
+                    raise ValueError(tr("ui.ecu.file_has_no_private_key_part_nothing"))
+                fsc = mrr_build_signed_swap_fsc(fecs, vcrn, vin, modulus, d_int)
+            out_file.parent.mkdir(parents=True, exist_ok=True)
+            out_file.write_bytes(fsc)
+            rep.success(tr("ui.ecu.saved_out_file", out_file=out_file))
+            return fsc
+
+        sess_gen = self._session_gen
+
+        def done(fsc: bytes) -> None:
+            if not self._callback_valid(sess_gen):
+                return
+            if not zero_sig and key_path is not None:
+                self._key_file = key_path
+            hex_str = fsc.hex().upper()
+            uds_write_cmd = f"2E3C01{hex_str}"
+            fec_list_txt = ", ".join(f"0x{c:08X}" for c in fecs)
+            fmt_tag = "11 02 (171 B)" if len(fecs) == 1 else f"11 07 ({len(fsc)} B, {len(fecs)} FeCs)"
+            body_text = (
+                f"# {out_file} [{fmt_tag} · {fec_list_txt}]\n"
+                f"{hex_str}\n\n"
+                f"# UDS WriteDataByIdentifier DID 0x3C01\n"
+                f"{uds_write_cmd}"
+            )
+            holder: list[TextResultDialog] = []
+
+            def copy_hex() -> None:
+                self._copy_text(hex_str, "SWaP Activation HEX")
+
+            def to_terminal() -> None:
+                holder[0].accept()
+                self.open_terminal_requested.emit("mrr")
+
+            dlg_res = TextResultDialog(
+                self,
+                tr("ui.mrr.swap_fsc_ready_title"),
+                body_text,
+                tr("ui.mrr.swap_fsc_ready_subtitle"),
+                actions=(
+                    button(tr("ui.mrr.copy_swap_hex_btn"), "PrimaryBtn", slot=copy_hex),
+                    button(tr("common.open_can_terminal"), slot=to_terminal),
+                ),
+            )
+            holder.append(dlg_res)
+            run_dialog(dlg_res)
+
+        label_fecs = f"{fecs[0]:08X}" if len(fecs) == 1 else f"{len(fecs)} FeCs"
+        self.runner.run_task(
+            tr("ui.ecu.signing_certificate_fec", fec=label_fecs),
+            task,
+            on_success=lambda fsc: QTimer.singleShot(0, lambda: done(fsc)),
+        )

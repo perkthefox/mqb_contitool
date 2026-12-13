@@ -449,7 +449,8 @@ class FpkeScreen(UnitScreen):
         update_identity(self)
 
     def _refresh_nav(self) -> None:
-        update_navigation(self, active_link=get_active_fpke_link())
+        ecu_kind = "kombi" if self._is_kombi_mode() else "fpke"
+        update_navigation(self, active_link=get_active_fpke_link(ecu_kind=ecu_kind))
 
     def _support_info(self) -> dict[str, Any]:
         sup_src: Any = self.document.ident_items
@@ -472,26 +473,53 @@ class FpkeScreen(UnitScreen):
         title.setObjectName("PageTitle")
         head_row.addWidget(title)
         head_row.addStretch(1)
-        if self._key == "secrets" and self.document.dflash_info:
-            btn_cmp = button(
-                tr("ui.fpke.compare_file"),
+        if self._key == "secrets":
+            if self.document.dflash_info:
+                btn_cmp = button(
+                    tr("ui.fpke.compare_file"),
+                    "InlineBtn",
+                    slot=lambda: self.compare_immo_with_file(),
+                )
+                btn_mqb_bin = button(
+                    tr("Сохранить иммо-дату", "Save Immo Data"),
+                    "InlineBtn",
+                    slot=self.export_mqb_immo_file,
+                )
+                btn_mqb_bin.setToolTip(
+                    tr(
+                        "Сохранить 189-байтный файл иммо-даты приборки (.bin) для VVDI2, Key Tool Plus, Autel и калькуляторов синхры",
+                        "Save 189-byte cluster immobilizer data (.bin) for VVDI2, Key Tool Plus, Autel, and sync calculators",
+                    )
+                )
+                btn_immo_json = button(
+                    tr("ui.fpke.export_json"),
+                    "InlineBtn",
+                    slot=self.export_immo_passport,
+                )
+                head_row.addWidget(btn_cmp)
+                head_row.addWidget(btn_mqb_bin)
+                head_row.addWidget(btn_immo_json)
+            else:
+                btn_sync_calc = button(
+                    tr("Калькулятор S0 / S1 (AKL)", "S0 / S1 Calculator (AKL)"),
+                    "InlineBtn",
+                    slot=self.open_sync_calculator_dialog,
+                )
+                head_row.addWidget(btn_sync_calc)
+        elif self._key == "keys":
+            btn_sync_calc = button(
+                tr("Калькулятор Sync (AKL)", "Sync Calculator (AKL)"),
                 "InlineBtn",
-                slot=lambda: self.compare_immo_with_file(),
+                slot=self.open_sync_calculator_dialog,
             )
-            btn_immo_json = button(
-                tr("ui.fpke.export_json"),
-                "InlineBtn",
-                slot=self.export_immo_passport,
-            )
-            head_row.addWidget(btn_cmp)
-            head_row.addWidget(btn_immo_json)
-        elif self._key == "keys" and self.document.dflash_info:
-            btn_coil_learn = button(
-                tr("ui.fpke.learn_via_lf_coil"),
-                "InlineBtn",
-                slot=self.open_coil_key_learn_dialog,
-            )
-            head_row.addWidget(btn_coil_learn)
+            head_row.addWidget(btn_sync_calc)
+            if self.document.dflash_info:
+                btn_coil_learn = button(
+                    tr("ui.fpke.learn_via_lf_coil"),
+                    "InlineBtn",
+                    slot=self.open_coil_key_learn_dialog,
+                )
+                head_row.addWidget(btn_coil_learn)
         elif self._key == "transfer" and self.document.dflash_info:
             if self.transfer.donor_passport is not None:
                 btn_pick_donor = button(
@@ -577,6 +605,42 @@ class FpkeScreen(UnitScreen):
         self._active_can_panel = panel
         lay.addWidget(panel)
 
+    def _open_elv_cs_hex(self) -> str:
+        win = self.window()
+        elv_scr = getattr(win, "elv_screen", None)
+        return str(getattr(elv_scr, "current_k5_hex", "") or "")
+
+    def open_sync_calculator_dialog(self) -> None:
+        from contitool.gui.dialogs.sync_calculator import ClusterSyncCalculatorDialog
+
+        df_bytes, cf_bytes = self._own_dflash_and_cflash()
+        src_path = self.document.working_dflash_path or self.document.orig_dflash_path
+
+        def _cache_applied(s0_hex: str, s1_hex: str) -> None:
+            self._cached_s0_hex = s0_hex
+            self._cached_s1_hex = s1_hex
+            self.note.emit(
+                tr(
+                    "Рассчитанные S0 / S1 сохранены для мастера привязки ключей через катушку LF.",
+                    "Calculated S0 / S1 cached for the stock LF coil key learning wizard.",
+                )
+            )
+
+        dlg = ClusterSyncCalculatorDialog(
+            self.window(),
+            conn=self.conn,
+            runner=self.runner,
+            dflash_info=self.document.dflash_info,
+            dflash_bytes=df_bytes,
+            cflash_bytes=cf_bytes,
+            source_path=src_path,
+            initial_elv_cs_hex=self._open_elv_cs_hex(),
+            via_gateway=self.document.via_gateway,
+            on_apply_s0_s1=_cache_applied if self.document.dflash_info else None,
+        )
+        dlg.note.connect(self.note.emit)
+        run_dialog(dlg)
+
     def open_coil_key_learn_dialog(self) -> None:
         if not self.document.dflash_info:
             return
@@ -617,6 +681,7 @@ class FpkeScreen(UnitScreen):
             part_number=self.part_number,
             initial_s0_hex=self._cached_s0_hex,
             initial_s1_hex=self._cached_s1_hex,
+            initial_elv_cs_hex=self._open_elv_cs_hex(),
             on_s0_s1_cached=_on_s0_s1_cached,
             on_learned_keys_synced=_on_learned_keys_synced,
             via_gateway=self.document.via_gateway,
@@ -674,6 +739,9 @@ class FpkeScreen(UnitScreen):
 
     def export_immo_passport(self) -> None:
         files.export_immo_passport(self)
+
+    def export_mqb_immo_file(self) -> None:
+        files.export_mqb_immo_file(self)
 
     def compare_immo_with_file(self, other_path: Path | None = None) -> None:
         files.compare_immo_with_file(self, other_path)

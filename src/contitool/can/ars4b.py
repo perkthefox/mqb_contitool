@@ -78,6 +78,7 @@ from contitool.core.ars4b import (
     ARS4B_SWAP_STUB_VA,
     ARS4B_UDS_RX_ID,
     ARS4B_UDS_TX_ID,
+    ARS4B_VFBL_BASE,
     ARS4B_XCP_RX_ID,
     ARS4B_XCP_SEED_ADDR,
     ARS4B_XCP_TX_ID,
@@ -86,6 +87,7 @@ from contitool.core.ars4b import (
     apply_app_patch,
     ars4b_describe_patched_swap,
     ars4b_describe_swap_table,
+    ars4b_nvm_job_fields,
     build_cp_key_container,
     cp_source_counter,
     extract_ars4b_odx_app_image,
@@ -102,6 +104,7 @@ from contitool.core.ars4b import (
     parse_swap_table,
     parse_uds_swap_3c00,
     resolve_ars4b_sw_profile,
+    resolve_ars4b_vfbl_ram_layout,
     serialize_ars4b_db51_sidecar,
     verify_block_crc,
     verify_ram_ika_invariant,
@@ -125,17 +128,8 @@ _DISCOVERED_ARS4B_BRIDGE_CHANNEL_BY_PORT: dict[tuple[str, str], int] = {}
 ARS4B_XCP_BLOCK_UPLOAD_MAX = 240
 ARS4B_XCP_RESOURCE_DOWNLOAD = 0x01
 ARS4B_XCP_RESOURCE_PGM = 0x10
-ARS4B_XCP_PROTECTION_BYTE = 0x40008865  # bit 0 = DOWNLOAD, bit 4 = PGM
-ARS4B_NVM_JOB_FIELDS = {
-    "buffer": 0x4000772C,
-    "length": 0x40007730,
-    "block": 0x40007732,
-    "offset": 0x40007734,
-    "type": 0x40007736,
-    "state": 0x4000773F,
-    "result": 0x40007740,
-    "flags": 0x40007752,
-}
+ARS4B_XCP_PROTECTION_BYTE = 0x40008865  # bit 0 = DOWNLOAD, bit 4 = PGM (VFBL 0220/0380/0383)
+ARS4B_NVM_JOB_FIELDS = ars4b_nvm_job_fields()
 ARS4B_NVM6_LAUNCH_PAYLOAD = bytes([0xCC, 0xFF, 0xCF, 0xFE, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xB9, 0x9B])
 _HEX_ASCII = frozenset(b"0123456789ABCDEFabcdef")
 
@@ -804,14 +798,100 @@ class Ars4bCanLink(J533CanLink):
             off += size
 
     def xcp_unlock(self, resource: int, *, timeout: float = 6.0) -> bool:
-        """`GET_SEED` -> seed word from RAM -> T3 key -> `UNLOCK`, then check the protection byte."""
-        self.xcp_request(bytes([0xF8, 0x00, resource & 0xFF, 0, 0, 0, 0, 0]), timeout=timeout)
-        seed_raw = self.read_memory(ARS4B_XCP_SEED_ADDR, 4, chunk=4)
-        seed = int.from_bytes(seed_raw, "big")
-        self.xcp_request(bytes([0xF7, 0x04]) + vfbl_xcp_key(seed).to_bytes(4, "big") + bytes(2), timeout=timeout)
+        """`GET_SEED (0xF8)` -> 4-byte seed in DTO -> T3 key -> `UNLOCK (0xF7)` -> protection mask in DTO."""
         mask = 0x01 if resource == ARS4B_XCP_RESOURCE_DOWNLOAD else 0x10
+        seed_resp = self.xcp_request(bytes([0xF8, 0x00, resource & 0xFF, 0, 0, 0, 0, 0]), timeout=timeout)
+        if len(seed_resp) >= 2 and seed_resp[1] == 0x00:
+            # Per ASAM XCP 1.0 and VFBL 0x00FB3EE6, seed_len == 0 means the resource is already unlocked
+            # (and sending UNLOCK without an active seed request would trigger ERR_ACCESS_LOCKED 0x25).
+            return True
+        if len(seed_resp) >= 6 and seed_resp[1] == 0x04:
+            seed = int.from_bytes(seed_resp[2:6], "big")
+        else:
+            seed_raw = self.read_memory(ARS4B_XCP_SEED_ADDR, 4, chunk=4)
+            seed = int.from_bytes(seed_raw, "big")
+        unlock_resp = self.xcp_request(
+            bytes([0xF7, 0x04]) + vfbl_xcp_key(seed).to_bytes(4, "big") + bytes(2),
+            timeout=timeout,
+        )
+        if len(unlock_resp) >= 2:
+            return (unlock_resp[1] & mask) == 0
         state = self.read_memory(ARS4B_XCP_PROTECTION_BYTE, 1, chunk=1)
         return bool(state) and (state[0] & mask) == 0
+
+    def _read_vfbl_slice_with_keepalive(self, start: int, span: int) -> bytes:
+        """Read `span` bytes from VFBL CodeFlash in 4 KiB slices, refreshing `3E 00` when in `10 02`."""
+        out = bytearray()
+        off = 0
+        while off < span:
+            if off > 0 and self.in_fbl:
+                self.tester_present()
+            cur = min(0x1000, span - off)
+            out.extend(self.read_memory(start + off, cur, in_fbl=True))
+            off += cur
+        if self.in_fbl and span >= 0x1000:
+            self.tester_present()
+        return bytes(out)
+
+    def _vfbl_codeflash_present(self) -> bool:
+        cached = getattr(self, "_vfbl_header_present", None)
+        if isinstance(cached, bool):
+            return cached
+        try:
+            hdr = self.read_memory(ARS4B_VFBL_BASE + 0x400, 16, chunk=16, in_fbl=True)
+        except Exception:  # noqa: BLE001
+            return False
+        present = len(hdr) == 16 and (hdr.startswith(b"GRMST") or b"\xaa\x5a\xa5\x55" in hdr)
+        self._vfbl_header_present = present
+        return present
+
+    def _resolve_vfbl_nvm_job_fields(self) -> dict[str, int]:
+        cached = getattr(self, "_vfbl_nvm_job_fields", None)
+        if isinstance(cached, dict):
+            return cached
+        fields = ARS4B_NVM_JOB_FIELDS
+        had_read_error = False
+        if self._vfbl_codeflash_present():
+            for start, span in ((ARS4B_VFBL_BASE + 0x5000, 0x1800), (ARS4B_VFBL_BASE + 0x3000, 0x6000)):
+                try:
+                    chunk = self._read_vfbl_slice_with_keepalive(start, span)
+                except Exception:  # noqa: BLE001
+                    had_read_error = True
+                    continue
+                base = resolve_ars4b_vfbl_ram_layout(chunk).get("nvm_job_base")
+                if base is not None:
+                    fields = ars4b_nvm_job_fields(base)
+                    had_read_error = False
+                    break
+            if not had_read_error:
+                self._vfbl_nvm_job_fields = fields
+        elif getattr(self, "_vfbl_header_present", None) is False:
+            self._vfbl_nvm_job_fields = fields
+        return fields
+
+    def _resolve_vfbl_erase_cache_addr(self) -> int:
+        cached = getattr(self, "_vfbl_erase_cache_addr", None)
+        if isinstance(cached, int):
+            return cached
+        addr = ARS4B_RAM_ERASE_CACHE
+        had_read_error = False
+        if self._vfbl_codeflash_present():
+            for start, span in ((ARS4B_VFBL_BASE + 0x15800, 0x1000), (ARS4B_VFBL_BASE + 0x13800, 0x5000)):
+                try:
+                    chunk = self._read_vfbl_slice_with_keepalive(start, span)
+                except Exception:  # noqa: BLE001
+                    had_read_error = True
+                    continue
+                found = resolve_ars4b_vfbl_ram_layout(chunk).get("erase_cache_addr")
+                if found is not None:
+                    addr = found
+                    had_read_error = False
+                    break
+            if not had_read_error:
+                self._vfbl_erase_cache_addr = addr
+        elif getattr(self, "_vfbl_header_present", None) is False:
+            self._vfbl_erase_cache_addr = addr
+        return addr
 
     def _drain_uds_rx(self) -> None:
         drain_q = getattr(self, "drain_until_quiet", None)
@@ -952,16 +1032,17 @@ class Ars4bCanLink(J533CanLink):
         )
 
     def prepare_erase(self, *, clear_db51: bool = False) -> None:
-        """The VFBL erase gate reads `0x40005B48[0..1]` (`0` = `0x50`, `1` = `0x51`) and skips erase when a slot is 1."""
+        """The VFBL erase gate reads `erase_cache[0..1]` (`0` = `0x50`, `1` = `0x51`) and skips erase when a slot is 1."""
         target_len = 2 if clear_db51 else 1
         self.xcp_connect()
-        cache = self.read_memory(ARS4B_RAM_ERASE_CACHE, 2, chunk=2)
+        erase_cache_addr = self._resolve_vfbl_erase_cache_addr()
+        cache = self.read_memory(erase_cache_addr, 2, chunk=2)
         if cache and len(cache) >= target_len and all(b == 0 for b in cache[:target_len]):
             return
         if not self.xcp_unlock(ARS4B_XCP_RESOURCE_DOWNLOAD):
             raise RuntimeError(tr("can.ars4b.could_not_unlock_xcp_download"))
-        self.write_ram(ARS4B_RAM_ERASE_CACHE, bytes(target_len))
-        after = self.read_memory(ARS4B_RAM_ERASE_CACHE, 2, chunk=2)
+        self.write_ram(erase_cache_addr, bytes(target_len))
+        after = self.read_memory(erase_cache_addr, 2, chunk=2)
         if not after or len(after) < target_len or any(b != 0 for b in after[:target_len]):
             raise RuntimeError(tr("can.ars4b.erase_cache_was_not_cleared"))
 
@@ -1271,11 +1352,12 @@ class Ars4bCanLink(J533CanLink):
 
     # ── Launch gate (NvM block 6) & XCP startup gate (NvM block 2) ────────
     def _queue_vfbl_nvm_write(self, payload: bytes, *, block: int) -> None:
-        """Fill VFBL NvM job structure at `0x400076A4` so `11 01` flushes `payload` into FEE DataFlash."""
+        """Fill VFBL NvM job structure (`Fee_Global`, `0x400076A4` on 0220/0380/0383) so `11 01` flushes `payload` into FEE DataFlash."""
+        self.xcp_connect()
+        fields = self._resolve_vfbl_nvm_job_fields()
         if not self.xcp_unlock(ARS4B_XCP_RESOURCE_DOWNLOAD):
             raise RuntimeError(tr("can.ars4b.could_not_unlock_xcp_download"))
         self.write_ram(ARS4B_RAM_NVM_BUFFER, payload)
-        fields = ARS4B_NVM_JOB_FIELDS
         self.write_ram(fields["buffer"], int(ARS4B_RAM_NVM_BUFFER).to_bytes(4, "big"))
         self.write_ram(fields["length"], len(payload).to_bytes(2, "big"))
         self.write_ram(fields["block"], int(block).to_bytes(2, "big"))

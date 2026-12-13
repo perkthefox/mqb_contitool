@@ -66,6 +66,13 @@ def build_identity_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         )
     else:
         st_lbl = status_readout(tr("ui.cluster.identity.virgin_blank"), "warn")
+    if hasattr(screen, "open_sync_calculator_dialog"):
+        btn_calc = button(
+            tr("Калькулятор S0 / S1 (AKL)", "S0 / S1 Calculator (AKL)"),
+            "InlineBtn",
+            slot=screen.open_sync_calculator_dialog,
+        )
+        sec_immo.head.addWidget(btn_calc, 0, Qt.AlignmentFlag.AlignVCenter)
     sec_immo.head.addWidget(st_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
     if ext_5c:

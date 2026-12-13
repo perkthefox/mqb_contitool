@@ -29,6 +29,7 @@ from contitool.core.constants import (
     STOCK_FBL_MODULUS,
     STOCK_SWAP_MODULUS,
     T20_BENCH_PINS,
+    T8_MRR_BENCH_PINS,
 )
 from contitool.i18n import localized, tr
 from contitool.progress import LogEntry, OperationReporter, ProgressSnapshot, StepSnapshot
@@ -651,6 +652,17 @@ def format_guide_text(style: Style | None = None) -> str:
             st.yellow(
                 tr("cli.formatting.mandatory_turn_adapters_terminator_fit_120_ohm")
             ),
+            "",
+            st.cyan(
+                tr("cli.formatting.mrr_t8_bench_wiring_extended_can")
+            ),
+        ]
+    )
+    for pin, sig, desc_ru, desc_en in T8_MRR_BENCH_PINS:
+        desc = localized(desc_ru, desc_en)
+        lines.append(f"   • Pin {pin:>2} ({sig:<12}) — {desc}")
+    lines.extend(
+        [
             "",
             st.cyan(
                 tr("cli.formatting.3_where_get_16_byte_plaintext_ika")

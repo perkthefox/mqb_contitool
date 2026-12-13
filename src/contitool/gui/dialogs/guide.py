@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 
 from contitool.gui import motion
 from contitool.gui.widgets.page import Callout, Dialog, Section, group_label, row
-from contitool.gui.widgets.pinout_card import ElvPinoutCard, KombiPinoutCard, PinoutCard
+from contitool.gui.widgets.pinout_card import ElvPinoutCard, KombiPinoutCard, MrrPinoutCard, PinoutCard
 from contitool.i18n import localized, source_text, tr
 
 
@@ -50,15 +50,19 @@ class GuideDialog(Dialog):
         self.card_j533 = PinoutCard(stacked=True)
         self.card_kombi = KombiPinoutCard(stacked=True)
         self.card_elv = ElvPinoutCard(stacked=True)
+        self.card_mrr = MrrPinoutCard(stacked=True)
         self.pinout_stack.addWidget(self.card_j533)
         self.pinout_stack.addWidget(self.card_kombi)
         self.pinout_stack.addWidget(self.card_elv)
+        self.pinout_stack.addWidget(self.card_mrr)
 
         tabs = QButtonGroup(self)
         self.btn_tab_j533 = QPushButton(tr("ui.dialog.guide.j533_gateway_t20"))
         self.btn_tab_kombi = QPushButton(tr("ui.dialog.guide.instrument_cluster_t18"))
         self.btn_tab_elv = QPushButton(tr("ui.dialog.guide.steering_lock_elv_t4"))
-        for idx, b in enumerate((self.btn_tab_j533, self.btn_tab_kombi, self.btn_tab_elv)):
+        self.btn_tab_mrr = QPushButton(tr("ui.dialog.guide.mrr_radar_t8"))
+        tab_buttons = (self.btn_tab_j533, self.btn_tab_kombi, self.btn_tab_elv, self.btn_tab_mrr)
+        for idx, b in enumerate(tab_buttons):
             b.setObjectName("TabBtn")
             b.setCheckable(True)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -66,15 +70,29 @@ class GuideDialog(Dialog):
             tabs.addButton(b)
             track_lay.addWidget(b)
 
-        # Auto-select the tab matching the currently active ECU in the main window (fpke -> T18; elv -> T4; j533/bcm/mrr -> T20)
-        win = parent.window() if parent is not None else None
+        # Auto-select the tab matching the currently active ECU in the main window (fpke -> T18; elv -> T4; mrr -> T8; j533/bcm -> T20)
+        win: QWidget | None = None
+        cur: QWidget | None = parent
+        while cur is not None:
+            if hasattr(cur, "_active_screen"):
+                win = cur
+                break
+            w = cur.window()
+            if w is not None and w is not cur and hasattr(w, "_active_screen"):
+                win = w
+                break
+            cur = cur.parentWidget()
+        if win is None and parent is not None:
+            win = parent.window()
         active_screen = getattr(win, "_active_screen", "") if win is not None else ""
         tab_idx = 0
         if active_screen in ("fpke", "kombi"):
             tab_idx = 1
         elif active_screen == "elv":
             tab_idx = 2
-        elif active_screen in ("j533", "bcm", "mrr", "bus"):
+        elif active_screen == "mrr":
+            tab_idx = 3
+        elif active_screen in ("j533", "bcm", "bus"):
             tab_idx = 0
         elif active_screen in ("start", "home"):
             start_scr = getattr(win, "start_screen", None)
@@ -84,11 +102,13 @@ class GuideDialog(Dialog):
                 tab_idx = 1
             elif sel_kind == "elv":
                 tab_idx = 2
+            elif sel_kind == "mrr":
+                tab_idx = 3
         else:
             is_fpke_fn = getattr(win, "_is_fpke_active", None)
             if callable(is_fpke_fn) and is_fpke_fn():
                 tab_idx = 1
-        (self.btn_tab_j533, self.btn_tab_kombi, self.btn_tab_elv)[tab_idx].setChecked(True)
+        tab_buttons[tab_idx].setChecked(True)
         self.pinout_stack.setCurrentIndex(tab_idx)
         self.pinout_stack.currentChanged.connect(lambda _idx: motion.reveal(self.pinout_stack))
 

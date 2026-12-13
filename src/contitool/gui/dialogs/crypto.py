@@ -30,10 +30,12 @@ from contitool.core import (
     GATEWAY_SWAP_SLOT_ORDER,
     KNOWN_GATEWAY_FECS,
     MFL_KEYCODE_PRESETS,
+    MRR_KNOWN_SWAP_FECS,
     UNSUPPORTED_DATASET_RU,
     UNSUPPORTED_DATASET_WARNING,
     ZdcAutoParamConfig,
     check_fec_dataset_support,
+    mrr_fsid_label,
 )
 from contitool.gui import theme
 from contitool.gui.theme import mono_font, set_tone
@@ -568,3 +570,226 @@ class OdxSignDialog(Dialog):
     @property
     def key_path(self) -> Path | None:
         return self.sel_key.current_path
+
+
+class MrrFscDialog(Dialog):
+    """Issue a signed Bosch MRR SWaP FSC activation string (`11 02` single-FeC or `11 07` multi-FeC) from a private key."""
+
+    def __init__(
+        self,
+        *,
+        vcrn: str = "",
+        vin: str = "",
+        generation: int = 2,
+        key_path: Path | None = None,
+        zero_signature: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(
+            parent,
+            tr("ui.dialog.crypto.mrr_issue_swap_fsc_title"),
+            tr("ui.dialog.crypto.mrr_issue_swap_fsc_subtitle"),
+            width=760,
+        )
+        self._fecs: list[int] = list(MRR_KNOWN_SWAP_FECS)
+        default_checked = {0x10003800} if generation == 1 else {0x10009008, 0x10009103, 0x10009204, 0x10009307}
+
+        self.chk_zero_sig = QCheckBox(tr("ui.dialog.crypto.mrr_zero_signature_mode"))
+        self.chk_zero_sig.setChecked(bool(zero_signature))
+        self.body.addWidget(self.chk_zero_sig)
+
+        self.sel_key = key_selector(private=True, path=key_path)
+        self.body.addWidget(self.sel_key)
+
+        self.btn_preset_gen2 = button(
+            tr("ui.dialog.crypto.mrr_preset_gen2_max"),
+            "Chip",
+            slot=lambda: self._set_checked_set({0x10009008, 0x10009103, 0x10009204, 0x10009307}),
+        )
+        self.btn_preset_gen1 = button(
+            tr("ui.dialog.crypto.mrr_preset_gen1_max"),
+            "Chip",
+            slot=lambda: self._set_checked_set({0x10003800}),
+        )
+        self.btn_none = button(tr("common.clear_2"), "Chip", slot=lambda: self._set_checked_set(set()))
+        self.body.addLayout(
+            row(
+                group_label(tr("ui.dialog.crypto.1_swap_fec_features")),
+                1,
+                self.btn_preset_gen2,
+                self.btn_preset_gen1,
+                self.btn_none,
+            )
+        )
+
+        self.tbl = QTableWidget(len(self._fecs), 2)
+        self.tbl.setHorizontalHeaderLabels(
+            [
+                tr("ui.dialog.crypto.fec"),
+                tr("ui.dialog.crypto.feature"),
+            ]
+        )
+        self.tbl.verticalHeader().setVisible(False)
+        self.tbl.verticalHeader().setDefaultSectionSize(_SWAP_ROW_H)
+        self.tbl.setShowGrid(False)
+        self.tbl.setAlternatingRowColors(True)
+        self.tbl.setWordWrap(False)
+        self.tbl.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        self.tbl.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        hh = self.tbl.horizontalHeader()
+        hh.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+
+        for r, code in enumerate(self._fecs):
+            it_code = QTableWidgetItem(f"  {code:08X}")
+            it_code.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
+            it_code.setCheckState(Qt.CheckState.Checked if code in default_checked else Qt.CheckState.Unchecked)
+            it_code.setFont(mono_font(12, bold=True))
+
+            ru_lbl, en_lbl = mrr_fsid_label(code)
+            it_name = QTableWidgetItem(localized(ru_lbl, en_lbl))
+            it_name.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            self.tbl.setItem(r, 0, it_code)
+            self.tbl.setItem(r, 1, it_name)
+
+        self.tbl.setFixedHeight(_SWAP_ROW_H * 9 + 32)
+        self.tbl.itemChanged.connect(lambda _it: self._sync())
+        self.tbl.cellClicked.connect(self._toggle_row)
+        self.body.addWidget(self.tbl)
+
+        self.ed_custom_fecs = QLineEdit()
+        self.ed_custom_fecs.setFont(mono_font(12))
+        self.ed_custom_fecs.setPlaceholderText(tr("ui.dialog.crypto.mrr_custom_fecs_placeholder"))
+        self.body.addLayout(row(QLabel(tr("ui.dialog.crypto.mrr_extra_fec_codes")), self.ed_custom_fecs, 1))
+
+        self.body.addWidget(group_label(tr("ui.dialog.crypto.2_ecu_identity")))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(8)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+
+        self.ed_vcrn = QLineEdit(vcrn.strip().upper())
+        self.ed_vcrn.setFont(mono_font(13))
+        self.ed_vcrn.setPlaceholderText("0A1B2C3D4E")
+        self.ed_vin = QLineEdit(vin.strip().upper())
+        self.ed_vin.setFont(mono_font(13))
+        self.ed_vin.setPlaceholderText("WVWZZZAUZJW000001")
+        grid.addWidget(QLabel("VCRN"), 0, 0)
+        grid.addWidget(self.ed_vcrn, 0, 1)
+        grid.addWidget(QLabel("VIN"), 0, 2)
+        grid.addWidget(self.ed_vin, 0, 3)
+        self.body.addLayout(grid)
+
+        self.chk_no_vin = QCheckBox(tr("ui.dialog.crypto.no_vin_binding"))
+        self.chk_no_vin.setChecked(not bool(vin.strip()))
+        self.body.addWidget(self.chk_no_vin)
+        self.lbl_format_hint = hint()
+        self.body.addWidget(self.lbl_format_hint)
+
+        self.btn_ok = button(tr("common.sign"), "PrimaryBtn", slot=self.accept)
+        self.finish(ok=self.btn_ok)
+
+        self.sel_key.file_changed.connect(lambda _d: self._sync())
+        self.chk_zero_sig.toggled.connect(lambda _c: self._sync())
+        self.chk_no_vin.toggled.connect(lambda _c: self._sync())
+        for ed in (self.ed_vcrn, self.ed_vin, self.ed_custom_fecs):
+            ed.textChanged.connect(lambda _t: self._sync())
+        self._sync()
+
+    def _toggle_row(self, r: int, c: int) -> None:
+        if c != 0:
+            it = self.tbl.item(r, 0)
+            it.setCheckState(
+                Qt.CheckState.Unchecked if it.checkState() == Qt.CheckState.Checked else Qt.CheckState.Checked
+            )
+
+    def _set_checked_set(self, wanted: set[int]) -> None:
+        self.tbl.blockSignals(True)
+        try:
+            for r, code in enumerate(self._fecs):
+                self.tbl.item(r, 0).setCheckState(
+                    Qt.CheckState.Checked if code in wanted else Qt.CheckState.Unchecked
+                )
+        finally:
+            self.tbl.blockSignals(False)
+        self._sync()
+
+    @property
+    def key_path(self) -> Path | None:
+        return self.sel_key.current_path
+
+    @property
+    def zero_signature(self) -> bool:
+        return bool(self.chk_zero_sig.isChecked())
+
+    def _parse_custom_fecs(self) -> tuple[bool, list[int]]:
+        raw = self.ed_custom_fecs.text().strip()
+        if not raw:
+            return True, []
+        out: list[int] = []
+        for tok in raw.replace(",", " ").replace(";", " ").split():
+            clean = tok.strip().removeprefix("0x").removeprefix("0X")
+            if not clean or len(clean) > 8 or not all(c in "0123456789abcdefABCDEF" for c in clean):
+                return False, []
+            out.append(int(clean, 16))
+        return True, out
+
+    @property
+    def selected_fecs(self) -> list[int]:
+        codes: list[int] = [
+            code
+            for r, code in enumerate(self._fecs)
+            if self.tbl.item(r, 0).checkState() == Qt.CheckState.Checked
+        ]
+        ok, extra = self._parse_custom_fecs()
+        if ok:
+            for c in extra:
+                if c not in codes:
+                    codes.append(c)
+        return codes
+
+    @property
+    def vcrn(self) -> bytes:
+        cleaned = "".join(self.ed_vcrn.text().split()).removeprefix("0x").removeprefix("0X")
+        try:
+            return bytes.fromhex(cleaned)
+        except ValueError:
+            return b""
+
+    @property
+    def vin(self) -> str:
+        return "" if self.chk_no_vin.isChecked() else self.ed_vin.text().strip().upper()
+
+    def _vin_valid(self) -> bool:
+        v = self.vin
+        if not v:
+            return True
+        return len(v) == 17 and all(0x20 <= ord(ch) <= 0x7E for ch in v)
+
+    def _sync(self) -> None:
+        zero_sig = self.zero_signature
+        self.sel_key.setEnabled(not zero_sig)
+        self.btn_ok.setText(tr("ui.dialog.crypto.generate_fsc_zero_btn") if zero_sig else tr("common.sign"))
+        self.ed_vin.setEnabled(not self.chk_no_vin.isChecked())
+        custom_ok, _ = self._parse_custom_fecs()
+        fecs = self.selected_fecs
+        if len(fecs) == 1:
+            self.lbl_format_hint.setText(
+                tr("ui.dialog.crypto.mrr_fsc_format_single_1102", fec=f"{fecs[0]:08X}")
+            )
+        elif len(fecs) > 1:
+            self.lbl_format_hint.setText(
+                tr("ui.dialog.crypto.mrr_fsc_format_multi_1107", count=len(fecs), byte_len=35 + 4 * len(fecs) + 128)
+            )
+        else:
+            self.lbl_format_hint.setText(tr("ui.dialog.crypto.mrr_fsc_select_at_least_one"))
+        ok = (
+            (zero_sig or self.sel_key.is_valid_selection())
+            and custom_ok
+            and 1 <= len(fecs) <= 55
+            and len(self.vcrn) == 5
+            and self._vin_valid()
+        )
+        self.btn_ok.setEnabled(ok)

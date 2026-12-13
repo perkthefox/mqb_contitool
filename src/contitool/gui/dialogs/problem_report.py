@@ -43,6 +43,10 @@ class ProblemReportDialog(Dialog):
         self.body.addWidget(hint(tr(
             "ui.dialog.problem_report.contitool_saves_zip_operation_log_system_details",
         )))
+        if getattr(conn, "is_vnci", False):
+            self.vnci_callout = Callout("warn")
+            self.vnci_callout.label.setText(tr("common.vnci_instability_warning"))
+            self.body.addWidget(self.vnci_callout)
         note = Callout("warn")
         note.label.setText(tr("ui.dialog.problem_report.review_zip_before_posting_logs_may_contain"))
         self.body.addWidget(note)

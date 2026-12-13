@@ -54,6 +54,7 @@ from contitool.core.bcm import (
     bcm_extract_cluster_ffb_material,
     bcm_gfa_raw_to_working,
     bcm_is_non_continental,
+    bcm_merge_cluster_and_bcm_ffb_keys,
     bcm_recover_ika_from_job3,
     bcm_support_info,
 )
@@ -2805,11 +2806,13 @@ def can_bcm_adapt_ffb_from_cluster(
 
     dflash_bytes = fpke_dflash
     cluster_read_report: dict[str, Any] | None = None
+    live_cluster_is_kombi = False
     if dflash_bytes is None:
         from contitool.can.ecus import _probe_uds_1003, _read_ident_dids
-        from contitool.can.fpke import can_fpke_read_region, close_active_fpke_link
+        from contitool.can.fpke import close_active_fpke_link
         from contitool.can.workflows import _probe_fpke_uds_with_wake
         from contitool.core.fpke import is_fpke_ident
+        from contitool.core.kombi import is_kombi_ident
 
         if bus is None:
             close_active_fpke_link()
@@ -2841,12 +2844,15 @@ def can_bcm_adapt_ffb_from_cluster(
                 keepalive_direct_fpke=not via_gateway,
                 reporter=reporter,
             )
-            if fpke_ident and not is_fpke_ident(fpke_ident):
-                raise RuntimeError(
-                    tr("can.bcm.unsupported_instrument_cluster_answered_address_17")
-                )
+            if fpke_ident:
+                if is_kombi_ident(fpke_ident):
+                    live_cluster_is_kombi = True
+                elif not is_fpke_ident(fpke_ident):
+                    raise RuntimeError(
+                        tr("can.bcm.unsupported_instrument_cluster_answered_address_17")
+                    )
 
-    # Check 09 BCM reachability & RF frequency (DID 0x0A65) over UDS before reading 64 KB DataFlash
+    # Check 09 BCM reachability, RF frequency (DID 0x0A65), and currently learned FFB remote serials over UDS
     st_res = can_bcm_status(
         port,
         interface=interface,
@@ -2855,29 +2861,47 @@ def can_bcm_adapt_ffb_from_cluster(
         gateway_bridge=gateway_bridge,
         gateway_channel=gateway_channel,
         sw_profile=sw_profile,
-        include_nvm_slots=False,
+        include_nvm_slots=True,
         log_path=log_path,
         reporter=reporter,
     )
     bcm_freq = int(st_res["status"].get("freq_code", 0x02)) & 0xFF
 
     if dflash_bytes is None:
-        from contitool.can.fpke import can_fpke_read_region
-
         reporter.info(
             tr("can.bcm.reading_17_fpk_e_instrument_cluster_dataflash")
         )
-        cluster_read_report = can_fpke_read_region(
-            port,
-            mode="dflash",
-            interface=interface,
-            via_gateway=via_gateway,
-            gateway_bridge=gateway_bridge,
-            gateway_channel=gateway_channel,
-            bus=bus,
-            reporter=reporter,
-        )
-        out_path = Path(cluster_read_report["output"])
+        if live_cluster_is_kombi:
+            from contitool.can.kombi import can_kombi_full_read
+
+            cluster_read_report = can_kombi_full_read(
+                port,
+                include_cflash=False,
+                interface=interface,
+                via_gateway=via_gateway,
+                bus=bus,
+                out_root=out_root,
+                reporter=reporter,
+            )
+            out_path = Path(
+                cluster_read_report.get("dflash_output")
+                or cluster_read_report.get("eel_logical_output")
+                or cluster_read_report["output"]
+            )
+        else:
+            from contitool.can.fpke import can_fpke_read_region
+
+            cluster_read_report = can_fpke_read_region(
+                port,
+                mode="dflash",
+                interface=interface,
+                via_gateway=via_gateway,
+                gateway_bridge=gateway_bridge,
+                gateway_channel=gateway_channel,
+                bus=bus,
+                reporter=reporter,
+            )
+            out_path = Path(cluster_read_report["output"])
         dflash_bytes = out_path.read_bytes()
 
     cluster_mat = bcm_extract_cluster_ffb_material(dflash_bytes, fpke_cflash, freq_code=bcm_freq)
@@ -2927,14 +2951,41 @@ def can_bcm_adapt_ffb_from_cluster(
         # Use explicit override if provided; otherwise let can_bcm_adapt_ffb read BCM's actual active GFA via XCP
         eff_gfa = gfa_override
 
-    if prefer_raw_eel_6a and cluster_mat.get("raw_6a_matches_freq") and cluster_mat.get("recommended_entries"):
+    merged_keys, keys_origin = bcm_merge_cluster_and_bcm_ffb_keys(
+        cluster_mat,
+        st_res["status"].get("ffb_slots"),
+        freq_code=bcm_freq,
+    )
+    raw_6a_counters_intact = (
+        keys_origin == "cluster_6a"
+        and len(merged_keys) == len(cluster_mat.get("valid_ffb_keys") or [])
+        and all(
+            int(m.get("rolling_counter", 0)) == int(orig.get("rolling_counter", 0))
+            for m, orig in zip(merged_keys, cluster_mat.get("valid_ffb_keys") or [], strict=False)
+        )
+    )
+    if (
+        prefer_raw_eel_6a
+        and keys_origin == "cluster_6a"
+        and raw_6a_counters_intact
+        and cluster_mat.get("raw_6a_matches_freq")
+        and cluster_mat.get("recommended_entries")
+    ):
         entries_arg: list[tuple[int, bytes | str]] | None = [
             (int(s), str(c)) for s, c in cluster_mat["recommended_entries"]
         ]
         keys_arg: list[dict[str, Any]] | None = None
     else:
         entries_arg = None
-        keys_arg = list(cluster_mat.get("active_transponders") or [])
+        keys_arg = merged_keys
+        if keys_origin == "bcm_preserved":
+            kept_ids = ", ".join(str(k.get("display_id") or "") for k in merged_keys)
+            reporter.info(
+                tr(
+                    f"В 09 BCM уже записаны отдельные Serial ID радиопультов FFB ({kept_ids}), а в EEL 0x6A приборной панели 17 нет записей ДУ — сохраняем Serial ID пультов BCM под ключом K_ffb приборной панели.",
+                    f"09 BCM already has distinct FFB remote Serial IDs ({kept_ids}) while 17 cluster EEL 0x6A has no RF records — preserving BCM remote Serial IDs under cluster K_ffb.",
+                )
+            )
 
     if not entries_arg and not keys_arg:
         raise RuntimeError(

@@ -39,6 +39,7 @@ from contitool.can import (
     can_elv_read_dflash,
     can_elv_read_dflash_spc,
     can_elv_read_idp,
+    can_elv_recover_cs_via_02f9,
     can_elv_reset_idac,
     can_elv_status,
     can_elv_virginize,
@@ -53,11 +54,14 @@ from contitool.can import (
     can_mrr_activate_swap,
     can_mrr_deactivate_cp,
     can_mrr_flash_frf,
+    can_mrr_patch_fblv_rsa,
+    can_mrr_patch_swap_rsa_check,
     can_mrr_read_keys,
     can_mrr_read_memory,
     can_mrr_reset_cp_counter,
     can_mrr_restore_cp_stock,
     can_mrr_restore_swap_stock,
+    can_mrr_set_swap_rsa_key,
     can_mrr_status,
     can_mrr_swap_status,
     can_mrr_write_keys,
@@ -136,6 +140,7 @@ from contitool.core import (
     elv_spc_analyze_dflash,
     elv_virginize_dflash,
     erase_zdc_block,
+    export_mqb_immo_bin,
     export_zdc_block,
     extract_fpke_immo_passport,
     extract_kombi_immo_passport,
@@ -144,6 +149,8 @@ from contitool.core import (
     format_fpke_transfer_plan,
     format_kombi_report,
     format_kombi_transfer_plan,
+    format_wfs5_sync_summary,
+    fpke_calculate_s0_s1_from_cs,
     generate_rsa1024_e3_keypair,
     import_zdc_block,
     inject_bem_preset,
@@ -152,10 +159,17 @@ from contitool.core import (
     load_rsa1024_key_material,
     mrr_apply_cp_disable_patch,
     mrr_apply_swap_patch,
+    mrr_build_signed_swap_fsc,
     mrr_inspect_cflash_cp_state,
     mrr_inspect_cflash_swap_state,
+    mrr_inspect_fblv_rsa_state,
+    mrr_inspect_swap_rsa_check,
+    mrr_inspect_swap_rsa_key,
     mrr_parse_dflash_fee,
+    mrr_patch_fblv_rsa_check,
+    mrr_patch_swap_rsa_check,
     mrr_read_frf,
+    mrr_set_swap_rsa_key,
     parameterize_dflash_for_fecs,
     parse_fec_code,
     parse_fec_list,
@@ -198,7 +212,14 @@ def _out_style(args: argparse.Namespace) -> Style:
 
 def _make_cli_display(args: argparse.Namespace) -> CliProgressDisplay:
     color = False if getattr(args, "no_color", False) else None
-    return CliProgressDisplay(sys.stderr, color=color)
+    disp = CliProgressDisplay(sys.stderr, color=color)
+    iface = getattr(args, "interface", None)
+    if iface is not None:
+        from contitool.can.ports import is_vnci_adapter
+
+        if is_vnci_adapter(str(iface), str(getattr(args, "port", "") or "")):
+            disp.create_reporter().warning(tr("common.vnci_instability_warning"))
+    return disp
 
 
 def _u32_timestamp(ts: int | None) -> int | None:
@@ -1379,8 +1400,121 @@ def cmd_canhacker(args: argparse.Namespace) -> int:
         return 0
 
 
+def _run_cli_cluster_sync_or_mqb(
+    args: argparse.Namespace,
+    action: str,
+    *,
+    default_family: str,
+) -> int:
+    import json
+
+    if action == "export-mqb-immo":
+        if not args.dflash or not args.output:
+            raise ValueError(
+                tr(
+                    f"{default_family} export-mqb-immo требует --dflash <путь> и -o <MQB-IMMO.bin>.",
+                    f"{default_family} export-mqb-immo requires --dflash <path> and -o <MQB-IMMO.bin>.",
+                )
+            )
+        in_p = clean_user_path(args.dflash)
+        out_p = clean_user_path(args.output)
+        if in_p.resolve() == out_p.resolve():
+            raise ValueError(
+                tr(
+                    "Выходной файл -o не должен совпадать с исходным --dflash.",
+                    "Output path -o must differ from input --dflash.",
+                )
+            )
+        cf_bytes = clean_user_path(args.cflash).read_bytes() if getattr(args, "cflash", None) else None
+        blob, parsed = export_mqb_immo_bin(in_p.read_bytes(), cf_bytes)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_bytes(blob)
+        vin = (parsed.get("metadata") or {}).get("vin") or "—"
+        sync_lbl = localized(
+            (parsed.get("sync_modules") or {}).get("label_ru", ""),
+            (parsed.get("sync_modules") or {}).get("label_en", ""),
+        )
+        print(
+            tr(
+                f"Экспортирован 189 Б MQB-IMMO: {out_p} (VIN: {vin}, модули: {sync_lbl})",
+                f"Exported 189 B MQB-IMMO: {out_p} (VIN: {vin}, modules: {sync_lbl})",
+            )
+        )
+        return 0
+
+    # action == "calc-sync"
+    vin = str(getattr(args, "vin", "") or "").strip().upper()
+    pc: str | int | None = getattr(args, "power_class", None)
+    dash_cs = getattr(args, "dash_cs", None)
+    crc_a = getattr(args, "crc_a", None)
+    crc_b = getattr(args, "crc_b", None)
+    pm: int | None = getattr(args, "partners_mask", None)
+
+    if getattr(args, "dflash", None):
+        cf_bytes = clean_user_path(args.cflash).read_bytes() if getattr(args, "cflash", None) else None
+        passport = _load_cluster_immo_passport(
+            clean_user_path(args.dflash),
+            cf_bytes,
+            default_family=default_family,
+        )
+        im = passport.get("immo") or {}
+        mf = im.get("mode_and_flags") or {}
+        if not vin and im.get("vin"):
+            vin = str(im["vin"])
+        if pc is None and im.get("power_class_hex"):
+            pc = str(im["power_class_hex"])
+        if not dash_cs and im.get("cs"):
+            dash_cs = str(im["cs"])
+        if not crc_a and im.get("crc32_a_le"):
+            crc_a = str(im["crc32_a_le"])
+        if not crc_b and im.get("crc32_b_le"):
+            crc_b = str(im["crc32_b_le"])
+        if pm is None and mf.get("partners_mask") is not None:
+            pm = int(mf["partners_mask"])
+
+    elv_cs = getattr(args, "elv_cs", None)
+    if not elv_cs and getattr(args, "elv_dflash", None):
+        elv_raw = clean_user_path(args.elv_dflash).read_bytes()
+        parsed_elv = elv_parse_dflash(elv_raw)
+        elv_cs = str((parsed_elv.get("block34") or {}).get("slot_a_hex") or "") or None
+        if not elv_cs:
+            raise ValueError(
+                tr(
+                    "Не удалось извлечь ELV CS (Block 34) из указанного --elv-dflash.",
+                    "Could not extract ELV CS (Block 34) from --elv-dflash.",
+                )
+            )
+
+    calc = fpke_calculate_s0_s1_from_cs(
+        dash_cs=dash_cs,
+        crc_a_le=crc_a,
+        crc_b_le=crc_b,
+        ecu_cs=getattr(args, "ecu_cs", None),
+        tcu_cs=getattr(args, "tcu_cs", None),
+        elv_cs=elv_cs,
+        ocu_cs=getattr(args, "ocu_cs", None),
+        msg2_cs=getattr(args, "msg2_cs", None),
+        partners_mask=pm,
+    )
+    out_p = clean_user_path(args.output) if getattr(args, "output", None) else None
+    want_json = bool(getattr(args, "json_out", False)) or (
+        out_p is not None and out_p.suffix.lower() == ".json"
+    )
+    if want_json:
+        payload = json.dumps({"vin": vin or None, "power_class": pc, **calc}, ensure_ascii=False, indent=2) + "\n"
+    else:
+        payload = format_wfs5_sync_summary(calc, vin=vin, power_class=pc)
+    if out_p is not None:
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(payload, encoding="utf-8")
+    print(payload, end="")
+    return 0
+
+
 def cmd_fpke(args: argparse.Namespace) -> int:
     action = args.fpke_action
+    if action in ("calc-sync", "export-mqb-immo"):
+        return _run_cli_cluster_sync_or_mqb(args, action, default_family="fpke")
     if action == "check":
         verify_fpke_self_tests()
         print(tr("cli.main.all_fpk_e_sw_83a_1703_1711"))
@@ -1610,6 +1744,8 @@ def cmd_kombi(args: argparse.Namespace) -> int:
     import json
 
     action = args.kombi_action
+    if action in ("calc-sync", "export-mqb-immo"):
+        return _run_cli_cluster_sync_or_mqb(args, action, default_family="kombi")
     if action == "inspect":
         if not args.dflash:
             raise ValueError(
@@ -1964,14 +2100,22 @@ def cmd_mrr(args: argparse.Namespace) -> int:
                 from contitool.core.mrr import mrr_compute_ecu_boot_sum
 
                 report["bootloader_size"] = len(cf_bytes)
-                if len(cf_bytes) >= 0xA000:
+                if len(cf_bytes) >= 0xA000 and not (len(cf_bytes) == 0x10000 and cf_bytes[:4] == b"FBLv"):
                     report["ecu_boot_sum_hex"] = mrr_compute_ecu_boot_sum(cf_bytes).hex()
                 else:
                     report["ecu_boot_sum_hex"] = None
+                with contextlib.suppress(ValueError):
+                    report["fblv_rsa"] = mrr_inspect_fblv_rsa_state(cf_bytes)
             else:
                 prof_arg = getattr(args, "profile", None)
                 report["cflash_cp"] = mrr_inspect_cflash_cp_state(cf_bytes, profile=prof_arg)
                 report["cflash_swap"] = mrr_inspect_cflash_swap_state(cf_bytes, profile=prof_arg)
+                with contextlib.suppress(ValueError):
+                    report["cflash_swap_rsa"] = mrr_inspect_swap_rsa_key(cf_bytes, profile=prof_arg)
+                with contextlib.suppress(ValueError):
+                    report["cflash_swap_rsa_check"] = mrr_inspect_swap_rsa_check(cf_bytes, profile=prof_arg)
+                with contextlib.suppress(ValueError):
+                    report["fblv_rsa"] = mrr_inspect_fblv_rsa_state(cf_bytes)
         out_txt = json.dumps(report, ensure_ascii=False, indent=2)
         print(out_txt)
         if getattr(args, "output", None):
@@ -2026,7 +2170,153 @@ def cmd_mrr(args: argparse.Namespace) -> int:
         print(json.dumps(manifest, ensure_ascii=False, indent=2))
         return 0
 
-    if action in ("cp-off", "cp-restore", "swap-on", "swap-restore", "flash-frf") and not bool(getattr(args, "yes", False)):
+    if action == "patch-bootloader":
+        if not args.cflash or not args.output:
+            raise ValueError(tr("cli.main.mrr_patch_bootloader_requires_cflash_output"))
+        src_p = clean_user_path(args.cflash)
+        out_p = clean_user_path(args.output)
+        if src_p.resolve() == out_p.resolve():
+            raise ValueError(tr("cli.main.refusing_overwrite_input_dump"))
+        patched, manifest = mrr_patch_fblv_rsa_check(
+            src_p.read_bytes(),
+            restore_stock=bool(getattr(args, "restore_stock", False)),
+        )
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_bytes(patched)
+        manifest["input_file"] = str(src_p)
+        manifest["output_file"] = str(out_p)
+        print(json.dumps(manifest, ensure_ascii=False, indent=2))
+        return 0
+
+    if action == "patch-swap-rsa":
+        if not args.cflash or not args.output:
+            raise ValueError(tr("cli.main.mrr_patch_swap_rsa_requires_cflash_output"))
+        src_p = clean_user_path(args.cflash)
+        out_p = clean_user_path(args.output)
+        if src_p.resolve() == out_p.resolve():
+            raise ValueError(tr("cli.main.refusing_overwrite_input_dump"))
+        patched, manifest = mrr_patch_swap_rsa_check(
+            src_p.read_bytes(),
+            restore_stock=bool(getattr(args, "restore_stock", False)),
+            profile=getattr(args, "profile", None),
+        )
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_bytes(patched)
+        manifest["input_file"] = str(src_p)
+        manifest["output_file"] = str(out_p)
+        print(json.dumps(manifest, ensure_ascii=False, indent=2))
+        return 0
+
+    if action == "patch-rsa-key":
+        if not args.cflash or not args.output:
+            raise ValueError(tr("cli.main.mrr_patch_rsa_key_requires_cflash_output"))
+        src_p = clean_user_path(args.cflash)
+        out_p = clean_user_path(args.output)
+        if src_p.resolve() == out_p.resolve():
+            raise ValueError(tr("cli.main.refusing_overwrite_input_dump"))
+        restore_st = bool(getattr(args, "restore_stock", False))
+        gen_key_arg = getattr(args, "generate_key", None)
+        key_arg = getattr(args, "key", None)
+        if sum((1 if restore_st else 0, 1 if gen_key_arg else 0, 1 if key_arg else 0)) != 1:
+            raise ValueError(tr("cli.main.specify_key_generate_key_restore_stock"))
+        raw_src = src_p.read_bytes()
+        modulus_use: bytes | None = None
+        key_saved_path: str | None = None
+        gen_target_p: Path | None = None
+        generated_kp: dict[str, str] | None = None
+        if not restore_st:
+            if gen_key_arg:
+                gen_target_p = clean_user_path(gen_key_arg)
+                gen_candidates = {
+                    gen_target_p.resolve(),
+                    gen_target_p.with_suffix(".json").resolve(),
+                    gen_target_p.with_name(f"{gen_target_p.stem}_private.pem").resolve(),
+                    gen_target_p.with_name(f"{gen_target_p.stem}_public.pem").resolve(),
+                }
+                if {src_p.resolve(), out_p.resolve()} & gen_candidates:
+                    raise ValueError(tr("cli.main.refusing_overwrite_input_dump"))
+                disp_k = CliProgressDisplay(sys.stderr, color=False if getattr(args, "no_color", False) else None)
+                generated_kp = generate_rsa1024_e3_keypair(reporter=disp_k.create_reporter())
+                disp_k.finish()
+                modulus_use = bytes.fromhex(generated_kp["n_hex"])
+            elif key_arg:
+                modulus_use, _ = load_rsa1024_key_material(key_arg)
+        patched, manifest = mrr_set_swap_rsa_key(
+            raw_src,
+            modulus_use,
+            restore_stock=restore_st,
+            profile=getattr(args, "profile", None),
+        )
+        if gen_target_p is not None and generated_kp is not None:
+            j_path, _, _ = save_rsa1024_keypair_bundle(gen_target_p, generated_kp)
+            key_saved_path = str(j_path)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_bytes(patched)
+        manifest["input_file"] = str(src_p)
+        manifest["output_file"] = str(out_p)
+        if key_saved_path:
+            manifest["generated_key_bundle"] = key_saved_path
+        print(json.dumps(manifest, ensure_ascii=False, indent=2))
+        return 0
+
+    if action == "sign-fsc":
+        zero_sig = bool(getattr(args, "zero_signature", False))
+        n_bytes: bytes | None = None
+        d_int: int | None = None
+        if not zero_sig:
+            key_arg = getattr(args, "key", None)
+            if not key_arg:
+                raise ValueError(tr("cli.main.signing_requires_private_rsa_1024_key_json"))
+            n_bytes, d_int = load_rsa1024_key_material(key_arg)
+            if d_int is None:
+                raise ValueError(tr("cli.main.signing_requires_private_rsa_1024_key_json"))
+        fec_raw = getattr(args, "fec", None)
+        if not fec_raw:
+            raise ValueError(tr("cli.main.mrr_sign_fsc_requires_fec"))
+        fec_tokens = list(fec_raw) if isinstance(fec_raw, (list, tuple)) else [str(fec_raw)]
+        fecs = parse_fec_list(fec_tokens)
+        vcrn_raw = getattr(args, "vcrn", None) or ""
+        vcrn_clean = re.sub(r"0x", "", str(vcrn_raw).strip(), flags=re.IGNORECASE)
+        vcrn_clean = re.sub(r"[\s:\-_]+", "", vcrn_clean)
+        try:
+            vcrn_5b = bytes.fromhex(vcrn_clean) if vcrn_clean else b""
+        except ValueError as exc:
+            raise ValueError(tr("cli.main.provide_5_byte_vcrn_10_hex_chars")) from exc
+        if len(vcrn_5b) != 5:
+            raise ValueError(tr("cli.main.provide_5_byte_vcrn_10_hex_chars"))
+        vin_str = "" if bool(getattr(args, "no_vin", False)) else str(getattr(args, "vin", None) or "").strip()
+        fsc = mrr_build_signed_swap_fsc(
+            fecs,
+            vcrn_5b,
+            vin_str,
+            n_bytes,
+            d_int,
+            timestamp_unix=_u32_timestamp(getattr(args, "timestamp", None)),
+            force_multi_1107=bool(getattr(args, "multi_1107", False)),
+            zero_signature=zero_sig,
+        )
+        if getattr(args, "output", None):
+            out_p = clean_user_path(args.output)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_bytes(fsc)
+            print(f"✓ MRR SWaP FSC ({len(fsc)} B) -> {out_p}")
+        hex_up = fsc.hex().upper()
+        print(f"SWaP Activation HEX: {hex_up}")
+        print(f"UDS 2E 3C 01: 2E3C01{hex_up}")
+        return 0
+
+    if action in (
+        "cp-off",
+        "cp-restore",
+        "swap-on",
+        "swap-restore",
+        "flash-frf",
+        "fblv-rsa-off",
+        "fblv-rsa-restore",
+        "swap-rsa-off",
+        "swap-rsa-restore",
+        "set-rsa-key",
+    ) and not bool(getattr(args, "yes", False)):
         raise ValueError(
             tr("cli.main.mrr_action_erases_reprograms_live_code_flash", action=action)
         )
@@ -2207,6 +2497,7 @@ def cmd_mrr(args: argparse.Namespace) -> int:
                 port,
                 frf_p,
                 allow_mismatch=bool(getattr(args, "allow_mismatch", False)),
+                allow_unsigned=bool(getattr(args, "allow_unsigned", False)),
                 recovery_mode=bool(getattr(args, "recovery", False)),
                 interface=args.interface,
                 via_gateway=via_gw,
@@ -2214,6 +2505,87 @@ def cmd_mrr(args: argparse.Namespace) -> int:
                 session_dir=s_dir,
                 reporter=rep,
             )
+        elif action in ("fblv-rsa-off", "fblv-rsa-restore"):
+            boot_p = clean_user_path(args.cflash) if getattr(args, "cflash", None) else None
+            if boot_p is not None and not boot_p.is_file():
+                raise FileNotFoundError(str(boot_p))
+            s_dir = default_session_dir(base_out, "mrr_fblv")
+            res = can_mrr_patch_fblv_rsa(
+                port,
+                restore_stock=(action == "fblv-rsa-restore"),
+                boot_image=boot_p,
+                force=bool(getattr(args, "force", False)),
+                interface=args.interface,
+                via_gateway=via_gw,
+                gateway_bridge=via_gw,
+                gateway_channel=gw_ch,
+                sw_profile=sw_prof,
+                session_dir=s_dir,
+                reporter=rep,
+            )
+        elif action in ("swap-rsa-off", "swap-rsa-restore"):
+            app_p = clean_user_path(args.cflash) if getattr(args, "cflash", None) else None
+            if app_p is not None and not app_p.is_file():
+                raise FileNotFoundError(str(app_p))
+            s_dir = default_session_dir(base_out, "mrr_swap_rsa_check")
+            res = can_mrr_patch_swap_rsa_check(
+                port,
+                restore_stock=(action == "swap-rsa-restore"),
+                app_image=app_p,
+                force=bool(getattr(args, "force", False)),
+                interface=args.interface,
+                via_gateway=via_gw,
+                gateway_bridge=via_gw,
+                gateway_channel=gw_ch,
+                sw_profile=sw_prof,
+                session_dir=s_dir,
+                reporter=rep,
+            )
+        elif action == "set-rsa-key":
+            app_p = clean_user_path(args.cflash) if getattr(args, "cflash", None) else None
+            if app_p is not None and not app_p.is_file():
+                raise FileNotFoundError(str(app_p))
+            restore_st = bool(getattr(args, "restore_stock", False))
+            gen_key_arg = getattr(args, "generate_key", None)
+            key_arg = getattr(args, "key", None)
+            if sum((1 if restore_st else 0, 1 if gen_key_arg else 0, 1 if key_arg else 0)) != 1:
+                raise ValueError(tr("cli.main.specify_key_generate_key_restore_stock"))
+            mod_live: bytes | None = None
+            generated_path: str | None = None
+            if not restore_st:
+                if gen_key_arg:
+                    gen_target_p = clean_user_path(gen_key_arg)
+                    key_json_cand = (
+                        gen_target_p if gen_target_p.suffix.lower() == ".json" else gen_target_p.with_suffix(".json")
+                    )
+                    out_cand = clean_user_path(args.output).resolve() if getattr(args, "output", None) else None
+                    if (app_p is not None and key_json_cand.resolve() == app_p.resolve()) or (
+                        out_cand is not None and key_json_cand.resolve() == out_cand
+                    ):
+                        raise ValueError(tr("cli.main.refusing_overwrite_input_dump"))
+                    kp = generate_rsa1024_e3_keypair(reporter=rep)
+                    j_path, _, _ = save_rsa1024_keypair_bundle(gen_target_p, kp)
+                    mod_live = bytes.fromhex(kp["n_hex"])
+                    generated_path = str(j_path)
+                elif key_arg:
+                    mod_live, _ = load_rsa1024_key_material(key_arg)
+            s_dir = default_session_dir(base_out, "mrr_swap_rsa")
+            res = can_mrr_set_swap_rsa_key(
+                port,
+                modulus_128b=mod_live,
+                restore_stock=restore_st,
+                app_image=app_p,
+                force=bool(getattr(args, "force", False)),
+                interface=args.interface,
+                via_gateway=via_gw,
+                gateway_bridge=via_gw,
+                gateway_channel=gw_ch,
+                sw_profile=sw_prof,
+                session_dir=s_dir,
+                reporter=rep,
+            )
+            if generated_path:
+                res["generated_key_bundle"] = generated_path
         else:
             raise ValueError(
                 tr("cli.main.unsupported_mrr_action_action", action=action)
@@ -2886,6 +3258,40 @@ def cmd_elv(args: argparse.Namespace) -> int:
                 gateway_channel=gw_ch,
                 reporter=rep,
             )
+        elif action == "recover-cs":
+            ecu_h = getattr(args, "ecu_cs", None)
+            tcu_h = getattr(args, "tcu_cs", None)
+            crc_a_h = getattr(args, "crc_a", None)
+            if not crc_a_h and getattr(args, "cluster_dflash", None):
+                cl_cf_b = (
+                    clean_user_path(args.cluster_cflash).read_bytes()
+                    if getattr(args, "cluster_cflash", None)
+                    else None
+                )
+                cl_pass = _load_cluster_immo_passport(
+                    clean_user_path(args.cluster_dflash),
+                    cl_cf_b,
+                    default_family="fpke",
+                )
+                crc_a_h = (cl_pass.get("immo") or {}).get("crc32_a_le")
+            if not (ecu_h and tcu_h and crc_a_h):
+                raise ValueError(
+                    tr(
+                        "elv recover-cs требует --ecu-cs, --tcu-cs и --crc-a (или --cluster-dflash).",
+                        "elv recover-cs requires --ecu-cs, --tcu-cs, and --crc-a (or --cluster-dflash).",
+                    )
+                )
+            res = can_elv_recover_cs_via_02f9(
+                port,
+                ecu_cs=ecu_h,
+                tcu_cs=tcu_h,
+                crc_a_le=crc_a_h,
+                interface=args.interface,
+                via_gateway=via_gw,
+                gateway_bridge=via_gw,
+                gateway_channel=gw_ch,
+                reporter=rep,
+            )
         else:
             raise ValueError(tr("cli.main.unsupported_elv_action_action", action=action))
     finally:
@@ -3179,13 +3585,38 @@ def build_arg_parser() -> argparse.ArgumentParser:
     term_grp.add_argument("--off", action="store_true", help=tr("cli.main.disable_120_terminator"))
     p_canhacker.set_defaults(func=cmd_canhacker)
 
+    def _add_sync_calc_args(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--dash-cs", help=tr("16 Б MQB CS приборки (32 HEX)", "16 B cluster MQB CS / K_c (32 HEX)"))
+        p.add_argument("--crc-a", help=tr("CRC-32 Slot A (8 HEX LE, EEL 0x68+0x38)", "CRC-32 Slot A (8 HEX LE, EEL 0x68+0x38)"))
+        p.add_argument("--crc-b", help=tr("CRC-32 Slot B (8 HEX LE, EEL 0x68+0x3C)", "CRC-32 Slot B (8 HEX LE, EEL 0x68+0x3C)"))
+        p.add_argument("--ecu-cs", help=tr("16 Б ECU CS 01 Двигатель (32 HEX)", "16 B 01 Engine ECU CS (32 HEX)"))
+        p.add_argument("--tcu-cs", help=tr("16 Б TCU CS 02 КПП / DSG (32 HEX)", "16 B 02 Gearbox TCU CS (32 HEX)"))
+        p.add_argument("--elv-cs", help=tr("16 Б ELV CS 2B Защёлка руля (32 HEX)", "16 B 2B Steering Lock ELV CS (32 HEX)"))
+        p.add_argument("--elv-dflash", help=tr("Путь к дампу DFlash 2B ELV (32/64 КБ) для автоизвлечения ELV CS", "Path to 2B ELV DFlash (32/64 KB) to auto-extract ELV CS"))
+        p.add_argument("--ocu-cs", help=tr("16 Б OCU CS 75 Телематика (32 HEX)", "16 B 75 Telematics OCU CS (32 HEX)"))
+        p.add_argument("--msg2-cs", help=tr("16 Б MSG_2 CS (32 HEX)", "16 B MSG_2 CS (32 HEX)"))
+        p.add_argument("--partners-mask", type=_parse_u8_hex, help=tr("Байт привязанных модулей EEL 0x68+0x41 (например 03, 21, 23)", "Adapted modules mask byte EEL 0x68+0x41 (e.g. 03, 21, 23)"))
+        p.add_argument("--vin", help=tr("cli.main.target_17_character_vehicle_vin"))
+        p.add_argument("--power-class", type=_parse_u8_hex, help=tr("cli.main.vehicle_powerclass_byte_hex_e_g_6f"))
+        p.add_argument("--json", dest="json_out", action="store_true", help=tr("Вывести результат calc-sync в формате JSON", "Print calc-sync result as JSON"))
+
     p_fpke = _add(
         "fpke",
         tr("cli.main.vag_fpk_e_audi_83a920700e_sw_83a"),
     )
     p_fpke.add_argument(
         "fpke_action",
-        choices=("check", "inspect", "read", "write-dflash", "export-immo", "compare-immo", "plan-transfer"),
+        choices=(
+            "check",
+            "inspect",
+            "read",
+            "write-dflash",
+            "export-immo",
+            "export-mqb-immo",
+            "compare-immo",
+            "plan-transfer",
+            "calc-sync",
+        ),
         help=tr("cli.main.action_check_inspect_read_write_dflash_export"),
     )
     p_fpke.add_argument("--port", help=tr("cli.main.can_adapter_port_canable_slcan_candlelight_optional"))
@@ -3232,6 +3663,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=tr("cli.main.allow_unverified_installed_d_pdu_driver_version"),
     )
+    _add_sync_calc_args(p_fpke)
     p_fpke.set_defaults(func=cmd_fpke)
 
     p_kombi = _add(
@@ -3240,7 +3672,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     p_kombi.add_argument(
         "kombi_action",
-        choices=("inspect", "read", "write-dflash", "export-immo", "compare-immo", "plan-transfer"),
+        choices=(
+            "inspect",
+            "read",
+            "write-dflash",
+            "export-immo",
+            "export-mqb-immo",
+            "compare-immo",
+            "plan-transfer",
+            "calc-sync",
+        ),
         help=tr("cli.main.action_inspect_read_write_dflash_export_immo"),
     )
     p_kombi.add_argument("--port", help=tr("cli.main.can_adapter_port"))
@@ -3263,6 +3704,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=tr("cli.main.allow_unverified_installed_d_pdu_driver_version"),
     )
+    _add_sync_calc_args(p_kombi)
     p_kombi.set_defaults(func=cmd_kombi)
 
     p_bcm = _add(
@@ -3322,10 +3764,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "cp-restore",
             "swap-on",
             "swap-restore",
+            "fblv-rsa-off",
+            "fblv-rsa-restore",
+            "swap-rsa-off",
+            "swap-rsa-restore",
+            "set-rsa-key",
             "reset-cp-counter",
             "inspect",
             "patch-cp",
             "patch-swap",
+            "patch-bootloader",
+            "patch-swap-rsa",
+            "patch-rsa-key",
+            "sign-fsc",
         ),
         help=tr("cli.main.action_status_swap_status_read_keys_write"),
     )
@@ -3343,11 +3794,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_mrr.add_argument("--new-gfa", "--gfa", dest="new_gfa", help=tr("cli.main.16_byte_vehicle_group_key_gfa_32_2"))
     p_mrr.add_argument("--no-reset", action="store_true", help=tr("cli.main.skip_11_02_reset_after_operation"))
     p_mrr.add_argument("--dflash", help=tr("cli.main.path_dflash_bin_64_kb_inspect"))
-    p_mrr.add_argument("--cflash", "--app", dest="cflash", help=tr("cli.main.path_codeflash_bin_application_bin_inspect_patch"))
+    p_mrr.add_argument("--cflash", "--app", "--boot", dest="cflash", help=tr("cli.main.path_codeflash_bin_application_bin_inspect_patch"))
     p_mrr.add_argument("--frf", "--odx", dest="frf", help=tr("cli.main.path_factory_odis_frf_odx_container_flash"))
     p_mrr.add_argument("--allow-mismatch", action="store_true", help=tr("cli.main.allow_cross_flashing_different_part_number_same"))
+    p_mrr.add_argument("--allow-unsigned", action="store_true", help=tr("cli.main.mrr_allow_unsigned_odx_help"))
     p_mrr.add_argument("--recovery", action="store_true", help=tr("cli.main.bootloader_recovery_mode_fblv_if_application"))
     p_mrr.add_argument("--restore-stock", action="store_true", help=tr("cli.main.restore_stock_cp_swap_check_patch_cp"))
+    p_mrr.add_argument("--key", help=tr("cli.main.mrr_rsa_key_path_help"))
+    p_mrr.add_argument("--generate-key", help=tr("cli.main.mrr_generate_rsa_key_help"))
+    p_mrr.add_argument("--fec", action="append", help=tr("cli.main.mrr_sign_fsc_fec_help"))
+    p_mrr.add_argument("--vcrn", help=tr("cli.main.mrr_sign_fsc_vcrn_help"))
+    p_mrr.add_argument("--vin", help=tr("cli.main.target_17_character_vehicle_vin"))
+    p_mrr.add_argument("--no-vin", action="store_true", help=tr("cli.main.mrr_sign_fsc_no_vin_help"))
+    p_mrr.add_argument("--timestamp", type=int, help=tr("cli.main.mrr_sign_fsc_timestamp_help"))
+    p_mrr.add_argument("--multi-1107", action="store_true", help=tr("cli.main.mrr_sign_fsc_multi_1107_help"))
+    p_mrr.add_argument("--zero-signature", "--zero-sig", dest="zero_signature", action="store_true", help=tr("cli.main.mrr_sign_fsc_zero_sig_help"))
     p_mrr.add_argument("--swap-package", type=int, default=6, choices=(0, 1, 2, 4, 5, 6), help=tr("cli.main.gen_1_swap_package_index_0130_0196"))
     p_mrr.add_argument("--swap-groups", default="8,3,4,7", help=tr("cli.main.gen_2_swap_4_group_variants_g0"))
     p_mrr.add_argument("--force", action="store_true", help=tr("cli.main.force_sector_reflash_even_if_sha_256"))
@@ -3423,6 +3884,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "read-dflash",
             "read-dflash-spc",
             "read-idp",
+            "recover-cs",
             "adapt",
             "virginize",
             "reset-idac",
@@ -3443,6 +3905,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_elv.add_argument("--seed10", help=tr("cli.main.optional_10_byte_eeh_seed10_key_20"))
     p_elv.add_argument("--cluster-dflash", help=tr("cli.main.path_17_fpk_e_cluster_dflash_bin_2"))
     p_elv.add_argument("--cluster-cflash", help=tr("cli.main.optional_17_fpk_e_cluster_cflash_bin"))
+    p_elv.add_argument("--ecu-cs", help=tr("16 Б ECU CS 01 Двигатель (32 HEX, для recover-cs)", "16 B 01 Engine ECU CS (32 HEX, for recover-cs)"))
+    p_elv.add_argument("--tcu-cs", help=tr("16 Б TCU CS 02 КПП / DSG (32 HEX, для recover-cs)", "16 B 02 Gearbox TCU CS (32 HEX, for recover-cs)"))
+    p_elv.add_argument("--crc-a", help=tr("CRC-32 Slot A приборки (8 HEX LE, для recover-cs)", "Cluster CRC-32 Slot A (8 HEX LE, for recover-cs)"))
     p_elv.add_argument("--vin", help=tr("cli.main.target_17_character_vehicle_vin"))
     p_elv.add_argument("--k5", "--slot-a", dest="k5", help=tr("cli.main.new_16_byte_wfs5_k_5_slot"))
     p_elv.add_argument("--current-k5", help=tr("cli.main.current_16_byte_elv_k_5_key"))

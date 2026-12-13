@@ -84,7 +84,7 @@ from contitool.core.elv_spc import (
     elv_is_spc_dflash_bytes,
     elv_spc_detect_variant,
 )
-from contitool.core.fpke import detect_fpke_files, is_fpke_ident
+from contitool.core.fpke import detect_fpke_files, is_fpke_ident, is_mqb_immo_bin
 from contitool.core.frf import (
     FrfImage,
     frf_ident_problems,
@@ -116,10 +116,11 @@ from contitool.gui.theme import build_app_icon
 from contitool.gui.update_check import UpdateChecker
 from contitool.gui.widgets.execution_panel import ExecutionPanel
 from contitool.gui.widgets.header import AppHeader
-from contitool.gui.widgets.page import CurrentStack, TextResultDialog, run_dialog
+from contitool.gui.widgets.page import Callout, CurrentStack, TextResultDialog, run_dialog
 from contitool.gui.worker import OperationRunner
 from contitool.gui.workspace import NAMES, Workspace, _remember_recent
 from contitool.i18n import localized, source_pair, subscribe_lang_change, tr
+from contitool.progress import LogEntry
 from contitool.report import Failure
 from contitool.storage import (
     keep_as_base,
@@ -155,6 +156,16 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addWidget(self._build_header())
+
+        self.vnci_banner_wrap = QWidget()
+        vb_lay = QVBoxLayout(self.vnci_banner_wrap)
+        vb_lay.setContentsMargins(16, 6, 16, 4)
+        vb_lay.setSpacing(0)
+        self.vnci_banner = Callout("warn")
+        self.vnci_banner.label.setText(tr("common.vnci_instability_warning"))
+        vb_lay.addWidget(self.vnci_banner)
+        self.vnci_banner_wrap.setVisible(False)
+        lay.addWidget(self.vnci_banner_wrap)
 
         self.splitter = QSplitter(Qt.Orientation.Vertical)
         self.splitter.setChildrenCollapsible(False)
@@ -261,7 +272,7 @@ class MainWindow(QMainWindow):
         self.conn.changed.connect(self._refresh_header)
         self.console.btn_toggle_log.toggled.connect(self._set_console_visible)
         self.console.btn_hide.clicked.connect(lambda: self._set_console_visible(False))
-        self.runner.operation_started.connect(self._ensure_console_visible)
+        self.runner.operation_started.connect(self._on_operation_started)
         self.runner.busy_changed.connect(self._on_busy)
         self.runner.operation_finished.connect(self._on_operation_finished)
         self.terminal.problem.connect(self.offer_problem_report)
@@ -318,13 +329,14 @@ class MainWindow(QMainWindow):
         self.act_restore = act(self.restore_backup)
         self.act_frf = act(self._flash_frf_active)
         self.act_report = act(self.show_report, "Ctrl+I")
+        self.act_sync_calc = act(self.open_sync_calculator)
         self.act_close = act(self.close_ecu, QKeySequence.StandardKey.Close)
         self.act_conn = act(self.show_connection)
         self.act_settings = act(self.show_settings, QKeySequence.StandardKey.Preferences)
         self.act_settings.setMenuRole(QAction.MenuRole.PreferencesRole)
         self.act_quit = act(self.close, QKeySequence.StandardKey.Quit)
         self.act_quit.setMenuRole(QAction.MenuRole.QuitRole)
-        for a in (self.act_scan, self.act_read, self.act_folder, self.act_files, None, self.act_export, self.act_restore, self.act_frf, None, self.act_report, self.act_close, None, self.act_conn, self.act_settings, None, self.act_quit):
+        for a in (self.act_scan, self.act_read, self.act_folder, self.act_files, None, self.act_export, self.act_restore, self.act_frf, None, self.act_sync_calc, self.act_report, self.act_close, None, self.act_conn, self.act_settings, None, self.act_quit):
             self.menu_file.addSeparator() if a is None else self.menu_file.addAction(a)
 
         self.menu_view = mb.addMenu("")
@@ -461,6 +473,8 @@ class MainWindow(QMainWindow):
             self.conn, opened, self._active_screen, len(scan.ecus) if scan else 0,
             self.modes.currentWidget() is self.terminal,
         )
+        self.vnci_banner.label.setText(tr("common.vnci_instability_warning"))
+        self.vnci_banner_wrap.setVisible(bool(self.conn.ready and self.conn.is_vnci))
         self.act_close.setEnabled(bool(opened) and self._active_screen != "home" and not self.runner.is_busy)
         unit = self._active_unit()
         self.act_report.setEnabled(unit in {"j533", "fpke", "kombi"} or (not unit and "j533" in opened))
@@ -568,6 +582,11 @@ class MainWindow(QMainWindow):
     def _ensure_console_visible(self, _title: str = "") -> None:
         self._set_console_visible(True)
 
+    def _on_operation_started(self, title: str = "") -> None:
+        self._ensure_console_visible(title)
+        if self.conn.ready and self.conn.is_vnci:
+            self.runner.log_added.emit(LogEntry(level="warning", message=tr("common.vnci_instability_warning")))
+
     # ────────────────────────────── loading ──────────────────────────────
     @staticmethod
     def _detect_mrr_offline_file(paths: list[Path], *, json_only: bool = False) -> Path | None:
@@ -610,7 +629,20 @@ class MainWindow(QMainWindow):
                     return f
             except OSError:
                 continue
-        # 3. 64 KiB DFLASH0 containing verified AUTOSAR Fee KS_META or ShadowSecret
+        # 3. 192 KiB Bootloader.bin or 64 KiB FBLv sector dump
+        from contitool.core.mrr import MRR_BOOT_SIZE, MRR_FBLV_SECTOR_SIZE, mrr_inspect_fblv_rsa_state
+
+        for f in files:
+            if f.suffix.lower() not in (".bin", ".raw"):
+                continue
+            try:
+                if f.stat().st_size not in (MRR_BOOT_SIZE, MRR_FBLV_SECTOR_SIZE):
+                    continue
+                mrr_inspect_fblv_rsa_state(f.read_bytes())
+                return f
+            except (OSError, ValueError):
+                continue
+        # 4. 64 KiB DFLASH0 containing verified AUTOSAR Fee KS_META or ShadowSecret
         for f in files:
             if f.suffix.lower() not in (".bin", ".raw"):
                 continue
@@ -798,6 +830,11 @@ class MainWindow(QMainWindow):
                 self._refresh_header()
                 self._refresh_screen()
                 return
+            mqb_cand = self._detect_mqb_immo_file([folder_path])
+            if mqb_cand is not None:
+                _remember_recent(folder_path)
+                self.open_sync_calculator(mqb_immo_path=mqb_cand[0], raw=mqb_cand[1])
+                return
             missing = self.ws.open_folder(folder_path)
             if self.ws.is_open:
                 self._active_screen = "j533"
@@ -903,6 +940,10 @@ class MainWindow(QMainWindow):
             self._refresh_header()
             self._refresh_screen()
             return
+        mqb_cand = self._detect_mqb_immo_file(file_list)
+        if mqb_cand is not None:
+            self.open_sync_calculator(mqb_immo_path=mqb_cand[0], raw=mqb_cand[1])
+            return
         rejected = self.ws.open_files(file_list)
         if self.ws.is_open:
             self._active_screen = "j533"
@@ -925,6 +966,63 @@ class MainWindow(QMainWindow):
             tr("ui.main_window.not_recognised_ecu_dumps"),
             tr("ui.main_window.none_files_was_recognised_as_j533_gateway"),
         )
+
+    @staticmethod
+    def _detect_mqb_immo_file(paths: list[Path]) -> tuple[Path, bytes] | None:
+        candidates: list[Path] = []
+        for p in paths:
+            if p.is_dir():
+                candidates.extend(sorted(f for f in p.iterdir() if f.is_file()))
+            elif p.is_file():
+                candidates.append(p)
+        for cand in candidates:
+            if cand.suffix.lower() not in (".bin", ".raw"):
+                continue
+            try:
+                sz = cand.stat().st_size
+                if 176 <= sz <= 256:
+                    raw = cand.read_bytes()
+                    if is_mqb_immo_bin(raw):
+                        return cand, raw
+            except OSError:
+                continue
+        return None
+
+    def open_sync_calculator(
+        self,
+        *,
+        mqb_immo_path: Path | None = None,
+        raw: bytes | None = None,
+    ) -> None:
+        from contitool.gui.dialogs.sync_calculator import ClusterSyncCalculatorDialog
+
+        active_scr: FpkeScreen | None = None
+        if mqb_immo_path is None and raw is None:
+            if self._is_kombi_active():
+                active_scr = self.kombi_screen
+            elif self._is_fpke_active():
+                active_scr = self.fpke_screen
+            elif self.kombi_screen.is_open:
+                active_scr = self.kombi_screen
+            elif self.fpke_screen.is_open:
+                active_scr = self.fpke_screen
+
+        if active_scr is not None:
+            active_scr.open_sync_calculator_dialog()
+            return
+
+        dlg = ClusterSyncCalculatorDialog(
+            self,
+            conn=self.conn,
+            runner=self.runner,
+            dflash_bytes=raw if raw is not None else (mqb_immo_path.read_bytes() if mqb_immo_path is not None else None),
+            source_path=mqb_immo_path,
+            initial_elv_cs_hex=str(getattr(self.elv_screen, "current_k5_hex", "") or ""),
+            via_gateway=True,
+        )
+        dlg.note.connect(self.console.note)
+        dlg.note.connect(self._ensure_console_visible)
+        run_dialog(dlg)
 
     def _report_missing(self, missing: list[str], folder: Path) -> None:
         if not self.ws.is_open:
@@ -2133,6 +2231,9 @@ class MainWindow(QMainWindow):
         self.act_export.setText(tr("ui.main_window.save_copy_data"))
         self.act_restore.setText(tr("common.write_backup_ecu"))
         self.act_frf.setText(tr("ui.main_window.flash_odis_frf_odx"))
+        self.act_sync_calc.setText(
+            tr("Калькулятор WFS5 S0 / S1 / Sync...", "WFS5 S0 / S1 / Sync Calculator...")
+        )
         self.act_report.setText(tr("common.full_report"))
         self.act_close.setText(tr("common.close_ecu"))
         self.act_conn.setText(tr("ui.main_window.configure_adapter"))

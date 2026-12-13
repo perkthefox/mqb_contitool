@@ -12,7 +12,13 @@ from PySide6.QtWidgets import QVBoxLayout, QWidget
 from contitool.can.ecus import cluster_support_info
 from contitool.can.fpke import FPKE_NATIVE_INTERFACES
 from contitool.can.kombi import can_kombi_full_read, can_kombi_write_dflash
-from contitool.core.fpke import detect_fpke_files, extract_fpke_immo_passport, is_fpke_dflash
+from contitool.core.fpke import (
+    detect_fpke_files,
+    extract_fpke_immo_passport,
+    extract_mqb_immo_passport,
+    is_fpke_dflash,
+    is_mqb_immo_bin,
+)
 from contitool.core.kombi import (
     KOMBI_EEL_2210_LOGICAL_SIZE,
     KOMBI_EEL_2220_LOGICAL_SIZE,
@@ -141,6 +147,15 @@ class KombiScreen(FpkeScreen):
             self.transfer.donor_passport = data
         else:
             raw = path.read_bytes()
+            if is_mqb_immo_bin(raw):
+                self.transfer.donor_path = path
+                self.transfer.donor_dflash = None
+                self.transfer.donor_cflash = None
+                self.transfer.donor_passport = extract_mqb_immo_passport(raw)
+                self.transfer.swap_ab = False
+                self._refresh_nav()
+                self._render_page()
+                return
             if is_kombi_dflash(raw):
                 norm = normalize_kombi_dflash_input(raw)
                 sib = detect_kombi_files([path.parent])

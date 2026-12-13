@@ -126,6 +126,83 @@ def vfbl_xcp_key(seed: int) -> int:
     return (((int(seed) << 1) + 3) | 0x01100110) & 0xFFFFFFFF
 
 
+def ars4b_nvm_job_fields(base: int = ARS4B_RAM_NVM_JOB) -> dict[str, int]:
+    """Return AUTOSAR `Fee` workspace field addresses relative to `base` (`0x400076A4` on VFBL 0220/0380/0383)."""
+    b = int(base)
+    return {
+        "buffer": b + 0x88,
+        "length": b + 0x8C,
+        "block": b + 0x8E,
+        "offset": b + 0x90,
+        "type": b + 0x92,
+        "state": b + 0x9B,
+        "result": b + 0x9C,
+        "flags": b + 0xAE,
+    }
+
+
+def resolve_ars4b_vfbl_ram_layout(vfbl_code: bytes | bytearray | memoryview) -> dict[str, int | None]:
+    """Extract `nvm_job_base` (`Fee_Global`) and `erase_cache_addr` from PowerPC VLE VFBL code bytes.
+
+    Older 2016 VFBL builds (e.g. `2Q0907572E` HW `H01` / SW `X150`) have a slightly shifted `.bss` layout
+    in SRAM (`0x40000000..0x4001FFFF`) compared to `0220` / `0380` / `0383`. Scanning the VFBL `Fee` and
+    erase-gate routines in CodeFlash (`0x00FA0000..0x00FBFFFF`) recovers the exact runtime SRAM addresses.
+    """
+    raw = bytes(vfbl_code)
+    nvm_job_base: int | None = None
+    erase_cache_addr: int | None = None
+
+    # 1a. Primary VLE match in Fee_Write / Fee_Invalidate:
+    #     e_lis rD, 0x4000|0x4001; e_add16i rD, rD, simm16; e_lbz r0, 0xAE(rD); e_stw rS, 0x88(rD)
+    n = len(raw)
+    for off in range(0, max(0, n - 15), 2):
+        w0 = (raw[off] << 8) | raw[off + 1]
+        if (w0 & 0xFC1F) != 0x7008:
+            continue
+        w1 = (raw[off + 2] << 8) | raw[off + 3]
+        if w1 not in (0xE000, 0xE001, 0xE002):
+            continue
+        reg = (w0 >> 5) & 0x1F
+        hi_adj = w1 & 0x03
+        w2 = (raw[off + 4] << 8) | raw[off + 5]
+        if w2 != (0x1C00 | (reg << 5) | reg):
+            continue
+        simm = struct.unpack_from(">h", raw, off + 6)[0]
+        addr = (((0x4000 + hi_adj) << 16) + simm) & 0xFFFFFFFF
+        w4 = (raw[off + 8] << 8) | raw[off + 9]
+        w5 = (raw[off + 10] << 8) | raw[off + 11]
+        if nvm_job_base is None and w4 == (0x3000 | reg) and w5 == 0x00AE:
+            w7 = (raw[off + 14] << 8) | raw[off + 15]
+            if w7 == 0x0088 and 0x40000000 <= addr < 0x40020000:
+                nvm_job_base = addr
+        if erase_cache_addr is None:
+            lbzx = struct.unpack_from(">I", raw, off + 8)[0]
+            if (lbzx & 0xFFFF07FF) == (0x7C0000AE | (reg << 16)) and raw[off + 12 : off + 14] in (b"\x2a\x10", b"\x2a\x00"):
+                if 0x40000000 <= addr < 0x40020000:
+                    erase_cache_addr = addr
+
+    # 1b. Secondary VLE match via consecutive AUTOSAR Fee_GetStatus (+0x9B) & Fee_GetJobResult (+0x9C) getters:
+    #     e_lis r3, 0x4000..0x4002; e_lbz r3, state(r3); se_blr; [se_illegal]; e_lis r3, ...; e_lbz r3, state+1(r3); se_blr
+    if nvm_job_base is None:
+        for m in re.finditer(
+            rb"\x70\x68\xe0([\x00-\x02])\x30\x63(..)\x00\x04(?:\x00\x00)?\x70\x68\xe0([\x00-\x02])\x30\x63(..)\x00\x04",
+            raw,
+            re.DOTALL,
+        ):
+            a1 = (((0x4000 + m.group(1)[0]) << 16) + struct.unpack(">h", m.group(2))[0]) & 0xFFFFFFFF
+            a2 = (((0x4000 + m.group(3)[0]) << 16) + struct.unpack(">h", m.group(4))[0]) & 0xFFFFFFFF
+            if a2 == a1 + 1 and b"\x00\xae" in raw[max(0, m.start() - 96) : m.start()]:
+                cand = a1 - 0x9B
+                if 0x40000000 <= cand < 0x40020000:
+                    nvm_job_base = cand
+                    break
+
+    return {
+        "nvm_job_base": nvm_job_base,
+        "erase_cache_addr": erase_cache_addr,
+    }
+
+
 def block_crc32(image: bytes | bytearray | memoryview, crc_offset: int) -> int:
     """CRC-32 of a flash block image with its own 4-byte CRC field cut out.
 
