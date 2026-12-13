@@ -1,4 +1,4 @@
-"""RC27 cluster scan and confirmation text, using synthetic passports only."""
+"""RC27 scan and confirmation text, using synthetic passports only."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from contitool.i18n import get_lang, set_lang, tr
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
-def _cluster(
+def _scan_unit(
     pn: str, sw: str, odx: str, gateway: bool, *, bridge: bool = True, target: str = "fpke"
 ) -> DiscoveredEcu:
     ident = [
@@ -59,7 +59,7 @@ def test_failed_readback_reports_a_reason_without_exposing_record_or_path(lang: 
 @pytest.mark.parametrize("gateway", [False, True])
 def test_verified_cluster_status_uses_the_layout_record_count(gateway: bool) -> None:
     for pn, version, count in (("8V0920860E", "2220", 130), ("5NA920740B", "0310", 132)):
-        cluster = _cluster(pn, version, "EV_DashBoardVDDMQBAB", gateway)
+        cluster = _scan_unit(pn, version, "EV_DashBoardVDDMQBAB", gateway)
         assert cluster.officially_supported
         assert str(count) in cluster.access_summary
 
@@ -72,7 +72,7 @@ def test_cluster_scan_distinguishes_incompatible_unverified_and_verified(gateway
         set_lang(lang)
         # #329 has no full passport attached. A synthetic vendor marker, not PN or SW alone,
         # must account for the difference between these two scan results.
-        other = _cluster("3G0920741", "5320", "EV_DashBoardJCIMQBAB", gateway)
+        other = _scan_unit("3G0920741", "5320", "EV_DashBoardJCIMQBAB", gateway)
         assert other.uds_available and not other.memory_access_available
         assert other.access_summary == (
             tr("can.ecus.via_gateway_uds_only") if gateway else tr("common.direct_can_uds_only")
@@ -91,7 +91,7 @@ def test_cluster_scan_distinguishes_incompatible_unverified_and_verified(gateway
             ("3G0920320C", "6170", ""),
             ("5E0920751F", "2800", "EV_DashBoardVDDMQBAB"),
         ):
-            ecu = _cluster(pn, sw, odx, gateway)
+            ecu = _scan_unit(pn, sw, odx, gateway)
             assert not ecu.officially_supported and ecu.support_warning
             assert ecu.display_name == ecu.spec.short_name
             assert pn in ecu.support_warning and sw in ecu.support_warning
@@ -106,15 +106,15 @@ def test_cluster_scan_distinguishes_incompatible_unverified_and_verified(gateway
             assert ecu.access_summary == tr("can.ecus.cluster_memory_unverified", route=route)
             assert "132" not in ecu.access_summary
 
-        verified = _cluster("83A920700D", "5320", "EV_DashBoardAU27X", gateway)
+        verified = _scan_unit("83A920700D", "5320", "EV_DashBoardAU27X", gateway)
         assert verified.officially_supported and verified.memory_access_available
         assert verified.access_summary == (
             tr("can.ecus.via_j533_gateway_ram_bridge_ch_ch", ch=0)
             if gateway
             else tr("can.ecus.direct_can_full_access")
         )
-        assert _cluster("", "", "", gateway).memory_access_available
-        unbridged = _cluster("3G0920320C", "6170", "", True, bridge=False)
+        assert _scan_unit("", "", "", gateway).memory_access_available
+        unbridged = _scan_unit("3G0920320C", "6170", "", True, bridge=False)
         assert not unbridged.memory_access_available
         assert unbridged.access_summary == tr("can.ecus.via_gateway_uds_only")
     finally:
@@ -137,10 +137,10 @@ def test_cluster_status_in_bus_dialog_and_workspace(gateway: bool) -> None:
     bus = BusScreen(conn, runner)
     fpke, kombi = FpkeScreen(conn, runner), KombiScreen(conn, runner)
     for ecu, enabled in (
-        (_cluster("3G0920741", "5320", "EV_DashBoardJCIMQBAB", gateway), False),
-        (_cluster("3G0920741", "5320", "EV_DashBoardJCIMQBAB", gateway, target="kombi"), False),
-        (_cluster("3G0920320C", "6170", "", gateway), True),
-        (_cluster("5E0920751F", "2800", "EV_DashBoardVDDMQBAB", gateway), True),
+        (_scan_unit("3G0920741", "5320", "EV_DashBoardJCIMQBAB", gateway), False),
+        (_scan_unit("3G0920741", "5320", "EV_DashBoardJCIMQBAB", gateway, target="kombi"), False),
+        (_scan_unit("3G0920320C", "6170", "", gateway), True),
+        (_scan_unit("5E0920751F", "2800", "EV_DashBoardVDDMQBAB", gateway), True),
     ):
         is_kombi = ecu.kind == "kombi"
         workspace = kombi if is_kombi else fpke
@@ -149,8 +149,12 @@ def test_cluster_status_in_bus_dialog_and_workspace(gateway: bool) -> None:
         assert bus.tree is not None and bus.details is not None
         card = bus.details.currentWidget()
         assert card is not None
-        badge = next(label for label in card.findChildren(QLabel) if label.text() == ecu.access_summary)
+        caption = tr("ui.bus.memory_unverified") if enabled else ecu.access_summary
+        badge = next(label for label in card.findChildren(QLabel) if label.text() == caption)
         assert badge.property("tone") == "warn"
+        if enabled:
+            assert badge.toolTip() == badge.accessibleDescription() == ecu.access_summary
+            assert not badge.wordWrap()
         buttons = {btn.text(): btn.isEnabled() for btn in card.findChildren(QPushButton)}
         assert buttons[tr("ui.bus.read_sl_7") if is_kombi else tr("ui.bus.read_level_8")] is enabled
         assert buttons[tr("ui.bus.write_eel") if is_kombi else tr("ui.bus.write_dataflash")] is enabled
@@ -187,14 +191,24 @@ def test_cluster_status_in_bus_dialog_and_workspace(gateway: bool) -> None:
                 lbl.text() for lbl in page.findChildren(QLabel)
             ]
 
-    confirmed = _cluster("5NA920740B", "0310", "EV_DashBoardVDDMQBAB", gateway)
+    confirmed = _scan_unit("5NA920740B", "0310", "EV_DashBoardVDDMQBAB", gateway)
     kombi.open_from_ident(confirmed.to_ident_dict())
     if gateway:
         assert kombi.pill_source.text() == tr("ui.kombi.via_j533_gateway_uds_sl_7")
 
 
-@pytest.mark.parametrize("odx", ["EV_DashBoardJCIMQBAB", "EV_DashBoardVDDMQBAB"])
-def test_cluster_warning_retranslates_without_modifying_scan(odx: str) -> None:
+@pytest.mark.parametrize(
+    ("target", "pn", "sw", "odx"),
+    [
+        ("fpke", "5E0920751F", "2800", "EV_DashBoardJCIMQBAB"),
+        ("kombi", "5E0920751F", "2800", "EV_DashBoardVDDMQBAB"),
+        ("bcm", "5Q0937084CG", "9999", ""),
+        ("mrr", "3Q0907572B", "9999", ""),
+        ("ars4b", "2Q0907572AA", "9999", ""),
+        ("elv", "2Q0905861", "9999", ""),
+    ],
+)
+def test_warning_retranslates_without_modifying_scan(target: str, pn: str, sw: str, odx: str) -> None:
     from PySide6.QtWidgets import QApplication, QLabel
 
     from contitool.gui.connection import CanConnection
@@ -206,7 +220,7 @@ def test_cluster_warning_retranslates_without_modifying_scan(odx: str) -> None:
     original = get_lang()
     try:
         set_lang("en")
-        ecu = _cluster("5E0920751F", "2800", odx, True)
+        ecu = _scan_unit(pn, sw, odx, True, target=target)
         recorded = ecu.to_ident_dict()
         conn = CanConnection()
         bus = BusScreen(conn, OperationRunner())
@@ -214,7 +228,7 @@ def test_cluster_warning_retranslates_without_modifying_scan(odx: str) -> None:
         for language in ("ru", "tr", "zh", "en"):
             set_lang(language)
             app.processEvents()
-            expected = _cluster("5E0920751F", "2800", odx, True).support_warning
+            expected = _scan_unit(pn, sw, odx, True, target=target).support_warning
             assert bus.tree is not None and bus.details is not None
             card = bus.details.currentWidget()
             assert card is not None

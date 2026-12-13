@@ -29,7 +29,7 @@ class _Node(QPushButton):
         self.setMinimumHeight(66)
         detail = ecu.display_name
         self.setAccessibleName(f"{ecu.diag_addr} {detail} {ecu.part_number}")
-        self.setToolTip(ecu.unsupported_reason or ecu.localized_support_warning or ecu.access_summary)
+        self.setToolTip(ecu.localized_support_warning or ecu.access_summary)
         line = QHBoxLayout(self)
         line.setContentsMargins(11, 6, 10, 6)
         line.setSpacing(12)

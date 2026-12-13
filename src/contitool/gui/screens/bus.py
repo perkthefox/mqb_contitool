@@ -27,6 +27,7 @@ from contitool.can.ecus import (
 )
 from contitool.gui import motion
 from contitool.gui.connection import CanConnection, ensure_ready
+from contitool.gui.diagnostics import ScanFaults
 from contitool.gui.screens.fpke import FpkeDtcDialog
 from contitool.gui.theme import mono_font, set_tone, ui_font
 from contitool.gui.widgets.page import (
@@ -81,8 +82,7 @@ class BusScreen(QWidget):
         self.mrr_loaded: bool = False
         self.ars4b_loaded: bool = False
         self.elv_loaded: bool = False
-        self._dtc_cache: dict[str, list[dict[str, Any]]] = {}
-        self._status_cache: dict[str, tuple[str, str]] = {}
+        self._faults: dict[str, ScanFaults] = {}
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -106,8 +106,7 @@ class BusScreen(QWidget):
 
     def set_scan_result(self, result: BusScanResult) -> None:
         # A previous scan can contain a different physical ECU at the same address.
-        self._dtc_cache.clear()
-        self._status_cache.clear()
+        self._faults.clear()
         self._scan_time = datetime.now().strftime("%H:%M:%S")
         self.scan_result = result
         self.refresh()
@@ -117,8 +116,7 @@ class BusScreen(QWidget):
             self.scan_result = None
             self._selected_address = ""
             self._scan_time = ""
-            self._dtc_cache.clear()
-            self._status_cache.clear()
+            self._faults.clear()
             self.refresh()
 
     def set_loaded_flags(
@@ -309,28 +307,34 @@ class BusScreen(QWidget):
         sec.set_text(ecu.part_number)
         sec.lbl_title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         sec.lbl_title.setFont(mono_font(15, bold=True))
+        unverified_cluster = ecu.kind in ("fpke", "kombi") and not ecu.officially_supported
         if ecu.unsupported_reason:
             tone = "err"
-        elif ecu.in_fbl or (ecu.kind in ("fpke", "kombi") and not ecu.officially_supported):
+        elif ecu.in_fbl or unverified_cluster:
             tone = "warn"
         elif ecu.memory_access_available:
             tone = "ok"
         else:
             tone = "info"
-        badge = status_readout(ecu.access_summary, tone)
+        # The route is already in the scan header. Keep the compatibility verdict
+        # on one line and expose the exact channel to readers and on hover.
+        access = ecu.access_summary
+        if unverified_cluster and ecu.memory_access_available and not ecu.in_fbl and not ecu.unsupported_reason:
+            badge = status_readout(tr("ui.bus.memory_unverified"), tone)
+            badge.setToolTip(access)
+            badge.setAccessibleDescription(access)
+        else:
+            badge = status_readout(access, tone)
         badge.setMaximumWidth(360)
         badge.setWordWrap(badge.sizeHint().width() > 350)
         sec.head.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        if ecu.unsupported_reason:
-            un_box = Callout("err")
-            un_box.label.setText(ecu.unsupported_reason)
-            sec.body.addWidget(un_box)
-        elif warning := ecu.localized_support_warning:
-            sup_tone = ecu.support_warning_tone if ecu.support_warning_tone in ("warn", "info") else "warn"
-            sup_box = Callout(sup_tone)
-            sup_box.label.setText(warning)
-            sec.body.addWidget(sup_box)
+        if warning := ecu.localized_support_warning:
+            warning_tone = ecu.support_warning_tone if ecu.support_warning_tone in ("warn", "info") else "warn"
+            box = Callout("err" if ecu.unsupported_reason else warning_tone)
+            box.label.setTextFormat(Qt.TextFormat.PlainText)
+            box.label.setText(warning)
+            sec.body.addWidget(box)
 
         # Compact tabular passport columns
         vals = {it.get("did", ""): it.get("value", "").strip() for it in ecu.ident}
@@ -373,19 +377,20 @@ class BusScreen(QWidget):
         layout.addWidget(sec)
         dtc = Section()
         dtc.set_text(tr("common.fault_codes_dtc"))
-        st_entry = self._status_cache.get(ecu.diag_addr)
-        dtcs = self._dtc_cache.get(ecu.diag_addr)
-        if st_entry is not None:
+        faults = self._faults.get(ecu.diag_addr)
+        if faults is not None:
             strip = QFrame()
             strip.setObjectName("ResultStrip")
             sl = QHBoxLayout(strip)
             sl.setContentsMargins(12, 5, 12, 5)
             sl.setSpacing(10)
-            lbl_st = QLabel(st_entry[0])
+            lbl_st = QLabel()
+            lbl_st.setTextFormat(Qt.TextFormat.PlainText)
+            lbl_st.setText(faults.summary(ecu.diag_addr, ecu.kind))
             lbl_st.setWordWrap(True)
-            set_tone(lbl_st, st_entry[1])
+            set_tone(lbl_st, faults.tone)
             sl.addWidget(lbl_st, 1)
-            if dtcs:
+            if faults.rows:
                 btn_list = button(
                     tr("common.list"),
                     "Chip",
@@ -568,6 +573,7 @@ class BusScreen(QWidget):
     def _read_ecu_dtcs(self, ecu: DiscoveredEcu) -> None:
         if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
+        scan = self.scan_result
         port, iface = self.conn.port, self.conn.interface
 
         def task(rep: Any) -> dict[str, Any]:
@@ -582,31 +588,14 @@ class BusScreen(QWidget):
             )
 
         def done(res: dict[str, Any]) -> None:
-            if not _qt_valid(self):
+            if not _qt_valid(self) or scan is not self.scan_result:
                 return
-            dtcs = list(res.get("dtcs") or [])
-            self._dtc_cache[ecu.diag_addr] = dtcs
-            if dtcs:
-                act = int(res.get("active_count", 0))
-                sto = int(res.get("stored_count", 0))
-                preview = "; ".join(f"{d['display']} — {d['description']}" for d in dtcs[:2])
-                msg = tr(
-                    "ui.bus.diag_addr_dtcs_count_dtc_s_act",
-                    diag_addr=ecu.diag_addr,
-                    dtcs_count=len(dtcs),
-                    act=act,
-                    sto=sto,
-                    preview=preview,
-                )
-                tone = "warn" if act > 0 else "info"
-            else:
-                msg = tr("ui.bus.diag_addr_no_fault_codes", diag_addr=ecu.diag_addr)
-                tone = "ok"
-            self._status_cache[ecu.diag_addr] = (msg, tone)
-            self.note.emit(msg)
+            faults = ScanFaults.from_read(res)
+            self._faults[ecu.diag_addr] = faults
+            self.note.emit(faults.summary(ecu.diag_addr, ecu.kind))
             self.refresh()
             if (
-                dtcs
+                faults.rows
                 and self.window().isVisible()
                 and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
             ):
@@ -621,6 +610,7 @@ class BusScreen(QWidget):
     def _clear_ecu_dtcs(self, ecu: DiscoveredEcu) -> None:
         if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
+        scan = self.scan_result
         port, iface = self.conn.port, self.conn.interface
 
         def task(rep: Any) -> dict[str, Any]:
@@ -635,11 +625,10 @@ class BusScreen(QWidget):
             )
 
         def done(res: dict[str, Any]) -> None:
-            if not _qt_valid(self):
+            if not _qt_valid(self) or scan is not self.scan_result:
                 return
-            self._dtc_cache[ecu.diag_addr] = []
+            self._faults[ecu.diag_addr] = ScanFaults(cleared=True)
             msg = f"[{ecu.diag_addr}] " + str(res.get("summary") or tr("ui.bus.dtcs_cleared"))
-            self._status_cache[ecu.diag_addr] = (msg, "ok")
             self.note.emit(msg)
             self.refresh()
 
@@ -650,11 +639,11 @@ class BusScreen(QWidget):
         )
 
     def _show_dtc_dialog(self, ecu: DiscoveredEcu) -> None:
-        dtcs = self._dtc_cache.get(ecu.diag_addr) or []
-        if not dtcs:
+        faults = self._faults.get(ecu.diag_addr)
+        if not faults or not faults.rows:
             return
         dlg = FpkeDtcDialog(
-            dtcs,
+            list(faults.rows),
             part_number=f"[{ecu.diag_addr}] {ecu.part_number}",
             family=ecu.kind,
             clear_callback=None,

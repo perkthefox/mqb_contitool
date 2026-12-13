@@ -15,9 +15,10 @@ from contitool.can import FoundAdapter
 from contitool.gui import connection, motion, theme
 from contitool.gui.app import create_window
 from contitool.gui.can_session import TraceRow
+from contitool.gui.diagnostics import ScanFaults
 from contitool.gui.dialogs.settings import SettingsDialog
 from contitool.gui.widgets.page import TextResultDialog
-from contitool.i18n import get_lang, set_lang
+from contitool.i18n import get_lang, set_lang, tr
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -308,15 +309,69 @@ def test_scan_tree_switches_context_without_carrying_over_an_old_result(desktop)
     win.switch_ecu_view("bus")
     bus.tree.nodes[1].click()
     assert bus._selected_address == "17" and bus.details.currentIndex() == 1
-    bus._status_cache["17"] = ("Old fault count", "warn")
-    bus._dtc_cache["17"] = []
+    bus._faults["17"] = ScanFaults(cleared=True)
     set_lang("ru")
     app.processEvents()
     assert bus.tree.nodes[1].isChecked() and bus.details.currentIndex() == 1
-    assert "17" in bus._status_cache
+    assert bus._faults["17"].cleared
     bus.set_scan_result(result)
-    assert not bus._dtc_cache and not bus._status_cache
+    assert not bus._faults
     assert bus._selected_address == "17" and not win.runner.is_busy
+
+
+def test_scan_faults_retranslate_and_ignore_callbacks_for_a_different_scan(desktop, monkeypatch) -> None:
+    from PySide6.QtWidgets import QLabel
+
+    from contitool.can.ecus import BusScanResult, DiscoveredEcu
+    from contitool.core import dtc
+    from contitool.gui.screens import bus as bus_page
+
+    app, win = desktop
+    bus = win.bus_screen
+    ecu = DiscoveredEcu("bcm", "09", 0x70E, 0x778, [])
+    bus.set_scan_result(BusScanResult("direct", [ecu]))
+    callbacks = []
+    monkeypatch.setattr(bus_page, "ensure_ready", lambda *_: True)
+    monkeypatch.setattr(win.runner, "run_task", lambda *_, on_success: callbacks.append(on_success))
+    monkeypatch.setattr(bus, "_show_dtc_dialog", lambda *_: None)
+
+    def shown(text):
+        return any(text in label.text() for label in bus.details.currentWidget().findChildren(QLabel))
+
+    code, (display, _, english) = next(iter(dtc.BCM_DTCS.items()))
+    recorded = {"code_int": code, "display": display, "description": english}
+    result = {"dtcs": [recorded], "active_count": 1, "stored_count": 0}
+    bus._read_ecu_dtcs(ecu)
+    callbacks.pop()(result)
+    app.processEvents()
+    for language in ("ru", "tr", "zh", "en"):
+        set_lang(language)
+        app.processEvents()
+        assert shown(dtc.describe_bcm(code)[1])
+        assert recorded["description"] == english
+        assert bus._faults["09"].tone == "warn"
+
+    bus._clear_ecu_dtcs(ecu)
+    callbacks.pop()({"summary": "Fault codes cleared."})
+    app.processEvents()
+    set_lang("ru")
+    app.processEvents()
+    assert shown(tr("ui.bus.dtcs_cleared"))
+    assert not bus._faults["09"].rows
+
+    bus._read_ecu_dtcs(ecu)
+    callbacks.pop()({"dtcs": []})
+    app.processEvents()
+    assert shown(tr("ui.bus.diag_addr_no_fault_codes", diag_addr="09"))
+
+    # QTimer submits the result on the next event-loop turn, after another scan.
+    for action, reply in ((bus._read_ecu_dtcs, result), (bus._clear_ecu_dtcs, {})):
+        action(ecu)
+        callbacks.pop()(reply)
+        bus.set_scan_result(BusScanResult("direct", [ecu]))
+        app.processEvents()
+        assert not bus._faults
+        assert shown(tr("ui.bus.fault_codes_have_not_been_read_ecu"))
 
 
 def test_primary_and_semantic_colors_have_readable_contrast() -> None:

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QFrame, QGridLayout, QLabel, QWidget
 
 from contitool.can import unsupported_ecu_reason
 from contitool.can.bridge import BRIDGE_NATIVE_INTERFACES
-from contitool.can.ecus import cluster_support_info
+from contitool.can.ecus import cluster_support_info, slave_support_info
 from contitool.core.elv import is_elv_ident
 from contitool.core.fpke import is_fpke_ident
 from contitool.core.kombi import is_kombi_ident
@@ -48,6 +48,10 @@ class EcuFoundDialog(Dialog):
             other_vendor = bool(support.get("non_continental"))
             if not unsupported:
                 unsupported = support_warning if other_vendor else mem_unavail
+        elif support_warning:
+            details = slave_support_info(ecu_kind, ident.get("ident") or [])
+            if details and details.get("warning"):
+                support_warning = str(details["warning"])
         in_fbl = (
             bool(ident.get("in_fbl"))
             and not unsupported
@@ -142,10 +146,12 @@ class EcuFoundDialog(Dialog):
         support_tone = str(ident.get("support_warning_tone") or "warn")
         if support_warning and not unsupported:
             sup_box = Callout(support_tone if support_tone in ("warn", "info") else "warn")
+            sup_box.label.setTextFormat(Qt.TextFormat.PlainText)
             sup_box.label.setText(support_warning)
             self.body.addWidget(sup_box)
         if unsupported:
             err = Callout("err")
+            err.label.setTextFormat(Qt.TextFormat.PlainText)
             err.label.setText(unsupported)
             self.body.addWidget(err)
             self.btn_ok = None

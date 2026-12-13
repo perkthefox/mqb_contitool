@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from contitool.core.dtc import status_text
@@ -38,3 +39,44 @@ def display_fault(record: Mapping[str, Any], family: str) -> dict[str, Any]:
     if status is not None and 0 <= status <= 0xFF:
         row["status_text"] = status_text(status)
     return row
+
+
+@dataclass(frozen=True)
+class ScanFaults:
+    """One ECU's result. The enclosing scan owns its lifetime and the view owns the language."""
+
+    rows: tuple[dict[str, Any], ...] = ()
+    active: int = 0
+    stored: int = 0
+    cleared: bool = False
+
+    @classmethod
+    def from_read(cls, result: Mapping[str, Any]) -> ScanFaults:
+        return cls(
+            tuple(result.get("dtcs") or ()),
+            int(result.get("active_count", 0)),
+            int(result.get("stored_count", 0)),
+        )
+
+    @property
+    def tone(self) -> str:
+        if not self.rows:
+            return "ok"
+        return "warn" if self.active else "info"
+
+    def summary(self, address: str, family: str) -> str:
+        if self.cleared:
+            return f"[{address}] " + tr("ui.bus.dtcs_cleared")
+        if not self.rows:
+            return tr("ui.bus.diag_addr_no_fault_codes", diag_addr=address)
+        preview = " · ".join(
+            f"{row['display']} — {display_fault(row, family)['description']}" for row in self.rows[:2]
+        )
+        return tr(
+            "ui.bus.diag_addr_dtcs_count_dtc_s_act",
+            diag_addr=address,
+            dtcs_count=len(self.rows),
+            act=self.active,
+            sto=self.stored,
+            preview=preview,
+        )

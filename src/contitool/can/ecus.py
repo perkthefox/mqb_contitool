@@ -15,7 +15,11 @@ import dataclasses
 import time
 from typing import Any
 
-from contitool.can.bridge import BRIDGE_NATIVE_INTERFACES, bridge_bus_label, bridge_bus_ok
+from contitool.can.bridge import (
+    BRIDGE_NATIVE_INTERFACES,
+    bridge_bus_label,
+    bridge_bus_ok,
+)
 from contitool.can.transport import J533CanLink
 from contitool.i18n import localized, source_text, tr
 from contitool.progress import NULL_REPORTER, OperationReporter
@@ -187,6 +191,29 @@ def cluster_support_info(
     return fpke_support_info(ident, f187=f187, f189=f189)
 
 
+def slave_support_info(kind: str, ident: list[dict[str, str]]) -> dict[str, Any] | None:
+    """Derive a support verdict from an existing passport without starting another scan."""
+    if kind in ("fpke", "kombi"):
+        return cluster_support_info(kind, ident)
+    if kind == "bcm":
+        from contitool.core.bcm import bcm_support_info
+
+        return bcm_support_info(ident)
+    if kind == "mrr":
+        from contitool.core.mrr import mrr_support_info
+
+        return mrr_support_info(ident)
+    if kind == "ars4b":
+        from contitool.core.ars4b import ars4b_support_info
+
+        return ars4b_support_info(ident)
+    if kind == "elv":
+        from contitool.core.elv import elv_detect_profile
+
+        return elv_detect_profile(ident)
+    return None
+
+
 @dataclasses.dataclass
 class DiscoveredEcu:
     """One control unit discovered during a CAN bus scan."""
@@ -267,8 +294,18 @@ class DiscoveredEcu:
     @property
     def localized_support_warning(self) -> str | None:
         """Render the current UI language without rewriting the recorded scan."""
-        if self.support_warning and self.kind in ("fpke", "kombi"):
-            return cluster_support_info(self.kind, self.ident)["warning"] or self.support_warning
+        if self.unsupported:
+            if self.kind == "j533":
+                from contitool.can.workflows import unsupported_ecu_reason
+
+                return unsupported_ecu_reason(self.ident) or self.unsupported
+            if self.kind == "fpke" and not self.via_gateway and self.unsupported == self.memory_unavailable_reason:
+                return tr("can.ecus.direct_fpk_e_memory_operations_without_j533")
+            return self.unsupported
+        if self.support_warning:
+            support = slave_support_info(self.kind, self.ident)
+            if support and support.get("warning"):
+                return str(support["warning"])
         return self.support_warning
 
     @property
@@ -489,7 +526,11 @@ def _probe_uds_1003(link: J533CanLink, tx_id: int, rx_id: int, *, timeout: float
 
 
 def _build_gateway_ecu(link: J533CanLink, in_fbl: bool, reporter: OperationReporter) -> DiscoveredEcu:
-    from contitool.can.workflows import APP_ONLY_DIDS, LINK_ERRORS, unsupported_ecu_reason
+    from contitool.can.workflows import (
+        APP_ONLY_DIDS,
+        LINK_ERRORS,
+        unsupported_ecu_reason,
+    )
 
     spec = ECU_SPEC_BY_KIND["j533"]
     ident = _read_ident_dids(link, reporter=reporter)
@@ -530,25 +571,7 @@ def _build_gateway_ecu(link: J533CanLink, in_fbl: bool, reporter: OperationRepor
 
 def _apply_slave_support(ecu: DiscoveredEcu) -> DiscoveredEcu:
     """Report ECU capabilities and warn on unverified variants without disabling their reads."""
-    sup: dict[str, Any] | None = None
-    if ecu.kind in ("fpke", "kombi"):
-        sup = cluster_support_info(ecu.kind, ecu.ident)
-    elif ecu.kind == "bcm":
-        from contitool.core.bcm import bcm_support_info
-
-        sup = bcm_support_info(ecu.ident)
-    elif ecu.kind == "mrr":
-        from contitool.core.mrr import mrr_support_info
-
-        sup = mrr_support_info(ecu.ident)
-    elif ecu.kind == "ars4b":
-        from contitool.core.ars4b import ars4b_support_info
-
-        sup = ars4b_support_info(ecu.ident)
-    elif ecu.kind == "elv":
-        from contitool.core.elv import elv_detect_profile
-
-        sup = elv_detect_profile(ecu.ident)
+    sup = slave_support_info(ecu.kind, ecu.ident)
     if sup is not None:
         ecu.officially_supported = bool(sup.get("verified", True)) and not ecu.unsupported
         ecu.support_warning = sup.get("warning")
