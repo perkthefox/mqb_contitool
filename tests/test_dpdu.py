@@ -6,6 +6,7 @@ import ctypes as C
 from pathlib import Path
 import threading
 import time
+from collections import defaultdict
 
 import can
 import pytest
@@ -63,7 +64,7 @@ class FakePduApi:
         self.extra_rx: list[tuple[int, bytes, bytes]] = []  # (id, data, flags) injected by a test
         self.destructed = False
         self.next_cop = 1
-        self.tx_open: list[int] = []  # send primitives the "VCI" has not finished yet
+        self.tx_open: dict[int, list[int]] = defaultdict(list)  # pending send primitives per logical link
         self.max_open = 0
         self.fail_next_send = False
         self.fail_connects = 0  # PDUConnect calls that answer PDU_ERR_COMM_PC_TO_VCI_FAILED
@@ -187,7 +188,7 @@ class FakePduApi:
                 self._queue_status(hcll, hcop._obj.value, dpdu.COPST_DONE[0])
             if cop != COPT_SENDRECV or not size:
                 return 0  # STARTCOMM/STOPCOMM and the receive-only primitive
-            self.tx_open.append(hcop._obj.value)
+            self.tx_open[hcll].append(hcop._obj.value)
             if self.nonraw_silent:
                 return 0
             ids = self.nonraw_links[hcll]
@@ -207,13 +208,13 @@ class FakePduApi:
             self.calls.append(("stopcomm" if cop == COPT_STOPCOMM else "startcomm", hcll))
             if cop == COPT_STOPCOMM:
                 hcop._obj.value = self.next_cop
-                self.tx_open.append(self.next_cop)
+                self.tx_open[hcll].append(self.next_cop)
                 self.next_cop += 1
                 return 0
         else:
             hcop._obj.value = self.next_cop
-            self.tx_open.append(self.next_cop)
-            self.max_open = max(self.max_open, len(self.tx_open))
+            self.tx_open[hcll].append(self.next_cop)
+            self.max_open = max(self.max_open, len(self.tx_open[hcll]))
             self.next_cop += 1
             raw = bytes(data[:size])
             self._result(raw, b"\x00\x00\x00\x01")  # echo of our own frame
@@ -242,9 +243,9 @@ class FakePduApi:
             return self._get_event(*args)
 
     def _get_event(self, _hmod, hcll, out) -> int:
-        if hcll != self.monitor and self.tx_open and not self.events[hcll]:
+        if hcll != self.monitor and self.tx_open[hcll] and not self.events[hcll]:
             # the VCI finishes one send primitive per poll (it really takes ~3.5 ms each)
-            cop = self.tx_open.pop(0)
+            cop = self.tx_open[hcll].pop(0)
             if self.fail_next_send:
                 self.fail_next_send = False
                 self.events[hcll].append(EventItem(IT_ERROR, cop, None, 0, None))
@@ -261,6 +262,8 @@ class FakePduApi:
     def PDUCancelComPrimitive(self, _hmod, hcll, hcop) -> int:  # noqa: N802
         self.calls.append(("cancel", hcll, hcop))
         with self._lock:  # as the driver does: the cancelled primitive reports PDU_COPST_CANCELLED on its link
+            if hcop in self.tx_open[hcll]:
+                self.tx_open[hcll].remove(hcop)
             self._queue_status(hcll, hcop, dpdu.COPST_DONE[1])
         return 0
 
@@ -1528,7 +1531,7 @@ class UnstartedCan1PduApi(UdsCapablePduApi):
             raw = bytes(data[:size])
             if self.can1_started or not self.needs_start:
                 hcop._obj.value = self.next_cop
-                self.tx_open.append(self.next_cop)
+                self.tx_open[hcll].append(self.next_cop)
                 self.next_cop += 1
                 self._result(raw, b"\x00\x00\x00\x01")
                 if raw[:4] == (0x6F0).to_bytes(4, "big") and raw[4:] == LOADER_SYNC:
@@ -1542,7 +1545,7 @@ class UnstartedCan1PduApi(UdsCapablePduApi):
             return 0
         if raw_tx and self.needs_start and not self.can1_started:
             hcop._obj.value = self.next_cop
-            self.tx_open.append(self.next_cop)
+            self.tx_open[hcll].append(self.next_cop)
             self.next_cop += 1
             self._result(bytes(data[:size]), b"\x00\x00\x00\x01")  # echoed, never on the bus
             self.lost_frames += 1
@@ -2043,8 +2046,8 @@ def test_slow_rawmode_vci_raises_tx_window_and_drops_back_on_queue_full(monkeypa
                 self.queue_full_once = False
                 return dpdu.ERR_TX_QUEUE_FULL
             rc = super()._start_cop(hmod, hcll, cop, size, data, ctrl, tag, hcop)
-            if rc == 0 and hcll != self.monitor and cop == COPT_SENDRECV and self.tx_open:
-                self.pending_due.append((self.tx_open.pop(), clock[0] + self.delay))
+            if rc == 0 and hcll != self.monitor and cop == COPT_SENDRECV and self.tx_open[hcll]:
+                self.pending_due.append((self.tx_open[hcll].pop(), clock[0] + self.delay))
                 self.max_open = max(self.max_open, len(self.pending_due))
             return rc
 

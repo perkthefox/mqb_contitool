@@ -90,7 +90,7 @@ def test_cancellation_by_driver_is_never_an_acknowledgement_for_a_pending_send(l
     frame = can.Message(arbitration_id=0x123, data=b"\x01", is_extended_id=False)
     bus.send(frame)
     with driver._lock:
-        operation = driver.tx_open.pop()
+        operation = driver.tx_open[bus.h_tx].pop()
         _queue(driver, bus.h_tx, dpdu.IT_STATUS, operation, C.c_uint32(dpdu.COPST_DONE[1]))
         before = driver.next_cop
     with pytest.raises(can.CanOperationError):
@@ -361,5 +361,56 @@ def test_nonblocking_send_does_not_poison_a_healthy_busy_fixed_id_link() -> None
             assert not bus.spent and driver.next_cop == before
         bus.send(frame, timeout=0.5)
         assert driver.next_cop == before + 1
+    finally:
+        bus.shutdown()
+
+
+def test_timeout_cleanup_does_not_race_the_fixed_id_receiver(monkeypatch: pytest.MonkeyPatch) -> None:
+    driver = FakePduApi()
+    driver.rawmode_ok = False
+    bus = DPduBus(dll=driver)
+    driver.nonraw_silent = True
+    frame = can.Message(arbitration_id=0x710, data=b"\x00", is_extended_id=False)
+    competing_polls = []
+    cancel = driver.PDUCancelComPrimitive
+
+    def receiver_could_poll() -> bool:
+        if not bus._rx_lock.acquire(timeout=0.05):
+            return False
+        bus._rx_lock.release()
+        return True
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool, monkeypatch.context() as patch:
+            def observe_cancel(*args):
+                competing_polls.append(pool.submit(receiver_could_poll).result(timeout=1))
+                return cancel(*args)
+
+            patch.setattr(driver, "PDUCancelComPrimitive", observe_cancel)
+            patch.setattr(driver, "_get_event", lambda *_args: dpdu.ERR_EVENT_QUEUE_EMPTY)
+            bus.send(frame)
+            with pytest.raises(can.CanOperationError):
+                bus.send(frame, timeout=0.03)
+            assert bus.spent
+            assert competing_polls == [False]
+    finally:
+        bus.shutdown()
+
+
+def test_fixed_id_completion_belongs_only_to_its_originating_link() -> None:
+    driver = FakePduApi()
+    driver.rawmode_ok = False
+    bus = DPduBus(dll=driver)
+    driver.nonraw_silent = True
+    try:
+        first, second, *_ = bus.nonraw
+        with bus._rx_lock:
+            bus.send(can.Message(arbitration_id=second, data=b"\x00", is_extended_id=False))
+            pending = set(bus._tx_in_flight)
+            assert len(pending) == 1
+            bus._drain(bus.nonraw[first])
+            assert set(bus._tx_in_flight) == pending
+            bus._drain(bus.nonraw[second])
+            assert not bus._tx_in_flight
     finally:
         bus.shutdown()

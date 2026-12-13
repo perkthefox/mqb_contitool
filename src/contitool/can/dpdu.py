@@ -1757,28 +1757,34 @@ class DPduBus(can.BusABC):
                     saw_queue_full = True
                     self._tx_slow_streak = 0
                     self._tx_window = MAX_TX_IN_FLIGHT
+                if time.monotonic() > end:
+                    # An RX poll on the same link must not consume cancellation
+                    # events or race cleanup after we examined the pending set.
+                    self._cancel_stalled_tx(tx_link)
+                    if saw_queue_full:
+                        raise can.CanOperationError(tr("can.dpdu.d_pdu_vci_send_queue_full"))
+                    # The previous frame never finished. From the PC side two causes look the same: nothing on the bus
+                    # acknowledges it (no ECU power, wiring, termination), or the VCI's own service hung (#113.log). The
+                    # empty event queue the driver keeps returning is answered by the DLL locally, so it proves neither.
+                    raise can.CanOperationError(tr("can.dpdu.d_pdu_frame_never_went_out_either"))
             finally:
                 if shared is not None:
                     shared.release()
             waited = True
-            if time.monotonic() > end:
-                # Mark the link unusable first: _check_rx re-raises whatever killed the receive thread, and if it
-                # does, `spent` must already be set or the kept-open session hands this dead bus out again.
-                self.spent = True
-                stuck_links = set()
-                for stuck_link, stuck in list(self._tx_in_flight):
-                    self._try("PDUCancelComPrimitive", self.hmod, stuck_link, stuck)
-                    stuck_links.add(stuck_link)
-                for link in stuck_links | {tx_link}:
-                    self._drain(link)
-                self._check_rx()
-                if saw_queue_full:
-                    raise can.CanOperationError(tr("can.dpdu.d_pdu_vci_send_queue_full"))
-                # The previous frame never finished. From the PC side two causes look the same: nothing on the bus
-                # acknowledges it (no ECU power, wiring, termination), or the VCI's own service hung (#113.log). The
-                # empty event queue the driver keeps returning is answered by the DLL locally, so it proves neither.
-                raise can.CanOperationError(tr("can.dpdu.d_pdu_frame_never_went_out_either"))
             time.sleep(0.0005)
+
+    def _cancel_stalled_tx(self, tx_link: int) -> None:
+        """Cancel each stalled operation on its own link, under the fixed-ID receive lock."""
+        # Mark the link unusable first: _check_rx re-raises whatever killed the receive thread, and if it
+        # does, `spent` must already be set or the kept-open session hands this dead bus out again.
+        self.spent = True
+        stuck_links = set()
+        for stuck_link, stuck in list(self._tx_in_flight):
+            self._try("PDUCancelComPrimitive", self.hmod, stuck_link, stuck)
+            stuck_links.add(stuck_link)
+        for link in stuck_links | {tx_link}:
+            self._drain(link)
+        self._check_rx()
 
     def _stopcomm(self, link: int) -> None:
         """STOPCOMM on a send link, waiting up to a second for it like ODIS does. Whatever the VCI answers,
