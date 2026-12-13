@@ -15,8 +15,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from contitool.core.ars4b import ars4b_describe_patched_swap, ars4b_describe_swap_table
+from contitool.core.ars4b import ars4b_describe_swap_table
 from contitool.gui import icons, theme
+from contitool.gui.ars4b.reports import feature_rows
 from contitool.gui.widgets.page import Callout, Section, hint, status_readout
 from contitool.i18n import tr
 
@@ -192,7 +193,7 @@ class RadarOverview(QWidget):
         patch = patch if isinstance(patch, dict) else {}
         firmware = []
         if patch.get("swap_patched"):
-            firmware = patch.get("swap_rows") or ars4b_describe_patched_swap(patch.get("swap_groups") or [])
+            firmware = feature_rows(patch)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)

@@ -78,6 +78,31 @@ def normalize_dtcs(raw_dtcs: list[dict[str, Any]] | None) -> list[dict[str, Any]
     return active + stored
 
 
+def feature_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """Refresh captions in a saved table without changing its order, codes or flags."""
+    saved = report.get("swap_rows") or []
+    groups = report.get("swap_groups")
+    if not isinstance(groups, (tuple, list)):
+        return saved
+    try:
+        fresh = ars4b_describe_patched_swap(groups)
+    except (ValueError, TypeError):
+        # Older reports may contain only a display table or a non-numeric group name.
+        return saved
+    if not saved:
+        return fresh
+
+    captions = {row["code"]: row for row in fresh}
+    result = []
+    for row in saved:
+        match = captions.get(row.get("code"))
+        if match and row.get("level") == match["level"] and row.get("active") == match["active"]:
+            labels = {key: match[key] for key in ("label", "group_title", "status_text")}
+            row = {**row, **labels}
+        result.append(row)
+    return result
+
+
 def format_inspection(rep: dict[str, Any]) -> str:
     state_ru = {"stock": source_text("labels.ars4b.reports.stock", "ru"), "patched": source_text("labels.ars4b.reports.patched", "ru"), "unexpected": source_text("labels.ars4b.reports.unexpected", "ru")}
     state_en = {"stock": source_text("labels.ars4b.reports.stock", "en"), "patched": source_text("labels.ars4b.reports.patched", "en"), "unexpected": source_text("labels.ars4b.reports.unexpected", "en")}
@@ -120,7 +145,7 @@ def format_inspection(rep: dict[str, Any]) -> str:
                 mode_lbl=mode_lbl,
             )
         )
-        sw_rows = rep.get("swap_rows") or ars4b_describe_patched_swap(sw_g)
+        sw_rows = feature_rows(rep)
         for row in sw_rows:
             lines.append(f"  • {row.get('code', '—')} — {row.get('label', '—')} ({row.get('status_text', '')})")
     else:

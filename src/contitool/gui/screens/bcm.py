@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import json
-from pathlib import Path
 import secrets as _py_secrets
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -50,13 +50,17 @@ from contitool.core.fpke import is_fpke_dflash
 from contitool.core.kombi import is_kombi_dflash
 from contitool.gui.connection import CanConnection, ensure_ready
 from contitool.gui.theme import mono_font, set_tone
+from contitool.gui.widgets.commands import CommandMenu
+from contitool.gui.widgets.fault_table import fault_summary, fault_table
+from contitool.gui.widgets.fields import WrappingComboBox, field_box, ledger_row
+from contitool.gui.widgets.labels import WrapCheckBox
 from contitool.gui.widgets.page import (
-    copy_button,
     Callout,
     Dialog,
     Section,
     button,
     clear_layout,
+    copy_button,
     divider,
     group_label,
     hint,
@@ -64,9 +68,6 @@ from contitool.gui.widgets.page import (
     set_pill,
     status_readout,
 )
-from contitool.gui.widgets.fields import WrappingComboBox, field_box, ledger_row
-from contitool.gui.widgets.commands import CommandMenu
-from contitool.gui.widgets.labels import WrapCheckBox
 from contitool.gui.widgets.unit_screen import UnitScreen
 from contitool.gui.worker import OperationRunner
 from contitool.i18n import subscribe_lang_change, tr
@@ -1201,65 +1202,11 @@ class BcmScreen(UnitScreen):
             lbl.setObjectName("Hint")
             sec.body.addWidget(lbl)
         else:
-            n_active = sum(1 for d in self._dtcs if d.get("active"))
-            n_stored = len(self._dtcs) - n_active
-            summary_txt = tr(
-                "ui.ars4b.diagnostics.found_dtcs_count_n_active_active_n",
-                dtcs_count=len(self._dtcs),
-                n_active=n_active,
-                n_stored=n_stored,
+            sec.head.addWidget(fault_summary(self._dtcs))
+
+            sec.body.addWidget(
+                fault_table(self._dtcs, "bcm")
             )
-            sec.head.addWidget(status_readout(summary_txt, "err" if n_active else "warn"))
-
-            d_grid = QGridLayout()
-            d_grid.setHorizontalSpacing(14)
-            d_grid.setVerticalSpacing(6)
-            for col, h_txt in enumerate(
-                (tr("common.odis_code"), tr("common.uds"), tr("common.status"), tr("common.description"))
-            ):
-                d_grid.addWidget(group_label(h_txt), 0, col)
-            for idx, item in enumerate(self._dtcs, start=1):
-                disp_code = str(item.get("display") or item.get("code") or item.get("code_hex") or "—")
-                raw_code = str(item.get("code") or item.get("code_hex") or "")
-                st_byte = str(item.get("status") or item.get("status_hex") or "")
-                st_detail = str(item.get("status_text") or "")
-                is_active = bool(item.get("active"))
-
-                c0 = QLabel(disp_code)
-                c0.setFont(mono_font(12, bold=True))
-                c0.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-
-                c1 = QLabel(raw_code)
-                c1.setFont(mono_font(11))
-                set_tone(c1, "muted")
-                c1.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-
-                st_badge_txt = (
-                    tr("common.active") if is_active else tr("common.stored")
-                ) + (f" · {st_byte}" if st_byte else "")
-                c2 = status_readout(st_badge_txt, "err" if is_active else "warn")
-                if st_detail:
-                    c2.setToolTip(st_detail)
-
-                desc_box = QVBoxLayout()
-                desc_box.setContentsMargins(0, 0, 0, 0)
-                desc_box.setSpacing(1)
-                c3 = QLabel(str(item.get("description") or "—"))
-                c3.setWordWrap(True)
-                c3.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-                desc_box.addWidget(c3)
-                if st_detail:
-                    c3_sub = QLabel(st_detail)
-                    c3_sub.setObjectName("Hint")
-                    c3_sub.setWordWrap(True)
-                    desc_box.addWidget(c3_sub)
-
-                d_grid.addWidget(c0, idx, 0, Qt.AlignmentFlag.AlignTop)
-                d_grid.addWidget(c1, idx, 1, Qt.AlignmentFlag.AlignTop)
-                d_grid.addWidget(c2, idx, 2, Qt.AlignmentFlag.AlignTop)
-                d_grid.addLayout(desc_box, idx, 3)
-            d_grid.setColumnStretch(3, 1)
-            sec.body.addLayout(d_grid)
 
         btn_rd = button(tr("common.read_fault_codes"), "PrimaryBtn", slot=self.action_read_dtc)
         btn_cl = button(tr("common.clear_fault_codes"), "DangerBtn", slot=self.action_clear_dtc)

@@ -25,6 +25,8 @@ _LISTENERS: list[Callable[[str], None] | weakref.WeakMethod] = []
 _ALIASES = {
     "rus": "ru", "russian": "ru", "р": "ru", "ру": "ru", "рус": "ru", "русский": "ru", "1": "ru",
     "eng": "en", "english": "en", "англ": "en", "2": "en",
+    "tur": "tr", "turkish": "tr", "türkçe": "tr",
+    "zho": "zh", "chinese": "zh", "中文": "zh", "简体中文": "zh",
 }
 
 
@@ -126,8 +128,9 @@ def _lookup(key: str, language: str) -> str:
 
 def grouped_number(value: int) -> str:
     """Preserve grouping of decimal sizes in translated prose without touching protocol values."""
-    digits = f"{value:,}"
-    return digits.replace(",", " ") if get_lang() == "ru" else digits
+    language = get_lang().split("-", 1)[0]
+    separator = {"ru": " ", "tr": "."}.get(language, ",")
+    return f"{value:,}".replace(",", separator)
 
 
 def source_text(key: str, language: str) -> str:

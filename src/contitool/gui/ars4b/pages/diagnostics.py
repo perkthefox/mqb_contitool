@@ -5,21 +5,22 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout
+from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout
 
 from contitool.core.ars4b import ars4b_describe_swap_table
 from contitool.gui.ars4b.fields import build_swap_table, compact_section, kv_cell
 from contitool.gui.ars4b.reports import protection_tone
-from contitool.gui.theme import mono_font, set_tone
+from contitool.gui.diagnostics import RADAR_CP_CODES
+from contitool.gui.theme import set_tone
+from contitool.gui.widgets.fault_table import fault_summary, fault_table
 from contitool.gui.widgets.fields import metric_strip
-from contitool.gui.widgets.page import Callout, button, group_label, hint, status_readout
+from contitool.gui.widgets.page import Callout, button, hint, status_readout
 from contitool.i18n import tr
 
 if TYPE_CHECKING:
     from contitool.gui.screens.ars4b import Ars4bScreen
 
 
-_CP_DTC_DISPLAY_CODES = frozenset({"U110100", "U110000", "U111400"})
 
 
 def build_status_page(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
@@ -167,10 +168,12 @@ def build_status_page(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
 
 
 def build_dtc_page(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
-    sec = compact_section(
-        tr("common.13_acc_radar_event_memory_uds_19"),
-        tr("ui.ars4b.diagnostics.decoded_via_official_odis_engineering_17_0"),
+    sec = compact_section(tr("common.radar_fault_memory"))
+    source = tr("common.13_acc_radar_event_memory_uds_19") + "\n" + tr(
+        "ui.ars4b.diagnostics.decoded_via_official_odis_engineering_17_0"
     )
+    sec.lbl_title.setToolTip(source)
+    sec.lbl_title.setAccessibleDescription(source)
 
     if screen.session.dtcs is None:
         sec.head.addWidget(status_readout(tr("common.not_read_2"), "muted"))
@@ -187,17 +190,9 @@ def build_dtc_page(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
         )
         sec.body.addWidget(ok_box)
     else:
-        n_active = sum(1 for d in screen.session.dtcs if d.get("active"))
-        n_stored = len(screen.session.dtcs) - n_active
-        summary_txt = tr(
-            "ui.ars4b.diagnostics.found_dtcs_count_n_active_active_n",
-            dtcs_count=len(screen.session.dtcs),
-            n_active=n_active,
-            n_stored=n_stored,
-        )
-        sec.head.addWidget(status_readout(summary_txt, "err" if n_active else "warn"))
+        sec.head.addWidget(fault_summary(screen.session.dtcs))
 
-        has_cp_dtc = any(str(d.get("display") or "") in _CP_DTC_DISPLAY_CODES for d in screen.session.dtcs)
+        has_cp_dtc = any(str(d.get("display") or "") in RADAR_CP_CODES for d in screen.session.dtcs)
         if has_cp_dtc:
             cp_strip = QFrame()
             cp_strip.setObjectName("MetaStrip")
@@ -218,79 +213,9 @@ def build_dtc_page(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
             csl.addWidget(btn_go_cp, 0, Qt.AlignmentFlag.AlignVCenter)
             sec.body.addWidget(cp_strip)
 
-        table_wrap = QFrame()
-        table_wrap.setObjectName("ResultStrip")
-        tlay = QVBoxLayout(table_wrap)
-        tlay.setContentsMargins(0, 4, 0, 4)
-        tlay.setSpacing(0)
-
-        hdr = QFrame()
-        hdr.setObjectName("TableHead")
-        hl = QHBoxLayout(hdr)
-        hl.setContentsMargins(14, 5, 14, 6)
-        hl.setSpacing(12)
-        for h_txt, stretch, fix_w in (
-            (tr("common.odis_code"), 0, 86),
-            ("UDS", 0, 76),
-            (tr("common.status"), 0, 126),
-            (tr("ui.ars4b.diagnostics.odis_description"), 1, 0),
-        ):
-            lbl_h = group_label(h_txt)
-            if fix_w:
-                lbl_h.setFixedWidth(fix_w)
-            hl.addWidget(lbl_h, stretch)
-        tlay.addWidget(hdr)
-
-        for idx, item in enumerate(screen.session.dtcs):
-            row_f = QFrame()
-            row_f.setObjectName("TableRow")
-            if idx == len(screen.session.dtcs) - 1:
-                row_f.setProperty("last", True)
-            rl = QHBoxLayout(row_f)
-            rl.setContentsMargins(14, 8, 14, 8)
-            rl.setSpacing(12)
-
-            disp_code = str(item.get("display") or item.get("code") or "—")
-            raw_code = str(item.get("code") or "")
-            st_byte = str(item.get("status") or "")
-            st_detail = str(item.get("status_text") or "")
-            is_active = bool(item.get("active"))
-
-            c0 = QLabel(disp_code)
-            c0.setFont(mono_font(12, bold=True))
-            c0.setFixedWidth(86)
-            c0.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            if disp_code in _CP_DTC_DISPLAY_CODES:
-                set_tone(c0, "err" if is_active else "warn")
-
-            c1 = QLabel(raw_code)
-            c1.setFont(mono_font(11))
-            c1.setFixedWidth(76)
-            set_tone(c1, "muted")
-            c1.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-
-            st_badge_txt = (tr("common.active") if is_active else tr("common.stored")) + (
-                f" · {st_byte}" if st_byte else ""
-            )
-            c2 = status_readout(st_badge_txt, "err" if is_active else "warn")
-            c2.setFixedWidth(126)
-            c2.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            if st_detail:
-                c2.setToolTip(st_detail)
-
-            c3 = QLabel(str(item.get("description") or "—"))
-            c3.setWordWrap(True)
-            c3.setMinimumWidth(0)
-            c3.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            c3.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-
-            rl.addWidget(c0, 0, Qt.AlignmentFlag.AlignVCenter)
-            rl.addWidget(c1, 0, Qt.AlignmentFlag.AlignVCenter)
-            rl.addWidget(c2, 0, Qt.AlignmentFlag.AlignVCenter)
-            rl.addWidget(c3, 1)
-            tlay.addWidget(row_f)
-
-        sec.body.addWidget(table_wrap)
+        sec.body.addWidget(
+            fault_table(screen.session.dtcs, "ars4b", highlighted=RADAR_CP_CODES, inline_status=False)
+        )
 
     btn_read_dtc = screen._register_can_btn(
         button(tr("common.read_fault_codes"), "PrimaryBtn", slot=screen.action_read_dtcs),

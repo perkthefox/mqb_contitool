@@ -657,6 +657,7 @@ class BusScreen(QWidget):
         dlg = FpkeDtcDialog(
             dtcs,
             part_number=f"[{ecu.diag_addr}] {ecu.part_number}",
+            family=ecu.kind,
             clear_callback=None,
             parent=self.window(),
         )

@@ -16,11 +16,10 @@ from contitool.core.ars4b import (
     ARS4B_DFLASH_SIZE,
     ARS4B_VFBL_BASE,
     ARS4B_VFBL_SIZE,
-    ars4b_describe_patched_swap,
 )
 from contitool.gui.ars4b.fields import build_swap_table, compact_section, open_folder_on_disk
 from contitool.gui.ars4b.pages.access import build_access_banner
-from contitool.gui.ars4b.reports import format_size
+from contitool.gui.ars4b.reports import feature_rows, format_size
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.fields import field_box, metric_strip
 from contitool.gui.widgets.page import Callout, Section, button, status_readout
@@ -58,7 +57,7 @@ def _last_read_summary(screen: Ars4bScreen) -> QFrame:
         p_badge = ""
         if isinstance(p_st, dict):
             if p_st.get("cp_patched") and p_st.get("swap_patched"):
-                rows_p = p_st.get("swap_rows") or ars4b_describe_patched_swap(p_st.get("swap_groups") or [])
+                rows_p = feature_rows(p_st)
                 fecs = ", ".join(str(r["code"]) for r in rows_p if r.get("active")) or tr("ui.ars4b.memory.all_off")
                 p_badge = f" · <b>CP OFF + SWaP ({fecs})</b>"
             elif p_st.get("cp_patched"):
@@ -138,7 +137,7 @@ def _image_preview(screen: Ars4bScreen, path: Path) -> QWidget | None:
             ]
         )
     )
-    sw_rows = st.get("swap_rows") or (ars4b_describe_patched_swap(sw_g) if isinstance(sw_g, list) else [])
+    sw_rows = feature_rows(st)
     if sw_rows:
         wlay.addWidget(build_swap_table(sw_rows))
     return wrap

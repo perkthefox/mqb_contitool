@@ -21,6 +21,7 @@ from contitool.gui.widgets.page import (
 from contitool.i18n import (
     available_languages,
     get_lang,
+    grouped_number,
     language_coverage,
     language_directory,
     language_problems,
@@ -105,7 +106,7 @@ class LanguagesDialog(Dialog):
             description = tr("ui.language.bundled")
         else:
             count, total = language_coverage(code)
-            description = tr("ui.language.coverage", count=count, total=total)
+            description = tr("ui.language.coverage", count=grouped_number(count), total=grouped_number(total))
             if count != total:
                 description += ". " + tr("ui.language.fallback")
         self.coverage.setText(description)

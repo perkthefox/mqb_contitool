@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid as _qt_valid
 
+from contitool.gui.diagnostics import display_fault
 from contitool.gui.dialogs.crypto import key_selector
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.page import Dialog, Section, button
@@ -180,11 +181,13 @@ class FpkeDtcDialog(Dialog):
         dtcs: list[dict[str, Any]],
         *,
         part_number: str = "83A920700E",
+        family: str = "fpke",
         clear_callback: Callable[[], str | None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
-        active = [d for d in dtcs if d.get("active")]
-        stored = [d for d in dtcs if not d.get("active")]
+        rows = [display_fault(item, family) for item in dtcs]
+        active = [d for d in rows if d.get("active")]
+        stored = [d for d in rows if not d.get("active")]
         subtitle = tr(
             "ui.dialog.cluster.part_number_active_active_count_stored_stored",
             part_number=part_number,
@@ -192,7 +195,7 @@ class FpkeDtcDialog(Dialog):
             stored_count=len(stored),
         )
         super().__init__(parent, tr("common.fault_codes"), subtitle, width=720)
-        self._dtcs = list(dtcs)
+        self._dtcs = rows
         self._clear_callback = clear_callback
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.body.setContentsMargins(22, 16, 22, 14)

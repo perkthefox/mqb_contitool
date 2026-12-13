@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import contextlib
 import json
-from pathlib import Path
 import secrets as _py_secrets
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
@@ -70,23 +70,25 @@ from contitool.core.mrr import (
     mrr_support_info,
 )
 from contitool.gui.connection import CanConnection, WrapCheckBox, ensure_ready
+from contitool.gui.diagnostics import RADAR_CP_CODES, display_fault
 from contitool.gui.theme import mono_font, set_tone
+from contitool.gui.widgets.commands import CommandMenu
+from contitool.gui.widgets.fault_table import fault_summary, fault_table
+from contitool.gui.widgets.fields import field_box, ledger_row, metric_strip
 from contitool.gui.widgets.page import (
-    copy_button,
     Callout,
     Dialog,
     Section,
     TextResultDialog,
     button,
     clear_layout,
+    copy_button,
     group_label,
     hint,
     run_dialog,
     set_pill,
     status_readout,
 )
-from contitool.gui.widgets.fields import field_box, ledger_row, metric_strip
-from contitool.gui.widgets.commands import CommandMenu
 from contitool.gui.widgets.unit_screen import UnitScreen
 from contitool.gui.worker import OperationRunner
 from contitool.gui.workspace import _remember_recent
@@ -109,7 +111,6 @@ _PROFILE_CHOICES: tuple[tuple[str, str], ...] = (
     ("0780", "0780 · 5Q0 907 572 S (MPC5675K, 2.0 MiB)"),
 )
 
-_CP_DTC_DISPLAY_CODES = frozenset({"U110100", "U110000", "U111400"})
 
 
 def _status_reasons(ru: str, en: str) -> str:
@@ -2641,10 +2642,12 @@ class MrrScreen(UnitScreen):
     # ────────────────────────────── Page 4: Fault Codes (DTC) ──────────────────────────────
 
     def _build_dtc_page(self, lay: QVBoxLayout) -> None:
-        sec = self._compact_section(
-            tr("common.13_acc_radar_event_memory_uds_19"),
-            tr("ui.mrr.decoded_via_official_odis_engineering_vw37x_vw48x"),
+        sec = self._compact_section(tr("common.radar_fault_memory"))
+        source = tr("common.13_acc_radar_event_memory_uds_19") + "\n" + tr(
+            "ui.mrr.decoded_via_official_odis_engineering_vw37x_vw48x"
         )
+        sec.lbl_title.setToolTip(source)
+        sec.lbl_title.setAccessibleDescription(source)
 
         if self._dtcs is None:
             sec.head.addWidget(status_readout(tr("common.not_read_2"), "muted"))
@@ -2660,17 +2663,9 @@ class MrrScreen(UnitScreen):
             )
             sec.body.addWidget(ok_box)
         else:
-            n_active = sum(1 for d in self._dtcs if d.get("active"))
-            n_stored = len(self._dtcs) - n_active
-            summary_txt = tr(
-                "ui.ars4b.diagnostics.found_dtcs_count_n_active_active_n",
-                dtcs_count=len(self._dtcs),
-                n_active=n_active,
-                n_stored=n_stored,
-            )
-            sec.head.addWidget(status_readout(summary_txt, "err" if n_active else "warn"))
+            sec.head.addWidget(fault_summary(self._dtcs))
 
-            has_cp_dtc = any(str(d.get("display") or "") in _CP_DTC_DISPLAY_CODES for d in self._dtcs)
+            has_cp_dtc = any(str(d.get("display") or "") in RADAR_CP_CODES for d in self._dtcs)
             if has_cp_dtc:
                 cp_strip = QFrame()
                 cp_strip.setObjectName("MetaStrip")
@@ -2692,86 +2687,9 @@ class MrrScreen(UnitScreen):
                 csl.addWidget(btn_go_cp, 0, Qt.AlignmentFlag.AlignVCenter)
                 sec.body.addWidget(cp_strip)
 
-            table_wrap = QFrame()
-            table_wrap.setObjectName("ResultStrip")
-            tlay = QVBoxLayout(table_wrap)
-            tlay.setContentsMargins(0, 4, 0, 4)
-            tlay.setSpacing(0)
-
-            hdr = QFrame()
-            hdr.setObjectName("TableHead")
-            hl = QHBoxLayout(hdr)
-            hl.setContentsMargins(14, 5, 14, 6)
-            hl.setSpacing(12)
-            for h_txt, stretch, fix_w in (
-                (tr("common.odis_code"), 0, 86),
-                ("UDS", 0, 76),
-                (tr("common.status"), 0, 126),
-                (tr("common.description"), 1, 0),
-            ):
-                lbl_h = group_label(h_txt)
-                if fix_w:
-                    lbl_h.setFixedWidth(fix_w)
-                hl.addWidget(lbl_h, stretch)
-            tlay.addWidget(hdr)
-
-            for idx, item in enumerate(self._dtcs):
-                row_f = QFrame()
-                row_f.setObjectName("TableRow")
-                if idx == len(self._dtcs) - 1:
-                    row_f.setProperty("last", True)
-                rl = QHBoxLayout(row_f)
-                rl.setContentsMargins(14, 8, 14, 8)
-                rl.setSpacing(12)
-
-                disp_code = str(item.get("display") or item.get("code") or "—")
-                raw_code = str(item.get("code") or "")
-                st_byte = str(item.get("status") or "")
-                st_detail = str(item.get("status_text") or "")
-                is_active = bool(item.get("active"))
-
-                c0 = QLabel(disp_code)
-                c0.setFont(mono_font(12, bold=True))
-                c0.setFixedWidth(86)
-                c0.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-                if disp_code in _CP_DTC_DISPLAY_CODES:
-                    set_tone(c0, "err" if is_active else "warn")
-
-                c1 = QLabel(raw_code)
-                c1.setFont(mono_font(11))
-                c1.setFixedWidth(76)
-                set_tone(c1, "muted")
-                c1.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-
-                st_badge_txt = (
-                    tr("common.active") if is_active else tr("common.stored")
-                ) + (f" · {st_byte}" if st_byte else "")
-                c2 = status_readout(st_badge_txt, "err" if is_active else "warn")
-                c2.setFixedWidth(126)
-                c2.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                if st_detail:
-                    c2.setToolTip(st_detail)
-
-                desc_col = QVBoxLayout()
-                desc_col.setContentsMargins(0, 0, 0, 0)
-                desc_col.setSpacing(2)
-                c3 = QLabel(str(item.get("description") or "—"))
-                c3.setWordWrap(True)
-                c3.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-                desc_col.addWidget(c3)
-                if st_detail:
-                    c3_sub = QLabel(st_detail)
-                    c3_sub.setObjectName("Hint")
-                    c3_sub.setWordWrap(True)
-                    desc_col.addWidget(c3_sub)
-
-                rl.addWidget(c0, 0, Qt.AlignmentFlag.AlignTop)
-                rl.addWidget(c1, 0, Qt.AlignmentFlag.AlignTop)
-                rl.addWidget(c2, 0, Qt.AlignmentFlag.AlignTop)
-                rl.addLayout(desc_col, 1)
-                tlay.addWidget(row_f)
-
-            sec.body.addWidget(table_wrap)
+            sec.body.addWidget(
+                fault_table(self._dtcs, "mrr", highlighted=RADAR_CP_CODES)
+            )
 
         btn_rd = self._register_can_btn(
             button(tr("common.read_fault_codes"), "PrimaryBtn", slot=self.action_read_dtc),
@@ -3747,7 +3665,8 @@ class MrrScreen(UnitScreen):
         if not self._dtcs:
             return
         lines = [f"13 ACC Radar — {self.part_number}"]
-        for d in self._dtcs:
+        for recorded in self._dtcs:
+            d = display_fault(recorded, "mrr")
             tag = tr("common.active_2") if d.get("active") else tr("common.stored_2")
             lines.append(f"[{tag}] {d.get('display')} ({d.get('code')}, {d.get('status')}) — {d.get('description')}")
         self._copy_text("\n".join(lines), tr("ui.mrr.dtc_list"))

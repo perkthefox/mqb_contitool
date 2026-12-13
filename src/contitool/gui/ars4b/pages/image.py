@@ -6,8 +6,8 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtWidgets import QLabel, QPushButton
 
-from contitool.core.ars4b import ars4b_describe_patched_swap
 from contitool.gui.ars4b.fields import build_swap_table, compact_section
+from contitool.gui.ars4b.reports import feature_rows
 from contitool.gui.theme import mono_font
 from contitool.gui.widgets.fields import field_box, metric_strip
 from contitool.gui.widgets.page import Callout, Section, button, group_label
@@ -84,11 +84,7 @@ def build_local_image(screen: Ars4bScreen) -> Section:
                 ]
             )
         )
-        src_sw_rows = src_insp.get("swap_rows") or (
-            ars4b_describe_patched_swap(src_insp["swap_groups"])
-            if isinstance(src_insp.get("swap_groups"), list)
-            else []
-        )
+        src_sw_rows = feature_rows(src_insp)
         if src_sw_rows:
             sec_off.body.addWidget(
                 group_label(
