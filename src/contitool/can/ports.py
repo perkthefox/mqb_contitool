@@ -6,7 +6,7 @@ import dataclasses
 import logging
 import sys
 
-from contitool.i18n import tr
+from contitool.i18n import source_text, tr
 
 
 @dataclasses.dataclass(frozen=True)
@@ -33,15 +33,45 @@ class DetectedCanPort:
 
 
 SUPPORTED_CAN_INTERFACES: tuple[tuple[str, str, str], ...] = (
-    ("slcan", "CANable / Cantact / USB-TIN (SLCAN Serial, 500 kbit/s)", "CANable / Cantact / USB-TIN (SLCAN Serial, 500 кбит/с)"),
-    ("canhacker", "CAN Hacker 3.x (canhacker.ru, CarBUS binary protocol, 120 Ω terminator)", "CAN Hacker 3.x (canhacker.ru, бинарный протокол CarBUS, терминатор 120 Ом)"),
-    ("gs_usb", "CANable candlelight / Geschwister Schneider (gs_usb)", "CANable candlelight / gs_usb (нативный USB)"),
+    ("slcan", source_text(
+        "labels.can.ports.canable_cantact_usb_tin_slcan_serial_500",
+        "en",
+    ), source_text(
+        "labels.can.ports.canable_cantact_usb_tin_slcan_serial_500",
+        "ru",
+    )),
+    ("canhacker", source_text(
+        "labels.can.ports.can_hacker_3_x_canhacker_ru_carbus",
+        "en",
+    ), source_text(
+        "labels.can.ports.can_hacker_3_x_canhacker_ru_carbus",
+        "ru",
+    )),
+    ("gs_usb", source_text(
+        "labels.can.ports.canable_candlelight_geschwister_schneider_gs_usb",
+        "en",
+    ), source_text(
+        "labels.can.ports.canable_candlelight_geschwister_schneider_gs_usb",
+        "ru",
+    )),
     ("socketcan", "Linux SocketCAN (can0 / slcan0)", "Linux SocketCAN (can0 / slcan0)"),
     ("pcan", "PEAK-System PCAN-USB (PCAN_USBBUS1)", "PEAK-System PCAN-USB (PCAN_USBBUS1)"),
-    ("kvaser", "Kvaser Leaf / Memorator (channel 0)", "Kvaser Leaf / Memorator (канал 0)"),
-    ("vector", "Vector VN16xx (channel 0)", "Vector VN16xx (канал 0)"),
+    ("kvaser", source_text(
+        "labels.can.ports.kvaser_leaf_memorator_channel_0",
+        "en",
+    ), source_text(
+        "labels.can.ports.kvaser_leaf_memorator_channel_0",
+        "ru",
+    )),
+    ("vector", source_text("labels.can.ports.vector_vn16xx_channel_0", "en"), source_text("labels.can.ports.vector_vn16xx_channel_0", "ru")),
     ("j2534", "J2534 PassThru (VAS 6154A, Tactrix, Mongoose…; Windows)", "J2534 PassThru (VAS 6154A, Tactrix, Mongoose…; Windows)"),
-    ("dpdu", "VAS 6154 / VNCI 6154A (D-PDU from ODIS; Windows)", "VAS 6154 / VNCI 6154A (D-PDU из ODIS; Windows)"),
+    ("dpdu", source_text(
+        "labels.can.ports.vas_6154_vnci_6154a_d_pdu_odis",
+        "en",
+    ), source_text(
+        "labels.can.ports.vas_6154_vnci_6154a_d_pdu_odis",
+        "ru",
+    )),
 )
 
 
@@ -77,7 +107,7 @@ def discover_serial_ports() -> list[DetectedCanPort]:
         found.append(
             DetectedCanPort(
                 device=dev,
-                description=desc or tr("Последовательный порт", "Serial Port"),
+                description=desc or tr("can.ports.serial_port"),
                 manufacturer=mfg,
                 vid=p.vid,
                 pid=p.pid,
@@ -129,7 +159,7 @@ def discover_adapters() -> list[FoundAdapter]:
                 # `0483:5740` is the generic STM32 VCP: SLCAN CANables and CAN Hackers share it, so show both and let
                 # the user pick the protocol instead of silently taking the port away from SLCAN users.
                 found.append(FoundAdapter("canhacker", p.device, "CAN Hacker",
-                                          f"CAN Hacker · {p.device} ({tr('тот же порт, другой протокол', 'same port, other protocol')})"))
+                                          f"CAN Hacker · {p.device} ({tr("can.ports.same_port_other_protocol")})"))
     from contitool.can.dpdu import discover_dpdu
 
     # One entry per D-PDU driver, the 27.2 that ships in dpdu/ first: they drive the same VCI, but a machine can hold
@@ -143,7 +173,7 @@ def discover_adapters() -> list[FoundAdapter]:
         found.append(FoundAdapter("dpdu", api["name"], title, f"D-PDU {version} · {api['name']}",
                                   driver=api["version"]))
     for d in discover_j2534():
-        problem = "" if d.usable else tr(f"{d.bits}-битный драйвер — не подходит", f"{d.bits}-bit driver — not usable")
+        problem = "" if d.usable else tr("can.ports.bits_bit_driver_not_usable", bits=d.bits)
         found.append(FoundAdapter("j2534", d.name, d.name, " · ".join(filter(None, ("J2534", d.vendor))), problem))
     can_log = logging.getLogger("can")
     level = can_log.level

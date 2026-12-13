@@ -377,20 +377,8 @@ def build_report_zip(
     memory dumps the operation itself wrote (backups before a write, readbacks), up to DUMP_BUDGET."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     readme = tr(
-        "Отчёт ContiTool о проблеме.\n\n"
-        "issue.md — текст для GitHub Issues; contitool_log.txt — журнал программы; traceback.txt — технические детали;\n"
-        "sessions/ — файлы операции (без дампов памяти *.bin; can.jsonl — начало и конец); driver_logs/ — журналы драйвера D-PDU.\n\n"
-        "Внимание: сырые журналы (can.jsonl, driver_logs) могут содержать идентификаторы блока и автомобиля.\n"
-        "Просмотрите архив перед публикацией.\n"
-        + ("\ndumps/ — дампы памяти, загруженные в программе; в sessions/ — дампы этой операции. В них VIN, FAZIT, VCRN "
-           "и данные SWaP.\n" if dumps is not None else ""),
-        "ContiTool problem report.\n\n"
-        "issue.md — text for GitHub Issues; contitool_log.txt — program log; traceback.txt — technical details;\n"
-        "sessions/ — files of the operation (no *.bin memory dumps; can.jsonl — start and end); driver_logs/ — D-PDU driver logs.\n\n"
-        "Note: raw logs (can.jsonl, driver_logs) may contain ECU and vehicle identifiers.\n"
-        "Review the archive before publishing it.\n"
-        + ("\ndumps/ — the memory dumps loaded in the program; sessions/ also holds this operation's dumps. They carry "
-           "VIN, FAZIT, VCRN and SWaP data.\n" if dumps is not None else ""),
+        "report.contitool_problem_report_issue_md_text_github",
+        state=(tr("report.dumps_memory_dumps_loaded_program_sessions_also") if dumps is not None else ''),
     )
     with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         z.writestr("README.txt", readme)
@@ -452,5 +440,5 @@ def build_report_zip(
 def failure_from_exception(exc_type: type[BaseException], exc: BaseException, tb: object, started: float) -> Failure:
     """`started` picks the session and driver logs: with 0 every file ever written to the output folder went in."""
     text = "".join(tb_mod.format_exception(exc_type, exc, tb))  # type: ignore[arg-type]
-    return Failure(tr("Внутренняя ошибка ContiTool", "ContiTool internal error"), f"{exc_type.__name__}: {exc}", text,
+    return Failure(tr("report.contitool_internal_error"), f"{exc_type.__name__}: {exc}", text,
                    started=started)

@@ -27,7 +27,7 @@ import zipfile
 import zlib
 from typing import Any
 
-from contitool.i18n import tr
+from contitool.i18n import localized, source_pair, source_text, tr
 
 # ── CAN & UDS Identifiers ───────────────────────────────────────────────────
 ARS4B_UDS_TX_ID = 0x757
@@ -167,7 +167,7 @@ def parse_swap_table(blob: bytes | bytearray | memoryview) -> list[SwapEntry]:
     """
     mv = memoryview(blob)
     if len(mv) < 64:
-        raise ValueError(tr("Таблица SWaP должна содержать 64 байта", "The SWaP table must be 64 bytes long"))
+        raise ValueError(tr("core.ars4b.swap_table_must_be_64_bytes_long"))
     out: list[SwapEntry] = []
     for i in range(4):
         row = bytes(mv[i * 16 : (i + 1) * 16])
@@ -193,60 +193,64 @@ ARS4B_SWAP_GROUPS: tuple[dict[str, Any], ...] = (
     {
         "group_index": 0,
         "base_fsid": 0x10009000,
-        "title_ru": "Группа 0 — Базовый пакет ACC / Front Assist (1000900x)",
-        "title_en": "Group 0 — Base Package ACC / Front Assist (1000900x)",
+        "title_ru": source_text("labels.core.ars4b.group_0_base_package_acc_front_assist", "ru"),
+        "title_en": source_text("labels.core.ars4b.group_0_base_package_acc_front_assist", "en"),
         "variants": {
-            0: (0x00000000, "Отключено (без ACC)", "Disabled (no ACC)"),
-            1: (0x10009001, "10009001 · ACC Low 160 км/ч (Basis-ACC) + Front Assist (CityANB)", "10009001 · ACC Low 160 km/h (Basis-ACC) + Front Assist (CityANB)"),
-            2: (0x10009002, "10009002 · ACC Low 160 км/ч (Follow-to-Stop) + Front Assist (CityANB)", "10009002 · ACC Low 160 km/h (Follow-to-Stop) + Front Assist (CityANB)"),
-            3: (0x10009003, "10009003 · ACC Low 160 км/ч (Stop & Go) + Front Assist (CityANB)", "10009003 · ACC Low 160 km/h (Stop & Go) + Front Assist (CityANB)"),
-            4: (0x10009004, "10009004 · Только Front Assist (CityANB), без ACC", "10009004 · Front Assist (CityANB) only, no ACC"),
-            5: (0x10009005, "10009005 · Только CityANB (без ACC)", "10009005 · CityANB only (no ACC)"),
-            6: (0x10009006, "10009006 · ACC High 210 км/ч (Basis-ACC) + Front Assist (CityANB)", "10009006 · ACC High 210 km/h (Basis-ACC) + Front Assist (CityANB)"),
-            7: (0x10009007, "10009007 · ACC High 210 км/ч (Follow-to-Stop) + Front Assist (CityANB)", "10009007 · ACC High 210 km/h (Follow-to-Stop) + Front Assist (CityANB)"),
-            8: (0x10009008, "10009008 · ACC High 210 км/ч (Stop & Go) + Front Assist (CityANB)", "10009008 · ACC High 210 km/h (Stop & Go) + Front Assist (CityANB)"),
+            0: (0x00000000, *source_pair("labels.core.ars4b.disabled_no_acc")),
+            1: (0x10009001, *source_pair("labels.core.ars4b.10009001_acc_low_160_km_h_basis")),
+            2: (0x10009002, *source_pair("labels.core.ars4b.10009002_acc_low_160_km_h_follow")),
+            3: (0x10009003, *source_pair("labels.core.ars4b.10009003_acc_low_160_km_h_stop")),
+            4: (0x10009004, *source_pair("labels.core.ars4b.10009004_front_assist_cityanb_only_no_acc")),
+            5: (0x10009005, *source_pair("labels.core.ars4b.10009005_cityanb_only_no_acc")),
+            6: (0x10009006, *source_pair("labels.core.ars4b.10009006_acc_high_210_km_h_basis")),
+            7: (0x10009007, *source_pair("labels.core.ars4b.10009007_acc_high_210_km_h_follow")),
+            8: (0x10009008, *source_pair("labels.core.ars4b.10009008_acc_high_210_km_h_stop")),
         },
     },
     {
         "group_index": 1,
         "base_fsid": 0x10009100,
-        "title_ru": "Группа 1 — Расширения ACC: pACC / StauAssistent (1000910x)",
-        "title_en": "Group 1 — ACC Extensions: pACC / Traffic Jam Assist (1000910x)",
+        "title_ru": source_text("labels.core.ars4b.group_1_acc_extensions_pacc_traffic_jam", "ru"),
+        "title_en": source_text("labels.core.ars4b.group_1_acc_extensions_pacc_traffic_jam", "en"),
         "variants": {
-            0: (0x00000000, "Отключено (для авто без навигации MIB)", "Disabled (for cars without MIB navigation)"),
-            1: (0x10009101, "10009101 · Предиктивный круиз (pACC)", "10009101 · Predictive ACC (pACC)"),
-            2: (0x10009102, "10009102 · Ассистент движения в пробках (StauAssistent / TJA)", "10009102 · Traffic Jam Assist (StauAssistent / TJA)"),
-            3: (0x10009103, "10009103 · pACC + Ассистент пробок (StauAssistent / TJA)", "10009103 · pACC + Traffic Jam Assist (StauAssistent / TJA)"),
+            0: (0x00000000, *source_pair("labels.core.ars4b.disabled_cars_without_mib_navigation")),
+            1: (0x10009101, *source_pair("labels.core.ars4b.10009101_predictive_acc_pacc")),
+            2: (0x10009102, *source_pair("labels.core.ars4b.10009102_traffic_jam_assist_stauassistent_tja")),
+            3: (0x10009103, *source_pair(
+                "labels.core.ars4b.10009103_pacc_traffic_jam_assist_stauassistent_tja",
+            )),
         },
     },
     {
         "group_index": 2,
         "base_fsid": 0x10009200,
-        "title_ru": "Группа 2 — Front Assist / Пешеходы / Велосипедисты (1000920x)",
-        "title_en": "Group 2 — Front Assist / Pedestrian & Cyclist Protection (1000920x)",
+        "title_ru": source_text("labels.core.ars4b.group_2_front_assist_pedestrian_cyclist_protection", "ru"),
+        "title_en": source_text("labels.core.ars4b.group_2_front_assist_pedestrian_cyclist_protection", "en"),
         "variants": {
-            0: (0x00000000, "Отключено", "Disabled"),
-            1: (0x10009201, "10009201 · AWV 1, 2 (только предупреждение)", "10009201 · AWV 1, 2 (warning only)"),
-            2: (0x10009202, "10009202 · AWV 1, 2 (предупреждение + торможение)", "10009202 · AWV 1, 2 (warning + braking)"),
-            3: (0x10009203, "10009203 · AWV 1, 2, 3 (без защиты пешеходов)", "10009203 · AWV 1, 2, 3 (no Pedestrian Protection)"),
-            4: (0x10009204, "10009204 · AWV 1, 2, 3 + Пешеходы (vFGS)", "10009204 · AWV 1, 2, 3 + Pedestrian Protection (vFGS)"),
-            5: (0x10009205, "10009205 · AWV 1, 2, 3 + Пешеходы (vFGS) + Велосипедисты (vRFS)", "10009205 · AWV 1, 2, 3 + Pedestrian (vFGS) + Cyclist (vRFS)"),
+            0: (0x00000000, *source_pair("labels.core.ars4b.disabled")),
+            1: (0x10009201, *source_pair("labels.core.ars4b.10009201_awv_1_2_warning_only")),
+            2: (0x10009202, *source_pair("labels.core.ars4b.10009202_awv_1_2_warning_braking")),
+            3: (0x10009203, *source_pair("labels.core.ars4b.10009203_awv_1_2_3_no_pedestrian")),
+            4: (0x10009204, *source_pair("labels.core.ars4b.10009204_awv_1_2_3_pedestrian_protection")),
+            5: (0x10009205, *source_pair("labels.core.ars4b.10009205_awv_1_2_3_pedestrian_vfgs")),
         },
     },
     {
         "group_index": 3,
         "base_fsid": 0x10009300,
-        "title_ru": "Группа 3 — Расширения AWV: Emergency / Поворот / Встречка (1000930x)",
-        "title_en": "Group 3 — AWV Extensions: Emergency / Turn / Oncoming (1000930x)",
+        "title_ru": source_text("labels.core.ars4b.group_3_awv_extensions_emergency_turn_oncoming", "ru"),
+        "title_en": source_text("labels.core.ars4b.group_3_awv_extensions_emergency_turn_oncoming", "en"),
         "variants": {
-            0: (0x00000000, "Отключено", "Disabled"),
-            1: (0x10009301, "10009301 · Emergency Assist", "10009301 · Emergency Assist"),
-            2: (0x10009302, "10009302 · Abbiegeassistent (ассистент поворота)", "10009302 · Turn-off Assist (Abbiegeassistent)"),
-            3: (0x10009303, "10009303 · AWV-Gegenverkehr (встречный поток)", "10009303 · Oncoming Vehicle Braking (AWV-Gegenverkehr)"),
-            4: (0x10009304, "10009304 · Abbiegeassistent + AWV-Gegenverkehr", "10009304 · Turn-off Assist + Oncoming Braking"),
-            5: (0x10009305, "10009305 · Emergency Assist + AWV-Gegenverkehr", "10009305 · Emergency Assist + Oncoming Braking"),
-            6: (0x10009306, "10009306 · Emergency Assist + Abbiegeassistent", "10009306 · Emergency Assist + Turn-off Assist"),
-            7: (0x10009307, "10009307 · Emergency + Поворот + Встречный поток (Полный)", "10009307 · Emergency + Turn-off + Oncoming (Full)"),
+            0: (0x00000000, *source_pair("labels.core.ars4b.disabled")),
+            1: (0x10009301, *source_pair("labels.radar.variant_10009301")),
+            2: (0x10009302, *source_pair("labels.core.ars4b.10009302_turn_off_assist_abbiegeassistent")),
+            3: (0x10009303, *source_pair(
+                "labels.core.ars4b.10009303_oncoming_vehicle_braking_awv_gegenverkehr",
+            )),
+            4: (0x10009304, *source_pair("labels.radar.variant_10009304")),
+            5: (0x10009305, *source_pair("labels.radar.variant_10009305")),
+            6: (0x10009306, *source_pair("labels.radar.variant_10009306")),
+            7: (0x10009307, *source_pair("labels.core.ars4b.10009307_emergency_turn_off_oncoming_full")),
         },
     },
 )
@@ -255,66 +259,74 @@ ARS4B_SWAP_PRESETS: tuple[dict[str, Any], ...] = (
     {
         "id": "full_pacc",
         "groups": (8, 3, 5, 7),
-        "title_ru": "Максимум: ACC High 210 (Stop & Go) + pACC + TJA + AWV (Пешеходы + Велосипедисты) + Расш. AWV",
-        "title_en": "Maximum: ACC High 210 (Stop & Go) + pACC + TJA + AWV (Pedestrian + Cyclist) + AWV Ext.",
+        "title_ru": source_text("labels.core.ars4b.maximum_acc_high_210_stop_go_pacc", "ru"),
+        "title_en": source_text("labels.core.ars4b.maximum_acc_high_210_stop_go_pacc", "en"),
     },
     {
         "id": "acc_high_no_pacc",
         "groups": (8, 0, 5, 0),
-        "title_ru": "ACC High 210 (Stop & Go) + Front Assist (Пешеходы + Велосипедисты), без pACC (авто без навигации)",
-        "title_en": "ACC High 210 (Stop & Go) + Front Assist (Pedestrian + Cyclist), without pACC (no navigation)",
+        "title_ru": source_text("labels.core.ars4b.acc_high_210_stop_go_front_assist", "ru"),
+        "title_en": source_text("labels.core.ars4b.acc_high_210_stop_go_front_assist", "en"),
     },
     {
         "id": "acc_high_pacc_emg",
         "groups": (8, 3, 5, 1),
-        "title_ru": "ACC High 210 (Stop & Go) + pACC + TJA + AWV (Пешеходы + Велосипедисты) + Emergency Assist",
-        "title_en": "ACC High 210 (Stop & Go) + pACC + TJA + AWV (Pedestrian + Cyclist) + Emergency Assist",
+        "title_ru": source_text("labels.core.ars4b.acc_high_210_stop_go_pacc_tja", "ru"),
+        "title_en": source_text("labels.core.ars4b.acc_high_210_stop_go_pacc_tja", "en"),
     },
     {
         "id": "acc_high_tja_only",
         "groups": (8, 2, 5, 1),
-        "title_ru": "ACC High 210 (Stop & Go) + Ассистент пробок (TJA, без pACC) + AWV + Emergency Assist",
-        "title_en": "ACC High 210 (Stop & Go) + Traffic Jam Assist (TJA, no pACC) + AWV + Emergency Assist",
+        "title_ru": source_text("labels.core.ars4b.acc_high_210_stop_go_traffic_jam", "ru"),
+        "title_en": source_text("labels.core.ars4b.acc_high_210_stop_go_traffic_jam", "en"),
     },
     {
         "id": "acc_low_pacc",
         "groups": (3, 3, 5, 7),
-        "title_ru": "ACC Low 160 (Stop & Go) + pACC + TJA + AWV (Пешеходы + Велосипедисты) + Расш. AWV",
-        "title_en": "ACC Low 160 (Stop & Go) + pACC + TJA + AWV (Pedestrian + Cyclist) + AWV Ext.",
+        "title_ru": source_text("labels.core.ars4b.acc_low_160_stop_go_pacc_tja", "ru"),
+        "title_en": source_text("labels.core.ars4b.acc_low_160_stop_go_pacc_tja", "en"),
     },
     {
         "id": "acc_low_no_pacc",
         "groups": (3, 0, 3, 0),
-        "title_ru": "ACC Low 160 (Stop & Go) + Front Assist (AWV 1, 2, 3), без pACC",
-        "title_en": "ACC Low 160 (Stop & Go) + Front Assist (AWV 1, 2, 3), without pACC",
+        "title_ru": source_text("labels.core.ars4b.acc_low_160_stop_go_front_assist", "ru"),
+        "title_en": source_text("labels.core.ars4b.acc_low_160_stop_go_front_assist", "en"),
     },
     {
         "id": "awv_only",
         "groups": (0, 0, 5, 0),
-        "title_ru": "Только Front Assist (AWV + Пешеходы + Велосипедисты), без ACC",
-        "title_en": "Front Assist only (AWV + Pedestrian + Cyclist), no ACC",
+        "title_ru": source_text("labels.core.ars4b.front_assist_only_awv_pedestrian_cyclist_no", "ru"),
+        "title_en": source_text("labels.core.ars4b.front_assist_only_awv_pedestrian_cyclist_no", "en"),
     },
 )
 
 
 def ars4b_fsid_label(fsid: int) -> tuple[str, str]:
     """Return human-readable `(ru, en)` description for a 32-bit VAG FeC / SWaP FS-ID (`0x10009001..0x10009307`)."""
+    ru, en = _variant_labels(fsid)
+    return _without_code(ru), _without_code(en)
+
+
+def _without_code(label: str) -> str:
+    """Remove the leading display code only after resolving the complete label."""
+    return label.split("·", 1)[-1].strip() if "·" in label else label
+
+
+def _variant_labels(fsid: int) -> tuple[str, str]:
     code = int(fsid) & 0xFFFFFFFF
     for grp in ARS4B_SWAP_GROUPS:
         for _v, (v_fsid, ru_txt, en_txt) in grp["variants"].items():
             if int(v_fsid) == code and code != 0:
-                ru_clean = ru_txt.split("·", 1)[-1].strip() if "·" in ru_txt else ru_txt
-                en_clean = en_txt.split("·", 1)[-1].strip() if "·" in en_txt else en_txt
-                return (ru_clean, en_clean)
+                return ru_txt, en_txt
     if code in (0x10009000, 0x10009100, 0x10009200, 0x10009300):
-        return ("Функция отключена", "Feature disabled")
-    return (f"Код FeC 0x{code:08X}", f"FeC code 0x{code:08X}")
+        return source_pair("labels.core.ars4b.feature_disabled")
+    return source_pair("common.fec_code", code=f"{code:08X}")
 
 
 def ars4b_validate_swap_groups(groups: tuple[int, ...] | list[int]) -> tuple[int, int, int, int]:
     """Validate `(g0, g1, g2, g3)` against allowed FeC variant indices in `ARS4B_SWAP_GROUPS`."""
     if len(groups) != 4:
-        raise ValueError(tr("Требуются ровно 4 группы SWaP (g0..g3)", "Exactly 4 SWaP groups (g0..g3) are required"))
+        raise ValueError(tr("core.ars4b.exactly_4_swap_groups_g0_g3_required"))
     norm = tuple(int(v) for v in groups)
     for idx, val in enumerate(norm):
         allowed = ARS4B_SWAP_GROUPS[idx]["variants"]
@@ -322,8 +334,10 @@ def ars4b_validate_swap_groups(groups: tuple[int, ...] | list[int]) -> tuple[int
             valid_list = ", ".join(str(k) for k in sorted(allowed))
             raise ValueError(
                 tr(
-                    f"Недопустимый вариант {val} для группы SWaP {idx} (допустимы: {valid_list})",
-                    f"Invalid variant {val} for SWaP group {idx} (allowed: {valid_list})",
+                    "core.ars4b.invalid_variant_val_swap_group_idx_allowed",
+                    val=val,
+                    idx=idx,
+                    valid_list=valid_list,
                 )
             )
     return (norm[0], norm[1], norm[2], norm[3])
@@ -336,8 +350,6 @@ def ars4b_describe_swap_groups(groups: tuple[int, ...] | list[int]) -> list[dict
     for idx, level in enumerate(g):
         meta = ARS4B_SWAP_GROUPS[idx]
         fsid, ru_txt, en_txt = meta["variants"][level]
-        ru_clean = ru_txt.split("·", 1)[-1].strip() if "·" in ru_txt else ru_txt
-        en_clean = en_txt.split("·", 1)[-1].strip() if "·" in en_txt else en_txt
         rows.append(
             {
                 "group": idx,
@@ -345,8 +357,8 @@ def ars4b_describe_swap_groups(groups: tuple[int, ...] | list[int]) -> list[dict
                 "active": level > 0,
                 "fsid": f"0x{fsid:08X}" if fsid else "—",
                 "fsid_short": f"{fsid:08X}" if fsid else "—",
-                "group_title": tr(meta["title_ru"], meta["title_en"]),
-                "label": tr(ru_clean, en_clean),
+                "group_title": localized(meta['title_ru'], meta['title_en']),
+                "label": _without_code(localized(ru_txt, en_txt)),
             }
         )
     return rows
@@ -377,10 +389,10 @@ def ars4b_describe_swap_entry(entry: SwapEntry | dict[str, Any], fallback_index:
             pass
     fsid = (base_fsid | (level & 0xFF)) if (licensed or level > 0) else 0
     if fsid:
-        ru_lbl, en_lbl = ars4b_fsid_label(fsid)
+        ru_lbl, en_lbl = _variant_labels(fsid)
         code_txt = f"{fsid:08X}"
     else:
-        ru_lbl, en_lbl = ("Не активировано", "Not activated")
+        ru_lbl, en_lbl = source_pair("labels.core.ars4b.not_activated")
         code_txt = f"{base_fsid:08X}"[:7] + "x"
     return {
         "index": idx,
@@ -389,9 +401,9 @@ def ars4b_describe_swap_entry(entry: SwapEntry | dict[str, Any], fallback_index:
         "code": code_txt,
         "level": level,
         "licensed": licensed,
-        "group_title": tr(meta["title_ru"], meta["title_en"]),
-        "label": tr(ru_lbl, en_lbl),
-        "status_text": tr("Активна", "Active") if (licensed and level > 0) else tr("Не активна", "Inactive"),
+        "group_title": localized(meta['title_ru'], meta['title_en']),
+        "label": _without_code(localized(ru_lbl, en_lbl)),
+        "status_text": tr("common.active_2") if (licensed and level > 0) else tr("core.ars4b.inactive"),
     }
 
 
@@ -489,7 +501,7 @@ def parse_cp_state(blob: bytes | bytearray | memoryview) -> CpState:
     """
     mv = memoryview(blob)
     if len(mv) < 16:
-        raise ValueError(tr("Окно состояния CP должно содержать минимум 16 байт", "The CP state window needs at least 16 bytes"))
+        raise ValueError(tr("core.ars4b.cp_state_window_needs_least_16_bytes"))
     counter = int.from_bytes(bytes(mv[2:4]), "big")
     timer = int.from_bytes(bytes(mv[8:12]), "big")
     frozen = bool(mv[0x0D])
@@ -501,7 +513,7 @@ def cp_source_counter(ks_meta: bytes | bytearray | memoryview) -> int:
     """Counter CP would load from `KS_META[0x0E..0x0F]` (RAM `0x40155056`)."""
     mv = memoryview(ks_meta)
     if len(mv) < 16:
-        raise ValueError(tr("KS_META должен содержать 16 байт", "KS_META must be 16 bytes long"))
+        raise ValueError(tr("core.ars4b.ks_meta_must_be_16_bytes_long"))
     return int.from_bytes(bytes(mv[0x0E:0x10]), "big")
 
 
@@ -543,10 +555,7 @@ def ars4b_support_info(ident: list[dict[str, Any]]) -> dict[str, Any]:
         return {
             "verified": False,
             "tone": "error",
-            "warning": tr(
-                "Это не радар Continental ARS4B (2Q0 907 572). Поддерживаются только блоки 2Q0/5WA/7N0.",
-                "This is not a Continental ARS4B radar (2Q0 907 572). Only 2Q0/5WA/7N0 units are supported.",
-            ),
+            "warning": tr("core.ars4b.not_continental_ars4b_radar_2q0_907_572"),
         }
     sw = _ident_value(ident, "F189").upper()
     if sw and sw not in ARS4B_SW_PROFILES:
@@ -554,10 +563,9 @@ def ars4b_support_info(ident: list[dict[str, Any]]) -> dict[str, Any]:
             "verified": True,
             "tone": "info",
             "warning": tr(
-                f"Радар Continental 2Q0 (ПО {sw}): версия не входит в предпроверенную таблицу "
-                f"({', '.join(ARS4B_SW_PROFILES)}), адреса RAM и точки патча будут определены автоматически по сигнатурам VLE.",
-                f"Continental 2Q0 radar (SW {sw}): version is not in the pre-verified profile table "
-                f"({', '.join(ARS4B_SW_PROFILES)}); RAM addresses and patch sites will be auto-detected via VLE signatures.",
+                "core.ars4b.continental_2q0_radar_sw_sw_version_not",
+                sw=sw,
+                items=', '.join(ARS4B_SW_PROFILES),
             ),
         }
     return {"verified": True, "tone": "info", "warning": None}
@@ -595,7 +603,7 @@ def parse_descriptor(image: bytes | bytearray | memoryview, *, offset: int = ARS
     mv = memoryview(image)
     off = int(offset)
     if len(mv) < off + 24:
-        raise ValueError(tr("Образ слишком короткий для дескриптора", "The image is too short for a descriptor"))
+        raise ValueError(tr("core.ars4b.image_too_short_descriptor"))
     marker, base, end, polynomial, crc, tail = struct.unpack_from(">IIIIII", mv, off)
     return BlockDescriptor(marker=marker, base=base, end=end, polynomial=polynomial, crc=crc, tail=tail)
 
@@ -682,12 +690,9 @@ def vfbl_sa2_key(seed: int, program: bytes = ARS4B_VFBL_SA2_BYTECODE) -> int:
             return value
         else:
             raise ValueError(
-                tr(
-                    f"Недопустимый опкод SA2 {op:#x} по смещению {pc - 1:#x}",
-                    f"Invalid SA2 opcode {op:#x} at offset {pc - 1:#x}",
-                )
+                tr("core.ars4b.invalid_sa2_opcode_op_offset_pc", op=f'{op:#x}', pc=f'{pc - 1:#x}')
             )
-    raise ValueError(tr("Превышен лимит инструкций SA2", "SA2 instruction limit exceeded"))
+    raise ValueError(tr("core.ars4b.sa2_instruction_limit_exceeded"))
 
 
 # ── Component protection key containers (UDS 2E 00BE / 2E 00BD) ────────────
@@ -703,9 +708,9 @@ def build_cp_key_container(current_ika_16b: bytes, new_key_16b: bytes) -> bytes:
     from contitool.core.bcm import bcm_aes128_ecb_encrypt
 
     if len(current_ika_16b) != 16:
-        raise ValueError(tr("Текущий IKA должен быть 16 байт", "The current IKA must be 16 bytes"))
+        raise ValueError(tr("core.ars4b.current_ika_must_be_16_bytes"))
     if len(new_key_16b) != 16:
-        raise ValueError(tr("Новый ключ должен быть 16 байт", "The new key must be 16 bytes"))
+        raise ValueError(tr("core.ars4b.new_key_must_be_16_bytes"))
     inverted = bytes(b ^ 0xFF for b in new_key_16b)
     c1 = bcm_aes128_ecb_encrypt(current_ika_16b, new_key_16b)[::-1]
     c2 = bcm_aes128_ecb_encrypt(current_ika_16b, inverted)[::-1]
@@ -717,7 +722,7 @@ def unpack_cp_key_container(current_ika_16b: bytes, container_34b: bytes) -> dic
     from contitool.core.bcm import bcm_aes128_ecb_decrypt
 
     if len(container_34b) != 34:
-        raise ValueError(tr("Контейнер CP должен быть 34 байта", "The CP container must be 34 bytes"))
+        raise ValueError(tr("core.ars4b.cp_container_must_be_34_bytes"))
     plain1 = bcm_aes128_ecb_decrypt(current_ika_16b, bytes(container_34b[:16])[::-1])
     plain2 = bcm_aes128_ecb_decrypt(current_ika_16b, bytes(container_34b[16:32])[::-1])
     return {
@@ -744,11 +749,11 @@ def verify_ram_ika_invariant(
 
     ika = bytes(ika_16b)
     if len(ika) != 16:
-        raise ValueError(tr("IKA должен быть 16 байт", "IKA must be 16 bytes"))
+        raise ValueError(tr("core.ars4b.ika_must_be_16_bytes"))
     if aux_16b is not None and len(aux_16b) != 16:
-        raise ValueError(tr("Поле AUX должно быть 16 байт", "The AUX block must be 16 bytes"))
+        raise ValueError(tr("core.ars4b.aux_block_must_be_16_bytes"))
     if ika_inv_16b is not None and len(ika_inv_16b) != 16:
-        raise ValueError(tr("Поле ~IKA должно быть 16 байт", "The ~IKA block must be 16 bytes"))
+        raise ValueError(tr("core.ars4b.ika_block_must_be_16_bytes"))
 
     expected_inv = bytes(b ^ 0xFF for b in ika)
     expected_aux = bcm_aes128_ecb_encrypt(ika, ARS4B_IKA_CHECK_PLAINTEXT)
@@ -866,10 +871,7 @@ def _encode_vle_e_bl(src_va: int, dst_va: int) -> bytes:
     disp = int(dst_va) - int(src_va)
     if disp % 2 != 0 or not -(1 << 24) <= disp < (1 << 24):
         raise ValueError(
-            tr(
-                f"Смещение VLE e_bl вне диапазона: 0x{src_va:08X} -> 0x{dst_va:08X}",
-                f"VLE e_bl displacement out of range: 0x{src_va:08X} -> 0x{dst_va:08X}",
-            )
+            tr("core.ars4b.vle_e_bl_displacement_out_range_0x", src_va=f'{src_va:08X}', dst_va=f'{dst_va:08X}')
         )
     return (0x78000001 | (disp & 0x01FFFFFE)).to_bytes(4, "big")
 
@@ -1354,7 +1356,7 @@ def app_offset(va: int, *, base: int = ARS4B_APP_BASE) -> int:
     """File offset of a virtual address inside an application image."""
     off = int(va) - int(base)
     if off < 0:
-        raise ValueError(tr("Адрес ниже базы образа", "Address is below the image base"))
+        raise ValueError(tr("core.ars4b.address_below_image_base"))
     return off
 
 
@@ -1385,7 +1387,7 @@ def solve_crc_compensation(image: bytes, *, crc_offset: int, field_offset: int) 
     for col in range(32):
         pivot = next((r for r in range(col, 32) if (rows[r][0] >> col) & 1), None)
         if pivot is None:
-            raise ValueError(tr("Поле компенсации CRC не влияет на контрольную сумму", "The CRC compensation field does not affect the checksum"))
+            raise ValueError(tr("core.ars4b.crc_compensation_field_does_not_affect_checksum"))
         rows[col], rows[pivot] = rows[pivot], rows[col]
         for r in range(32):
             if r != col and ((rows[r][0] >> col) & 1):
@@ -1742,16 +1744,14 @@ def ars4b_describe_patched_swap(groups: tuple[int, ...] | list[int]) -> list[dic
         active = level > 0
         if level in meta["variants"]:
             fsid, ru_txt, en_txt = meta["variants"][level]
-            ru_clean = ru_txt.split("·", 1)[-1].strip() if "·" in ru_txt else ru_txt
-            en_clean = en_txt.split("·", 1)[-1].strip() if "·" in en_txt else en_txt
             code_txt = f"{fsid:08X}" if fsid else (f"{base_fsid:08X}"[:7] + "x")
         elif active:
             fsid = base_fsid | (level & 0xFF)
-            ru_clean, en_clean = ars4b_fsid_label(fsid)
+            ru_txt, en_txt = _variant_labels(fsid)
             code_txt = f"{fsid:08X}"
         else:
             fsid = 0
-            ru_clean, en_clean = ("Отключено в патче", "Disabled in patch")
+            ru_txt, en_txt = source_pair("labels.core.ars4b.disabled_patch")
             code_txt = f"{base_fsid:08X}"[:7] + "x"
         rows.append(
             {
@@ -1763,9 +1763,9 @@ def ars4b_describe_patched_swap(groups: tuple[int, ...] | list[int]) -> list[dic
                 "level": level,
                 "licensed": active,
                 "active": active,
-                "status_text": tr("патч активен", "patched ON") if active else tr("отключено", "disabled"),
-                "group_title": tr(meta["title_ru"], meta["title_en"]),
-                "label": tr(ru_clean, en_clean),
+                "status_text": tr("core.ars4b.patched") if active else tr("core.ars4b.disabled"),
+                "group_title": localized(meta['title_ru'], meta['title_en']),
+                "label": _without_code(localized(ru_txt, en_txt)),
             }
         )
     return rows
@@ -2337,25 +2337,19 @@ def apply_app_patch(
     """
     norm_groups = ars4b_validate_swap_groups(swap_groups) if swap_groups is not None else None
     if not bypass_self_check and not cp_off and norm_groups is None and swap_level is None and not suppress_cp_errors:
-        raise ValueError(tr("Нечего патчить: все опции выключены", "Nothing to patch: every option is off"))
+        raise ValueError(tr("core.ars4b.nothing_patch_every_option_off"))
     if norm_groups is None and swap_level is not None and not 1 <= int(swap_level) <= 255:
-        raise ValueError(tr("Уровень SWaP должен быть 1..255", "The SWaP level must be 1..255"))
+        raise ValueError(tr("core.ars4b.swap_level_must_be_1_255"))
 
     out = bytearray(image)
     desc = parse_descriptor(out)
     if not desc.valid or desc.base != ARS4B_APP_BASE:
         raise ValueError(
-            tr(
-                "Некорректный дескриптор блока приложения ARS4B (ожидается образ с базой 0x00FC0000)",
-                "Invalid ARS4B application block descriptor (expected an image based at 0x00FC0000)",
-            )
+            tr("core.ars4b.invalid_ars4b_application_block_descriptor_expected")
         )
     if ARS4B_APP_COMPENSATION_OFFSET + 4 > len(out):
         raise ValueError(
-            tr(
-                "Образ слишком короткий для поля компенсации CRC-32 (0x010002B8)",
-                "The image is too short for the CRC-32 compensation field (0x010002B8)",
-            )
+            tr("core.ars4b.image_too_short_crc_32_compensation_field")
         )
 
     prof = locate_ars4b_app_layout(out, base=desc.base)
@@ -2386,10 +2380,7 @@ def apply_app_patch(
         off = app_offset(va, base=desc.base)
         if off + len(site.stock) > len(out):
             raise ValueError(
-                tr(
-                    f"Образ слишком короткий для точки патча 0x{va:08X} (нужно >= {off + len(site.stock)} байт)",
-                    f"The image is too short for patch site 0x{va:08X} (need >= {off + len(site.stock)} bytes)",
-                )
+                tr("core.ars4b.image_too_short_patch_site_0x_va", va=f'{va:08X}', off=off + len(site.stock))
             )
         current = bytes(out[off : off + len(site.stock)])
         is_legacy_caller = va == prof.swap_caller_va and current == _encode_vle_e_li(3, 0)
@@ -2406,20 +2397,17 @@ def apply_app_patch(
         ):
             raise ValueError(
                 tr(
-                    f"Несовпадение инструкции по адресу 0x{va:08X}: в образе {current.hex()}, "
-                    f"ожидалось {site.stock.hex()} (образ не распознан как прошивка ARS4B 2Q0 907 572)",
-                    f"Instruction mismatch at 0x{va:08X}: found {current.hex()}, "
-                    f"expected {site.stock.hex()} (image not recognized as an ARS4B 2Q0 907 572 firmware)",
+                    "core.ars4b.instruction_mismatch_0x_va_found_value_expected",
+                    va=f'{va:08X}',
+                    value=current.hex(),
+                    stock=site.stock.hex(),
                 )
             )
 
     if norm_groups is not None:
         if stub_off + 28 > len(out):
             raise ValueError(
-                tr(
-                    f"Образ слишком короткий для таблицы групп SWaP (0x{prof.swap_stub_va:08X})",
-                    f"The image is too short for the SWaP group table (0x{prof.swap_stub_va:08X})",
-                )
+                tr("core.ars4b.image_too_short_swap_group_table_0x", swap_stub_va=f'{prof.swap_stub_va:08X}')
             )
         if (
             existing_stub != prof.swap_stub_stock
@@ -2428,10 +2416,10 @@ def apply_app_patch(
         ):
             raise ValueError(
                 tr(
-                    f"Несовпадение кода в 0x{prof.swap_stub_va:08X}: в образе {existing_stub[:8].hex()}…, "
-                    f"ожидалось {prof.swap_stub_stock[:8].hex()}…",
-                    f"Code mismatch at 0x{prof.swap_stub_va:08X}: found {existing_stub[:8].hex()}…, "
-                    f"expected {prof.swap_stub_stock[:8].hex()}…",
+                    "core.ars4b.code_mismatch_0x_swap_stub_va_found",
+                    swap_stub_va=f'{prof.swap_stub_va:08X}',
+                    existing_stub=existing_stub[:8].hex(),
+                    swap_stub_stock=prof.swap_stub_stock[:8].hex(),
                 )
             )
 
@@ -2440,10 +2428,7 @@ def apply_app_patch(
     already_compensated = pre_stored == pre_calc
     if field != b"\xff\xff\xff\xff" and not already_compensated:
         raise ValueError(
-            tr(
-                "Поле компенсации CRC занято чужими данными (ожидалось FF FF FF FF)",
-                "The CRC compensation field holds foreign data (expected FF FF FF FF)",
-            )
+            tr("core.ars4b.crc_compensation_field_holds_foreign_data_expected")
         )
 
     applied: list[str] = []
@@ -2463,10 +2448,7 @@ def apply_app_patch(
         if sw_sync is not None:
             if sw_sync["state"] == "unexpected":
                 raise ValueError(
-                    tr(
-                        f"Неожиданные байты в инициализации таблицы SWaP (0x{int(sw_sync['va']):08X})",
-                        f"Unexpected bytes in SWaP table allocator (0x{int(sw_sync['va']):08X})",
-                    )
+                    tr("core.ars4b.unexpected_bytes_swap_table_allocator_0x_va", va=f"{int(sw_sync['va']):08X}")
                 )
             a_off = int(sw_sync["offset"])
             out[a_off + 22 : a_off + 24] = bytes(sw_sync["patched_b22"])
@@ -2495,10 +2477,9 @@ def apply_app_patch(
             if cp_init_getter["state"] == "unexpected":
                 raise ValueError(
                     tr(
-                        f"Неожиданные байты в CP_IsInitialized (0x{int(cp_init_getter['va']):08X}): "
-                        f"{bytes(cp_init_getter['current_head']).hex()}",
-                        f"Unexpected bytes at CP_IsInitialized (0x{int(cp_init_getter['va']):08X}): "
-                        f"{bytes(cp_init_getter['current_head']).hex()}",
+                        "core.ars4b.unexpected_bytes_cp_isinitialized_0x_va_bytes",
+                        va=f"{int(cp_init_getter['va']):08X}",
+                        bytes=bytes(cp_init_getter['current_head']).hex(),
                     )
                 )
             if cp_init_getter["state"] == "stock":
@@ -2510,18 +2491,12 @@ def apply_app_patch(
         missing = [name for name, site in cp_sites.items() if not site["found"]]
         if missing:
             raise ValueError(
-                tr(
-                    "Сайты взвода CP-ошибок не найдены в этой сборке: " + ", ".join(missing),
-                    "CP fault-code raise sites were not found in this build: " + ", ".join(missing),
-                )
+                tr("core.ars4b.cp_fault_code_raise_sites_were_not", items=', '.join(missing))
             )
         unexpected = [name for name, site in cp_sites.items() if site["state"] == "unexpected"]
         if unexpected:
             raise ValueError(
-                tr(
-                    "Неожиданные байты по сайтам CP-ошибок: " + ", ".join(unexpected),
-                    "Unexpected bytes at the CP fault-code sites: " + ", ".join(unexpected),
-                )
+                tr("core.ars4b.unexpected_bytes_cp_fault_code_sites_items", items=', '.join(unexpected))
             )
         for name, site in cp_sites.items():
             if site["state"] != "stock":
@@ -2541,8 +2516,9 @@ def apply_app_patch(
     if stored != calculated:
         raise ValueError(
             tr(
-                f"CRC-32 после патча не совпал: 0x{calculated:08X} != 0x{stored:08X}",
-                f"CRC-32 after patching does not match: 0x{calculated:08X} != 0x{stored:08X}",
+                "core.ars4b.crc_32_after_patching_does_not_match",
+                calculated=f'{calculated:08X}',
+                stored=f'{stored:08X}',
             )
         )
     effective_level = norm_groups[0] if norm_groups is not None else swap_level
@@ -2603,13 +2579,13 @@ def extract_ars4b_odx_flash_driver(odx_or_frf_bytes: bytes) -> dict[str, Any]:
     """Extract the `DB_30` compressed flash driver stream, uncompressed size, and 132-byte `CheckMemory` payload from an ARS4B `.odx` or `.frf`."""
     raw = bytes(odx_or_frf_bytes)
     if not raw:
-        raise ValueError(tr("Пустой контейнер ODX / FRF", "Empty ODX / FRF container"))
+        raise ValueError(tr("core.ars4b.empty_odx_frf_container"))
     head = raw[:256].lstrip(_ARS4B_XML_LEAD)
     if head.startswith((b"<?xml", b"<ODX")):
         try:
             root = ET.fromstring(raw.lstrip(_ARS4B_XML_LEAD))  # noqa: S314 - user-selected flash container
         except ET.ParseError as exc:
-            raise ValueError(tr("Повреждённый XML в ODX-контейнере", "Damaged XML in ODX container")) from exc
+            raise ValueError(tr("core.ars4b.damaged_xml_odx_container")) from exc
     else:
         if raw[:4] == b"PK\x03\x04":
             archive = raw
@@ -2623,7 +2599,7 @@ def extract_ars4b_odx_flash_driver(odx_or_frf_bytes: bytes) -> dict[str, Any]:
                 odx_raw = zf.read(odx_name)
             root = ET.fromstring(odx_raw.lstrip(_ARS4B_XML_LEAD))  # noqa: S314 - user-selected flash container
         except (zipfile.BadZipFile, StopIteration, ET.ParseError, KeyError, zlib.error) as exc:
-            raise ValueError(tr("Это не контейнер ODX / FRF ODIS или он повреждён", "Not an ODIS ODX / FRF container, or it is damaged")) from exc
+            raise ValueError(tr("core.ars4b.not_odis_odx_frf_container_it_damaged")) from exc
 
     fd_map: dict[str, ET.Element] = {}
     datablocks: list[ET.Element] = []
@@ -2651,10 +2627,7 @@ def extract_ars4b_odx_flash_driver(odx_or_frf_bytes: bytes) -> dict[str, Any]:
             break
     if target_db is None:
         raise ValueError(
-            tr(
-                "В контейнере ODX/FRF не найден блок драйвера флеши DB_30 (DB_30ERASEPROGRROUTI)",
-                "Flash driver datablock DB_30 (DB_30ERASEPROGRROUTI) was not found in the ODX/FRF container",
-            )
+            tr("core.ars4b.flash_driver_datablock_db_30_db_30eraseprogrrouti")
         )
 
     db_id = (target_db.get("ID") or "").strip()
@@ -2673,10 +2646,7 @@ def extract_ars4b_odx_flash_driver(odx_or_frf_bytes: bytes) -> dict[str, Any]:
                 break
     if fd is None:
         raise ValueError(
-            tr(
-                f"В контейнере ODX/FRF отсутствуют FLASHDATA для блока {db_name}",
-                f"FLASHDATA for datablock {db_name} is missing from the ODX/FRF container",
-            )
+            tr("core.ars4b.flashdata_datablock_db_name_missing_odx_frf", db_name=db_name)
         )
 
     fd_id = (fd.get("ID") or "").strip()
@@ -2685,15 +2655,19 @@ def extract_ars4b_odx_flash_driver(odx_or_frf_bytes: bytes) -> dict[str, Any]:
     try:
         data_format = int(method_hex, 16)
     except ValueError as exc:
-        raise ValueError(tr(f"Неизвестный метод сжатия {method_hex} в {db_name}", f"Unknown compression method {method_hex} in {db_name}")) from exc
+        raise ValueError(tr(
+            "core.ars4b.unknown_compression_method_method_hex_db_name",
+            method_hex=method_hex,
+            db_name=db_name,
+        )) from exc
 
     data_hex = "".join(_odx_child_text(fd, "DATA").split())
     try:
         driver_image = bytes.fromhex(data_hex)
     except ValueError as exc:
-        raise ValueError(tr(f"Повреждены hex-данные драйвера {db_name}", f"Damaged hex payload in driver {db_name}")) from exc
+        raise ValueError(tr("core.ars4b.damaged_hex_payload_driver_db_name", db_name=db_name)) from exc
     if not driver_image:
-        raise ValueError(tr(f"Пустые данные драйвера {db_name}", f"Empty payload in driver {db_name}"))
+        raise ValueError(tr("core.ars4b.empty_payload_driver_db_name", db_name=db_name))
 
     uncompressed_size = ARS4B_DB30_UNCOMPRESSED_SIZE
     for ch in target_db.iter():
@@ -2705,8 +2679,9 @@ def extract_ars4b_odx_flash_driver(odx_or_frf_bytes: bytes) -> dict[str, Any]:
                 except ValueError as exc:
                     raise ValueError(
                         tr(
-                            f"Некорректный UNCOMPRESSED-SIZE ({usize_txt}) в {db_name}",
-                            f"Invalid UNCOMPRESSED-SIZE ({usize_txt}) in {db_name}",
+                            "core.ars4b.invalid_uncompressed_size_usize_txt_db_name",
+                            usize_txt=usize_txt,
+                            db_name=db_name,
                         )
                     ) from exc
             break
@@ -2731,20 +2706,20 @@ def extract_ars4b_odx_flash_driver(odx_or_frf_bytes: bytes) -> dict[str, Any]:
             try:
                 signature = bytes.fromhex(sig_hex)
             except ValueError as exc:
-                raise ValueError(tr("Повреждена FW-SIGNATURE драйвера DB_30", "Damaged FW-SIGNATURE for DB_30 driver")) from exc
+                raise ValueError(tr("core.ars4b.damaged_fw_signature_db_30_driver")) from exc
         if crc_hex and not checksum:
             try:
                 checksum = bytes.fromhex(crc_hex)
             except ValueError as exc:
-                raise ValueError(tr("Повреждён FW-CHECKSUM драйвера DB_30", "Damaged FW-CHECKSUM for DB_30 driver")) from exc
+                raise ValueError(tr("core.ars4b.damaged_fw_checksum_db_30_driver")) from exc
 
     if len(signature) != 128 or len(checksum) != 4:
         raise ValueError(
             tr(
-                f"В ODX/FRF для {db_name} не найден полный 132-байтовый CheckMemory (SIG_SHA1-RSA1024_with_CRC32_S: "
-                f"подпись {len(signature)} Б, CRC {len(checksum)} Б)",
-                f"Complete 132-byte CheckMemory payload (SIG_SHA1-RSA1024_with_CRC32_S) not found for {db_name} "
-                f"(signature {len(signature)} B, CRC {len(checksum)} B)",
+                "core.ars4b.complete_132_byte_checkmemory_payload_sig_sha1",
+                db_name=db_name,
+                signature_count=len(signature),
+                checksum_count=len(checksum),
             )
         )
 
@@ -2806,7 +2781,7 @@ def extract_ars4b_odx_app_image(odx_or_frf_bytes: bytes) -> dict[str, Any]:
 
     raw = bytes(odx_or_frf_bytes)
     if not raw:
-        raise ValueError(tr("Пустой контейнер ODX / FRF", "Empty ODX / FRF container"))
+        raise ValueError(tr("core.ars4b.empty_odx_frf_container"))
     head = raw[:256].lstrip(_ARS4B_XML_LEAD)
     if head.startswith((b"<?xml", b"<ODX")):
         odx_raw = raw.lstrip(_ARS4B_XML_LEAD)
@@ -2817,12 +2792,12 @@ def extract_ars4b_odx_app_image(odx_or_frf_bytes: bytes) -> dict[str, Any]:
                 odx_name = next(n for n in zf.namelist() if n.lower().endswith((".odx", ".odx-f")))
                 odx_raw = zf.read(odx_name).lstrip(_ARS4B_XML_LEAD)
         except (zipfile.BadZipFile, StopIteration, KeyError, zlib.error) as exc:
-            raise ValueError(tr("Это не контейнер ODX / FRF ODIS или он повреждён", "Not an ODIS ODX / FRF container, or it is damaged")) from exc
+            raise ValueError(tr("core.ars4b.not_odis_odx_frf_container_it_damaged")) from exc
 
     try:
         root = ET.fromstring(odx_raw)  # noqa: S314 - user-selected flash container
     except ET.ParseError as exc:
-        raise ValueError(tr("Повреждённый XML в ODX-контейнере", "Damaged XML in ODX container")) from exc
+        raise ValueError(tr("core.ars4b.damaged_xml_odx_container")) from exc
 
     fd_map: dict[str, ET.Element] = {}
     datablocks: list[ET.Element] = []
@@ -2850,10 +2825,7 @@ def extract_ars4b_odx_app_image(odx_or_frf_bytes: bytes) -> dict[str, Any]:
             break
     if app_db is None:
         raise ValueError(
-            tr(
-                "В контейнере ODX/FRF не найден блок приложения ARS4B (DB_50FLASHDATA, это может быть bootloader ODX)",
-                "ARS4B application datablock (DB_50FLASHDATA) was not found in the ODX/FRF container",
-            )
+            tr("core.ars4b.ars4b_application_datablock_db_50flashdata_was_not")
         )
 
     fref = ""
@@ -2868,7 +2840,7 @@ def extract_ars4b_odx_app_image(odx_or_frf_bytes: bytes) -> dict[str, Any]:
                 usize = int(utxt, 0)
     fd = fd_map.get(fref)
     if fd is None:
-        raise ValueError(tr("В контейнере ODX/FRF отсутствуют FLASHDATA для DB_50", "FLASHDATA for DB_50 is missing from the ODX/FRF container"))
+        raise ValueError(tr("core.ars4b.flashdata_db_50_missing_odx_frf_container"))
 
     method = (_odx_child_text(fd, "ENCRYPT-COMPRESS-METHOD") or "00").upper()
     comp_bytes = bytes.fromhex("".join(_odx_child_text(fd, "DATA").split()))
@@ -2877,14 +2849,11 @@ def extract_ars4b_odx_app_image(odx_or_frf_bytes: bytes) -> dict[str, Any]:
     elif method in ("00", ""):
         app_image = comp_bytes
     else:
-        raise ValueError(tr(f"Неподдерживаемое сжатие {method} в DB_50", f"Unsupported compression {method} in DB_50"))
+        raise ValueError(tr("core.ars4b.unsupported_compression_method_db_50", method=method))
 
     if not is_ars4b_app_bytes(app_image):
         raise ValueError(
-            tr(
-                "Распакованный блок DB_50 не является образом приложения Continental ARS4B (GRMSTRM @ 0x01000010)",
-                "Unpacked DB_50 block is not a Continental ARS4B application image (GRMSTRM @ 0x01000010)",
-            )
+            tr("core.ars4b.unpacked_db_50_block_not_continental_ars4b")
         )
     drv = extract_ars4b_odx_flash_driver(odx_raw)
     return {
@@ -2924,7 +2893,7 @@ def extract_ars4b_odx_container(odx_or_frf_bytes: bytes) -> dict[str, Any]:
 
     raw = bytes(odx_or_frf_bytes)
     if not raw:
-        raise ValueError(tr("Пустой контейнер ODX / FRF", "Empty ODX / FRF container"))
+        raise ValueError(tr("core.ars4b.empty_odx_frf_container"))
     head = raw[:256].lstrip(_ARS4B_XML_LEAD)
     if head.startswith((b"<?xml", b"<ODX")):
         odx_raw = raw.lstrip(_ARS4B_XML_LEAD)
@@ -2936,16 +2905,13 @@ def extract_ars4b_odx_container(odx_or_frf_bytes: bytes) -> dict[str, Any]:
                 odx_raw = zf.read(odx_name).lstrip(_ARS4B_XML_LEAD)
         except (zipfile.BadZipFile, StopIteration, KeyError, zlib.error) as exc:
             raise ValueError(
-                tr(
-                    "Это не контейнер ODX / FRF ODIS или он повреждён",
-                    "Not an ODIS ODX / FRF container, or it is damaged",
-                )
+                tr("core.ars4b.not_odis_odx_frf_container_it_damaged")
             ) from exc
 
     try:
         root = ET.fromstring(odx_raw)  # noqa: S314 - user-selected flash container
     except ET.ParseError as exc:
-        raise ValueError(tr("Повреждённый XML в ODX-контейнере", "Damaged XML in ODX container")) from exc
+        raise ValueError(tr("core.ars4b.damaged_xml_odx_container")) from exc
 
     fd_map: dict[str, ET.Element] = {}
     datablocks: list[ET.Element] = []
@@ -3015,19 +2981,19 @@ def extract_ars4b_odx_container(odx_or_frf_bytes: bytes) -> dict[str, Any]:
             m_idx = re.search(r"DB_([0-9A-Fa-f]{2})", db_name)
             block_hex = m_idx.group(1) if m_idx else ""
         if not block_hex:
-            raise ValueError(tr(f"Не найден индекс логического блока для {db_name}", f"Missing logical block index for {db_name}"))
+            raise ValueError(tr("core.ars4b.missing_logical_block_index_db_name", db_name=db_name))
         block_id = int(block_hex, 16)
 
         fd = fd_map.get(fref)
         if fd is None:
-            raise ValueError(tr(f"Отсутствуют FLASHDATA для {db_name}", f"Missing FLASHDATA for {db_name}"))
+            raise ValueError(tr("core.ars4b.missing_flashdata_db_name", db_name=db_name))
         fd_id = (fd.get("ID") or "").strip()
         fd_name = _odx_child_text(fd, "SHORT-NAME")
         method_hex = (_odx_child_text(fd, "ENCRYPT-COMPRESS-METHOD") or "00").strip()
         data_format = int(method_hex, 16)
         stream = bytes.fromhex("".join(_odx_child_text(fd, "DATA").split()))
         if not stream:
-            raise ValueError(tr(f"Пустой поток данных в {db_name}", f"Empty data stream in {db_name}"))
+            raise ValueError(tr("core.ars4b.empty_data_stream_db_name", db_name=db_name))
         if not usize:
             usize = len(stream)
 
@@ -3046,10 +3012,7 @@ def extract_ars4b_odx_container(odx_or_frf_bytes: bytes) -> dict[str, Any]:
                 checksum = bytes.fromhex(crc_hex)
         if len(signature) != 128 or len(checksum) != 4:
             raise ValueError(
-                tr(
-                    f"В ODX/FRF не найдена 132-байтовая подпись CheckMemory для блока {db_name}",
-                    f"132-byte CheckMemory signature not found in ODX/FRF for datablock {db_name}",
-                )
+                tr("core.ars4b.132_byte_checkmemory_signature_not_found_odx", db_name=db_name)
             )
         data_blocks.append(
             {
@@ -3067,10 +3030,7 @@ def extract_ars4b_odx_container(odx_or_frf_bytes: bytes) -> dict[str, Any]:
 
     if not data_blocks:
         raise ValueError(
-            tr(
-                "В контейнере ODX/FRF не найдено ни одного блока FLASH_DATA",
-                "No FLASH_DATA datablocks found in the ODX/FRF container",
-            )
+            tr("core.ars4b.no_flash_data_datablocks_found_odx_frf")
         )
     if not part_number and emem_name:
         m_pn = re.search(r"(2Q0907572[A-Z0-9]{0,3})", emem_name.upper())
@@ -3247,10 +3207,7 @@ def parse_ars4b_vfbl_nvm_keys(
     hw_raw = bytes(hw_dataset)
     if len(hw_raw) < 0x65:
         raise ValueError(
-            tr(
-                "Слишком короткий блок заводских ключей CFlash 0x00F9D3B8 (требуется >= 101 байт)",
-                "CFlash production dataset at 0x00F9D3B8 is too short (expected >= 101 bytes)",
-            )
+            tr("core.ars4b.cflash_production_dataset_0x00f9d3b8_too_short")
         )
     k_nvm = hw_raw[0x25:0x35]
     has_k_nvm = k_nvm not in (b"\x00" * 16, b"\xff" * 16)
@@ -3301,10 +3258,7 @@ def parse_ars4b_vfbl_nvm_keys(
         if hit is not None and hit[1] != b"\xff" * 16:
             if not has_k_nvm:
                 raise ValueError(
-                    tr(
-                        "В CFlash (0x00F9D3DD) отсутствует ключ K_NVM для расшифровки слотов FEE",
-                        "Missing K_NVM key in CFlash (0x00F9D3DD) required to decrypt FEE key slots",
-                    )
+                    tr("core.ars4b.missing_k_nvm_key_cflash_0x00f9d3dd_required")
                 )
             return bcm_aes128_ecb_decrypt(k_nvm, hit[1]), "fee"
         def_ct = hw_raw[default_off : default_off + 16]

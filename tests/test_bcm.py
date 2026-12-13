@@ -942,7 +942,7 @@ def test_bcm_ffb_zero_counter_and_serial_nvm_mapping() -> None:
 
 
 def test_gui_direct_bcm_flow_skips_topology_and_confirms_before_ika_gfa_read(tmp_path: Path, monkeypatch) -> None:
-    from PySide6.QtCore import QEventLoop, QTimer
+    from PySide6.QtCore import QEventLoop, Qt, QTimer
     from PySide6.QtWidgets import QLabel
 
     from contitool.can.bcm import can_bcm_read_all as real_read_all, can_bcm_read_keys as real_read_keys
@@ -1036,9 +1036,15 @@ def test_gui_direct_bcm_flow_skips_topology_and_confirms_before_ika_gfa_read(tmp
     monkeypatch.setattr(bcm_screen_mod, "run_dialog", lambda _dlg: True)
     loop2 = QEventLoop()
     win.runner.operation_finished.connect(lambda *_: loop2.quit())
-    QTimer.singleShot(4000, loop2.quit)
+    # A coarse timer can fire 200 ms early, while the simulated worker is still running.
+    deadline = QTimer(loop2)
+    deadline.setTimerType(Qt.TimerType.PreciseTimer)
+    deadline.setSingleShot(True)
+    deadline.timeout.connect(loop2.quit)
+    deadline.start(4000)
     win.bcm_screen.action_read_keys()
     loop2.exec()
+    deadline.stop()
     for _ in range(10):
         app.processEvents()
 

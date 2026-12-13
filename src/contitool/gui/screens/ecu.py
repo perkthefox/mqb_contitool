@@ -8,7 +8,7 @@ import shutil
 import time
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFontMetrics
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -16,11 +16,8 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -85,7 +82,7 @@ from contitool.core import (
 )
 from contitool.core import dtc
 from contitool.core.constants import DFLASH_FSC_BASE_OFF, DFLASH_FSC_STRIDE, DFLASH_SWAP_NVM_OFF, FBL_MOD_OFFSET, ZDC_DATASET_SPECS
-from contitool.gui.connection import CanConnection, PathLabel, ensure_ready
+from contitool.gui.connection import CanConnection, ensure_ready
 from contitool.gui.dialogs.cp import CpBindDialog
 from contitool.gui.dialogs.crypto import FscDialog, OdxSignDialog, RsaKeyDialog, SwapActivateDialog
 from contitool.gui.dialogs.zdc import (
@@ -97,7 +94,6 @@ from contitool.gui.dialogs.zdc import (
 )
 from contitool.gui.screens import status
 from contitool.gui.screens.status import State
-from contitool.gui import theme
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.page import (
     Callout,
@@ -107,69 +103,46 @@ from contitool.gui.widgets.page import (
     divider,
     group_label,
     hint,
-    pill,
     row,
     run_dialog,
     set_pill,
     status_readout,
-    vdivider,
 )
+from contitool.gui.widgets.action_row import ActionRow
+from contitool.gui.widgets.fields import dump_size, ledger_row
+from contitool.gui.widgets.commands import CommandMenu, PageActions
+from contitool.gui.widgets.setting_row import SettingRow
+from contitool.gui.widgets.unit_screen import UnitScreen
 from contitool.gui.worker import OperationRunner
 from contitool.gui.workspace import CANDIDATES, KINDS, NAMES, OPTIONAL_KINDS, Workspace
 from contitool.storage import AREA_FILES, changed_ranges, has_full_read, new_session, record_flashed, unit_of_cflash
-from contitool.i18n import subscribe_lang_change, tr
+from contitool.i18n import localized, subscribe_lang_change, tr
 
 GROUPS = (("main", ("cp", "eng", "swap", "zdc", "dtc")), ("service", ("boot", "hw")))
 
 
 def _restart_note() -> str:
     """After a dataset change: the gateway restarts itself, the other modules (the head unit above all) do not."""
-    return tr(
-        "Перезапустите блоки (выкл/вкл зажигание в авто или питание на стенде). "
-        "Если магнитола показывает старые режимы, перезагрузите её удержанием кнопки питания ~10 с.",
-        "Cycle power/ignition so all modules reload the dataset. "
-        "If the head unit still shows old modes, reboot it by holding its power button for ~10 s.",
-    )
+    return tr("ui.ecu.cycle_power_ignition_so_all_modules_reload")
 
 
 def _title(key: str) -> str:
     return {
-        "cp": tr("Адаптация IKA/CP", "IKA/CP adaptation"),
-        "eng": tr("Расширенная диагностика", "Extended diagnostics"),
-        "swap": tr("Активация SWaP/FEC", "SWaP/FEC activation"),
-        "zdc": tr("Параметрирование", "Parameterization"),
-        "dtc": tr("Регистратор DTC", "DTC memory"),
-        "boot": tr("Загрузчик и подпись", "Bootloader & signing"),
-        "hw": tr("EEPROM и OPBT", "EEPROM & OPBT"),
+        "cp": tr("ui.ecu.ika_cp_adaptation"),
+        "eng": tr("ui.ecu.extended_diagnostics"),
+        "swap": tr("ui.ecu.swap_fec_activation"),
+        "zdc": tr("ui.ecu.parameterization"),
+        "dtc": tr("common.fault_codes_dtc"),
+        "boot": tr("ui.ecu.bootloader_signing"),
+        "hw": tr("ui.ecu.eeprom_opbt"),
     }[key]
 
 
-class _NavRow(QWidget):
-    """Function name on the left with quiet semantic status text on the right."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 0, 10, 0)
-        lay.setSpacing(8)
-        self.lbl_name = QLabel()
-        self.pill = pill()
-        lay.addWidget(self.lbl_name, 1)
-        lay.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
-
-    def set_active(self, active: bool) -> None:
-        f = self.lbl_name.font()
-        f.setWeight(f.Weight.DemiBold if active else f.Weight.Normal)
-        self.lbl_name.setFont(f)
-        self.lbl_name.setStyleSheet(f"color: {'#FFFFFF' if active else theme.TEXT};")
-
-
-class EcuScreen(QWidget):
+class EcuScreen(UnitScreen):
     """Identity card, function list + page, and the changed-dumps panel for the open gateway."""
 
     report_requested = Signal()
     restore_requested = Signal()
-    close_requested = Signal()
     terminal_requested = Signal(str)  # a UDS request to open in the CAN terminal
     note = Signal(str)  # a line for the log
 
@@ -192,18 +165,9 @@ class EcuScreen(QWidget):
         self._swap_at = ""
         self._key_file: Path | None = None  # last key generated or picked, offered again when signing
         self._folder: Path | None = None  # the gateway the three above belong to
-        self.actions: dict[str, QPushButton] = {}  # buttons of the page on screen
+        self._page_actions = PageActions(self)
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        outer.addWidget(self._build_identity())
-        split = QHBoxLayout()
-        split.setContentsMargins(0, 0, 0, 0)
-        split.setSpacing(0)
-        split.addWidget(self._build_nav())
-        split.addWidget(self._build_page_area(), 1)
-        outer.addLayout(split, 1)
+        outer = self._build_workspace("19", GROUPS, self._workspace_actions())
         self.changes = self._build_changes()
         outer.addWidget(self.changes)
 
@@ -215,110 +179,17 @@ class EcuScreen(QWidget):
         self.refresh()
 
     # ────────────────────────────── layout ──────────────────────────────
-    def _build_identity(self) -> QWidget:
-        self.sec_id = QFrame()
-        self.sec_id.setObjectName("IdentityBar")
-        body = QVBoxLayout(self.sec_id)
-        body.setContentsMargins(24, 10, 24, 10)
-        body.setSpacing(8)
+    @property
+    def actions(self) -> PageActions:
+        return self._page_actions
 
-        head = QHBoxLayout()
-        head.setSpacing(10)
-        self.lbl_pn = QLabel()
-        self.lbl_pn.setObjectName("PartNumber")
-        self.lbl_pn.setFont(mono_font(18, bold=True))
-        self.lbl_pn.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.lbl_sys = QLabel()
-        self.lbl_sys.setObjectName("Hint")
-        self.sep_source = vdivider()
-        self.sep_source.setFixedHeight(14)
-        self.pill_source = QLabel()
-        self.pill_source.setObjectName("Hint")
-        self.lbl_folder = PathLabel()
-        self.lbl_folder.setObjectName("Hint")
-        self.lbl_folder.setFont(mono_font(12))
-        head.addWidget(self.lbl_pn, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.lbl_sys, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.sep_source, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.pill_source, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.lbl_folder, 1, Qt.AlignmentFlag.AlignVCenter)
-        head.addSpacing(8)
-
-        self.btn_export = button("", slot=self.export_backup)
-        self.btn_restore = button("", slot=self.restore_requested.emit)
-        self.btn_report = button("", slot=self.report_requested.emit)
-        self.btn_close = button("", "GhostBtn", slot=self.close_requested.emit)
-        for b in (self.btn_export, self.btn_restore, self.btn_report, self.btn_close):
-            b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            head.addWidget(b)
-        body.addLayout(head)
-
-        body.addWidget(divider())
-
-        self.grid_id = QGridLayout()
-        self.grid_id.setHorizontalSpacing(20)
-        self.grid_id.setVerticalSpacing(2)
-        body.addLayout(self.grid_id)
-
-        self.grid_mcu_id = QGridLayout()
-        self.grid_mcu_id.setContentsMargins(0, 0, 0, 0)
-        self.grid_mcu_id.setHorizontalSpacing(26)
-        self.grid_mcu_id.setVerticalSpacing(2)
-        body.addLayout(self.grid_mcu_id)
-        return self.sec_id
-
-    def _build_nav(self) -> QWidget:
-        pane = QFrame()
-        pane.setObjectName("NavPane")
-        pane.setFixedWidth(284)
-        lay = QVBoxLayout(pane)
-        lay.setContentsMargins(6, 6, 6, 0)
-        lay.setSpacing(0)
-        self.nav = QListWidget()
-        self.nav.setObjectName("Nav")
-        self.nav_rows: dict[str, _NavRow] = {}
-        self._nav_items: dict[str, QListWidgetItem] = {}
-        self._group_labels: dict[str, QLabel] = {}
-        for group, keys in GROUPS:
-            head = QListWidgetItem(self.nav)
-            head.setFlags(Qt.ItemFlag.NoItemFlags)
-            head.setSizeHint(QSize(0, 24))
-            lbl = group_label()
-            lbl.setContentsMargins(12, 7, 0, 0)
-            self.nav.setItemWidget(head, lbl)
-            self._group_labels[group] = lbl
-            for key in keys:
-                item = QListWidgetItem(self.nav)
-                item.setData(Qt.ItemDataRole.UserRole, key)
-                item.setSizeHint(QSize(0, 32))
-                nav_row = _NavRow()
-                self.nav.setItemWidget(item, nav_row)
-                self.nav_rows[key] = nav_row
-                self._nav_items[key] = item
-        self.nav.currentItemChanged.connect(self._on_nav)
-        lay.addWidget(self.nav, 1)
-
-        self.nav_dumps = QFrame()
-        self.nav_dumps.setObjectName("NavDumps")
-        nd_lay = QVBoxLayout(self.nav_dumps)
-        nd_lay.setContentsMargins(16, 10, 16, 12)
-        nd_lay.setSpacing(4)
-        self.lbl_dumps_hdr = group_label()
-        nd_lay.addWidget(self.lbl_dumps_hdr)
-        self.dumps_list = QVBoxLayout()
-        self.dumps_list.setContentsMargins(0, 1, 0, 0)
-        self.dumps_list.setSpacing(3)
-        nd_lay.addLayout(self.dumps_list)
-        lay.addWidget(self.nav_dumps)
-        return pane
-
-    def _build_page_area(self) -> QWidget:
-        self.page_area = QScrollArea()
-        self.page_area.setWidgetResizable(True)
-        self.page_area.setFrameShape(QFrame.Shape.NoFrame)
-        self.page_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        return self.page_area
+    def _workspace_actions(self) -> CommandMenu:
+        menu = CommandMenu()
+        self.btn_report = menu.add("file", self.report_requested.emit)
+        self.btn_export = menu.add("folder", self.export_backup)
+        menu.separate()
+        self.btn_restore = menu.add("history", self.restore_requested.emit)
+        return menu
 
     def _build_changes(self) -> QWidget:
         bar = QFrame()
@@ -369,56 +240,16 @@ class EcuScreen(QWidget):
     def select(self, key: str) -> None:
         self.nav.setCurrentItem(self._nav_items[key])
 
-    def _on_nav(self, item: QListWidgetItem | None, _prev: QListWidgetItem | None) -> None:
-        key = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
-        if key:
-            self._key = key
-            for k, nav_row in self.nav_rows.items():
-                nav_row.set_active(k == key)
-            self._render_page()
-
-    @staticmethod
-    def _fmt_dump_size(path: Path) -> str:
-        try:
-            n = path.stat().st_size
-        except OSError:
-            return "—"
-        if n >= 1024 * 1024 and n % (512 * 1024) == 0:
-            return f"{n / (1024 * 1024):.1f} MB"
-        if n >= 1024:
-            return f"{n // 1024} KB"
-        return f"{n} B"
-
-    @staticmethod
-    def _dump_ledger_row(name: str, val: str, tone: str = "muted", tip: str = "") -> QWidget:
-        w = QWidget()
-        if tip:
-            w.setToolTip(tip)
-        lay = QHBoxLayout(w)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
-        lbl_n = QLabel(name)
-        lbl_n.setObjectName("Hint")
-        if tone == "muted":
-            set_tone(lbl_n, "muted")
-        lbl_v = QLabel(val)
-        lbl_v.setFont(mono_font(11))
-        set_tone(lbl_v, tone if tone in ("warn", "err", "info") else "muted")
-        lay.addWidget(lbl_n, 1)
-        lay.addWidget(lbl_v, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        return w
-
     def _refresh_identity(self) -> None:
-        self.lbl_pn.setText(self.ws.part_number or tr("Блок не определён", "Unknown ECU"))
+        self.lbl_pn.setText(self.ws.part_number or tr("ui.ecu.unknown_ecu"))
         cf_inf = self.ws.info("cflash")
         sys_name = (cf_inf.cflash_info.system_name if (cf_inf and cf_inf.cflash_info) else "").strip()
-        self.lbl_sys.setText(sys_name)
+        self.lbl_sys.set_path(sys_name)
         self.lbl_sys.setVisible(bool(sys_name))
         folder = self.ws.folder
         is_can = self.ws.source == "can"
-        self.pill_source.setVisible(is_can or not folder)
         self.pill_source.setText(
-            tr("Считан по CAN", "Read over CAN") if is_can else tr("Открыт из файлов", "Opened from files")
+            tr("common.read_over_can") if is_can else tr("ui.ecu.opened_files")
         )
         set_tone(self.pill_source, "info" if is_can else "muted")
         self.lbl_folder.setVisible(bool(folder))
@@ -427,65 +258,35 @@ class EcuScreen(QWidget):
             self.lbl_folder.setToolTip(str(folder))
         else:
             self.lbl_folder.set_path("")
-        self.btn_export.setText(tr("Экспорт бэкапа…", "Export backup…"))
-        self.btn_export.setToolTip(tr("Копирует дампы в том виде, как они считаны, в выбранную папку", "Copies the dumps as read to a folder you pick"))
-        self.btn_restore.setText(tr("Залить бэкап…", "Write backup…"))
+        self.btn_export.setText(tr("ui.ecu.save_original_dumps"))
+        self.btn_export.setToolTip(tr("ui.ecu.copies_dumps_as_read_folder_you_pick"))
+        self.btn_restore.setText(tr("common.restore_ecu_backup"))
         self.btn_restore.setEnabled(not self.runner.is_busy)
-        self.btn_report.setText(tr("Подробный отчёт", "Full report"))
-        self.btn_close.setText(tr("Закрыть", "Close"))
+        self.btn_report.setText(tr("common.full_report"))
         self.btn_close.setEnabled(not self.runner.is_busy)
 
-        clear_layout(self.grid_id)
-        clear_layout(self.grid_mcu_id)
-        for c in range(12):
-            self.grid_id.setColumnStretch(c, 0)
-        for c in range(4):
-            self.grid_mcu_id.setColumnStretch(c, 0)
         rows = status.passport_rows(self.ws)
         top_rows = [r for r in rows if r[0] not in ("IDCODE", "CHIP ID")]
         mcu_rows = [r for r in rows if r[0] in ("IDCODE", "CHIP ID")]
-        for col, (label, value, tone) in enumerate(top_rows):
-            cap = QLabel(label.upper())
-            cap.setObjectName("GroupLabel")
-            val = QLabel(value)
-            val.setFont(mono_font(12))
-            val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            if tone != "muted":
-                set_tone(val, tone)
-            self.grid_id.addWidget(cap, 0, col)
-            self.grid_id.addWidget(val, 1, col)
-        self.grid_id.setColumnStretch(len(top_rows), 1)
+        self._set_passport(top_rows, mcu_rows)
 
-        self.grid_mcu_id.setContentsMargins(0, 6 if (top_rows and mcu_rows) else 0, 0, 0)
-        for col, (label, value, tone) in enumerate(mcu_rows):
-            cap = QLabel(label.upper())
-            cap.setObjectName("GroupLabel")
-            val = QLabel(value)
-            val.setFont(mono_font(11))
-            val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            if tone != "muted":
-                set_tone(val, tone)
-            self.grid_mcu_id.addWidget(cap, 0, col)
-            self.grid_mcu_id.addWidget(val, 1, col)
-        self.grid_mcu_id.setColumnStretch(len(mcu_rows), 1)
-
-        self.lbl_dumps_hdr.setText(tr("ФАЙЛЫ ПАМЯТИ", "MEMORY DUMPS"))
-        clear_layout(self.dumps_list)
+        self.ledger_title.setText(tr("common.memory_files"))
+        clear_layout(self.ledger)
         for k in KINDS:
             p_k = self.ws.path(k)
             if p_k is not None:
-                self.dumps_list.addWidget(self._dump_ledger_row(NAMES[k], self._fmt_dump_size(p_k), "ok", str(p_k)))
+                self.ledger.addWidget(ledger_row(NAMES[k], dump_size(p_k), "ok", str(p_k)))
             else:
-                self.dumps_list.addWidget(
-                    self._dump_ledger_row(NAMES[k], tr("нет", "missing"), "warn", tr("Файла нет в папке", "Not in the folder"))
+                self.ledger.addWidget(
+                    ledger_row(NAMES[k], tr("common.missing"), "warn", tr("ui.ecu.not_folder"))
                 )
         for k in OPTIONAL_KINDS:
             p_opt = self.ws.path(k)
             if p_opt is not None:
-                self.dumps_list.addWidget(self._dump_ledger_row(NAMES[k], self._fmt_dump_size(p_opt), "ok", str(p_opt)))
+                self.ledger.addWidget(ledger_row(NAMES[k], dump_size(p_opt), "ok", str(p_opt)))
             elif k in self.ws.read_warnings:
-                self.dumps_list.addWidget(
-                    self._dump_ledger_row(NAMES[k], tr("сбой", "warning"), "warn", self.ws.read_warnings[k])
+                self.ledger.addWidget(
+                    ledger_row(NAMES[k], tr("ui.ecu.warning"), "warn", self.ws.read_warnings[k])
                 )
 
     def _state(self, key: str) -> State:
@@ -502,13 +303,13 @@ class EcuScreen(QWidget):
         if key == "hw":
             return status.hardware_extras(self.ws)
         if self._dtc is None:
-            return State(tr("по запросу", "on request"), "muted")
+            return State(tr("ui.ecu.request"), "muted")
         groups = self._dtc_groups()
         if groups["active"]:
-            return State(tr(f"активных: {len(groups['active'])}", f"{len(groups['active'])} active"), "err")
+            return State(tr("ui.ecu.active_count_active", active_count=len(groups['active'])), "err")
         if groups["stored"]:
-            return State(tr(f"сохранено: {len(groups['stored'])}", f"{len(groups['stored'])} stored"), "warn")
-        return State(tr("нет ошибок", "none"), "ok")
+            return State(tr("ui.ecu.stored_count_stored", stored_count=len(groups['stored'])), "warn")
+        return State(tr("ui.ecu.none"), "ok")
 
     def _dtc_groups(self) -> dict[str, list[tuple[int, int]]]:
         """(code, status) of the last read, split into active / stored / untested."""
@@ -519,8 +320,8 @@ class EcuScreen(QWidget):
         return groups
 
     def _refresh_nav(self) -> None:
-        self._group_labels["main"].setText(tr("ФУНКЦИИ", "FUNCTIONS"))
-        self._group_labels["service"].setText(tr("СЕРВИС", "SERVICE"))
+        self._group_labels["main"].setText(tr("ui.ecu.functions"))
+        self._group_labels["service"].setText(tr("common.service"))
         for key, nav_row in self.nav_rows.items():
             st = self._state(key)
             nav_row.lbl_name.setText(_title(key))
@@ -533,17 +334,8 @@ class EcuScreen(QWidget):
     def _render_page(self) -> None:
         if not self.ws.is_open:
             return
-        page = QWidget()
-        page.setObjectName("PageCanvas")
-        outer = QHBoxLayout(page)
-        outer.setContentsMargins(28, 20, 28, 24)
-        outer.setSpacing(0)
-        column = QWidget()
-        column.setMaximumWidth(960)
-        lay = QVBoxLayout(column)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(12)
-        self.actions = {}
+        page, lay = self._new_page()
+        self._page_actions = PageActions(self)
         pages = {
             "cp": self._page_cp,
             "eng": self._page_eng,
@@ -555,8 +347,6 @@ class EcuScreen(QWidget):
         }
         pages[self._key](lay)
         lay.addStretch(1)
-        outer.addWidget(column, 1)
-        outer.addStretch(0)
         self.page_area.setWidget(page)  # the scroll area deletes the previous page
 
     def _head(self, lay: QVBoxLayout, key: str) -> State:
@@ -630,11 +420,9 @@ class EcuScreen(QWidget):
                 outer.addWidget(self._label(text))
             if btns:
                 outer.addSpacing(3)
-                f_lay = QHBoxLayout()
-                f_lay.setSpacing(8)
+                f_lay = ActionRow()
                 for b in btns:
                     f_lay.addWidget(b)
-                f_lay.addStretch(1)
                 outer.addLayout(f_lay)
         lay.addWidget(frame)
 
@@ -709,91 +497,70 @@ class EcuScreen(QWidget):
         missing = [NAMES[k] for k in kinds if self.ws.path(k) is None]
         if not missing:
             return True, ""
-        return False, tr(f"Нужен дамп: {', '.join(missing)}", f"Requires the dump: {', '.join(missing)}")
+        return False, tr("ui.ecu.requires_dump_items", items=', '.join(missing))
 
     # ────────────────────────────── pages ──────────────────────────────
     def _page_cp(self, lay: QVBoxLayout) -> None:
         st = self._head(lay, "cp")
         self._text(
             lay,
-            tr(
-                "Привязка б/у модулей (магнитола, приборка, усилитель и др.) к шлюзу без затрагивания заводских блоков.",
-                "Bind donor modules (head unit, cluster, amplifier, etc.) to this gateway without affecting factory modules.",
-            ),
+            tr("ui.ecu.bind_donor_modules_head_unit_cluster_amplifier"),
         )
         self._note(
             lay,
-            tr(
-                "Требуется 16-байтный ключ IKA модуля (из его дампа), либо сгенерируйте свой ключ и запишите его в оба блока.",
-                "Requires the module's 16-byte IKA key (from its dump), or generate a key and write it to both units.",
-            ),
+            tr("ui.ecu.requires_modules_16_byte_ika_key_its"),
             tone="warn",
         )
         inf = self.ws.info("dflash")
         bound = [
-            (s.spec.ecu_addr, tr(s.spec.short_ru, s.spec.short_en))
+            (s.spec.ecu_addr, localized(s.spec.short_ru, s.spec.short_en))
             for s in ((inf.dflash_slots or []) if inf else [])
             if s.spec.slot > 0 and not s.empty and s.kind == "PLAIN"
         ]
         if bound:
-            self._table(lay, tr("Привязаны по ключу", "Bound by key"), bound)
+            self._table(lay, tr("ui.ecu.bound_key"), bound)
         ok, tip = self._need("cflash", "dflash")
         self._block(
             lay,
-            tr("Таблица ведомых модулей IKA", "Slave module IKA table"),
+            tr("ui.ecu.slave_module_ika_table"),
             None,
             st.detail
-            or tr(
-                "Настройка слотов ведомых модулей в CodeFlash и DataFlash без затрагивания заводских блоков.",
-                "Configure slave module slots in CodeFlash and DataFlash without touching factory modules.",
-            ),
-            self._btn("cp", tr("Адаптировать модули…", "Adapt modules…"), self._bind_modules, "PrimaryBtn", ok, tip),
+            or tr("ui.ecu.configure_slave_module_slots_codeflash_dataflash"),
+            self._btn("cp", tr("ui.ecu.adapt_modules"), self._bind_modules, "PrimaryBtn", ok, tip),
         )
         self._note(
             lay,
-            tr(
-                "Изменения в CodeFlash и DataFlash записываются в шлюз кнопкой «Записать в блок».",
-                "CodeFlash and DataFlash edits go into the gateway via “Write to ECU”.",
-            ),
+            tr("ui.ecu.codeflash_dataflash_edits_go_into_gateway_via"),
         )
 
     def _page_eng(self, lay: QVBoxLayout) -> None:
         st = self._head(lay, "eng")
-        desc = tr(
-            "Включает заводские инженерные службы шлюза: 0x80/0x81/0x83, ASAM CCP (чтение/запись по CAN) и RAM-Loader 0x6F0.",
-            "Enables factory engineering services: 0x80/0x81/0x83, ASAM CCP (CAN memory access), and RAM-Loader 0x6F0.",
-        )
+        desc = tr("ui.ecu.enables_factory_engineering_services_0x80_0x81_0x83")
         if st.key == "partial" and st.detail:
             desc = f"{desc}\n\n{st.detail}"
         ok, tip = self._need("cflash")
         if st.key == "on":
-            btns = [self._btn("eng_off", tr("Выключить", "Turn off"), lambda: self._patch_engineering(True), "", ok, tip)]
+            btns = [self._btn("eng_off", tr("ui.ecu.turn_off"), lambda: self._patch_engineering(True), "", ok, tip)]
         else:
-            btns = [self._btn("eng_on", tr("Включить", "Turn on"), lambda: self._patch_engineering(False), "PrimaryBtn", ok, tip)]
+            btns = [self._btn("eng_on", tr("ui.ecu.enable_working_copy"), lambda: self._patch_engineering(False), "PrimaryBtn", ok, tip)]
             if st.key == "partial":
                 btns.append(
-                    self._btn("eng_off", tr("Вернуть заводское", "Restore factory"), lambda: self._patch_engineering(True), "GhostBtn", ok)
+                    self._btn("eng_off", tr("ui.ecu.restore_factory_2"), lambda: self._patch_engineering(True), "GhostBtn", ok)
                 )
         self._block(
             lay,
-            tr("Инженерные службы и RAM-Loader", "Engineering services & RAM-Loader"),
+            tr("ui.ecu.engineering_services_ram_loader"),
             None,
             desc,
             *btns,
         )
-        self._note(lay, tr(
-            "Меняется только CodeFlash; запись в шлюз — кнопкой «Записать в блок».",
-            "Only CodeFlash changes; write it to the ECU with “Write to ECU”.",
-        ))
+        self._note(lay, tr("ui.ecu.only_codeflash_changes_write_it_ecu_write"))
 
     def _page_swap(self, lay: QVBoxLayout) -> None:
         st = self._head(lay, "swap")
         self._text(
             lay,
-            tr(
-                "Активация функций SWaP (GRA, MKE, профили FPA) записью кодов FEC в слоты Multi-FSC DataFlash — без правки CodeFlash и ключа RSA.",
-                "Enable SWaP features (GRA, MKE, FPA driving profiles) via Multi-FSC slots in DataFlash — no RSA key or CodeFlash edits needed.",
-            ),
+            tr("ui.ecu.enable_swap_features_gra_mke_fpa_driving"),
         )
         self._swap_live_block(lay)
         features = status.active_features_detailed(self.ws)
@@ -801,19 +568,19 @@ class EcuScreen(QWidget):
         if features:
             self._table(
                 lay,
-                tr("Включены в DataFlash", "Enabled in DataFlash"),
+                tr("ui.ecu.enabled_dataflash"),
                 [
                     (
                         code,
                         name,
                         ("Multi-FSC" if factory else "RSA-FSC")
-                        + (tr(", есть в датасете", ", in the dataset") if ds_ok else tr(", нет в датасете", ", not in the dataset")),
+                        + (tr("ui.ecu.dataset") if ds_ok else tr("ui.ecu.not_dataset")),
                     )
                     for _, code, name, factory, ds_ok in features
                 ],
             )
         elif not foreign:
-            self._text(lay, st.detail or tr("Включённых функций нет.", "No features enabled."), primary=True)
+            self._text(lay, st.detail or tr("ui.ecu.no_features_enabled"), primary=True)
 
         if foreign:
             vcrns = ", ".join(dict.fromkeys(v for _, _, _, v, _ in foreign if v))
@@ -822,16 +589,16 @@ class EcuScreen(QWidget):
             self._note(
                 lay,
                 tr(
-                    f"Найдено {len(foreign)} сертификат(ов) от другого блока (чужой VCRN {vcrns}{vin_part}) — шлюз их отклоняет. "
-                    "Пересоберите нужные функции через «Настроить функции SWaP…».",
-                    f"Found {len(foreign)} certificate(s) for another ECU (foreign VCRN {vcrns}{vin_part}) — rejected by the gateway. "
-                    "Rebuild the needed features via “Configure SWaP features…”.",
+                    "ui.ecu.found_foreign_count_certificate_s_another_ecu",
+                    foreign_count=len(foreign),
+                    vcrns=vcrns,
+                    vin_part=vin_part,
                 ),
                 tone="warn",
             )
             self._table(
                 lay,
-                tr("Отклонённые слоты в DataFlash (чужой VCRN)", "Rejected slots in DataFlash (foreign VCRN)"),
+                tr("ui.ecu.rejected_slots_dataflash_foreign_vcrn"),
                 [
                     (
                         code,
@@ -847,24 +614,21 @@ class EcuScreen(QWidget):
             unsup_hex = ", ".join(f"{c:08X}" for c in unsup_active)
             self._note(
                 lay,
-                f"{tr(UNSUPPORTED_DATASET_RU, UNSUPPORTED_DATASET_WARNING)}\n"
-                + tr(
-                    f"Включённые коды ({unsup_hex}) не поддерживаются текущим датасетом ZDC в DataFlash.",
-                    f"Active codes ({unsup_hex}) are not supported by the current ZDC dataset in DataFlash.",
-                ),
+                f"{localized(UNSUPPORTED_DATASET_RU, UNSUPPORTED_DATASET_WARNING)}\n"
+                + tr("ui.ecu.active_codes_unsup_hex_not_supported_current", unsup_hex=unsup_hex),
                 tone="warn",
             )
             lay.addLayout(
                 row(
                     self._btn(
                         "swap_autoparam_now",
-                        tr("Параметрировать под активные SWaP", "Parameterize for active SWaP"),
+                        tr("ui.ecu.parameterize_active_swap"),
                         self._parameterize_for_active_swap,
                         "PrimaryBtn",
                     ),
                     self._btn(
                         "swap_goto_zdc",
-                        tr("Открыть «Параметрирование»", "Open Parameterization"),
+                        tr("ui.ecu.open_parameterization"),
                         lambda: self.select("zdc"),
                         "GhostBtn",
                     ),
@@ -876,24 +640,15 @@ class EcuScreen(QWidget):
         ok_df, tip_df = self._need("dflash")
         if ok_df and (sw_info is None or not sw_info.initialized or not sw_info.magic_ok):
             ok_df = False
-            tip_df = tr(
-                "Область SWaP NvM 0x7C в DataFlash пуста (сначала запустите шлюз на столе)",
-                "SWaP NvM 0x7C in DataFlash is empty (boot the gateway once on bench first)",
-            )
+            tip_df = tr("ui.ecu.swap_nvm_0x7c_dataflash_empty_boot_gateway")
         self._block(
             lay,
-            tr(
-                "Активация в DataFlash",
-                "Activation in DataFlash",
-            ),
+            tr("ui.ecu.activation_dataflash"),
             status.dataset_state(self.ws),
-            tr(
-                "Записывает выбранные FEC в слоты Multi-FSC и проверяет наличие данных в датасете ZDC. CodeFlash не меняется.",
-                "Writes selected FECs to Multi-FSC slots and checks ZDC dataset coverage. CodeFlash stays untouched.",
-            ),
+            tr("ui.ecu.writes_selected_fecs_multi_fsc_slots_checks"),
             self._btn(
                 "swap_direct",
-                tr("Настроить функции SWaP…", "Configure SWaP features…"),
+                tr("ui.ecu.configure_swap_features"),
                 self._activate_swap_direct,
                 "PrimaryBtn",
                 ok_df,
@@ -904,10 +659,7 @@ class EcuScreen(QWidget):
         lay.addWidget(divider())
         lay.addWidget(
             group_label(
-                tr(
-                    "ДОПОЛНИТЕЛЬНО: СЕРТИФИКАТЫ ПО UDS (СВОЙ КЛЮЧ RSA-1024)",
-                    "ADVANCED: UDS CERTIFICATES (CUSTOM RSA-1024 KEY)",
-                )
+                tr("ui.ecu.advanced_uds_certificates_custom_rsa_1024_key")
             )
         )
 
@@ -917,7 +669,7 @@ class EcuScreen(QWidget):
         key_btns = [
             self._btn(
                 "swap_key",
-                tr("Заменить ключ…", "Replace key…") if own else tr("Вшить свой ключ…", "Embed your key…"),
+                tr("ui.ecu.replace_key") if own else tr("ui.ecu.embed_key"),
                 lambda: self._replace_key("swap"),
                 "" if own else "",
                 ok,
@@ -925,44 +677,35 @@ class EcuScreen(QWidget):
             )
         ]
         if own:
-            key_btns.append(self._btn("swap_stock", tr("Вернуть ключ VAG", "Restore VAG key"), lambda: self._restore_key("swap"), "GhostBtn", ok))
+            key_btns.append(self._btn("swap_stock", tr("common.restore_vag_key"), lambda: self._restore_key("swap"), "GhostBtn", ok))
         self._block(
             lay,
-            tr("Свой ключ в шлюзе", "Your key in the gateway"),
+            tr("ui.ecu.key_gateway"),
             key,
-            tr(
-                "Вшивает открытый ключ RSA-1024 в CodeFlash и кэш SWaP. Приватный ключ сохраняется в ContiTool_keys — храните его.",
-                "Embeds your RSA-1024 public key in CodeFlash and SWaP cache. Keep the private key saved in ContiTool_keys.",
-            ),
+            tr("ui.ecu.embeds_rsa_1024_public_key_codeflash_swap"),
             *key_btns,
             num="1",
         )
         self._block(
             lay,
-            tr("Сертификат функции", "Feature certificate"),
+            tr("ui.ecu.feature_certificate"),
             None,
-            tr(
-                "Подписывает сертификат вашим ключом под VCRN и VIN этого блока.",
-                "Signs a certificate with your key for this ECU's VCRN and VIN.",
-            ),
+            tr("ui.ecu.signs_certificate_key_ecus_vcrn_vin"),
             self._btn(
                 "fsc",
-                tr("Выпустить сертификат…", "Issue certificate…"),
+                tr("ui.ecu.issue_certificate"),
                 self._issue_certificate,
                 "PrimaryBtn" if own else "",
                 own,
-                "" if own else tr("Сначала вшейте свой ключ (шаг 1)", "Embed your key first (step 1)"),
+                "" if own else tr("ui.ecu.embed_key_first_step_1"),
             ),
             num="2",
         )
         self._block(
             lay,
-            tr("Отправка в блок", "Sending to the ECU"),
+            tr("ui.ecu.sending_ecu"),
             None,
-            tr(
-                "Отправьте сертификат в блок 19 командой UDS 31 01 06 55 через CAN-терминал.",
-                "Send the certificate to module 19 via UDS 31 01 06 55 in the CAN terminal.",
-            ),
+            tr("ui.ecu.send_certificate_module_19_via_uds_31"),
             num="3",
         )
 
@@ -970,19 +713,16 @@ class EcuScreen(QWidget):
         """What the gateway itself reports for every feature (UDS 22 3C 00): the proof that a patch was accepted."""
         btn = self._btn(
             "swap_check",
-            tr("Проверить в блоке", "Check in the ECU") if self._swap_live is None else tr("Проверить снова", "Check again"),
+            tr("ui.ecu.check_ecu") if self._swap_live is None else tr("ui.ecu.check_again"),
             self._swap_check,
             "" if self._swap_live is None else "GhostBtn",
         )
         if self._swap_live is None:
             self._block(
                 lay,
-                tr("Состояние в блоке", "State in the ECU"),
+                tr("ui.ecu.state_ecu"),
                 None,
-                tr(
-                    "Опрашивает реальный статус всех FEC по UDS 22 3C 00 (приняты, отклонены и причина).",
-                    "Reads live FEC status over UDS 22 3C 00 (accepted, rejected, and reason).",
-                ),
+                tr("ui.ecu.reads_live_fec_status_over_uds_22"),
                 btn,
             )
             return
@@ -997,11 +737,11 @@ class EcuScreen(QWidget):
         h = QHBoxLayout(hdr)
         h.setContentsMargins(18, 12, 18, 10)
         h.setSpacing(10)
-        t = QLabel(tr("Состояние в блоке", "State in the ECU"))
+        t = QLabel(tr("ui.ecu.state_ecu"))
         t.setObjectName("FieldLabel")
         h.addWidget(t)
         h.addStretch(1)
-        h.addWidget(hint(tr(f"проверено в {self._swap_at}", f"checked at {self._swap_at}")))
+        h.addWidget(hint(tr("ui.ecu.checked_swap", swap_at=self._swap_at)))
         h.addWidget(btn)
         outer.addWidget(hdr)
 
@@ -1040,10 +780,7 @@ class EcuScreen(QWidget):
         off = sorted(code for st, code in states if st.key == "off")
         if off:
             head = group_label(
-                tr(
-                    f"НЕ АКТИВИРОВАНЫ ({len(off)}): ПОДДЕРЖИВАЮТСЯ БЛОКОМ, СЕРТИФИКАТА НЕТ",
-                    f"NOT ACTIVATED ({len(off)}): SUPPORTED BY THE ECU, NO CERTIFICATE",
-                )
+                tr("ui.ecu.not_activated_off_count_supported_ecu_no", off_count=len(off))
             )
             head.setContentsMargins(0, 8, 0, 0)
             g.addWidget(head, r, 0, 1, 3)
@@ -1056,15 +793,6 @@ class EcuScreen(QWidget):
 
     def _page_zdc(self, lay: QVBoxLayout) -> None:
         st = self._head(lay, "zdc")
-        self._text(
-            lay,
-            tr(
-                "Датасеты ZDC шлюза: профили движения и кнопки MODE и руля, контроль усталости (MKE), сообщения "
-                "Старт-Стоп на экране, генератор (BEM).",
-                "The gateway's ZDC datasets: driving profiles and the MODE and wheel buttons, fatigue detection "
-                "(MKE), Start-Stop messages on screen, alternator (BEM).",
-            ),
-        )
         ok_df, tip_df = self._need("dflash")
         df_path = self.ws.path("dflash")
         raw_df = df_path.read_bytes() if (ok_df and df_path is not None and df_path.is_file()) else None
@@ -1076,18 +804,14 @@ class EcuScreen(QWidget):
             unsup_names = ", ".join(status.fec_name(c) for c in unsup_active)
             self._note(
                 lay,
-                tr(
-                    f"Для включённых FEC ({unsup_names}) в параметрии нет данных. Кнопка ниже добавит их в датасет.",
-                    f"The parameterization has no data for the enabled FECs ({unsup_names}). The button below adds "
-                    "them to the dataset.",
-                ),
+                tr("ui.ecu.some_enabled_features_unsup_names_missing_zdc", unsup_names=unsup_names),
                 tone="warn",
             )
             lay.addLayout(
                 row(
                     self._btn(
                         "zdc_fix_swap",
-                        tr("Настроить параметрию под включённые функции", "Auto-configure for enabled features"),
+                        tr("ui.ecu.add_settings_dump"),
                         self._parameterize_for_active_swap,
                         "PrimaryBtn",
                         ok_df,
@@ -1105,158 +829,139 @@ class EcuScreen(QWidget):
                 wheel_short = f"0x{bcfg.mfl_keycode:02X}"
                 for kcode, kru, ken in MFL_KEYCODE_PRESETS:
                     if kcode == bcfg.mfl_keycode:
-                        wheel_short = tr(kru.split(" (")[0], ken.split(" (")[0])
+                        wheel_short = localized(kru.split(' (')[0], ken.split(' (')[0])
                         break
                 btn_map = {
-                    "none": tr("только с экрана магнитолы", "head-unit screen only"),
-                    "console": tr("кнопка MODE", "MODE button"),
-                    "mfl": tr(f"кнопка на руле ({wheel_short})", f"wheel button ({wheel_short})"),
-                    "both": tr(f"кнопка MODE + руль ({wheel_short})", f"MODE + wheel ({wheel_short})"),
+                    "none": tr("ui.ecu.head_unit_screen_only"),
+                    "console": tr("ui.ecu.mode_button"),
+                    "mfl": tr("ui.ecu.wheel_button_wheel_short", wheel_short=wheel_short),
+                    "both": tr("ui.ecu.mode_wheel_wheel_short", wheel_short=wheel_short),
                 }
                 kl15_ok = fpa.all_active_profiles_persist_kl15
                 fpa_st = State(
-                    tr(f"режимов: {len(act_profs)}", f"{len(act_profs)} modes"),
+                    tr("ui.ecu.act_profs_count_modes", act_profs_count=len(act_profs)),
                     "ok",
                     key="on",
                 )
                 fpa_desc = tr(
-                    f"В меню: {', '.join(act_profs)}.\nПереключение: {btn_map.get(bcfg.mode, bcfg.mode)}. "
-                    f"После выключения зажигания: {'профиль сохраняется' if kl15_ok else 'сброс в Normal'}.",
-                    f"In the menu: {', '.join(act_profs)}.\nSwitching: {btn_map.get(bcfg.mode, bcfg.mode)}. "
-                    f"After the ignition is off: {'the profile is kept' if kl15_ok else 'back to Normal'}.",
+                    "ui.ecu.menu_items_switching_get_after_ignition_off",
+                    items=', '.join(act_profs),
+                    get=btn_map.get(bcfg.mode, bcfg.mode),
+                    kl15_ok=(tr("ui.ecu.profile_kept") if kl15_ok else tr("ui.ecu.back_normal")),
                 )
             elif fpa.crc_ok:
-                fpa_st = State(tr("отключены", "disabled"), "muted", key="off")
-                fpa_desc = tr(
-                    "Записан базовый датасет без профилей движения. Включите нужные режимы в настройке.",
-                    "A base dataset without driving profiles is written. Enable the modes you need in the settings.",
-                )
+                fpa_st = State(tr("ui.ecu.disabled"), "muted", key="off")
+                fpa_desc = tr("ui.ecu.base_dataset_has_no_profiles_choose_driving")
             else:
-                fpa_st = State(tr("не настроено", "not set"), "warn", key="off")
-                fpa_desc = tr(
-                    "Профили движения не настроены. Нажмите кнопку ниже и выберите шаблон.",
-                    "Driving profiles are not configured. Press the button below and pick a template.",
-                )
+                fpa_st = State(tr("ui.ecu.not_set_2"), "warn", key="off")
+                fpa_desc = tr("ui.ecu.choose_template_driving_modes_functions_mode")
 
             mke = parse_mke_block(raw_df)
             mke_st = (
-                State(tr(f"от {mke.speed_on_kmh} км/ч", f"from {mke.speed_on_kmh} km/h"), "ok", key="on")
+                State(tr("ui.ecu.speed_kmh_km_h", speed_on_kmh=mke.speed_on_kmh), "ok", key="on")
                 if (mke.crc_ok and mke.plausible)
-                else State(tr("не настроен", "not set"), "muted", key="off")
+                else State(tr("ui.ecu.not_set"), "muted", key="off")
             )
 
             ssa = parse_ssa_block(raw_df)
             if ssa.crc_ok:
                 ssa_lbl = {
-                    0: tr("только причины", "reasons only"),
-                    1: tr("стандартно", "standard"),
-                    2: tr("подробно", "detailed"),
-                    3: tr("скрыты", "hidden"),
-                }.get(ssa.bap_output_mode, tr("включены", "enabled"))
+                    0: tr("ui.ecu.reasons_only"),
+                    1: tr("ui.ecu.standard"),
+                    2: tr("ui.ecu.detailed"),
+                    3: tr("ui.ecu.hidden"),
+                }.get(ssa.bap_output_mode, tr("ui.ecu.enabled"))
                 ssa_st = State(ssa_lbl, "ok", key="on")
             else:
-                ssa_st = State(tr("не настроено", "not set"), "muted", key="off")
+                ssa_st = State(tr("ui.ecu.not_set_2"), "muted", key="off")
 
             bem = parse_bem_block(raw_df)
             bem_pop = sum(1 for s in bem.slots if not s.empty)
             bem_st = (
-                State(tr(f"моделей: {bem_pop}", f"{bem_pop} models"), "ok", key="on")
+                State(tr("ui.ecu.bem_pop_models", bem_pop=bem_pop), "ok", key="on")
                 if bem.crc_ok
-                else State(tr("не настроен", "not set"), "muted", key="off")
+                else State(tr("ui.ecu.not_set"), "muted", key="off")
             )
             pp_st = (
                 State(f"{pp.dataset_pn} ({pp.dataset_ver})", "ok", key="on")
                 if pp.crc_ok
-                else State(tr("не заполнен", "not set"), "muted", key="off")
+                else State(tr("ui.ecu.not_set_3"), "muted", key="off")
             )
         else:
             fpa_st = mke_st = ssa_st = bem_st = pp_st = status.parameterization(self.ws)
-            fpa_desc = tr(
-                "Откройте дамп DataFlash, чтобы настроить профили вождения и кнопки.",
-                "Load a DataFlash dump to configure driving profiles and buttons.",
-            )
+            fpa_desc = tr("ui.ecu.load_dataflash_dump_configure_driving_profiles")
 
-        self._block(
-            lay,
-            tr("Параметрия блока", "ECU datasets"),
-            pp_st,
-            tr(
-                "Штатная запись по UDS (10 40, код 20103) с проверкой SWaP и кодировки, а также импорт/экспорт файлов ODIS (.xml / .bin).",
-                "Standard UDS upload (10 40, access 20103) with SWaP/coding sync, plus ODIS (.xml / .bin) import and export.",
-            ),
-            self._btn("zdc_can_upload", tr("Записать параметрию по CAN…", "Write datasets over CAN…"),
-                      self._upload_zdc_over_can, "PrimaryBtn", ok_df, tip_df),
-            self._btn("zdc_export", tr("Экспорт…", "Export…"), self._export_zdc, "", ok_df, tip_df),
-            self._btn("zdc_import_odis", tr("Импорт ODIS…", "Import ODIS…"), self._import_odis_zdc, "", ok_df, tip_df),
-            self._btn("zdc_passport", tr("Паспорт и разделы…", "Passport & sections…"), self._open_passport_editor,
-                      "", ok_df, tip_df),
+        settings = QFrame()
+        settings.setObjectName("SettingsList")
+        rows = QVBoxLayout(settings)
+        rows.setContentsMargins(3, 3, 3, 3)
+        rows.setSpacing(0)
+        options = (
+            ("zdc_fpa", "steering", tr("common.driving_profiles_buttons"),
+             fpa_desc, fpa_st, self._open_fpa_editor),
+            ("zdc_mke", "wave", tr("ui.ecu.fatigue_detection_mke"),
+             tr("ui.ecu.set_activation_speed_length_break_resets_warning"),
+             mke_st, self._open_mke_editor),
+            ("zdc_ssa", "refresh", tr("common.start_stop_messages"),
+             tr("ui.ecu.choose_which_engine_stop_restart_messages_appear"),
+             ssa_st, self._open_ssa_editor),
+            ("zdc_bem", "plug", tr("common.alternator_charging_bem"),
+             tr("ui.ecu.select_14_v_bosch_valeo_denso_alternator"),
+             bem_st, self._open_bem_editor),
+            ("zdc_passport", "file", tr("ui.ecu.zdc_identity_sections"),
+             tr("ui.ecu.dataset_number_version_contents"),
+             pp_st, self._open_passport_editor),
         )
-        self._block(
-            lay,
-            tr("Профили вождения и кнопки (MODE и руль)", "Driving Profiles & Buttons (MODE & Wheel)"),
-            fpa_st,
-            fpa_desc,
-            self._btn(
-                "zdc_fpa",
-                tr("Настроить профили и кнопки…", "Configure profiles & buttons…"),
-                self._open_fpa_editor,
-                "",
-                ok_df,
-                tip_df,
-            ),
-            self._btn(
-                "zdc_learn_mfl",
-                tr("Проверить кнопку руля по CAN…", "Test wheel button over CAN…"),
-                self._test_mfl_button_live,
-                "",
-            ),
+        unconfigured = st.key == "off"
+        for key, symbol, title, desc, state, slot in options:
+            if rows.count():
+                rows.addWidget(divider())
+            value = "" if unconfigured and state.key == "off" else state.text
+            option = SettingRow(title, desc, symbol, value, state.tone, slot)
+            option.setEnabled(ok_df and not self.runner.is_busy)
+            option.setToolTip(tip_df)
+            rows.addWidget(option)
+            self.actions[key] = option
+        lay.addWidget(settings)
+
+        tools = CommandMenu(tr("ui.ecu.files_checks"))
+        ready = ok_df and not self.runner.is_busy
+        self.actions["zdc_import_odis"] = tools.add(
+            "download", self._import_odis_zdc, tr("ui.ecu.import_odis"),
+            enabled=ready, tip=tip_df,
         )
-        self._block(
-            lay,
-            tr("Контроль усталости водителя (MKE)", "Driver Fatigue Detection (MKE)"),
-            mke_st,
-            tr(
-                "Скорость, с которой включается контроль (обычно 65 км/ч), и длительность остановки, после "
-                "которой сбрасывается предупреждение.",
-                "The speed at which monitoring starts (usually 65 km/h) and how long a stop resets the warning.",
-            ),
-            self._btn("zdc_mke", tr("Настроить…", "Configure…"), self._open_mke_editor, "", ok_df, tip_df),
+        self.actions["zdc_export"] = tools.add(
+            "folder", self._export_zdc, tr("ui.ecu.export_zdc_folder"),
+            enabled=ready, tip=tip_df,
         )
-        self._block(
-            lay,
-            tr("Уведомления системы Старт-Стоп на экране", "Start-Stop Screen Notifications"),
-            ssa_st,
-            tr(
-                "Причины, по которым Старт-Стоп не глушит или запускает двигатель, на экране магнитолы.",
-                "Why Start-Stop keeps the engine running or restarts it, shown on the head unit.",
-            ),
-            self._btn("zdc_ssa", tr("Настроить…", "Configure…"), self._open_ssa_editor, "", ok_df, tip_df),
+        tools.separate()
+        self.actions["zdc_learn_mfl"] = tools.add(
+            "steering", self._test_mfl_button_live,
+            tr("ui.ecu.test_steering_wheel_button_over_can"),
+            enabled=not self.runner.is_busy,
         )
-        self._block(
-            lay,
-            tr("Генератор 14В и умная зарядка (BEM)", "14V Alternator & Smart Charging (BEM)"),
-            bem_st,
-            tr(
-                "Модель генератора автомобиля из заводского каталога (Bosch, Valeo, Denso, 110–250 А).",
-                "The car's alternator model from the factory catalogue (Bosch, Valeo, Denso, 110–250 A).",
-            ),
-            self._btn("zdc_bem", tr("Выбрать генератор…", "Select alternator…"), self._open_bem_editor, "", ok_df, tip_df),
+        upload = self._btn(
+            "zdc_can_upload", tr("ui.ecu.write_settings_gateway"),
+            self._upload_zdc_over_can, "" if unsup_active or unconfigured else "PrimaryBtn", ok_df,
+            tip_df or tr("ui.ecu.write_over_uds_10_40_access_20103"),
         )
+        # The pending-changes bar already provides this command after a ZDC edit.
+        if self._dataset_only_edit():
+            upload.hide()
+        lay.addLayout(row(tools, 1, upload))
+        self._text(lay, tr("ui.ecu.edits_stay_copy_dump_writing_gateway_requires"))
 
 
     def _page_dtc(self, lay: QVBoxLayout) -> None:
         self._head(lay, "dtc")
-        dtc_st = State(tr(f"прочитано в {self._dtc_at}", f"read at {self._dtc_at}"), "info") if self._dtc is not None else None
+        dtc_st = State(tr("ui.ecu.read_dtc", dtc_at=self._dtc_at), "info") if self._dtc is not None else None
         self._block(
             lay,
-            tr("Опрос регистратора событий (UDS 0x19 / 0x14)", "Event memory query (UDS 0x19 / 0x14)"),
+            tr("ui.ecu.gateway_fault_memory"),
             dtc_st,
-            tr(
-                "Коды неисправностей читаются напрямую из блока по CAN; в файлах дампов они не хранятся.",
-                "Trouble codes are read directly from the ECU over CAN; dump files do not store them.",
-            ),
-            self._btn("dtc", tr("Прочитать ошибки", "Read codes"), lambda: self._dtc_run(False), "PrimaryBtn"),
-            self._btn("dtc_clear", tr("Стереть ошибки", "Clear codes"), lambda: self._dtc_run(True)),
+            tr("ui.ecu.fault_codes_stored_ecu_connect_can_adapter"),
+            self._btn("dtc", tr("common.read_fault_codes"), lambda: self._dtc_run(False), "PrimaryBtn"),
+            self._btn("dtc_clear", tr("common.clear_fault_codes"), lambda: self._dtc_run(True), "DangerBtn"),
         )
         if self._dtc is None:
             return
@@ -1265,15 +970,16 @@ class EcuScreen(QWidget):
         summary = self._text(
             lay,
             tr(
-                f"Прочитано в {self._dtc_at}: активных {len(groups['active'])}, сохранённых {len(groups['stored'])}, "
-                f"не проверялись {len(groups['untested'])}",
-                f"Read at {self._dtc_at}: {len(groups['active'])} active, {len(groups['stored'])} stored, "
-                f"{len(groups['untested'])} not tested",
+                "ui.ecu.read_dtc_active_count_active_stored_count",
+                dtc_at=self._dtc_at,
+                active_count=len(groups['active']),
+                stored_count=len(groups['stored']),
+                untested_count=len(groups['untested']),
             ),
             primary=True,
         )
         if not faults:
-            summary.setText(tr(f"Неисправностей нет, прочитано в {self._dtc_at}", f"No faults, read at {self._dtc_at}"))
+            summary.setText(tr("ui.ecu.no_faults_read_dtc", dtc_at=self._dtc_at))
             set_tone(summary, "ok")
 
         def rows(items: list[tuple[int, int]], status: str = "") -> list[tuple[str, ...]]:
@@ -1284,16 +990,16 @@ class EcuScreen(QWidget):
             return out
 
         if groups["active"]:
-            self._table(lay, tr("Активные — неисправность есть сейчас", "Active — failing now"), rows(groups["active"]))
+            self._table(lay, tr("common.active_failing_now"), rows(groups["active"]))
         if groups["stored"]:
-            self._table(lay, tr("Сохранённые — неисправность была", "Stored — failed earlier"), rows(groups["stored"]))
+            self._table(lay, tr("common.stored_failed_earlier"), rows(groups["stored"]))
         if groups["untested"]:
             n = len(groups["untested"])
             toggle = self._btn(
                 "dtc_untested",
-                tr(f"Скрыть невыполненные проверки ({n})", f"Hide checks not run yet ({n})")
+                tr("ui.ecu.hide_checks_not_run_yet_n", n=n)
                 if self._show_untested
-                else tr(f"Показать невыполненные проверки ({n})", f"Show checks not run yet ({n})"),
+                else tr("ui.ecu.show_checks_not_run_yet_n", n=n),
                 self._toggle_untested,
                 "GhostBtn",
             )
@@ -1301,19 +1007,12 @@ class EcuScreen(QWidget):
             if self._show_untested:
                 self._text(
                     lay,
-                    tr(
-                        "Это не ошибки: это проверки, которые блок после стирания ещё не выполнял. Часть из них (память, "
-                        "сторожевой таймер) идёт только при цикле зажигания: выключите клемму 15, дождитесь сна блока и "
-                        "включите снова.",
-                        "These are not faults: they are checks the ECU has not run since the codes were cleared. Some "
-                        "(memory, watchdog) run only on an ignition cycle: switch terminal 15 off, let the ECU sleep and "
-                        "switch it on again.",
-                    ),
+                    tr("ui.ecu.these_not_faults_they_checks_ecu_has"),
                 )
                 self._table(
                     lay,
-                    tr("Проверки, которые блок ещё не выполнял", "Checks the ECU has not run yet"),
-                    rows(groups["untested"], tr("проверка не выполнялась", "check not run")),
+                    tr("ui.ecu.checks_ecu_has_not_run_yet"),
+                    rows(groups["untested"], tr("ui.ecu.check_not_run")),
                     muted=True,
                 )
 
@@ -1328,48 +1027,39 @@ class EcuScreen(QWidget):
         addr_lbl = f"0x{0x01000000 + uf_off:08X}" if uf_off is not None else "0x0100342A / 0x01003444"
         self._text(
             lay,
-            tr(
-                f"Инженерный загрузчик (Uflash) отключает проверку подписи VAG (4 байта @ {addr_lbl}), позволяя записывать изменённый CodeFlash по CAN.",
-                f"The engineering bootloader (Uflash) bypasses the VAG signature check (4 bytes @ {addr_lbl}) so modified CodeFlash can be flashed over CAN.",
-            ),
+            tr("ui.ecu.engineering_bootloader_uflash_bypasses_vag", addr_lbl=addr_lbl),
         )
         btns = []
         if st.key != "open":
             btns.append(
-                self._btn("boot_on", tr("Активировать инженерный…", "Activate engineering…"), lambda: self._flash_bootloader(True), "PrimaryBtn")
+                self._btn("boot_on", tr("ui.ecu.activate_engineering"), lambda: self._flash_bootloader(True), "PrimaryBtn")
             )
         if st.key != "stock":
             btns.append(
-                self._btn("boot_off", tr("Вернуть заводской…", "Restore factory…"), lambda: self._flash_bootloader(False), "GhostBtn")
+                self._btn("boot_off", tr("ui.ecu.restore_factory"), lambda: self._flash_bootloader(False), "GhostBtn")
             )
         self._block(
             lay,
-            tr("Инженерный загрузчик", "Engineering bootloader"),
+            tr("common.engineering_bootloader"),
             st,
-            tr(
-                "Перезаписывает Uflash через FACI с проверкой чтением. При записи CodeFlash устанавливается автоматически.",
-                "Rewrites Uflash via FACI with readback verification. Installed automatically before a CodeFlash write.",
-            )
-            + ("" if st.known else "\n" + tr("Состояние видно по дампу Uflash.", "State is read from the Uflash dump.")),
+            tr("ui.ecu.rewrites_uflash_via_faci_readback_verification")
+            + ("" if st.known else "\n" + tr("ui.ecu.state_read_uflash_dump")),
             *btns,
         )
 
         fbl = status.fbl_key(self.ws)
         ok, tip = self._need("cflash")
         btns = [
-            self._btn("fbl_key", tr("Вшить свой ключ…", "Embed your key…"), lambda: self._replace_key("fbl"), "", ok, tip),
-            self._btn("odx", tr("Подписать прошивку для ODX…", "Sign firmware for ODX…"), self._sign_odx, "", ok, tip),
+            self._btn("fbl_key", tr("ui.ecu.embed_key"), lambda: self._replace_key("fbl"), "", ok, tip),
+            self._btn("odx", tr("ui.ecu.sign_firmware_odx"), self._sign_odx, "", ok, tip),
         ]
         if fbl.key == "custom":
-            btns.append(self._btn("fbl_stock", tr("Вернуть ключ VAG", "Restore VAG key"), lambda: self._restore_key("fbl"), "GhostBtn", ok))
+            btns.append(self._btn("fbl_stock", tr("common.restore_vag_key"), lambda: self._restore_key("fbl"), "GhostBtn", ok))
         self._block(
             lay,
-            tr("Свой ключ FBL — для ODX и ODIS", "Your FBL key — for ODX and ODIS"),
+            tr("ui.ecu.fbl_key_odx_odis"),
             fbl,
-            tr(
-                "Альтернатива инженерному загрузчику: вшивает ваш ключ RSA-1024 в CodeFlash (@ 0xA2F7) для подписи контейнеров .odx.",
-                "Alternative to the engineering bootloader: embeds your RSA-1024 key in CodeFlash (@ 0xA2F7) to sign .odx containers.",
-            ),
+            tr("ui.ecu.alternative_engineering_bootloader_embeds_rsa_1024"),
             *btns,
         )
 
@@ -1377,17 +1067,11 @@ class EcuScreen(QWidget):
         self._head(lay, "hw")
         self._text(
             lay,
-            tr(
-                "Диагностический просмотр внешней SPI EEPROM ST M95640 (8 КБ: VIN, кодировка, BEM, NvM 0x5E) и опционных байтов RH850 (OPBT0..8).",
-                "Diagnostic viewer for external ST M95640 SPI EEPROM (8 KB: VIN, coding, BEM, NvM 0x5E) and RH850 Option Bytes (OPBT0..8).",
-            ),
+            tr("ui.ecu.diagnostic_viewer_external_st_m95640_spi_eeprom"),
         )
         self._note(
             lay,
-            tr(
-                "Только чтение: запись в OPBT и EEPROM отключена для защиты от блокировки процессора и нарушения тегов AES-CMAC.",
-                "Read-only: writing to OPBT and external EEPROM is disabled to protect MCU boot access and ICU-S AES-CMAC tags.",
-            ),
+            tr("ui.ecu.read_only_writing_opbt_external_eeprom_disabled"),
         )
         if self.ws.read_warnings:
             warn_lines = [w for w in self.ws.read_warnings.values() if w]
@@ -1410,24 +1094,24 @@ class EcuScreen(QWidget):
                 ee_summary = None
         if ee_summary is not None:
             ee_state = State(
-                tr("8 КБ загружено", "8 KB loaded"),
+                tr("ui.ecu.8_kb_loaded"),
                 "ok" if ee_summary.crc_bad_count == 0 and not ee_summary.blank else "warn",
             )
         elif "eeprom" in self.ws.read_warnings:
-            ee_state = State(tr("не удалось считать", "read warning"), "warn")
+            ee_state = State(tr("ui.ecu.read_warning"), "warn")
         else:
-            ee_state = State(tr("не загружен", "not loaded"), "muted")
+            ee_state = State(tr("ui.ecu.not_loaded"), "muted")
 
         ee_btns = [
             self._btn(
                 "hw_read_eeprom",
-                tr("Считать EEPROM по CAN", "Read EEPROM over CAN"),
+                tr("ui.ecu.read_eeprom_over_can"),
                 self._read_eeprom_live,
                 "PrimaryBtn" if ee_path is None else "",
             ),
             self._btn(
                 "hw_open_eeprom",
-                tr("Открыть файл…", "Open file…"),
+                tr("ui.ecu.open_eeprom"),
                 lambda: self._pick_optional_file("eeprom"),
             ),
         ]
@@ -1435,42 +1119,39 @@ class EcuScreen(QWidget):
             ee_btns.append(
                 self._btn(
                     "hw_report_eeprom",
-                    tr("Подробный отчёт EEPROM", "Full EEPROM report"),
+                    tr("ui.ecu.full_eeprom_report"),
                     self._show_eeprom_report,
                 )
             )
         self._block(
             lay,
-            tr("Внешняя SPI EEPROM (ST M95640, 8 КБ)", "External SPI EEPROM (ST M95640, 8 KB)"),
+            tr("ui.ecu.external_spi_eeprom_st_m95640_8_kb"),
             ee_state,
-            tr(
-                "Читается по шине CSIH1 через RAM-Loader и автоматически входит в полное чтение блока.",
-                "Read over CSIH1 via RAM-Loader and included automatically in a full ECU backup.",
-            ),
+            tr("ui.ecu.read_over_csih1_via_ram_loader_included"),
             *ee_btns,
         )
         if ee_summary is not None:
             ee_rows: list[tuple[str, ...]] = []
             pn_sw = (ee_summary.part_number or "—") + (f"  SW {ee_summary.sw_version}" if ee_summary.sw_version else "")
-            ee_rows.append((tr("Паспорт NvM 0x00", "Passport NvM 0x00"), pn_sw, f"{ee_summary.asam_id or '—'} {ee_summary.odx_version}".strip()))
-            src_lbl = tr("таблица NvM из Cflash", "Cflash NvM table") if ee_summary.from_cflash_table else tr("TLV-сканер", "TLV scan")
+            ee_rows.append((tr("common.passport_nvm_0x00"), pn_sw, f"{ee_summary.asam_id or '—'} {ee_summary.odx_version}".strip()))
+            src_lbl = tr("common.cflash_nvm_table") if ee_summary.from_cflash_table else tr("ui.ecu.tlv_scan")
             ee_rows.append(
                 (
-                    tr("Записи и CRC-16", "Records & CRC-16"),
+                    tr("ui.ecu.records_crc_16"),
                     f"CRC OK: {ee_summary.crc_ok_count}, CRC ERR: {ee_summary.crc_bad_count}",
-                    f"{src_lbl}, {tr('пустых', 'erased')}: {ee_summary.erased_count}",
+                    f"{src_lbl}, {tr("common.erased")}: {ee_summary.erased_count}",
                 )
             )
             if ee_summary.vin:
                 ee_rows.append(("VIN (NvM 0x0F)", ee_summary.vin, ""))
             if ee_summary.long_coding:
                 lc_spaced = " ".join(f"{b:02X}" for b in ee_summary.long_coding)
-                ee_rows.append((tr("Кодировка 0x0600", "Coding 0x0600"), lc_spaced, "NvM 0x0D"))
+                ee_rows.append((tr("ui.ecu.coding_0x0600"), lc_spaced, "NvM 0x0D"))
             if ee_summary.prog_date or ee_summary.prog_counter is not None or ee_summary.workshop_hex:
                 cnt_txt = f"#{ee_summary.prog_counter}" if ee_summary.prog_counter is not None else ""
                 ee_rows.append(
                     (
-                        tr("Прошивки (F199/F198)", "Flashing (F199/F198)"),
+                        tr("ui.ecu.flashing_f199_f198"),
                         f"{ee_summary.prog_date or '—'} {cnt_txt}".strip(),
                         ee_summary.workshop_hex or "",
                     )
@@ -1479,19 +1160,19 @@ class EcuScreen(QWidget):
                 cap_txt = f"{ee_summary.bem_capacity_ah} Ah" if ee_summary.bem_capacity_ah is not None else "—"
                 ee_rows.append(
                     (
-                        tr("АКБ BEM (NvM 0x27)", "BEM battery (0x27)"),
+                        tr("ui.ecu.bem_battery_0x27"),
                         f"{cap_txt}  {ee_summary.bem_vendor}".strip(),
                         f"SN {ee_summary.bem_serial}" if ee_summary.bem_serial else "",
                     )
                 )
             if ee_summary.nvm_5e_present and ee_summary.learned_cp_mask is not None:
-                slots_txt = ", ".join(s.ecu_addr for s in ee_summary.learned_cp_slots) or tr("нет ведомых", "no slaves")
-                m_txt = tr("Мастер CP: обучен", "Master CP: learned") if ee_summary.master_cp_learned else tr("Мастер CP: нет", "Master CP: no")
+                slots_txt = ", ".join(s.ecu_addr for s in ee_summary.learned_cp_slots) or tr("ui.ecu.no_slaves")
+                m_txt = tr("ui.ecu.master_cp_learned") if ee_summary.master_cp_learned else tr("ui.ecu.master_cp_no")
                 if ee_summary.showroom_mode_active:
                     m_txt += ", Showroom ON"
                 ee_rows.append(
                     (
-                        tr("CP в NvM 0x5E", "CP in NvM 0x5E"),
+                        tr("ui.ecu.cp_nvm_0x5e"),
                         f"0x{ee_summary.learned_cp_mask:03X} ({len(ee_summary.learned_cp_slots)}/12: {slots_txt})",
                         m_txt,
                     )
@@ -1504,12 +1185,12 @@ class EcuScreen(QWidget):
                     )
                     ee_rows.append(
                         (
-                            tr("Инженерная маска", "Engineering mask"),
+                            tr("ui.ecu.engineering_mask"),
                             f"0x{ee_summary.eng_disable_mask:04X}",
                             f_txt,
                         )
                     )
-            self._table(lay, tr("Сводка внешней EEPROM", "External EEPROM summary"), ee_rows)
+            self._table(lay, tr("ui.ecu.external_eeprom_summary"), ee_rows)
 
         # ── Renesas RH850/F1L Option Bytes (OPBT0..OPBT8, 36 B) & MCU Identity ──
         op_path = self.ws.path("opbt")
@@ -1529,20 +1210,20 @@ class EcuScreen(QWidget):
                 "ok" if op_summary.reserved_bits_ok and not op_summary.blank else "warn",
             )
         elif "opbt" in self.ws.read_warnings:
-            op_state = State(tr("не удалось считать", "read warning"), "warn")
+            op_state = State(tr("ui.ecu.read_warning"), "warn")
         else:
-            op_state = State(tr("не загружен", "not loaded"), "muted")
+            op_state = State(tr("ui.ecu.not_loaded"), "muted")
 
         op_btns = [
             self._btn(
                 "hw_read_opbt",
-                tr("Считать OPBT по CAN", "Read OPBT over CAN"),
+                tr("ui.ecu.read_opbt_over_can"),
                 self._read_opbt_live,
-                "PrimaryBtn" if op_path is None else "",
+                "PrimaryBtn" if ee_path is not None and op_path is None else "",
             ),
             self._btn(
                 "hw_open_opbt",
-                tr("Открыть файл…", "Open file…"),
+                tr("ui.ecu.open_opbt"),
                 lambda: self._pick_optional_file("opbt"),
             ),
         ]
@@ -1550,18 +1231,15 @@ class EcuScreen(QWidget):
             op_btns.append(
                 self._btn(
                     "hw_report_opbt",
-                    tr("Подробный отчёт OPBT", "Full OPBT report"),
+                    tr("ui.ecu.full_opbt_report"),
                     self._show_opbt_report,
                 )
             )
         self._block(
             lay,
-            tr("Опционные байты RH850/F1L (OPBT0..OPBT8, 36 Б)", "RH850/F1L Option Bytes (OPBT0..OPBT8, 36 B)"),
+            tr("ui.ecu.rh850_f1l_option_bytes_opbt0_opbt8_36"),
             op_state,
-            tr(
-                "Читаются через окно Extra Area (BFASELR=1 @ 0x01000070) в режиме только чтение.",
-                "Read via the Extra Area flash window (BFASELR=1 @ 0x01000070) in read-only mode.",
-            ),
+            tr("ui.ecu.read_via_extra_area_flash_window_bfaselr"),
             *op_btns,
         )
 
@@ -1575,9 +1253,9 @@ class EcuScreen(QWidget):
         if extra_idcode:
             if cf_idcode:
                 id_note = (
-                    tr("совпадает с CFlash (0xAB00)", "matches CFlash (0xAB00)")
+                    tr("ui.ecu.matches_cflash_0xab00")
                     if extra_idcode == cf_idcode
-                    else tr("НЕ СОВПАДАЕТ с CFlash!", "MISMATCH vs CFlash!")
+                    else tr("ui.ecu.mismatch_vs_cflash")
                 )
             else:
                 id_note = "Extra Area + 0x50 (16 B)"
@@ -1593,31 +1271,31 @@ class EcuScreen(QWidget):
                 (
                     "OPBT0",
                     f"0x{op_summary.opbt0:08X}",
-                    tr("резервные биты OK", "reserved bits OK")
+                    tr("ui.ecu.reserved_bits_ok")
                     if op_summary.reserved_bits_ok
-                    else tr("нестандартные биты", "non-standard bits"),
+                    else tr("ui.ecu.non_standard_bits"),
                 ),
             ]
             if len(op_summary.words) >= 2:
-                op_rows.append(("OPBT1", f"0x{op_summary.words[1]:08X}", tr("тактирование / PLL0", "clock / PLL0")))
+                op_rows.append(("OPBT1", f"0x{op_summary.words[1]:08X}", tr("ui.ecu.clock_pll0")))
             if op_summary.opbt8 is not None:
                 icus_txt = (
-                    tr("ICU-S активен", "ICU-S active")
+                    tr("ui.ecu.icu_s_active")
                     if op_summary.icus_activated
-                    else tr("ICU-S выключен (bit 31 = 1)", "ICU-S disabled (bit 31 = 1)")
+                    else tr("ui.ecu.icu_s_disabled_bit_31_1")
                 )
                 op_rows.append(("OPBT8 (ICU-S)", f"0x{op_summary.opbt8:08X}", icus_txt))
             for fld in op_summary.fields:
                 op_rows.append((f"[{fld.bits}] {fld.name}", fld.value_text, f"0x{fld.raw_value:X}"))
-            self._table(lay, tr("Расшифровка OPBT", "Decoded OPBT"), op_rows)
+            self._table(lay, tr("ui.ecu.decoded_opbt"), op_rows)
         elif mcu_id_rows:
-            self._table(lay, tr("Идентификаторы процессора RH850", "RH850 MCU Identifiers"), mcu_id_rows)
+            self._table(lay, tr("ui.ecu.rh850_mcu_identifiers"), mcu_id_rows)
 
     def _pick_optional_file(self, kind: str) -> None:
         title = (
-            tr("Файл внешней EEPROM M95640 (8 КБ)", "External M95640 EEPROM dump (8 KB)")
+            tr("ui.ecu.external_m95640_eeprom_dump_8_kb")
             if kind == "eeprom"
-            else tr("Файл опционных байтов OPBT (32 / 36 / 256 Б)", "RH850 OPBT dump (32 / 36 / 256 B)")
+            else tr("ui.ecu.rh850_opbt_dump_32_36_256_b")
         )
         chosen, _ = QFileDialog.getOpenFileName(
             self,
@@ -1649,7 +1327,7 @@ class EcuScreen(QWidget):
             except OSError:
                 target = session_file
         self.ws.replace(kind, target)
-        self.note.emit(tr(f"Считано и загружено: {target}", f"Read and loaded: {target}"))
+        self.note.emit(tr("ui.ecu.read_loaded_target", target=target))
 
     def _read_eeprom_live(self) -> None:
         if not ensure_ready(self.conn, self):
@@ -1663,7 +1341,7 @@ class EcuScreen(QWidget):
         except OSError:
             cf_bytes = None
         self.runner.run_task(
-            tr("Чтение внешней EEPROM M95640 (8 КБ)", "Reading external M95640 EEPROM (8 KB)"),
+            tr("ui.ecu.reading_external_m95640_eeprom_8_kb"),
             lambda rep: can_read_eeprom(
                 port,
                 out_file,
@@ -1682,7 +1360,7 @@ class EcuScreen(QWidget):
         sdir = self._session("read_opbt")
         out_file = sdir / "Opbt.bin"
         self.runner.run_task(
-            tr("Чтение опционных байтов OPBT (36 Б)", "Reading RH850 Option Bytes OPBT (36 B)"),
+            tr("ui.ecu.reading_rh850_option_bytes_opbt_36_b"),
             lambda rep: can_read_opbt(
                 port,
                 out_file,
@@ -1700,7 +1378,7 @@ class EcuScreen(QWidget):
         cf_path = self.ws.path("cflash")
         cf_bytes = cf_path.read_bytes() if cf_path is not None and cf_path.is_file() else None
         txt = format_eeprom_report(analyze_eeprom(p.read_bytes(), cf_bytes), Style(False), str(p))
-        run_dialog(TextResultDialog(self, tr("Подробный отчёт EEPROM", "Full EEPROM report"), txt, self.ws.part_number))
+        run_dialog(TextResultDialog(self, tr("ui.ecu.full_eeprom_report"), txt, self.ws.part_number))
 
     def _show_opbt_report(self) -> None:
         p = self.ws.path("opbt")
@@ -1712,7 +1390,7 @@ class EcuScreen(QWidget):
             chip_id=self.ws.chip_id,
         )
         txt = format_opbt_report(oinfo, Style(False), str(p))
-        run_dialog(TextResultDialog(self, tr("Подробный отчёт OPBT", "Full OPBT report"), txt, self.ws.part_number))
+        run_dialog(TextResultDialog(self, tr("ui.ecu.full_opbt_report"), txt, self.ws.part_number))
 
     # ────────────────────────────── changed dumps ──────────────────────────────
     def _fbl_key_changed(self) -> bool:
@@ -1764,33 +1442,29 @@ class EcuScreen(QWidget):
     def change_state(self, kind: str) -> tuple[str, str, str]:
         """(tag, tone, how it gets into the ECU) for one loaded dump."""
         if not self.ws.modified(kind):
-            return tr("без изменений", "unchanged"), "muted", tr("записывать не нужно", "nothing to write")
+            return tr("ui.ecu.unchanged"), "muted", tr("ui.ecu.nothing_write")
         if not self.ws.pending(kind):
-            return tr("записан", "written"), "ok", tr("уже в блоке", "already in the ECU")
+            return tr("ui.ecu.written"), "ok", tr("ui.ecu.already_ecu")
         if kind == "cflash" and self._fbl_key_changed():
             return (
-                tr("изменён", "changed"),
+                tr("ui.ecu.changed"),
                 "info",
-                tr(
-                    "запишется по CAN кнопкой «Записать в блок» (включая ключ FBL через FACI)",
-                    "written over CAN with “Write to ECU” (including the FBL key via FACI)",
-                ),
+                tr("ui.ecu.written_over_can_write_ecu_including_fbl"),
             )
         if kind == "dflash" and self._dataset_only_edit():
             return (
-                tr("изменён", "changed"),
+                tr("ui.ecu.changed"),
                 "info",
-                tr("изменена только параметрия — запишется штатно по UDS кнопкой «Записать параметрию по CAN»",
-                   "only the datasets changed — written the standard way over UDS with “Write datasets over CAN”"),
+                tr("ui.ecu.only_datasets_changed_written_standard_way_over"),
             )
-        return tr("изменён", "changed"), "info", tr("запишется по CAN кнопкой «Записать в блок»", "written over CAN with “Write to ECU”")
+        return tr("ui.ecu.changed"), "info", tr("ui.ecu.written_over_can_write_ecu")
 
     def _refresh_changes(self) -> None:
         changed = [k for k in KINDS if self.ws.modified(k)]
         self.changes.setVisible(bool(changed))
         if not changed:
             return
-        self.lbl_changes.setText(tr("Изменённые дампы", "Changed dumps"))
+        self.lbl_changes.setText(tr("ui.ecu.changed_dumps"))
         clear_layout(self.grid_changes)
         for r, kind in enumerate(k for k in KINDS if self.ws.path(k) is not None):
             tag, tone, how = self.change_state(kind)
@@ -1802,14 +1476,14 @@ class EcuScreen(QWidget):
         self.grid_changes.setColumnStretch(2, 1)
 
         busy = self.runner.is_busy
-        self.btn_save.setText(tr("Сохранить дампы…", "Save dumps…"))
-        self.btn_save.setToolTip(tr("Копирует изменённые дампы в выбранную папку", "Copies the changed dumps to a folder you pick"))
-        self.btn_revert.setText(tr("Отменить изменения", "Discard changes"))
+        self.btn_save.setText(tr("ui.ecu.save_files"))
+        self.btn_save.setToolTip(tr("ui.ecu.copies_changed_dumps_folder_you_pick"))
+        self.btn_revert.setText(tr("ui.ecu.discard_changes"))
         dataset_only = self._dataset_only_edit()
-        self.btn_write.setText(tr("Записать параметрию по CAN…", "Write datasets over CAN…") if dataset_only
-                               else tr("Записать в блок", "Write to ECU"))
-        self.btn_write_df.setText(tr("Записать DataFlash целиком…", "Write the whole DataFlash…"))
-        self.btn_write_df.setToolTip(tr("Через RAM-Loader, как «Записать в блок»", "Through the RAM-Loader, like “Write to ECU”"))
+        self.btn_write.setText(tr("ui.ecu.write_datasets_over_can") if dataset_only
+                               else tr("common.write_ecu"))
+        self.btn_write_df.setText(tr("ui.ecu.write_whole_dataflash"))
+        self.btn_write_df.setToolTip(tr("ui.ecu.through_ram_loader_like_write_ecu"))
         self.btn_write_df.setVisible(dataset_only)
         self.btn_write_df.setEnabled(not busy)
         can_write = any(self.ws.pending(k) for k in KINDS)
@@ -1817,7 +1491,7 @@ class EcuScreen(QWidget):
         self.btn_write.setToolTip(
             ""
             if can_write
-            else tr("Все изменённые дампы уже записаны в блок", "All changed dumps are already in the ECU")
+            else tr("ui.ecu.all_changed_dumps_already_ecu")
         )
         self.btn_save.setEnabled(not busy)
         self.btn_revert.setEnabled(not busy)
@@ -1825,7 +1499,7 @@ class EcuScreen(QWidget):
     def _save_dumps(self) -> None:
         changed = [k for k in KINDS if self.ws.modified(k)]
         chosen = QFileDialog.getExistingDirectory(
-            self, tr("Куда сохранить изменённые дампы", "Where to save the changed dumps"), str(self.ws.folder or Path.cwd())
+            self, tr("ui.ecu.where_save_changed_dumps"), str(self.ws.folder or Path.cwd())
         )
         if not chosen or not changed:
             return
@@ -1834,28 +1508,28 @@ class EcuScreen(QWidget):
         if any(t.resolve() == self.ws.original[k].resolve() for k, t in targets.items()):
             QMessageBox.warning(
                 self,
-                tr("Это папка с исходными дампами", "This is the folder with the original dumps"),
-                tr("Исходные дампы не перезаписываются. Выберите другую папку.", "The original dumps are never overwritten. Pick another folder."),
+                tr("ui.ecu.folder_original_dumps"),
+                tr("ui.ecu.original_dumps_never_overwritten_pick_another"),
             )
             return
         copies = {k: t for k, t in targets.items() if t.resolve() != self.ws.path(k).resolve()}
         existing = [t.name for t in copies.values() if t.exists()]
         if existing and QMessageBox.question(
             self,
-            tr("Файлы уже есть", "Files already exist"),
-            tr(f"В папке уже есть: {', '.join(existing)}. Заменить?", f"The folder already has: {', '.join(existing)}. Replace?"),
+            tr("ui.ecu.files_already_exist"),
+            tr("ui.ecu.folder_already_has_items_replace", items=', '.join(existing)),
         ) != QMessageBox.StandardButton.Yes:
             return
         for k, t in copies.items():
             shutil.copy2(self.ws.path(k), t)
         names = ", ".join(t.name for t in targets.values())
-        self.note.emit(tr(f"Изменённые дампы сохранены в {dest}: {names}", f"Changed dumps saved to {dest}: {names}"))
+        self.note.emit(tr("ui.ecu.changed_dumps_saved_dest_names", dest=dest, names=names))
 
     def export_backup(self) -> None:
         """Copy the dumps as they were read (not the edited copies) into a new folder where the user wants them."""
         if not self.ws.original:
             return
-        chosen = QFileDialog.getExistingDirectory(self, tr("Куда экспортировать бэкап", "Where to export the backup"), str(Path.home()))
+        chosen = QFileDialog.getExistingDirectory(self, tr("ui.ecu.where_export_backup"), str(Path.home()))
         if not chosen:
             return
         name = f"{self.ws.part_number or 'J533'}_{time.strftime('%Y-%m-%d_%H-%M')}"
@@ -1867,7 +1541,7 @@ class EcuScreen(QWidget):
             shutil.copy2(src, dest / CANDIDATES[kind][0])  # standard names, so "Open dump folder" finds them
         if self.ws.folder is not None and (self.ws.folder / "manifest.json").is_file():
             shutil.copy2(self.ws.folder / "manifest.json", dest / "manifest.json")  # read session: SHA-256 of every area
-        self.note.emit(tr(f"Бэкап экспортирован в {dest}", f"Backup exported to {dest}"))
+        self.note.emit(tr("ui.ecu.backup_exported_dest", dest=dest))
 
     # ────────────────────────────── edits ──────────────────────────────
     def _edit(self, title: str, kind: str, fn: Any) -> None:
@@ -1880,7 +1554,7 @@ class EcuScreen(QWidget):
         def task(rep: Any) -> Path:
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(fn(src.read_bytes(), rep))
-            rep.success(tr(f"Сохранено: {out}", f"Saved: {out}"))
+            rep.success(tr("ui.ecu.saved_out", out=out))
             return out
 
         self.runner.run_task(title, task, on_success=self._here(lambda p: self.ws.commit(kind, p)))
@@ -1894,7 +1568,7 @@ class EcuScreen(QWidget):
 
         if dlg.action == "clear":
             self._edit(
-                tr("Очистка банков", "Erasing banks"),
+                tr("ui.ecu.erasing_banks"),
                 "dflash",
                 lambda raw, rep: clear_dflash_slots(raw, banks, reporter=rep),
             )
@@ -1924,13 +1598,16 @@ class EcuScreen(QWidget):
             self.ws.commit("dflash", df_out)
 
         addrs = ", ".join(s.ecu_addr for s in banks)
-        self.runner.run_task(tr(f"Адаптация IKA/CP: {addrs}", f"IKA/CP adaptation: {addrs}"), task, on_success=self._here(done))
+        self.runner.run_task(tr(
+            "ui.ecu.ika_cp_adaptation_addrs",
+            addrs=addrs,
+        ), task, on_success=self._here(done))
 
     def _patch_engineering(self, restore: bool) -> None:
         self._edit(
-            tr("Возврат заводской диагностики", "Restoring factory diagnostics")
+            tr("ui.ecu.restoring_factory_diagnostics")
             if restore
-            else tr("Включение расширенной диагностики", "Enabling extended diagnostics"),
+            else tr("ui.ecu.enabling_extended_diagnostics"),
             "cflash",
             lambda raw, rep: apply_engineering_patch(raw, restore_stock=restore, reporter=rep)[0],
         )
@@ -1965,10 +1642,7 @@ class EcuScreen(QWidget):
             )[0]
 
         self._edit(
-            tr(
-                "Активация FEC в DataFlash",
-                "FEC activation in DataFlash",
-            ),
+            tr("ui.ecu.fec_activation_dataflash"),
             "dflash",
             _patch_fn,
         )
@@ -1980,10 +1654,7 @@ class EcuScreen(QWidget):
             return
         fecs = [f.fec_code for f in sw.active_fscs]
         self._edit(
-            tr(
-                "Параметрия ZDC под включённые FEC",
-                "ZDC parameterization for the enabled FECs",
-            ),
+            tr("ui.ecu.zdc_parameterization_enabled_fecs"),
             "dflash",
             lambda raw, rep: parameterize_dflash_for_fecs(raw, fecs, ZdcAutoParamConfig(enabled=True), reporter=rep)[0],
         )
@@ -1995,7 +1666,7 @@ class EcuScreen(QWidget):
         dlg = FpaEditorDialog(src.read_bytes(), self.conn, self.runner, self)
         if run_dialog(dlg):
             new_df = dlg.result_dflash()
-            self._edit(tr("Сохранение параметрии FPA (ZDC #4)", "Saving FPA parameterization (ZDC #4)"), "dflash", lambda _r, _rep: new_df)
+            self._edit(tr("ui.ecu.saving_fpa_parameterization_zdc_4"), "dflash", lambda _r, _rep: new_df)
 
     def _open_mke_editor(self) -> None:
         src = self.ws.path("dflash")
@@ -2004,7 +1675,7 @@ class EcuScreen(QWidget):
         dlg = MkeEditorDialog(src.read_bytes(), self)
         if run_dialog(dlg):
             new_df = dlg.result_dflash()
-            self._edit(tr("Сохранение параметров MKE (ZDC #1)", "Saving MKE parameters (ZDC #1)"), "dflash", lambda _r, _rep: new_df)
+            self._edit(tr("ui.ecu.saving_mke_parameters_zdc_1"), "dflash", lambda _r, _rep: new_df)
 
     def _open_ssa_editor(self) -> None:
         src = self.ws.path("dflash")
@@ -2014,7 +1685,7 @@ class EcuScreen(QWidget):
         if run_dialog(dlg):
             new_df = dlg.result_dflash()
             self._edit(
-                tr("Сохранение параметров индикации Старт-Стоп (ZDC #2)", "Saving Start-Stop HMI parameters (ZDC #2)"),
+                tr("ui.ecu.saving_start_stop_hmi_parameters_zdc_2"),
                 "dflash",
                 lambda _r, _rep: new_df,
             )
@@ -2026,7 +1697,7 @@ class EcuScreen(QWidget):
         dlg = BemEditorDialog(src.read_bytes(), self)
         if run_dialog(dlg):
             new_df = dlg.result_dflash()
-            self._edit(tr("Сохранение моделей генераторов BEM (ZDC #6)", "Saving BEM alternator models (ZDC #6)"), "dflash", lambda _r, _rep: new_df)
+            self._edit(tr("ui.ecu.saving_bem_alternator_models_zdc_6"), "dflash", lambda _r, _rep: new_df)
 
     def _open_passport_editor(self) -> None:
         src = self.ws.path("dflash")
@@ -2035,7 +1706,7 @@ class EcuScreen(QWidget):
         dlg = ZdcPassportBlocksDialog(src.read_bytes(), self)
         if run_dialog(dlg):
             new_df = dlg.result_dflash()
-            self._edit(tr("Обновление паспорта и блоков ZDC", "Updating ZDC passport & blocks"), "dflash", lambda _r, _rep: new_df)
+            self._edit(tr("ui.ecu.updating_zdc_passport_blocks"), "dflash", lambda _r, _rep: new_df)
 
     def _export_zdc(self) -> None:
         src = self.ws.path("dflash")
@@ -2044,15 +1715,15 @@ class EcuScreen(QWidget):
         try:
             df = src.read_bytes()
         except OSError as exc:
-            QMessageBox.warning(self, tr("Ошибка экспорта параметрии", "Dataset export error"), str(exc))
+            QMessageBox.warning(self, tr("ui.ecu.dataset_export_error"), str(exc))
             return
         blocks = populated_zdc_blocks(df)
         if not blocks:
-            QMessageBox.information(self, tr("Экспорт параметрии", "Dataset export"),
-                                    tr("В DataFlash нет заполненных блоков ZDC.", "DataFlash holds no populated ZDC blocks."))
+            QMessageBox.information(self, tr("ui.ecu.dataset_export"),
+                                    tr("ui.ecu.dataflash_holds_no_populated_zdc_blocks"))
             return
         chosen = QFileDialog.getExistingDirectory(
-            self, tr("Куда сохранить параметрию", "Where to save the datasets"), str(self.ws.folder or Path.home()))
+            self, tr("ui.ecu.where_save_datasets"), str(self.ws.folder or Path.home()))
         if not chosen:
             return
         dest, n = Path(chosen) / f"ZDC_{self.ws.part_number or 'J533'}_{time.strftime('%Y-%m-%d_%H-%M')}", 2
@@ -2067,25 +1738,28 @@ class EcuScreen(QWidget):
                 (dest / f"{name}.bin").write_bytes(export_zdc_block(df, idx))
             (dest / "ZDC_area_0000-303F.bin").write_bytes(df[:0x3040])  # passport and all blocks, as DataFlash holds them
         except OSError as exc:
-            QMessageBox.warning(self, tr("Ошибка экспорта параметрии", "Dataset export error"), str(exc))
+            QMessageBox.warning(self, tr("ui.ecu.dataset_export_error"), str(exc))
             return
-        self.note.emit(tr(f"Параметрия сохранена ({len(blocks)} бл.): {dest}", f"Datasets saved ({len(blocks)} blocks): {dest}"))
+        self.note.emit(tr("ui.ecu.datasets_saved_blocks_count_blocks_dest", blocks_count=len(blocks), dest=dest))
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(dest)))
 
     def _import_odis_zdc(self) -> None:
         src, _ = QFileDialog.getOpenFileName(
-            self, tr("Файл параметрии ODIS", "ODIS parameterization file"), str(self.ws.folder or Path.home()),
+            self, tr("ui.ecu.odis_parameterization_file"), str(self.ws.folder or Path.home()),
             "ODIS XML (*.xml);;All files (*)")
         if not src:
             return
         try:
             parsed = parse_odis_zdc_file(Path(src).read_bytes())
         except (OSError, ValueError) as exc:
-            QMessageBox.critical(self, tr("Импорт файла ODIS", "ODIS file import"), str(exc))
+            QMessageBox.critical(self, tr("ui.ecu.odis_file_import"), str(exc))
             return
         self._edit(
-            tr(f"Импорт параметрии ODIS в ZDC #{parsed.zdc_idx} ({parsed.dataset_pn})",
-               f"Importing the ODIS dataset into ZDC #{parsed.zdc_idx} ({parsed.dataset_pn})"),
+            tr(
+                "ui.ecu.importing_odis_dataset_into_zdc_zdc_idx",
+                zdc_idx=parsed.zdc_idx,
+                dataset_pn=parsed.dataset_pn,
+            ),
             "dflash",
             lambda raw, rep: apply_odis_zdc_file(raw, parsed, reporter=rep),
         )
@@ -2105,7 +1779,7 @@ class EcuScreen(QWidget):
             return {"features": features, **can_read_gateway_coding(port, interface=iface, reporter=rep)}
 
         self.runner.run_task(
-            tr("Проверка блока перед загрузкой параметрии", "Checking the ECU before the dataset upload"),
+            tr("ui.ecu.checking_ecu_before_dataset_upload"),
             precheck,
             # the runner is still busy inside on_success: plan once it has finished
             on_success=self._here(lambda pre: QTimer.singleShot(0, lambda: self._zdc_upload_plan(df_bytes, pre))),
@@ -2139,34 +1813,24 @@ class EcuScreen(QWidget):
         lines = []
         if missing:
             names = "\n".join(f"• {status.fec_name(c)}" for c in missing)
-            lines.append(tr(
-                f"Для части датасета в блоке нет активных FEC:\n{names}\n\nБез FEC шлюз не показывает профиль в "
-                "меню магнитолы, а MKE не работает. Команды для включения FEC у шлюза нет: ContiTool запишет их в "
-                "область SWaP в DataFlash через RAM-Loader, остальной DataFlash не меняется.",
-                f"Part of the dataset has no active FEC in the ECU:\n{names}\n\nWithout its FEC the gateway does "
-                "not offer a profile to the head unit, and MKE does not work. The gateway has no command to switch "
-                "FECs on: ContiTool writes them into the SWaP area of DataFlash through the RAM-Loader; the rest of "
-                "DataFlash stays as it is.",
-            ))
+            lines.append(tr("ui.ecu.part_dataset_has_no_active_fec_ecu", names=names))
         elif required:
-            lines.append(tr("Все функции SWaP, которых требует датасет, в блоке активны.",
-                            "Every SWaP feature the dataset needs is active in the ECU."))
+            lines.append(tr("ui.ecu.every_swap_feature_dataset_needs_active_ecu"))
         blk = ", ".join(f"ZDC #{i}" for i in blocks)
-        lines.append(tr(f"Параметрия ({blk}) — штатно по UDS (10 40, код 20103).",
-                        f"Datasets ({blk}) — the standard way, over UDS (10 40, code 20103)."))
+        lines.append(tr("ui.ecu.datasets_blk_standard_way_over_uds_10", blk=blk))
         if diff:
             ch = ", ".join(f"{i}: {coding[i]:02X} → {want[i]:02X}" for i in diff)
-            lines.append(tr(f"Кодировка 0x0600 после загрузки, байт {ch}.", f"Coding 0x0600 after the upload, byte {ch}."))
+            lines.append(tr("ui.ecu.coding_0x0600_after_upload_byte_ch", ch=ch))
         else:
-            lines.append(tr("Кодировка 0x0600 уже подходит.", "Coding 0x0600 already fits."))
+            lines.append(tr("ui.ecu.coding_0x0600_already_fits"))
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Question)
-        box.setWindowTitle(tr("Загрузка параметрии по CAN", "Dataset upload over CAN"))
+        box.setWindowTitle(tr("ui.ecu.dataset_upload_over_can"))
         box.setText("\n\n".join(lines))
-        act = box.addButton(tr("Активировать SWaP и загрузить", "Activate SWaP and upload"), QMessageBox.ButtonRole.AcceptRole) if missing else None
-        only = box.addButton(tr("Только загрузить", "Upload only") if missing else tr("Загрузить", "Upload"),
+        act = box.addButton(tr("ui.ecu.activate_swap_upload"), QMessageBox.ButtonRole.AcceptRole) if missing else None
+        only = box.addButton(tr("ui.ecu.upload_only") if missing else tr("ui.ecu.upload"),
                              QMessageBox.ButtonRole.ActionRole if missing else QMessageBox.ButtonRole.AcceptRole)
-        box.addButton(tr("Отмена", "Cancel"), QMessageBox.ButtonRole.RejectRole)
+        box.addButton(tr("common.cancel"), QMessageBox.ButtonRole.RejectRole)
         box.exec()
         clicked = box.clickedButton()
         if clicked is not None and clicked in (act, only):
@@ -2206,22 +1870,20 @@ class EcuScreen(QWidget):
                 self.ws.mark_written(["dflash"])  # the ECU holds this file's datasets, and nothing else was edited
             QTimer.singleShot(0, lambda: self._offer_dtc_clear(res, activate))
 
-        self.runner.run_task(tr("Загрузка параметрии по CAN", "Dataset upload over CAN"), task, on_success=self._here(done))
+        self.runner.run_task(tr("ui.ecu.dataset_upload_over_can"), task, on_success=self._here(done))
 
     def _offer_dtc_clear(self, res: dict[str, Any], activated: list[int]) -> None:
         active = {f["fsid"] for f in res["features"] if status.swap_live_state(f["status"]).key == "on"}
         refused = [c for c in activated if c not in active]
-        text = tr("Параметрия загружена.", "The datasets are uploaded.")
+        text = tr("ui.ecu.datasets_uploaded")
         if refused:
             names = ", ".join(status.fec_name(c) for c in refused)
-            text += tr(f"\n\nБлок не принял FEC: {names}. Подробности — на странице «Активация SWaP/FEC».",
-                       f"\n\nThe ECU did not accept FEC: {names}. Details are on the SWaP/FEC activation page.")
+            text += tr("ui.ecu.ecu_did_not_accept_fec_names_details", names=names)
         elif activated:
-            text += tr(" Нужные FEC в блоке активны.", " The FECs it needs are active in the ECU.")
+            text += tr("ui.ecu.fecs_it_needs_active_ecu")
         text += "\n\n" + _restart_note()
-        text += tr("\n\nСтереть ошибки в блоке? После смены параметрии старые записи обычно уже неактуальны.",
-                   "\n\nClear the trouble codes in the ECU? After a dataset change the old entries are usually stale.")
-        if QMessageBox.question(self, tr("Загрузка параметрии по CAN", "Dataset upload over CAN"), text) == QMessageBox.StandardButton.Yes:
+        text += tr("ui.ecu.clear_trouble_codes_ecu_after_dataset_change")
+        if QMessageBox.question(self, tr("ui.ecu.dataset_upload_over_can"), text) == QMessageBox.StandardButton.Yes:
             self._dtc_run(clear=True)
         else:
             self.refresh()
@@ -2236,30 +1898,29 @@ class EcuScreen(QWidget):
                 kc = int(res["keycode"])
                 QMessageBox.information(
                     self,
-                    tr("Кнопка руля распознана", "Steering-wheel button captured"),
+                    tr("ui.ecu.steering_wheel_button_captured"),
                     tr(
-                        f"Код MFL_Tastencode: 0x{kc:02X} ({res.get('label_ru', '')})\nКадр 0x1F07: {res.get('raw_1f07', '')}",
-                        f"MFL_Tastencode: 0x{kc:02X} ({res.get('label_en', '')})\n0x1F07 frame: {res.get('raw_1f07', '')}",
+                        "ui.ecu.mfl_tastencode_0x_kc_label_0x1f07_frame",
+                        kc=f'{kc:02X}',
+                        label=localized(res.get('label_ru', ''), res.get('label_en', '')),
+                        raw_1f07=res.get('raw_1f07', ''),
                     ),
                 )
             elif res.get("gra_button_detected"):
                 QMessageBox.warning(
                     self,
-                    tr("Линия круиз-контроля (GRA_Neu)", "Cruise-control line (GRA_Neu)"),
-                    tr(
-                        "Нажатая кнопка относится к круиз-контролю / Travel Assist (кадр GRA_Neu LIN 0x0F) и не отправляет MFL_Tastencode.",
-                        "The pressed button belongs to cruise control / Travel Assist (GRA_Neu LIN 0x0F) and does not emit an MFL_Tastencode.",
-                    ),
+                    tr("ui.ecu.cruise_control_line_gra_neu"),
+                    tr("ui.ecu.pressed_button_belongs_cruise_control_travel_assist"),
                 )
             else:
                 QMessageBox.information(
                     self,
-                    tr("Нажатие не обнаружено", "No button press detected"),
-                    tr("В течение 12 секунд нажатие кнопки руля не зафиксировано.", "No steering-wheel button press was detected within 12 seconds."),
+                    tr("common.no_button_press_detected"),
+                    tr("ui.ecu.no_steering_wheel_button_press_was_detected"),
                 )
 
         self.runner.run_task(
-            tr("Ожидание нажатия кнопки на руле (12 с)", "Waiting for steering-wheel button press (12 s)"),
+            tr("ui.ecu.waiting_steering_wheel_button_press_12_s"),
             lambda rep: can_learn_mfl_button(port, interface=iface, reporter=rep),
             on_success=self._here(show_res),
         )
@@ -2287,7 +1948,7 @@ class EcuScreen(QWidget):
             if source is None:
                 kp = generate_rsa1024_e3_keypair(reporter=rep)
                 for p in save_rsa1024_keypair_bundle(bundle, kp):
-                    rep.success(tr(f"Ключ сохранён: {p}", f"Key saved: {p}"))
+                    rep.success(tr("ui.cluster.boot.key_saved_p", p=p))
                 modulus, _ = load_rsa1024_key_material(bundle)
             elif isinstance(source, Path):
                 modulus, _ = load_rsa1024_key_material(source)
@@ -2311,9 +1972,9 @@ class EcuScreen(QWidget):
                 self.ws.commit("dflash", df_out)
 
         if isinstance(source, bytes):
-            title = tr("Возврат ключа VAG", "Restoring the VAG key")
+            title = tr("ui.ecu.restoring_vag_key")
         else:
-            title = tr("Свой ключ SWaP", "Your SWaP key") if swap else tr("Свой ключ FBL", "Your FBL key")
+            title = tr("common.swap_key") if swap else tr("common.fbl_key")
         self.runner.run_task(title, task, on_success=self._here(done))
 
     # ────────────────────────────── certificates ──────────────────────────────
@@ -2332,14 +1993,11 @@ class EcuScreen(QWidget):
             modulus, d_int = load_rsa1024_key_material(key_path)
             if d_int is None:
                 raise ValueError(
-                    tr(
-                        "В файле нет приватной части ключа — сертификат подписать нечем.",
-                        "The file has no private key part — nothing to sign the certificate with.",
-                    )
+                    tr("ui.ecu.file_has_no_private_key_part_nothing")
                 )
             fsc = build_signed_fsc(fec, vcrn, vin, modulus, d_int, reporter=rep)
             out_file.write_bytes(fsc)
-            rep.success(tr(f"Сохранено: {out_file}", f"Saved: {out_file}"))
+            rep.success(tr("ui.ecu.saved_out_file", out_file=out_file))
             return fsc
 
         def done(fsc: bytes) -> None:
@@ -2353,19 +2011,16 @@ class EcuScreen(QWidget):
 
             dlg_res = TextResultDialog(
                 self,
-                tr("Сертификат готов", "Certificate ready"),
+                tr("ui.ecu.certificate_ready"),
                 f"# {out_file}\n{fsc.hex().upper()}\n\n# UDS RoutineControl 0x0655\n{command}",
-                tr(
-                    "Отправьте вторую строку в блок 19 — из CAN-терминала или диагностическим тестером.",
-                    "Send the second line to module 19 — from the CAN terminal or a diagnostic tester.",
-                ),
-                actions=(button(tr("Открыть в CAN-терминале", "Open in CAN terminal"), slot=to_terminal),),
+                tr("ui.ecu.send_second_line_module_19_can_terminal"),
+                actions=(button(tr("ui.ecu.open_can_terminal"), slot=to_terminal),),
             )
             holder.append(dlg_res)
             run_dialog(dlg_res)
 
         # the runner is still busy inside on_success: show the result (it can open the terminal) once it has finished
-        self.runner.run_task(tr(f"Подпись сертификата {fec:08X}", f"Signing certificate {fec:08X}"), task,
+        self.runner.run_task(tr("ui.ecu.signing_certificate_fec", fec=f'{fec:08X}'), task,
                              on_success=lambda fsc: QTimer.singleShot(0, lambda: done(fsc)))
 
     def _sign_odx(self) -> None:
@@ -2380,10 +2035,7 @@ class EcuScreen(QWidget):
             modulus, d_int = load_rsa1024_key_material(key_path)
             if d_int is None:
                 raise ValueError(
-                    tr(
-                        "В файле нет приватной части ключа — подписать прошивку нечем.",
-                        "The file has no private key part — nothing to sign the firmware with.",
-                    )
+                    tr("ui.ecu.file_has_no_private_key_part_nothing_2")
                 )
             return sign_fbl_odx_application(cf_src.read_bytes(), modulus, d_int, reporter=rep)
 
@@ -2392,15 +2044,15 @@ class EcuScreen(QWidget):
             run_dialog(
                 TextResultDialog(
                     self,
-                    tr("Подпись прошивки", "Firmware signature"),
+                    tr("ui.ecu.firmware_signature"),
                     f'<FW-SIGNATURE TYPE="A_BYTEFIELD">{sig.hex().upper()}</FW-SIGNATURE>',
-                    tr("Вставьте строку в контейнер .odx.", "Paste this line into the .odx container."),
+                    tr("ui.ecu.paste_line_into_odx_container"),
                 )
             )
 
         # the runner is still busy inside on_success: show the modal result once it has finished
         self.runner.run_task(
-            tr("Подпись прошивки для ODX", "Signing firmware for ODX"),
+            tr("ui.ecu.signing_firmware_odx"),
             task,
             on_success=self._here(lambda sig: QTimer.singleShot(0, lambda s=sig: done(s))),
         )
@@ -2419,7 +2071,7 @@ class EcuScreen(QWidget):
             self.refresh()
 
         self.runner.run_task(
-            tr("Сброс ошибок блока", "Clearing trouble codes") if clear else tr("Чтение ошибок блока", "Reading trouble codes"),
+            tr("ui.ecu.clearing_trouble_codes") if clear else tr("ui.ecu.reading_trouble_codes"),
             lambda rep: can_health_check(port, interface=iface, session_dir=sdir, clear_dtc=clear, reporter=rep),
             on_success=self._here(done),
         )
@@ -2429,7 +2081,7 @@ class EcuScreen(QWidget):
             return
         port, iface = self.conn.port, self.conn.interface
         self.runner.run_task(
-            tr("Проверка функций SWaP в блоке", "Checking SWaP features in the ECU"),
+            tr("ui.ecu.checking_swap_features_ecu"),
             lambda rep: can_swap_status(port, interface=iface, reporter=rep),
             on_success=self._here(self._swap_done),
         )
@@ -2480,22 +2132,15 @@ class EcuScreen(QWidget):
         if not ensure_ready(self.conn, self):
             return
         question = (
-            tr("Активировать в блоке инженерный загрузчик?", "Activate the engineering bootloader on the ECU?")
+            tr("ui.ecu.activate_engineering_bootloader_ecu")
             if engineering
-            else tr("Вернуть в блок заводской загрузчик?", "Restore the factory bootloader on the ECU?")
+            else tr("ui.ecu.restore_factory_bootloader_ecu")
         )
         if QMessageBox.question(
             self,
-            tr("Загрузчик", "Bootloader"),
+            tr("ui.ecu.bootloader"),
             question
-            + tr(
-                "\n\nUflash перезаписывается через FACI. Перед записью он читается (если этот блок ещё ни разу не "
-                "читался целиком — вся память), после — проверка чтением. Питание +12 В должно оставаться "
-                "стабильным до конца операции.",
-                "\n\nUflash is rewritten through FACI. It is read first (the whole memory if this ECU was never read "
-                "completely) and the result is read back. The +12 V supply must stay stable until the operation "
-                "finishes.",
-            ),
+            + tr("ui.ecu.uflash_rewritten_through_faci_it_read_first"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         ) != QMessageBox.StandardButton.Yes:
@@ -2504,9 +2149,9 @@ class EcuScreen(QWidget):
         sdir = self._session("bootloader")
         have_read = has_full_read(sdir.parent.parent)  # a full copy only for a gateway never read completely
         self.runner.run_task(
-            tr("Активация инженерного загрузчика", "Activating the engineering bootloader")
+            tr("ui.ecu.activating_engineering_bootloader")
             if engineering
-            else tr("Возврат заводского загрузчика", "Restoring the factory bootloader"),
+            else tr("ui.ecu.restoring_factory_bootloader"),
             lambda rep: can_write_uflash(port, restore_stock=not engineering, interface=iface, session_dir=sdir,
                                          skip_full_backup=have_read, reporter=rep),
             on_success=self._here(lambda _r: self._adopt_uflash(sdir)),
@@ -2515,11 +2160,8 @@ class EcuScreen(QWidget):
     def _revert(self) -> None:
         ans = QMessageBox.question(
             self,
-            tr("Отменить изменения", "Discard changes"),
-            tr(
-                "Вернуться к исходным дампам? Изменённые копии останутся на диске.",
-                "Go back to the original dumps? The edited copies stay on disk.",
-            ),
+            tr("ui.ecu.discard_changes"),
+            tr("ui.ecu.go_back_original_dumps_edited_copies_stay"),
         )
         if ans == QMessageBox.StandardButton.Yes:
             self.ws.revert()
@@ -2529,19 +2171,10 @@ class EcuScreen(QWidget):
         if not pending_kinds or not ensure_ready(self.conn, self):
             return
         target_names = ", ".join(NAMES[k] for k in pending_kinds)
-        text = tr(
-            f"Будут записаны: {target_names}.\n\nКаждая область перед записью читается из блока, после записи — "
-            "проверяется чтением. Полная копия памяти снимается, только если этот блок ещё ни разу не читался"
-            " целиком. Для прикладной области CodeFlash ContiTool сначала ставит инженерный загрузчик, если "
-            "его нет.\n\nНе отключайте питание +12 В (Pin 1 и 14) до конца записи.",
-            f"To be written: {target_names}.\n\nEach area is read from the ECU before the write and verified by "
-            "reading it back after. A full memory copy is taken only if this ECU was never read completely. "
-            "For the CodeFlash application ContiTool first installs the engineering bootloader if it is not "
-            "there.\n\nKeep the +12 V supply (Pin 1 and 14) on until the write finishes.",
-        )
+        text = tr("ui.ecu.be_written_target_names_each_area_read", target_names=target_names)
         if QMessageBox.question(
             self,
-            tr("Запись в блок", "Write to ECU"),
+            tr("ui.ecu.write_ecu"),
             text,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -2587,12 +2220,7 @@ class EcuScreen(QWidget):
                     use_raw_faci = True
                     out["uflash_skipped"] = str(uf_exc)
                     rep.warning(
-                        tr(
-                            f"Загрузчик Uflash не может быть перезаписан ({uf_exc}) — изменённые блоки CodeFlash "
-                            "будут записаны напрямую через FACI в ОЗУ без модификации загрузчика.",
-                            f"The Uflash bootloader cannot be rewritten ({uf_exc}) — modified CodeFlash blocks "
-                            "will be programmed directly via FACI in RAM without modifying the bootloader.",
-                        )
+                        tr("ui.ecu.uflash_bootloader_cannot_be_rewritten_uf_exc", uf_exc=uf_exc)
                     )
 
             if df_path is not None:
@@ -2625,11 +2253,9 @@ class EcuScreen(QWidget):
                         out["auto_coding"] = can_sync_zdc_coding(port, df_path.read_bytes(), zdc_blocks, interface=iface, reporter=rep)
                     except Exception as exc:  # noqa: BLE001 — both areas are written and verified; only the coding is left
                         rep.warning(tr(
-                            f"Запись прошла, но кодировку 0x0600 для датасетов ZDC {zdc_blocks} согласовать не удалось "
-                            f"({exc}). Без неё датасеты не работают: повторите запись DataFlash или включите их в кодировке.",
-                            f"The write succeeded, but coding 0x0600 for ZDC datasets {zdc_blocks} could not be aligned "
-                            f"({exc}). Without it the datasets are not used: repeat the DataFlash write or enable them in the "
-                            "coding.",
+                            "ui.ecu.write_succeeded_but_coding_0x0600_zdc_datasets",
+                            zdc_blocks=zdc_blocks,
+                            exc=exc,
                         ))
             out["flashed"] = str(self._record_flashed(unit_dir, sdir, now_files, base_files))
             if check_swap:
@@ -2637,10 +2263,7 @@ class EcuScreen(QWidget):
                     out["swap"] = can_swap_status(port, interface=iface, reporter=rep)
                 except Exception as exc:  # noqa: BLE001 — the write itself succeeded; this was only the confirmation
                     rep.warning(
-                        tr(
-                            f"Запись прошла, но прочитать состояние SWaP не удалось ({exc}). Нажмите «Проверить в блоке».",
-                            f"The write succeeded but the SWaP state could not be read ({exc}). Press “Check in the ECU”.",
-                        )
+                        tr("ui.ecu.write_succeeded_but_swap_state_could_not", exc=exc)
                     )
             return out
 
@@ -2648,14 +2271,14 @@ class EcuScreen(QWidget):
             flashed = Path(r["flashed"])
             self._folder = flashed  # the same ECU as it now is: what belongs to it stays
             self.ws.open_folder(flashed, source="can")  # what the ECU now holds; nothing left pending
-            self.note.emit(tr(f"Открыты дампы, как они теперь в блоке: {flashed}", f"Opened the dumps as the ECU now holds them: {flashed}"))
+            self.note.emit(tr("ui.ecu.opened_dumps_as_ecu_now_holds_them", flashed=flashed))
             if "swap" in r:
                 self._swap_done(r["swap"])
             if r.get("dflash", {}).get("zdc_blocks_written"):  # the runner is still busy here: tell once it is done
-                QTimer.singleShot(0, lambda: QMessageBox.information(self, tr("Запись в блок", "Write to ECU"), _restart_note()))
+                QTimer.singleShot(0, lambda: QMessageBox.information(self, tr("ui.ecu.write_ecu"), _restart_note()))
 
         self.runner.run_task(
-            tr(f"Запись в блок: {target_names}", f"Writing to ECU: {target_names}"),
+            tr("ui.ecu.writing_ecu_target_names", target_names=target_names),
             task,
             on_success=self._here(done),
         )

@@ -62,37 +62,34 @@ from contitool.core import (
     sync_gateway_coding_for_zdc,
     zdc_ver_ok,
 )
-from contitool.gui import theme
+from contitool.gui import icons, theme
 from contitool.gui.connection import CanConnection, ensure_ready
 from contitool.gui.theme import mono_font
+from contitool.gui.widgets.action_row import ActionRow
+from contitool.gui.widgets.commands import CommandMenu
 from contitool.gui.widgets.page import Callout, Dialog, Section, button, divider, hint, row
 from contitool.gui.worker import OperationRunner
-from contitool.i18n import get_lang, tr
+from contitool.i18n import localized, source_pair, tr
 
 # Human-readable descriptions for standard driving profile slots 1..9
 _SLOT_DESCRIPTIONS: dict[int, tuple[str, str, str, str]] = {
-    1: ("Comfort", "Comfort", "Комфортные настройки систем; с DCC — мягкая подвеска",
-        "Comfort settings of the systems; with DCC, soft damping"),
-    2: ("Normal", "Normal", "Заводской режим по умолчанию", "The factory default mode"),
-    3: ("Sport", "Sport", "Спортивные настройки газа, руля, подвески и коробки (S)",
-        "Sport settings for throttle, steering, suspension and gearbox (S)"),
-    4: ("Offroad", "Offroad", "Для полного привода: режим Offroad у ESC, муфты и помощника спуска",
-        "For AWD: the Offroad mode of ESC, the clutch and hill descent"),
-    5: ("Eco", "Eco", "Экономичные настройки двигателя и климата, движение накатом",
-        "Economical engine and climate settings, coasting"),
-    6: ("Race / Cupra", "Race / Cupra", "Race у Golf R и Cupra. Без своих настроек Race системы получают режим Sport",
-        "Race on the Golf R and Cupra. Without its own Race settings the systems get Sport"),
-    7: ("Individual", "Individual", "Водитель выбирает режим каждой системы на магнитоле",
-        "The driver picks each system's mode on the head unit"),
-    8: ("Snow", "Snow", "Для полного привода (как в Tiguan): режим для снега", "For AWD (as in the Tiguan): the snow mode"),
-    9: ("Offroad Individual", "Offroad Individual", "Для полного привода (как в Tiguan): Offroad с настройками водителя",
-        "For AWD (as in the Tiguan): Offroad with the driver's own settings"),
+    1: ("Comfort", "Comfort", *source_pair("labels.dialog.zdc.comfort_settings_systems_dcc_soft_damping")),
+    2: ("Normal", "Normal", *source_pair("labels.dialog.zdc.factory_default_mode")),
+    3: ("Sport", "Sport", *source_pair("labels.dialog.zdc.sport_settings_throttle_steering_suspension_gearbox")),
+    4: ("Offroad", "Offroad", *source_pair("labels.dialog.zdc.awd_offroad_mode_esc_clutch_hill_descent")),
+    5: ("Eco", "Eco", *source_pair("labels.dialog.zdc.economical_engine_climate_settings_coasting")),
+    6: ("Race / Cupra", "Race / Cupra", *source_pair("labels.dialog.zdc.race_golf_r_cupra_without_its_own")),
+    7: ("Individual", "Individual", *source_pair("labels.dialog.zdc.driver_picks_each_systems_mode_head_unit")),
+    8: ("Snow", "Snow", *source_pair("labels.dialog.zdc.awd_as_tiguan_snow_mode")),
+    9: ("Offroad Individual", "Offroad Individual", *source_pair(
+        "labels.dialog.zdc.awd_as_tiguan_offroad_drivers_own_settings",
+    )),
 }
 
 _WHEEL_QUICK_PAIRS: tuple[tuple[str, tuple[int, int], str, str], ...] = (
-    ("2_3", (2, 3), "Быстрое переключение 2 режимов: Normal ↔ Sport", "Quick 2-mode toggle: Normal ↔ Sport"),
-    ("2_7", (2, 7), "Быстрое переключение 2 режимов: Normal ↔ Individual", "Quick 2-mode toggle: Normal ↔ Individual"),
-    ("2_6", (2, 6), "Быстрое переключение 2 режимов: Normal ↔ Race / Cupra", "Quick 2-mode toggle: Normal ↔ Race / Cupra"),
+    ("2_3", (2, 3), *source_pair("labels.dialog.zdc.quick_2_mode_toggle_normal_sport")),
+    ("2_7", (2, 7), *source_pair("labels.dialog.zdc.quick_2_mode_toggle_normal_individual")),
+    ("2_6", (2, 6), *source_pair("labels.dialog.zdc.quick_2_mode_toggle_normal_race_cupra")),
 )
 
 
@@ -114,7 +111,7 @@ def _scroll_tab(content: QWidget) -> QScrollArea:
 def _slot_short_name(slot: int) -> str:
     meta = _SLOT_DESCRIPTIONS.get(slot)
     if meta:
-        return meta[1] if get_lang() == "en" else meta[0]
+        return localized(meta[0], meta[1])
     return f"#{slot}"
 
 
@@ -139,11 +136,8 @@ class FpaEditorDialog(Dialog):
     ) -> None:
         super().__init__(
             parent,
-            tr("Профили вождения и кнопки переключения", "Driving Profiles & Mode Buttons"),
-            tr(
-                "Режимы движения, память после выключения зажигания, кнопки MODE и руля, кодировка.",
-                "Driving modes, ignition-off memory, console MODE & steering-wheel buttons, and coding.",
-            ),
+            tr("common.driving_profiles_buttons"),
+            tr("ui.dialog.zdc.choose_driving_modes_assign_buttons_decide_which"),
             width=960,
         )
         self._df = bytes(df)
@@ -166,27 +160,24 @@ class FpaEditorDialog(Dialog):
         self.cmb_preset.setMinimumContentsLength(18)
         if self._needs_onboarding:
             self.cmb_preset.addItem(
-                tr(
-                    "— Не выбрано (сейчас в дампе профилей нет) —",
-                    "— Not selected (no profiles in dump right now) —",
-                ),
+                tr("ui.dialog.zdc.choose_configuration"),
                 "",
             )
         for key, ru, en in FPA_PRESET_CATALOG:
-            self.cmb_preset.addItem(en if get_lang() == "en" else ru, key)
+            self.cmb_preset.addItem(localized(ru, en), key)
         if not self._needs_onboarding:
             det_idx = self.cmb_preset.findData(self.fpa.detected_preset())
             if det_idx >= 0:
                 self.cmb_preset.setCurrentIndex(det_idx)
 
         self.cmb_schema = QComboBox()
-        self.cmb_schema.addItem(tr("Автоматически (под версию прошивки)", "Automatic (match ECU firmware)"), "")
+        self.cmb_schema.addItem(tr("ui.dialog.zdc.automatic_match_ecu_firmware"), "")
         for tag, desc in (("PC00", "PC00 (2WD)"), ("NC00", "NC00 (4Motion)"), ("JC00", "JC00 (SW 5366)")):
             self.cmb_schema.addItem(desc, tag)
         self.cmb_schema.setVisible(False)
         self.lbl_schema_info = hint()
         self.lbl_schema_info.setVisible(False)
-        self.btn_load_preset = button(tr("Перезаполнить по шаблону", "Overwrite with template"), slot=self._on_load_preset)
+        self.btn_load_preset = button(tr("ui.dialog.zdc.overwrite_template"), slot=self._on_load_preset)
 
         if self._needs_onboarding:
             self.onboard_frame = QFrame()
@@ -199,7 +190,7 @@ class FpaEditorDialog(Dialog):
             ob_lay.addWidget(self.lbl_onboard)
             pick_lay = QHBoxLayout()
             pick_lay.setSpacing(10)
-            pick_lay.addWidget(QLabel(tr("Комплектация автомобиля:", "Vehicle configuration:")))
+            pick_lay.addWidget(QLabel(tr("ui.dialog.zdc.vehicle_configuration")))
             pick_lay.addWidget(self.cmb_preset, 1)
             ob_lay.addLayout(pick_lay)
             self.cmb_preset.currentIndexChanged.connect(lambda _i: self._on_load_preset())
@@ -216,7 +207,7 @@ class FpaEditorDialog(Dialog):
             status_bar.setSpacing(8)
             self.lbl_detected_base = hint()
             self.btn_toggle_reset = button(
-                tr("Сбросить по шаблону авто ▸", "Reset from car template ▸"),
+                tr("ui.dialog.zdc.reset_car_template"),
                 "GhostBtn",
             )
             self.btn_toggle_reset.setCheckable(True)
@@ -232,14 +223,7 @@ class FpaEditorDialog(Dialog):
             rp_lay.setSpacing(8)
             rp_lay.addWidget(
                 hint(
-                    tr(
-                        "Шаблон — это датасет другого автомобиля: он целиком заменяет таблицы профилей и список систем-"
-                        "участников. Используйте, только если блок с другой машины (например, с полного привода на "
-                        "передний):",
-                        "A template is another car's dataset: it replaces the profile tables and the list of "
-                        "participating systems as a whole. Use it only if the ECU came from another car (from AWD to FWD,"
-                        " say):",
-                    )
+                    tr("ui.dialog.zdc.template_another_cars_dataset_it_replaces_profile")
                 )
             )
             preset_bar = QHBoxLayout()
@@ -251,16 +235,18 @@ class FpaEditorDialog(Dialog):
             self.body.addWidget(self.pnl_reset_preset)
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_tab_profiles(), tr("Профили", "Profiles"))
-        self.tabs.addTab(self._build_tab_buttons(), tr("Кнопки и руль", "MODE & Wheel"))
-        self.tabs.addTab(self._build_tab_matrix(), tr("Агрегаты", "Subsystems"))
-        self.tabs.addTab(self._build_tab_individual(), tr("Individual", "Individual"))
-        self.tabs.addTab(self._build_tab_coding(), tr("Кодировка", "Coding"))
+        self.tabs.addTab(self._build_tab_profiles(), tr("ui.dialog.zdc.profiles"))
+        self.tabs.addTab(self._build_tab_buttons(), tr("ui.dialog.zdc.buttons_steering_wheel"))
+        self.tabs.addTab(self._build_tab_matrix(), tr("ui.dialog.zdc.subsystems"))
+        self.tabs.addTab(self._build_tab_individual(), tr("ui.dialog.zdc.individual"))
+        self.tabs.addTab(self._build_tab_coding(), tr("ui.dialog.zdc.coding"))
         self.tabs.currentChanged.connect(self._on_tab_changed)
         self.body.addWidget(self.tabs, 1)
 
-        self.btn_ok = button(tr("Сохранить настройки", "Save settings"), "PrimaryBtn", slot=self._on_accept)
-        self.finish(ok=self.btn_ok)
+        self.btn_ok = button(tr("common.save_settings"), "PrimaryBtn", slot=self._on_accept)
+        destination = hint(tr("ui.dialog.zdc.saving_only_updates_working_copy"))
+        destination.setWordWrap(False)
+        self.finish(destination, ok=self.btn_ok)
         if runner is not None:
             runner.busy_changed.connect(self._on_runner_busy)
         self.resize(1040, 780)
@@ -276,25 +262,14 @@ class FpaEditorDialog(Dialog):
 
         sec_mem = Section()
         sec_mem.set_text(
-            tr("Память профиля и режимы систем", "Profile memory & system modes"),
-            tr(
-                "S029 — сохранять выбранный профиль после выключения зажигания вместо сброса в Normal; "
-                "S075 — передавать Comfort/Sport/Offroad силовому агрегату и Старт-Стоп.",
-                "S029 — keep the active profile after ignition off instead of resetting to Normal; "
-                "S075 — forward Comfort/Sport/Offroad to powertrain and Start-Stop.",
-            ),
+            tr("ui.dialog.zdc.when_you_switch_ignition_off"),
+            tr("ui.dialog.zdc.s029_controls_profile_used_next_start_s075"),
         )
         self.chk_kl15_profiles = QCheckBox(
-            tr(
-                "Оставлять выбранный профиль после выключения зажигания",
-                "Keep the selected profile after the ignition is switched off",
-            )
+            tr("ui.dialog.zdc.keep_selected_profile_instead_resetting_normal")
         )
         self.chk_kl15_powertrain = QCheckBox(
-            tr(
-                "Передавать Comfort, Sport и Offroad силовому агрегату и Старт-Стоп",
-                "Pass Comfort, Sport and Offroad to the powertrain and Start-Stop",
-            )
+            tr("ui.dialog.zdc.pass_comfort_sport_offroad_powertrain_start_stop")
         )
         self.chk_kl15_profiles.toggled.connect(self._on_kl15_profiles_toggled)
         self.chk_kl15_powertrain.toggled.connect(self._on_kl15_powertrain_toggled)
@@ -304,18 +279,15 @@ class FpaEditorDialog(Dialog):
 
         sec_profs = Section()
         sec_profs.set_text(
-            tr("Доступные профили на экране магнитолы", "Profiles shown on the head-unit screen"),
-            tr(
-                "Режимы в меню выбора на магнитоле. Профиль появляется, только если для его слота активен FEC (страница «Активация SWaP/FEC»).",
-                "The modes in the head unit's selection menu. A profile appears only if its slot's FEC is active (SWaP/FEC activation page).",
-            ),
+            tr("ui.dialog.zdc.profiles_shown_head_unit_screen"),
+            tr("ui.dialog.zdc.each_profile_needs_active_fec_check_its"),
         )
         self.tbl_slots = QTableWidget(9, 3)
         self.tbl_slots.setHorizontalHeaderLabels(
             [
-                tr("Профиль", "Profile"),
-                tr("Описание режима", "What it does"),
-                tr("Состояние", "State"),
+                tr("ui.dialog.zdc.profile"),
+                tr("ui.dialog.zdc.what_it_does"),
+                tr("common.state"),
             ]
         )
         self.tbl_slots.verticalHeader().setVisible(False)
@@ -349,20 +321,17 @@ class FpaEditorDialog(Dialog):
         # 1. Where physical buttons live
         sec_mode = Section()
         sec_mode.set_text(
-            tr("Чем переключать профили вождения", "Which physical buttons switch profiles"),
-            tr(
-                "Кнопка MODE у селектора КПП, кнопка на руле или обе сразу.",
-                "The MODE button by the gear selector, a wheel button, or both.",
-            ),
+            tr("ui.dialog.zdc.which_physical_buttons_switch_profiles"),
+            tr("ui.dialog.zdc.mode_button_gear_selector_wheel_button_both"),
         )
         self.cmb_btn_mode = QComboBox()
         for val, ru, en in (
-            ("both", "Кнопка MODE на консоли и кнопка на руле", "Console MODE button and a wheel button"),
-            ("console", "Только кнопка MODE на консоли", "Console MODE button only"),
-            ("mfl", "Только кнопка на руле (если кнопки MODE нет)", "Wheel button only (no MODE button)"),
-            ("none", "Без кнопок, только экран магнитолы", "No buttons, head-unit screen only"),
+            ("both", *source_pair("labels.dialog.zdc.console_mode_button_wheel_button")),
+            ("console", *source_pair("labels.dialog.zdc.console_mode_button_only")),
+            ("mfl", *source_pair("labels.dialog.zdc.wheel_button_only_no_mode_button")),
+            ("none", *source_pair("labels.dialog.zdc.no_buttons_head_unit_screen_only")),
         ):
-            self.cmb_btn_mode.addItem(en if get_lang() == "en" else ru, val)
+            self.cmb_btn_mode.addItem(localized(ru, en), val)
         self.cmb_btn_mode.currentIndexChanged.connect(lambda _i: self._sync_button_controls())
         sec_mode.body.addWidget(self.cmb_btn_mode)
         lay.addWidget(sec_mode)
@@ -370,15 +339,10 @@ class FpaEditorDialog(Dialog):
         # 1a. The 4MOTION Active Control knob, as the factory dataset of a 2019 Tiguan (OZ00) has it
         sec_knob = Section()
         sec_knob.set_text(
-            tr("Шайба 4MOTION Active Control", "4MOTION Active Control knob"),
-            tr(
-                "Положения Snow, On-road, Offroad, Offroad Individual (как в Tiguan OZ00). Заменяет кнопку MODE; "
-                "требует шайбу LIN 0x0B и FEC 10001400 / 10001800 / 10001900.",
-                "Positions Snow, On-road, Offroad, Offroad Individual (Tiguan OZ00). Replaces MODE button; "
-                "requires LIN 0x0B knob and FECs 10001400 / 10001800 / 10001900.",
-            ),
+            tr("ui.dialog.zdc.4motion_active_control_knob"),
+            tr("ui.dialog.zdc.positions_snow_road_offroad_offroad_individual"),
         )
-        self.chk_knob = QCheckBox(tr("Добавить шайбу в датасет", "Add the knob to the dataset"))
+        self.chk_knob = QCheckBox(tr("ui.dialog.zdc.add_knob_dataset"))
         sec_knob.body.addWidget(self.chk_knob)
         lay.addWidget(sec_knob)
 
@@ -386,11 +350,8 @@ class FpaEditorDialog(Dialog):
         # 2. Steering-wheel button picker (ONLY visible when 'mfl' or 'both' is selected!)
         self.sec_wheel = Section()
         self.sec_wheel.set_text(
-            tr("Какую кнопку на руле использовать", "Steering-wheel button setup"),
-            tr(
-                "Выберите кнопку из списка или нажмите «Определить нажатием по CAN…» и нажмите её в машине.",
-                "Pick the button from the list, or press “Detect over CAN…” and press it in the car.",
-            ),
+            tr("ui.dialog.zdc.steering_wheel_button_setup"),
+            tr("ui.dialog.zdc.pick_button_list_press_detect_over_can"),
         )
         grid_mfl = QGridLayout()
         grid_mfl.setHorizontalSpacing(12)
@@ -398,12 +359,12 @@ class FpaEditorDialog(Dialog):
 
         self.cmb_mfl_preset = QComboBox()
         for code, ru, en in MFL_KEYCODE_PRESETS:
-            self.cmb_mfl_preset.addItem(en if get_lang() == "en" else ru, code)
-        self.cmb_mfl_preset.addItem(tr("Другая кнопка (ввести код вручную)…", "Other button (enter code manually)…"), -1)
+            self.cmb_mfl_preset.addItem(localized(ru, en), code)
+        self.cmb_mfl_preset.addItem(tr("ui.dialog.zdc.other_button_enter_code_manually"), -1)
         self.cmb_mfl_preset.currentIndexChanged.connect(self._on_mfl_preset_changed)
 
         self.btn_learn_mfl = button(
-            tr("Определить нажатием по CAN…", "Detect press over CAN…"),
+            tr("ui.dialog.zdc.detect_press_over_can"),
             slot=self._learn_mfl_live,
         )
 
@@ -415,14 +376,11 @@ class FpaEditorDialog(Dialog):
         self.ed_mfl_hex.setFont(mono_font(13))
         self.ed_mfl_hex.setMaximumWidth(90)
         self.ed_mfl_hex.textChanged.connect(self._on_mfl_hex_changed)
-        hex_lay.addWidget(QLabel(tr("Код кнопки (Hex):", "Button code (Hex):")))
+        hex_lay.addWidget(QLabel(tr("ui.dialog.zdc.button_code_hex")))
         hex_lay.addWidget(self.ed_mfl_hex)
         hex_lay.addWidget(
             hint(
-                tr(
-                    "Например: 19 (Голос), 23 (VIEW), 0C (Ассистенты), 25 (Обогрев), 70 (R)",
-                    "Example: 19 (Voice), 23 (VIEW), 0C (Assistants), 25 (Heating), 70 (R)",
-                )
+                tr("ui.dialog.zdc.example_19_voice_23_view_0c_assistants")
             ),
             1,
         )
@@ -433,10 +391,7 @@ class FpaEditorDialog(Dialog):
         r_firm_lay.setContentsMargins(0, 0, 0, 0)
         r_firm_lay.setSpacing(8)
         self.chk_r_firm = QCheckBox(
-            tr(
-                "Сильное нажатие R (0x71) сразу включает режим:",
-                "Firm R press (0x71) jumps straight to:",
-            )
+            tr("ui.dialog.zdc.firm_r_press_0x71_jumps_straight")
         )
         self.cmb_r_firm_slot = QComboBox()
         for r_slot, r_ru, r_en in (
@@ -444,7 +399,7 @@ class FpaEditorDialog(Dialog):
             (3, "Sport", "Sport"),
             (7, "Individual", "Individual"),
         ):
-            self.cmb_r_firm_slot.addItem(r_en if get_lang() == "en" else r_ru, r_slot)
+            self.cmb_r_firm_slot.addItem(localized(r_ru, r_en), r_slot)
         self.chk_r_firm.toggled.connect(lambda on: self.cmb_r_firm_slot.setEnabled(on))
         self.cmb_r_firm_slot.setEnabled(False)
         r_firm_lay.addWidget(self.chk_r_firm)
@@ -452,7 +407,7 @@ class FpaEditorDialog(Dialog):
         r_firm_lay.addStretch(1)
         self.row_r_firm.setVisible(False)
 
-        grid_mfl.addWidget(QLabel(tr("Кнопка на руле:", "Wheel button:")), 0, 0)
+        grid_mfl.addWidget(QLabel(tr("common.wheel_button")), 0, 0)
         grid_mfl.addWidget(self.cmb_mfl_preset, 0, 1)
         grid_mfl.addWidget(self.btn_learn_mfl, 0, 2)
         grid_mfl.addWidget(self.row_custom_hex, 1, 1, 1, 2)
@@ -461,18 +416,7 @@ class FpaEditorDialog(Dialog):
         self.sec_wheel.body.addLayout(grid_mfl)
         self.sec_wheel.body.addWidget(
             hint(
-                tr(
-                    "Обычные физические кнопки руля MQB передают один код и переключают профиль сразу при нажатии "
-                    "(таймер удержания в прошивке шлюза для кадров MFL не работает; кнопки VIEW и Ассистентов при этом "
-                    "сохраняют и штатную реакцию приборки). Раздельное короткое и сильное/долгое нажатие поддерживается "
-                    "только на сенсорном руле R / Cupra (коды 0x70 и 0x71) или с внешним LIN-модулем. Кнопки "
-                    "круиз-контроля (SET, RES, Travel Assist) профили переключать не могут.",
-                    "Standard physical MQB wheel buttons send a single code and switch profiles immediately on press "
-                    "(the gateway firmware's hold timer does not work for MFL frames; VIEW and Assistants also keep "
-                    "their cluster action). Separate short and firm/long press works only on capacitive R / Cupra "
-                    "wheels (codes 0x70 and 0x71) or with an inline LIN module. Cruise-control buttons (SET, RES, "
-                    "Travel Assist) cannot switch profiles.",
-                )
+                tr("ui.dialog.zdc.standard_physical_mqb_wheel_buttons_send_single")
             )
         )
         lay.addWidget(self.sec_wheel)
@@ -480,13 +424,8 @@ class FpaEditorDialog(Dialog):
         # 3. Which profiles each button cycles through — NO RAW NUMBERS!
         self.sec_rings = Section()
         self.sec_rings.set_text(
-            tr("Какие профили листают кнопки при нажатии", "Which profiles each button cycles through"),
-            tr(
-                "Например, MODE листает все режимы, а кнопка на руле переключает только два (Normal ↔ Sport, как "
-                "M1/M2).",
-                "For example, MODE steps through every mode while the wheel button toggles just two (Normal ↔ "
-                "Sport, like M1/M2).",
-            ),
+            tr("ui.dialog.zdc.which_profiles_each_button_cycles_through"),
+            tr("ui.dialog.zdc.example_mode_steps_through_every_mode_while"),
         )
 
         # 3a. Console MODE ring block
@@ -496,20 +435,17 @@ class FpaEditorDialog(Dialog):
         con_lay.setSpacing(8)
         self.cmb_console_ring_mode = QComboBox()
         self.cmb_console_ring_mode.addItem(
-            tr(
-                "Все включённые профили по кругу",
-                "All enabled profiles in turn",
-            ),
+            tr("ui.dialog.zdc.all_enabled_profiles_turn"),
             "all",
         )
         self.cmb_console_ring_mode.addItem(
-            tr("Выбрать вручную галочками…", "Choose profiles manually…"),
+            tr("ui.dialog.zdc.choose_profiles_manually"),
             "custom",
         )
         self.cmb_console_ring_mode.currentIndexChanged.connect(lambda _i: self._on_ring_mode_changed())
         con_head = QGridLayout()
         con_head.setHorizontalSpacing(12)
-        con_head.addWidget(QLabel(tr("Кнопка MODE на консоли:", "Console MODE button:")), 0, 0)
+        con_head.addWidget(QLabel(tr("ui.dialog.zdc.console_mode_button")), 0, 0)
         con_head.addWidget(self.cmb_console_ring_mode, 0, 1)
         con_head.setColumnStretch(1, 1)
         con_lay.addLayout(con_head)
@@ -530,19 +466,19 @@ class FpaEditorDialog(Dialog):
         mfl_lay.setSpacing(8)
         self.cmb_mfl_ring_mode = QComboBox()
         self.cmb_mfl_ring_mode.addItem(
-            tr("Все включённые профили по кругу (как на кнопке MODE)", "All enabled profiles (same as MODE button)"),
+            tr("ui.dialog.zdc.all_enabled_profiles_same_as_mode_button"),
             "all",
         )
         for key, _pair, ru, en in _WHEEL_QUICK_PAIRS:
-            self.cmb_mfl_ring_mode.addItem(en if get_lang() == "en" else ru, key)
+            self.cmb_mfl_ring_mode.addItem(localized(ru, en), key)
         self.cmb_mfl_ring_mode.addItem(
-            tr("Выбрать свой набор профилей галочками…", "Choose custom profiles…"),
+            tr("ui.dialog.zdc.choose_custom_profiles"),
             "custom",
         )
         self.cmb_mfl_ring_mode.currentIndexChanged.connect(lambda _i: self._on_ring_mode_changed())
         mfl_head = QGridLayout()
         mfl_head.setHorizontalSpacing(12)
-        mfl_head.addWidget(QLabel(tr("Кнопка на руле:", "Steering-wheel button:")), 0, 0)
+        mfl_head.addWidget(QLabel(tr("ui.dialog.zdc.steering_wheel_button")), 0, 0)
         mfl_head.addWidget(self.cmb_mfl_ring_mode, 0, 1)
         mfl_head.setColumnStretch(1, 1)
         mfl_lay.addLayout(mfl_head)
@@ -557,37 +493,25 @@ class FpaEditorDialog(Dialog):
         # 4. Cabin comfort & indication
         sec_comfort = Section()
         sec_comfort.set_text(
-            tr("Подсветка и удобства в салоне", "Cabin behaviour & lighting"),
+            tr("ui.dialog.zdc.cabin_behaviour_lighting"),
         )
         self.chk_led_off_normal = QCheckBox(
-            tr(
-                "Гасить жёлтую подсветку кнопки MODE, когда выбран обычный режим Normal",
-                "Turn off the amber MODE button light when Normal mode is active",
-            )
+            tr("ui.dialog.zdc.turn_off_amber_mode_button_light_when")
         )
         self.chk_mib_popup = QCheckBox(
-            tr(
-                "Показывать всплывающее окно выбора профиля на экране магнитолы при нажатии кнопки",
-                "Show the profile selection popup on the head unit when pressing the button",
-            )
+            tr("ui.dialog.zdc.show_profile_selection_popup_head_unit_when")
         )
         self.chk_decouple_dsg = QCheckBox(
-            tr(
-                "Селектор D↔S меняет только режим коробки, профиль остаётся прежним",
-                "The D↔S selector changes only the gearbox mode; the profile stays",
-            )
+            tr("ui.dialog.zdc.d_s_selector_changes_only_gearbox_mode")
         )
         self.chk_pso = QCheckBox(
-            tr(
-                "Запоминать профиль для каждого ключа (персонализация)",
-                "Keep the profile per key (personalisation)",
-            )
+            tr("ui.dialog.zdc.keep_profile_per_key_personalisation")
         )
         for chk in (self.chk_led_off_normal, self.chk_mib_popup, self.chk_decouple_dsg, self.chk_pso):
             sec_comfort.body.addWidget(chk)
 
         # Collapsible fine-tuning (LED brightness & popup timeout)
-        self.btn_more_comfort = button(tr("Яркость подсветки MODE ▸", "MODE light brightness ▸"), "GhostBtn")
+        self.btn_more_comfort = button(tr("ui.dialog.zdc.mode_light_brightness"), "GhostBtn")
         self.btn_more_comfort.setCheckable(True)
         self.pnl_more_comfort = QWidget()
         more_lay = QHBoxLayout(self.pnl_more_comfort)
@@ -595,7 +519,7 @@ class FpaEditorDialog(Dialog):
         more_lay.setSpacing(12)
         self.spn_led_pwm = QSpinBox()
         self.spn_led_pwm.setRange(0, 15)
-        more_lay.addWidget(QLabel(tr("Яркость подсветки кнопки MODE (0–15):", "MODE LED brightness (0–15):")))
+        more_lay.addWidget(QLabel(tr("ui.dialog.zdc.mode_led_brightness_0_15")))
         more_lay.addWidget(self.spn_led_pwm)
         more_lay.addStretch(1)
         self.pnl_more_comfort.setVisible(False)
@@ -628,9 +552,9 @@ class FpaEditorDialog(Dialog):
     def _toggle_more_comfort(self, on: bool) -> None:
         self.pnl_more_comfort.setVisible(on)
         self.btn_more_comfort.setText(
-            tr("Яркость подсветки MODE ▾", "MODE light brightness ▾")
+            tr("ui.dialog.zdc.mode_light_brightness_2")
             if on
-            else tr("Яркость подсветки MODE ▸", "MODE light brightness ▸")
+            else tr("ui.dialog.zdc.mode_light_brightness")
         )
 
     # ── Tab 3: Subsystem Target Matrix ──
@@ -642,10 +566,7 @@ class FpaEditorDialog(Dialog):
         lay.setSpacing(10)
         lay.addWidget(
             hint(
-                tr(
-                    "Какой режим шлюз запрашивает у каждой системы автомобиля при выборе профиля.",
-                    "The mode the gateway requests from each system of the car when a profile is selected.",
-                )
+                tr("ui.dialog.zdc.mode_gateway_requests_each_system_car_when")
             )
         )
         self.tbl_s031 = QTableWidget(0, 0)
@@ -666,10 +587,7 @@ class FpaEditorDialog(Dialog):
         lay.setSpacing(10)
         lay.addWidget(
             hint(
-                tr(
-                    "Отметьте варианты, которые водитель сможет выбирать вручную внутри настроек режима Individual на экране магнитолы.",
-                    "Tick the modes selectable by the driver inside the Individual setup screen on the head unit.",
-                )
+                tr("ui.dialog.zdc.tick_modes_selectable_driver_inside_individual")
             )
         )
         self.tbl_s033 = QTableWidget(0, 9)
@@ -681,18 +599,15 @@ class FpaEditorDialog(Dialog):
                 "Offroad",
                 "Eco",
                 "Race",
-                tr("Вкл", "On"),
-                tr("Выкл", "Off"),
+                tr("ui.dialog.zdc.value"),
+                tr("ui.dialog.zdc.off"),
                 "DCC 1–15",
             ]
         )
         dcc_hdr = self.tbl_s033.horizontalHeaderItem(8)
         if dcc_hdr is not None:
             dcc_hdr.setToolTip(
-                tr(
-                    "15-ступенчатый слайдер жёсткости подвески DCC в меню Individual",
-                    "15-step DCC damper stiffness slider in Individual menu",
-                )
+                tr("ui.dialog.zdc.15_step_dcc_damper_stiffness_slider_individual")
             )
         self.tbl_s033.setAlternatingRowColors(True)
         self.tbl_s033.verticalHeader().setDefaultSectionSize(30)
@@ -714,24 +629,24 @@ class FpaEditorDialog(Dialog):
 
         lay.addWidget(
             hint(
-                tr(
-                    "Системы, участвующие в профилях, должны быть включены в кодировке шлюза. Нажмите «Прочитать из "
-                    "блока по CAN», затем «Подобрать биты автоматически».",
-                    "The systems taking part in the profiles must be enabled in the gateway coding. Press “Read from "
-                    "ECU over CAN”, then “Auto-match coding bits”.",
-                )
+                tr("ui.dialog.zdc.systems_taking_part_profiles_must_be_enabled")
             )
         )
         self.ed_coding = QLineEdit()
         self.ed_coding.setFont(mono_font(12))
-        self.ed_coding.setPlaceholderText(tr("Длинная кодировка блока (30 байт / 60 hex-символов)…", "30-byte gateway coding (60 hex characters)…"))
+        self.ed_coding.setPlaceholderText(tr("ui.dialog.zdc.30_byte_gateway_coding_60_hex_characters"))
         self.ed_coding.textChanged.connect(lambda _t: self._refresh_coding_tab())
 
-        btn_read = button(tr("Прочитать из блока по CAN", "Read from ECU over CAN"), slot=self._read_coding_live)
-        btn_sync = button(tr("Подобрать биты автоматически", "Auto-match coding bits"), slot=self._sync_coding_bits)
-        btn_write = button(tr("Записать кодировку по CAN", "Write coding over CAN"), "PrimaryBtn", slot=self._write_coding_live)
+        btn_read = button(tr("ui.dialog.zdc.read_ecu_over_can"), slot=self._read_coding_live)
+        btn_sync = button(tr("ui.dialog.zdc.auto_match_coding_bits"), slot=self._sync_coding_bits)
+        btn_write = button(tr("ui.dialog.zdc.write_coding_over_can"), "DangerBtn", slot=self._write_coding_live)
         lay.addWidget(self.ed_coding)
-        lay.addLayout(row(btn_read, btn_sync, btn_write))
+        actions = ActionRow()
+        actions.addWidget(btn_read)
+        actions.addWidget(btn_sync)
+        actions.align_remaining_right()
+        actions.addWidget(btn_write)
+        lay.addLayout(actions)
 
         self.coding_warn = Callout("warn")
         self.coding_warn.label.setTextFormat(Qt.TextFormat.PlainText)
@@ -741,9 +656,9 @@ class FpaEditorDialog(Dialog):
         self.tbl_coding = QTableWidget(0, 3)
         self.tbl_coding.setHorizontalHeaderLabels(
             [
-                tr("Подсистема / Блок", "Subsystem / ECU"),
-                tr("Байт и бит кодировки", "Coding Byte & Bit"),
-                tr("Состояние", "State"),
+                tr("ui.dialog.zdc.subsystem_ecu"),
+                tr("ui.dialog.zdc.coding_byte_bit"),
+                tr("common.state"),
             ]
         )
         self.tbl_coding.verticalHeader().setVisible(False)
@@ -761,9 +676,9 @@ class FpaEditorDialog(Dialog):
     def _on_toggle_reset_preset(self, on: bool) -> None:
         self.pnl_reset_preset.setVisible(on)
         self.btn_toggle_reset.setText(
-            tr("Сбросить по шаблону авто ▾", "Reset from car template ▾")
+            tr("ui.dialog.zdc.reset_car_template_2")
             if on
-            else tr("Сбросить по шаблону авто ▸", "Reset from car template ▸")
+            else tr("ui.dialog.zdc.reset_car_template")
         )
 
     def _sync_onboarding_banner(self) -> None:
@@ -775,28 +690,18 @@ class FpaEditorDialog(Dialog):
             return
         if self._unconfigured:
             theme.set_tone(self.onboard_frame, "warn")
-            self.lbl_onboard.setText(
-                tr(
-                    "Профилей движения в дампе нет. Выберите комплектацию автомобиля ниже или отметьте нужные режимы:",
-                    "The dump has no driving profiles. Pick the car's equipment below or tick the modes you need:",
-                )
-                if self._was_empty
-                else tr(
-                    "В дампе записан базовый датасет без профилей движения. Выберите комплектацию автомобиля ниже или"
-                    " отметьте нужные режимы:",
-                    "The dump holds a base dataset without driving profiles. Pick the car's equipment below or tick "
-                    "the modes you need:",
-                )
-            )
+            if self._orig_loaded.empty:
+                reason = tr("ui.dialog.zdc.dump_has_no_profiles")
+            elif self._was_passive:
+                reason = tr("ui.dialog.zdc.base_dataset_has_no_profiles")
+            else:
+                reason = tr("ui.dialog.zdc.profile_checksum_invalid")
+            instruction = tr("ui.dialog.zdc.choose_vehicle_configuration_select_modes_you_need")
+            self.lbl_onboard.setText(f"{reason} {instruction}")
         else:
             theme.set_tone(self.onboard_frame, "ok")
             self.lbl_onboard.setText(
-                tr(
-                    "Профили подготовлены. Проверьте галочки и вкладку «Кнопки MODE и руль» и нажмите «Сохранить "
-                    "настройки».",
-                    "The profiles are prepared. Check the ticks and the “MODE & wheel buttons” tab, then press “Save "
-                    "settings”.",
-                )
+                tr("ui.dialog.zdc.review_modes_buttons_steering_wheel_tab_then")
             )
 
     def _bootstrap_if_needed(self, preset: str = "fwd_dcc", *, custom_slots: tuple[int, ...] | None = None) -> None:
@@ -821,17 +726,17 @@ class FpaEditorDialog(Dialog):
         has_knob = self.fpa.has_knob
         self.chk_knob.setChecked(has_knob)
         self.chk_knob.setEnabled(not has_knob and not self._unconfigured)  # the knob needs profiles to point at
-        self.chk_knob.setText(tr("Шайба уже есть в датасете", "The knob is already in the dataset") if has_knob
-                              else tr("Добавить шайбу в датасет", "Add the knob to the dataset"))
-        rotary_txt = (tr(", заводские кнопки 4Motion сохранены", ", factory 4Motion buttons kept")
+        self.chk_knob.setText(tr("ui.dialog.zdc.knob_already_dataset") if has_knob
+                              else tr("ui.dialog.zdc.add_knob_dataset"))
+        rotary_txt = (tr("ui.dialog.zdc.factory_4motion_buttons_kept")
                       if self.fpa.button_config().has_4motion_rotary else "")
         self.lbl_schema_info.setText(
-            f"{tr('Формат блока:', 'ECU format:')} {self.fpa.schema_tag or '—'}{rotary_txt}"
+            f"{tr("ui.dialog.zdc.ecu_format")} {self.fpa.schema_tag or '—'}{rotary_txt}"
         )
         ch_ru, ch_en = self.fpa.chassis_summary()
-        ch_txt = ch_en if get_lang() == "en" else ch_ru
+        ch_txt = localized(ch_ru, ch_en)
         self.lbl_detected_base.setText(
-            f"{tr('Ближайший шаблон:', 'Closest template:')} {ch_txt}"
+            f"{tr("ui.dialog.zdc.closest_template")} {ch_txt}"
         )
         if not self._needs_onboarding:
             det_idx = self.cmb_preset.findData(self.fpa.detected_preset())
@@ -878,8 +783,8 @@ class FpaEditorDialog(Dialog):
                 st = by_slot.get(slot_num)
                 is_on = False if (self._unconfigured or st is None) else bool(st.selectable)
                 name_ru, name_en, desc_ru, desc_en = _SLOT_DESCRIPTIONS[slot_num]
-                title = name_en if get_lang() == "en" else name_ru
-                desc = desc_en if get_lang() == "en" else desc_ru
+                title = localized(name_ru, name_en)
+                desc = localized(desc_ru, desc_en)
 
                 it_en = QTableWidgetItem(f"  {title}")
                 it_en.setData(Qt.ItemDataRole.UserRole, slot_num)
@@ -888,18 +793,19 @@ class FpaEditorDialog(Dialog):
 
                 it_desc = QTableWidgetItem(desc)
                 it_desc.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                it_desc.setToolTip(desc)
 
                 if self._unconfigured:
-                    state_txt = tr("Не в датасете", "Not in dataset")
+                    state_txt = tr("ui.dialog.zdc.not_dataset")
                     state_col = theme.TEXT_MUTED
                 elif is_on and FPA_SLOT_DEFAULTS[slot_num][1] not in self._active_fecs:
-                    state_txt = tr("Нет FEC", "No FEC")  # the gateway does not offer a slot without its licence
+                    state_txt = tr("ui.dialog.zdc.no_fec")  # the gateway does not offer a slot without its licence
                     state_col = theme.WARN
                 elif is_on:
-                    state_txt = tr("В меню", "In the menu")
+                    state_txt = tr("ui.dialog.zdc.menu")
                     state_col = theme.OK
                 else:
-                    state_txt = tr("Выключен", "Off")
+                    state_txt = tr("ui.dialog.zdc.off_2")
                     state_col = theme.TEXT_MUTED
                 it_state = QTableWidgetItem(state_txt)
                 it_state.setFlags(Qt.ItemFlag.ItemIsEnabled)
@@ -936,7 +842,7 @@ class FpaEditorDialog(Dialog):
         self.fpa.set_slot_enabled(slot_i, en)  # switching a slot back on brings back what it had
         ch_ru, ch_en = self.fpa.chassis_summary()
         self.lbl_detected_base.setText(
-            f"{tr('Ближайший шаблон:', 'Closest template:')} {ch_en if get_lang() == 'en' else ch_ru}"
+            f"{tr("ui.dialog.zdc.closest_template")} {localized(ch_ru, ch_en)}"
         )
         self._populate_slots_table()
         self._update_ring_previews(from_checks=False, is_mfl=False)
@@ -1145,10 +1051,10 @@ class FpaEditorDialog(Dialog):
         c_slots = self._current_console_ring()
         m_slots = self._current_mfl_ring()
         self.lbl_console_preview.setText(
-            f"{tr('Порядок переключения кнопкой MODE:', 'MODE button cycle:')}  {_format_ring_preview(c_slots)}"
+            f"{tr("ui.dialog.zdc.mode_button_cycle")}  {_format_ring_preview(c_slots)}"
         )
         self.lbl_mfl_preview.setText(
-            f"{tr('Порядок переключения кнопкой на руле:', 'Wheel button cycle:')}  {_format_ring_preview(m_slots)}"
+            f"{tr("ui.dialog.zdc.wheel_button_cycle")}  {_format_ring_preview(m_slots)}"
         )
 
     def _commit_buttons_to_fpa(self) -> None:
@@ -1209,31 +1115,28 @@ class FpaEditorDialog(Dialog):
                     self.cmb_btn_mode.setCurrentIndex(self.cmb_btn_mode.findData("both"))
                 QMessageBox.information(
                     self,
-                    tr("Кнопка руля определена", "Steering-wheel button detected"),
+                    tr("ui.dialog.zdc.steering_wheel_button_detected"),
                     tr(
-                        f"Распознана кнопка руля: {res.get('label_ru', '')} (код 0x{kc:02X}).\nОна сразу выбрана в настройках.",
-                        f"Detected wheel button: {res.get('label_en', '')} (code 0x{kc:02X}).\nIt has been selected automatically.",
+                        "ui.dialog.zdc.detected_wheel_button_label_code_0x_kc",
+                        label=localized(res.get('label_ru', ''), res.get('label_en', '')),
+                        kc=f'{kc:02X}',
                     ),
                 )
             elif res.get("gra_button_detected"):
                 QMessageBox.warning(
                     self,
-                    tr("Это кнопка круиз-контроля", "Cruise-control button pressed"),
-                    tr(
-                        "Эта кнопка (Travel Assist, SET или RES) относится к круиз-контролю и переключать профили не "
-                        "может.",
-                        "This button (Travel Assist, SET or RES) belongs to cruise control and cannot switch profiles.",
-                    ),
+                    tr("ui.dialog.zdc.cruise_control_button_pressed"),
+                    tr("ui.dialog.zdc.button_travel_assist_set_res_belongs_cruise"),
                 )
             else:
                 QMessageBox.information(
                     self,
-                    tr("Нажатие не обнаружено", "No button press detected"),
-                    tr("За время ожидания нажатие кнопки на руле не зафиксировано.", "No steering-wheel button press was detected within the timeout."),
+                    tr("common.no_button_press_detected"),
+                    tr("ui.dialog.zdc.no_steering_wheel_button_press_was_detected"),
                 )
 
         self._run_live(
-            tr("Определение кнопки руля по CAN", "Detecting steering-wheel button over CAN"),
+            tr("ui.dialog.zdc.detecting_steering_wheel_button_over_can"),
             lambda rep: can_learn_mfl_button(port, interface=iface, reporter=rep),
             apply_res,
         )
@@ -1248,8 +1151,8 @@ class FpaEditorDialog(Dialog):
         if self._runner is None or not self._runner.run_task(title, fn, on_success=to_dialog):
             QMessageBox.information(
                 self,
-                tr("Адаптер занят", "Adapter busy"),
-                tr("Дождитесь окончания текущей операции с блоком.", "Wait until the current ECU operation finishes."),
+                tr("common.adapter_busy"),
+                tr("ui.dialog.zdc.wait_until_current_ecu_operation_finishes"),
             )
 
     def _on_runner_busy(self, _busy: bool) -> None:
@@ -1270,11 +1173,11 @@ class FpaEditorDialog(Dialog):
         self.tbl_s031.setHorizontalHeaderLabels([_slot_short_name(s.slot) for s in act_slots])
         self.tbl_s031.setVerticalHeaderLabels([name for _lidx, _fg, name in groups])
         dcc_step_notes = {
-            1: tr(" (мягче)", " (softest)"),
+            1: tr("ui.dialog.zdc.softest"),
             3: " (Comfort)",
             8: " (Normal)",
             13: " (Sport)",
-            15: tr(" (жёстче)", " (stiffest)"),
+            15: tr("ui.dialog.zdc.stiffest"),
         }
         for r, (lidx, fg, _name) in enumerate(groups):
             is_slider = fg in self._SLIDER_CAPABLE_FGS and self.fpa.get_individual_mask(lidx) == 0xFFFE
@@ -1282,12 +1185,12 @@ class FpaEditorDialog(Dialog):
                 cmb = QComboBox()
                 cur_m = self.fpa.get_target_mode(st.slot, lidx)
                 if is_slider:
-                    cmb.addItem(tr("Не задействован", "Off / Unused"), 0)
+                    cmb.addItem(tr("labels.core.zdc_templates.off_unused"), 0)
                     for step in range(1, 16):
-                        cmb.addItem(f"{tr('Ступень', 'Step')} {step}{dcc_step_notes.get(step, '')}", step)
+                        cmb.addItem(f"{tr("ui.dialog.zdc.step")} {step}{dcc_step_notes.get(step, '')}", step)
                 else:
                     for mval, (mru, men) in FPA_TARGET_MODE_NAMES.items():
-                        cmb.addItem(men if get_lang() == "en" else mru, mval)
+                        cmb.addItem(localized(mru, men), mval)
                 if cmb.findData(cur_m) < 0:
                     cmb.addItem(f"{cur_m}", cur_m)
                 cmb.setCurrentIndex(max(0, cmb.findData(cur_m)))
@@ -1390,29 +1293,37 @@ class FpaEditorDialog(Dialog):
         rows_data: list[tuple[str, str, str, str]] = []
         for g in rep.master_gates:
             st_txt = (
-                tr("Согласовано", "Matched")
+                tr("ui.dialog.zdc.matched")
                 if g.consistent and g.coding_enabled is not None
                 else (
-                    tr("Нужно поправить кодировку", "Coding mismatch")
+                    tr("ui.dialog.zdc.coding_mismatch")
                     if not g.consistent
-                    else (tr("Включено в параметрии", "Present in dataset") if g.dataset_present else tr("Не используется", "Empty"))
+                    else (tr("ui.dialog.zdc.present_dataset") if g.dataset_present else tr("ui.dialog.zdc.empty_3"))
                 )
             )
             tone = theme.OK if (g.consistent and g.coding_enabled is not None) else (theme.WARN if not g.consistent else theme.TEXT_MUTED)
             rows_data.append(
-                (g.code, tr(f"Байт {g.byte_idx}, бит {g.bit_idx}", f"Byte {g.byte_idx}, Bit {g.bit_idx}"), st_txt, tone)
+                (g.code, tr(
+                    "ui.dialog.zdc.byte_byte_idx_bit_bit_idx",
+                    byte_idx=g.byte_idx,
+                    bit_idx=g.bit_idx,
+                ), st_txt, tone)
             )
 
         for p in rep.paco_ecus:
             bit_txt = (
-                tr(f"Байт {p.coding_byte}, бит {p.coding_bit}", f"Byte {p.coding_byte}, Bit {p.coding_bit}")
+                tr(
+                    "ui.dialog.zdc.byte_coding_byte_bit_coding_bit",
+                    coding_byte=p.coding_byte,
+                    coding_bit=p.coding_bit,
+                )
                 if p.coding_byte is not None
-                else tr("Постоянно", "Always")
+                else tr("ui.dialog.zdc.always")
             )
             st_txt = (
-                tr("Включён в кодировке", "Enabled in coding")
+                tr("ui.dialog.zdc.enabled_coding")
                 if p.coding_enabled is True
-                else (tr("Выключен в кодировке", "Off in coding") if p.coding_enabled is False else tr("Участник профилей", "Profile participant"))
+                else (tr("ui.dialog.zdc.off_coding") if p.coding_enabled is False else tr("ui.dialog.zdc.profile_participant"))
             )
             tone = theme.OK if p.coding_enabled is True else theme.TEXT_MUTED
             rows_data.append((p.sg_name, bit_txt, st_txt, tone))
@@ -1437,7 +1348,7 @@ class FpaEditorDialog(Dialog):
             self.ed_coding.setText(str(res.get("coding_hex", "")))
 
         self._run_live(
-            tr("Чтение кодировки блока", "Reading ECU coding"),
+            tr("ui.dialog.zdc.reading_ecu_coding"),
             lambda rep: can_read_gateway_coding(port, interface=iface, reporter=rep),
             done,
         )
@@ -1447,11 +1358,8 @@ class FpaEditorDialog(Dialog):
         if c30 is None:
             QMessageBox.information(
                 self,
-                tr("Сначала прочитайте кодировку", "Read coding first"),
-                tr(
-                    "Нажмите «Прочитать из блока по CAN» или вставьте 30 байт кодировки (60 hex-символов).",
-                    "Click “Read from ECU over CAN” first or paste the 30-byte coding (60 hex characters).",
-                ),
+                tr("ui.dialog.zdc.read_coding_first"),
+                tr("ui.dialog.zdc.click_read_ecu_over_can_first_paste"),
             )
             return
         preview_df = apply_fpa_dataset(self._df, self.fpa)
@@ -1463,15 +1371,15 @@ class FpaEditorDialog(Dialog):
         if c30 is None:
             QMessageBox.warning(
                 self,
-                tr("Проверьте кодировку", "Invalid coding length"),
-                tr("Длинная кодировка должна содержать ровно 30 байт (60 hex-символов).", "Coding must be 30 bytes (60 hex characters)."),
+                tr("ui.dialog.zdc.invalid_coding_length"),
+                tr("ui.dialog.zdc.coding_must_be_30_bytes_60_hex"),
             )
             return
         if self._conn is None or not ensure_ready(self._conn, self):
             return
         port, iface = self._conn.port, self._conn.interface
         self._run_live(
-            tr("Запись кодировки в блок", "Writing coding to ECU"),
+            tr("ui.dialog.zdc.writing_coding_ecu"),
             lambda rep: can_write_gateway_coding(port, c30, interface=iface, reporter=rep),
         )
 
@@ -1482,8 +1390,8 @@ class FpaEditorDialog(Dialog):
         except ValueError as exc:  # no room for the knob or the buttons: say so and stay in the dialog
             knob_refused = self.chk_knob.isChecked() and not self.fpa.has_knob  # the knob goes in before the buttons
             self.fpa = before  # the knob may already be in: nothing of the failed attempt stays
-            title = (tr("Шайба 4MOTION Active Control", "4MOTION Active Control knob") if knob_refused
-                     else tr("Настройки не сохранены", "Settings not saved"))
+            title = (tr("ui.dialog.zdc.4motion_active_control_knob") if knob_refused
+                     else tr("ui.dialog.zdc.settings_not_saved"))
             QMessageBox.warning(self, title, str(exc))
             return
         self.accept()
@@ -1499,71 +1407,71 @@ class FpaEditorDialog(Dialog):
         return out
 
 
+def _factory_preview(reason: str) -> Callout:
+    """Distinguish the editor preview from data already present in the dump."""
+    notice = Callout("warn")
+    notice.label.setTextFormat(Qt.TextFormat.PlainText)
+    message = tr("ui.dialog.zdc.factory_defaults_shown_here_apply_working_copy")
+    notice.label.setText(f"{reason} {message}")
+    return notice
+
+
 class MkeEditorDialog(Dialog):
     """Simple, friendly editor for Driver Alert System (`MKE`)."""
 
     def __init__(self, df: bytes, parent: QWidget | None = None) -> None:
         super().__init__(
             parent,
-            tr("Контроль усталости водителя (MKE)", "Driver Alert System (MKE)"),
-            tr(
-                "Система следит за подруливаниями и предлагает перерыв, если замечает признаки усталости.",
-                "The system watches steering corrections and suggests a break when it sees signs of fatigue.",
-            ),
+            tr("ui.dialog.zdc.driver_alert_system_mke"),
+            tr("ui.dialog.zdc.system_watches_steering_corrections_suggests_break"),
             width=660,
         )
         self._df = bytes(df)
         self._erased = False
         self._cfg = parse_mke_block(self._df)
-        was_missing = self._cfg.empty or not self._cfg.plausible
-        if was_missing:
+        if self._cfg.empty or not self._cfg.plausible:
+            reason = (
+                tr("ui.dialog.zdc.dump_has_no_mke_settings")
+                if self._cfg.empty
+                else tr("ui.dialog.zdc.mke_settings_could_not_be_read")
+            )
             self._cfg = parse_mke_block(inject_mke_preset(self._df, "86"))
-            empty_banner = Callout("warn")
-            empty_banner.label.setTextFormat(Qt.TextFormat.PlainText)
-            empty_banner.label.setText(
-                tr(
-                    "Раздела MKE в дампе нет. Ниже — заводские значения; в дамп они попадут после «Сохранить "
-                    "настройки».",
-                    "The dump has no MKE section. The factory values are shown below; they go into the dump with "
-                    "“Save settings”.",
-                )
-            )
-            self.body.addWidget(empty_banner)
+            self.body.addWidget(_factory_preview(reason))
 
-        self.body.addLayout(
-            row(
-                button(tr("Восстановить заводские настройки", "Restore factory defaults"), "GhostBtn", slot=lambda: self._load_preset("86")),
-                button(tr("Пресет новых блоков", "Newer ECU preset"), "GhostBtn", slot=lambda: self._load_preset("84")),
-                1,
-                button(tr("Удалить из параметрии", "Remove from dataset"), "DangerBtn", slot=self._erase_and_accept),
-            )
-        )
+        presets = CommandMenu(tr("ui.dialog.zdc.presets_reset"))
+        presets.add("refresh", lambda: self._load_preset("86"), tr("ui.dialog.zdc.factory_defaults"))
+        presets.add("files", lambda: self._load_preset("84"), tr("ui.dialog.zdc.defaults_newer_ecus"))
+        presets.separate()
+        presets.add("trash", self._erase_and_accept, tr("ui.dialog.zdc.remove_mke_dump"))
 
         self._spins: dict[str, QSpinBox] = {}
         sec_main = Section()
-        sec_main.set_text(tr("Основные параметры работы", "Main operating parameters"))
+        sec_main.set_text(tr("ui.dialog.zdc.when_warn_driver"))
         grid_main = QGridLayout()
         grid_main.setHorizontalSpacing(16)
         grid_main.setVerticalSpacing(10)
         main_fields = (
-            ("speed_on_kmh", tr("Нижний порог скорости (штатно 60 км/ч):", "Minimum operating speed (stock 60 km/h):")),
-            ("speed_off_high_kmh", tr("Верхний предел скорости (штатно 200 км/ч):", "Maximum operating speed (stock 200 km/h):")),
-            ("min_drive_min", tr("Начинать оценку через, мин поездки:", "Start evaluation after driving (min):")),
-            ("full_rest_min", tr("Длительность стоянки для сброса усталости, мин:", "Stop duration to reset fatigue (min):")),
+            ("speed_on_kmh", tr("ui.dialog.zdc.minimum_speed_km_h_default_60")),
+            ("speed_off_high_kmh", tr("ui.dialog.zdc.maximum_speed_km_h_default_200")),
+            ("min_drive_min", tr("ui.dialog.zdc.start_monitoring_after_min")),
+            ("full_rest_min", tr("ui.dialog.zdc.break_duration_reset_alert_min")),
         )
         for r, (attr, label) in enumerate(main_fields):
             spn = QSpinBox()
             spn.setRange(0, 255)
             spn.setValue(int(getattr(self._cfg, attr)))
             self._spins[attr] = spn
-            grid_main.addWidget(QLabel(label), r, 0)
+            caption = QLabel(label)
+            caption.setWordWrap(True)
+            caption.setBuddy(spn)
+            grid_main.addWidget(caption, r, 0)
             grid_main.addWidget(spn, r, 1)
         grid_main.setColumnStretch(0, 1)
         sec_main.body.addLayout(grid_main)
         self.body.addWidget(sec_main)
 
         # Collapsible expert settings
-        self.btn_adv = button(tr("Дополнительные настройки чувствительности ▸", "Advanced sensitivity settings ▸"), "GhostBtn")
+        self.btn_adv = button(tr("ui.dialog.zdc.advanced_settings"), "GhostBtn", symbol="next")
         self.btn_adv.setCheckable(True)
         self.pnl_adv = Section()
         self.pnl_adv.hide_head()
@@ -1571,15 +1479,15 @@ class MkeEditorDialog(Dialog):
         grid_adv.setHorizontalSpacing(16)
         grid_adv.setVerticalSpacing(8)
         adv_fields = (
-            ("speed_hyst_low_kmh", tr("Запас скорости при включении, км/ч:", "Activation speed hysteresis (km/h):")),
-            ("speed_hyst_high_kmh", tr("Задержка включения при наборе скорости, сек:", "Speed qualification delay (s):")),
-            ("speed_urban_reset_kmh", tr("Порог городского движения, км/ч:", "Urban driving threshold (km/h):")),
-            ("primary_window_min", tr("Шаг накопления оценки, мин:", "Accumulation step window (min):")),
-            ("short_break_min", tr("Короткая пауза, мин:", "Short break threshold (min):")),
-            ("suppress_stage1_min", tr("Пауза перед 1-м повтором сигнала, мин:", "Repeat suppression stage 1 (min):")),
-            ("suppress_stage2_min", tr("Пауза перед 2-м повтором сигнала, мин:", "Repeat suppression stage 2 (min):")),
-            ("stage1_threshold", tr("Порог 1-го предупреждения:", "Stage 1 alert threshold:")),
-            ("stage2_threshold", tr("Порог повторного предупреждения:", "Stage 2 alert threshold:")),
+            ("speed_hyst_low_kmh", tr("ui.dialog.zdc.activation_speed_hysteresis_km_h")),
+            ("speed_hyst_high_kmh", tr("ui.dialog.zdc.speed_qualification_delay_s")),
+            ("speed_urban_reset_kmh", tr("ui.dialog.zdc.urban_driving_threshold_km_h")),
+            ("primary_window_min", tr("ui.dialog.zdc.accumulation_step_window_min")),
+            ("short_break_min", tr("ui.dialog.zdc.short_break_threshold_min")),
+            ("suppress_stage1_min", tr("ui.dialog.zdc.repeat_suppression_stage_1_min")),
+            ("suppress_stage2_min", tr("ui.dialog.zdc.repeat_suppression_stage_2_min")),
+            ("stage1_threshold", tr("ui.dialog.zdc.stage_1_alert_threshold")),
+            ("stage2_threshold", tr("ui.dialog.zdc.stage_2_alert_threshold")),
         )
         for idx, (attr, label) in enumerate(adv_fields):
             r, c = divmod(idx, 2)
@@ -1587,7 +1495,10 @@ class MkeEditorDialog(Dialog):
             spn.setRange(0, 25 if attr == "speed_hyst_high_kmh" else 255)
             spn.setValue(int(getattr(self._cfg, attr)))
             self._spins[attr] = spn
-            grid_adv.addWidget(QLabel(label), r, c * 2)
+            caption = QLabel(label)
+            caption.setWordWrap(True)
+            caption.setBuddy(spn)
+            grid_adv.addWidget(caption, r, c * 2)
             grid_adv.addWidget(spn, r, c * 2 + 1)
         grid_adv.setColumnStretch(0, 1)
         grid_adv.setColumnStretch(2, 1)
@@ -1597,16 +1508,12 @@ class MkeEditorDialog(Dialog):
         self.body.addLayout(row(self.btn_adv))
         self.body.addWidget(self.pnl_adv)
 
-        self.btn_ok = button(tr("Сохранить настройки", "Save settings"), "PrimaryBtn", slot=self.accept)
-        self.finish(ok=self.btn_ok)
+        self.btn_ok = button(tr("common.save_settings"), "PrimaryBtn", slot=self.accept)
+        self.finish(presets, ok=self.btn_ok)
 
     def _toggle_adv(self, on: bool) -> None:
         self.pnl_adv.setVisible(on)
-        self.btn_adv.setText(
-            tr("Дополнительные настройки чувствительности ▾", "Advanced sensitivity settings ▾")
-            if on
-            else tr("Дополнительные настройки чувствительности ▸", "Advanced sensitivity settings ▸")
-        )
+        icons.decorate(self.btn_adv, "down" if on else "next")
         self.fit_height()
 
     def _load_preset(self, variant: str) -> None:
@@ -1637,60 +1544,43 @@ class SsaEditorDialog(Dialog):
     def __init__(self, df: bytes, parent: QWidget | None = None) -> None:
         super().__init__(
             parent,
-            tr("Уведомления Старт-Стоп на магнитоле", "Start-Stop Messages on Head Unit"),
-            tr(
-                "Как магнитола (раздел «Состояние автомобиля») показывает, почему Старт-Стоп не заглушил "
-                "двигатель или запустил его.",
-                "How the head unit (Vehicle status) shows why Start-Stop did not stop the engine or restarted it.",
-            ),
-            width=660,
+            tr("common.start_stop_messages"),
+            tr("ui.dialog.zdc.choose_how_vehicle_status_displays_reasons_engine"),
+            width=680,
         )
         self._df = bytes(df)
         self._erased = False
         self._cfg = parse_ssa_block(self._df)
         if self._cfg.empty or not self._cfg.crc_ok:
-            self._cfg = parse_ssa_block(inject_ssa_preset(self._df))
-            empty_banner = Callout("warn")
-            empty_banner.label.setTextFormat(Qt.TextFormat.PlainText)
-            empty_banner.label.setText(
-                tr(
-                    "Раздела уведомлений Старт-Стоп в дампе нет. Ниже — заводские значения; в дамп они попадут после "
-                    "«Сохранить настройки».",
-                    "The dump has no Start-Stop messages section. The factory values are shown below; they go into "
-                    "the dump with “Save settings”.",
-                )
+            reason = (
+                tr("ui.dialog.zdc.dump_has_no_message_settings")
+                if self._cfg.empty
+                else tr("ui.dialog.zdc.message_settings_checksum_invalid")
             )
-            self.body.addWidget(empty_banner)
+            self._cfg = parse_ssa_block(inject_ssa_preset(self._df))
+            self.body.addWidget(_factory_preview(reason))
 
         note = Callout("info")
         note.label.setTextFormat(Qt.TextFormat.PlainText)
         note.label.setText(
-            tr(
-                "Здесь настраиваются только сообщения на экране. Чтобы Старт-Стоп и режим коробки не сбрасывались"
-                " после выключения зажигания, включите память в разделе «Профили вождения и кнопки».",
-                "Only the on-screen messages are set here. To keep Start-Stop and the gearbox mode after the "
-                "ignition is off, enable the memory in “Driving profiles & buttons”.",
-            )
+            tr("ui.dialog.zdc.only_messages_change_here_use_driving_profiles")
         )
         self.body.addWidget(note)
 
-        self.body.addLayout(
-            row(
-                button(tr("Восстановить заводские настройки", "Restore factory defaults"), "GhostBtn", slot=self._load_stock),
-                1,
-                button(tr("Удалить из параметрии", "Remove from dataset"), "DangerBtn", slot=self._erase_and_accept),
-            )
-        )
+        presets = CommandMenu(tr("ui.dialog.zdc.defaults"))
+        presets.add("refresh", self._load_stock, tr("ui.dialog.zdc.restore_factory_values"))
+        presets.separate()
+        presets.add("trash", self._erase_and_accept, tr("ui.dialog.zdc.remove_start_stop_dump"))
 
         sec = Section()
-        sec.set_text(tr("Отображение на экране магнитолы", "Head-unit display options"))
+        sec.set_text(tr("ui.dialog.zdc.message_display"))
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(10)
 
         self.cmb_mode = QComboBox()
         for val, ru, en in SSA_OUTPUT_MODES:
-            self.cmb_mode.addItem(en if get_lang() == "en" else ru, val)
+            self.cmb_mode.addItem(localized(ru, en), val)
         self.cmb_mode.setCurrentIndex(max(0, self.cmb_mode.findData(self._cfg.bap_output_mode)))
 
         self.spn_delay = QSpinBox()
@@ -1706,20 +1596,26 @@ class SsaEditorDialog(Dialog):
         self.spn_speed.setRange(0, 65535)
         self.spn_speed.setValue(self._cfg.summary_suppress_kmh)
 
-        grid.addWidget(QLabel(tr("Режим показа сообщений:", "Message display mode:")), 0, 0)
-        grid.addWidget(self.cmb_mode, 0, 1)
-        grid.addWidget(QLabel(tr("Задержка подсказки после остановки, мс:", "Notice delay after stopping (ms):")), 1, 0)
-        grid.addWidget(self.spn_delay, 1, 1)
-        grid.addWidget(QLabel(tr("Скрывать статус при скорости выше, км/ч:", "Hide status above speed (km/h):")), 2, 0)
-        grid.addWidget(self.spn_speed, 2, 1)
-        grid.addWidget(QLabel(tr("Автосброс текста ошибки, сек (0 = выкл):", "Auto-clear fault notice, s (0 = off):")), 3, 0)
-        grid.addWidget(self.spn_fault, 3, 1)
-        grid.setColumnStretch(1, 1)
+        self.cmb_mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.cmb_mode.setMinimumContentsLength(18)
+        self.cmb_mode.setAccessibleName(tr("ui.dialog.zdc.display_mode"))
+        sec.body.addWidget(self.cmb_mode)
+        fields = (
+            (self.spn_delay, tr("ui.dialog.zdc.notice_delay_after_stopping_ms")),
+            (self.spn_speed, tr("ui.dialog.zdc.hide_status_above_km_h")),
+            (self.spn_fault, tr("ui.dialog.zdc.hide_error_after_s_0_keeps_it")),
+        )
+        for index, (field, text) in enumerate(fields):
+            caption = QLabel(text)
+            caption.setWordWrap(True)
+            caption.setBuddy(field)
+            grid.addWidget(caption, index, 0)
+            grid.addWidget(field, index, 1)
+        grid.setColumnStretch(0, 1)
         sec.body.addLayout(grid)
         self.body.addWidget(sec)
-
-        self.btn_ok = button(tr("Сохранить настройки", "Save settings"), "PrimaryBtn", slot=self.accept)
-        self.finish(ok=self.btn_ok)
+        self.btn_ok = button(tr("common.save_settings"), "PrimaryBtn", slot=self.accept)
+        self.finish(presets, ok=self.btn_ok)
 
     def _load_stock(self) -> None:
         self._erased = False
@@ -1753,45 +1649,34 @@ class BemEditorDialog(Dialog):
     def __init__(self, df: bytes, parent: QWidget | None = None) -> None:
         super().__init__(
             parent,
-            tr("Генератор 14В и умная зарядка (BEM)", "14V Alternator & Smart Charging (BEM)"),
-            tr(
-                "Выберите модель генератора из заводского каталога для корректного расчёта нагрузки и рекуперации.",
-                "Pick the alternator model from the factory catalogue for accurate load and recuperation control.",
-            ),
+            tr("common.alternator_charging_bem"),
+            tr("ui.dialog.zdc.pick_alternator_model_factory_catalogue_accurate"),
             width=800,
         )
         self._df = bytes(df)
         cur = parse_bem_block(self._df)
         if cur.empty or not cur.crc_ok:
+            reason = (
+                tr("ui.dialog.zdc.dump_has_no_bem_catalogue")
+                if cur.empty
+                else tr("ui.dialog.zdc.bem_catalogue_checksum_invalid")
+            )
             self._df = inject_bem_preset(self._df, "2222")
-            empty_banner = Callout("warn")
-            empty_banner.label.setTextFormat(Qt.TextFormat.PlainText)
-            empty_banner.label.setText(
-                tr(
-                    "Каталог генераторов 14 В (BEM) в дампе пуст. Ниже — заводской набор; в дамп он попадёт после "
-                    "«Сохранить настройки».",
-                    "The dump's 14 V alternator catalogue (BEM) is empty. The factory set is shown below; it goes "
-                    "into the dump with “Save settings”.",
-                )
-            )
-            self.body.addWidget(empty_banner)
+            self.body.addWidget(_factory_preview(reason))
 
-        self.body.addLayout(
-            row(
-                button(tr("Заводской набор (новые блоки)", "Factory set (newer ECUs)"), "GhostBtn", slot=lambda: self._load_preset("2222")),
-                button(tr("Заводской набор (ранние блоки)", "Factory set (earlier ECUs)"), "GhostBtn", slot=lambda: self._load_preset("0101")),
-                1,
-                button(tr("Очистить весь раздел", "Clear entire section"), "DangerBtn", slot=self._erase_all),
-            )
-        )
+        presets = CommandMenu(tr("ui.dialog.zdc.presets_reset"))
+        presets.add("files", lambda: self._load_preset("2222"), tr("ui.dialog.zdc.factory_set_newer_ecus"))
+        presets.add("files", lambda: self._load_preset("0101"), tr("ui.dialog.zdc.factory_set_earlier_ecus"))
+        presets.separate()
+        presets.add("trash", self._erase_all, tr("ui.dialog.zdc.clear_bem_section"))
 
         self.tbl = QTableWidget(9, 4)
         self.tbl.setHorizontalHeaderLabels(
             [
-                tr("Ячейка", "Slot"),
-                tr("Производитель", "Supplier"),
-                tr("Модель генератора", "Alternator Model"),
-                tr("Макс. мощность", "Max Power"),
+                tr("ui.dialog.zdc.slot"),
+                tr("ui.dialog.zdc.lin_supplier"),
+                tr("ui.dialog.zdc.closest_catalogue_match"),
+                tr("ui.dialog.zdc.max_power"),
             ]
         )
         self.tbl.verticalHeader().setVisible(False)
@@ -1811,18 +1696,22 @@ class BemEditorDialog(Dialog):
         self.body.addWidget(self.tbl)
 
         sec_pick = Section()
-        sec_pick.set_text(tr("Установить модель генератора в выбранную ячейку", "Assign alternator model to slot"))
+        sec_pick.set_text(tr("ui.dialog.zdc.alternator_model"))
         self.cmb_slot = QComboBox()
         for i in range(9):
-            self.cmb_slot.addItem(tr(f"Ячейка #{i + 1}", f"Slot #{i + 1}"), i)
+            self.cmb_slot.addItem(tr("ui.dialog.zdc.slot_i", i=i + 1), i)
+        self.cmb_slot.setAccessibleName(tr("ui.dialog.zdc.slot"))
         self.cmb_rom = QComboBox()
+        self.cmb_rom.setAccessibleName(tr("ui.dialog.zdc.alternator_model"))
+        self.cmb_rom.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.cmb_rom.setMinimumContentsLength(18)
         for item in ROM_BEM_CATALOG:
             ridx, _sup, _cls, _amps, _rm, _ud, _pm, ru, en = item
-            self.cmb_rom.addItem(en if get_lang() == "en" else ru, ridx)
-        self.cmb_rom.addItem(tr("— Очистить ячейку —", "— Clear slot —"), None)
+            self.cmb_rom.addItem(localized(ru, en), ridx)
+        self.cmb_rom.addItem(tr("ui.dialog.zdc.clear_slot"), None)
         self.cmb_rom.currentIndexChanged.connect(self._on_rom_model_picked)
 
-        self.btn_apply_slot = button(tr("Установить в ячейку", "Assign to slot"), slot=self._assign_slot)
+        self.btn_apply_slot = button(tr("ui.dialog.zdc.assign"), slot=self._assign_slot)
         pick_row = QHBoxLayout()
         pick_row.setSpacing(10)
         pick_row.addWidget(self.cmb_slot)
@@ -1831,7 +1720,7 @@ class BemEditorDialog(Dialog):
         sec_pick.body.addLayout(pick_row)
 
         # Hidden-by-default manual LIN class/supplier override
-        self.btn_adv = button(tr("Ручной код LIN-класса (для специалистов) ▸", "Manual LIN class override ▸"), "GhostBtn")
+        self.btn_adv = button(tr("ui.dialog.zdc.set_lin_class_manually"), "GhostBtn", symbol="next")
         self.btn_adv.setCheckable(True)
         self.pnl_adv = QWidget()
         adv_lay = QHBoxLayout(self.pnl_adv)
@@ -1843,20 +1732,21 @@ class BemEditorDialog(Dialog):
         self.spn_cls.setPrefix("0x")
         self.cmb_sup = QComboBox()
         for sid, (sru, sen) in BEM_SUPPLIER_NAMES.items():
-            self.cmb_sup.addItem(sen if get_lang() == "en" else sru, sid)
-        adv_lay.addWidget(QLabel(tr("Класс LIN:", "LIN Class:")))
+            self.cmb_sup.addItem(localized(sru, sen), sid)
+        adv_lay.addWidget(QLabel(tr("ui.dialog.zdc.lin_class")))
         adv_lay.addWidget(self.spn_cls)
-        adv_lay.addWidget(QLabel(tr("Поставщик:", "Supplier:")))
+        adv_lay.addWidget(QLabel(tr("ui.dialog.zdc.supplier")))
         adv_lay.addWidget(self.cmb_sup)
         adv_lay.addStretch(1)
         self.pnl_adv.setVisible(False)
-        self.btn_adv.toggled.connect(lambda on: self.pnl_adv.setVisible(on))
+        self.btn_adv.toggled.connect(self.pnl_adv.setVisible)
+        self.btn_adv.toggled.connect(lambda on: icons.decorate(self.btn_adv, "down" if on else "next"))
         sec_pick.body.addLayout(row(self.btn_adv))
         sec_pick.body.addWidget(self.pnl_adv)
         self.body.addWidget(sec_pick)
 
-        self.btn_ok = button(tr("Сохранить настройки", "Save settings"), "PrimaryBtn", slot=self.accept)
-        self.finish(ok=self.btn_ok)
+        self.btn_ok = button(tr("common.save_settings"), "PrimaryBtn", slot=self.accept)
+        self.finish(presets, ok=self.btn_ok)
         self._on_rom_model_picked(0)
         self._refresh_table()
 
@@ -1902,12 +1792,14 @@ class BemEditorDialog(Dialog):
             vals = (
                 f"  #{s.slot_idx + 1}",
                 "—" if s.empty else s.supplier_name,
-                tr("— свободна —", "— empty —") if s.empty else s.matched_label,
-                "—" if s.empty else tr(f"{s.p_max_w} Вт", f"{s.p_max_w} W"),
+                tr("ui.dialog.zdc.empty_2") if s.empty else s.matched_label,
+                "—" if s.empty else tr("ui.dialog.zdc.p_max_w_w", p_max_w=s.p_max_w),
             )
             for c, txt in enumerate(vals):
                 it = QTableWidgetItem(txt)
                 it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+                if c == 2 and not s.empty:
+                    it.setToolTip(tr("ui.dialog.zdc.model_matched_its_parameters_catalogue_name_can"))
                 if s.empty:
                     it.setForeground(QColor(theme.TEXT_MUTED))
                 self.tbl.setItem(s.slot_idx, c, it)
@@ -1928,18 +1820,15 @@ class ZdcPassportBlocksDialog(Dialog):
     def __init__(self, df: bytes, parent: QWidget | None = None) -> None:
         super().__init__(
             parent,
-            tr("Паспорт датасета и перенос разделов", "Dataset Passport & Section Transfer"),
-            tr(
-                "Номер и версия датасета (ODIS/VCDS) и импорт/экспорт отдельных разделов. Ключи CP и SWaP не затрагиваются.",
-                "Dataset number/version (ODIS/VCDS) and section import/export. CP and SWaP keys stay untouched.",
-            ),
+            tr("ui.dialog.zdc.dataset_passport_section_transfer"),
+            tr("ui.dialog.zdc.dataset_number_version_odis_vcds_section_import"),
             width=800,
         )
         self._df = bytes(df)
         pp = parse_zdc_passport(self._df)
 
         sec_pp = Section()
-        sec_pp.set_text(tr("Идентификация датасета в диагностике", "Dataset diagnostic identification"))
+        sec_pp.set_text(tr("ui.dialog.zdc.dataset_diagnostic_identification"))
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(10)
@@ -1952,34 +1841,34 @@ class ZdcPassportBlocksDialog(Dialog):
         init_equip = "" if pp.equip_bytes == b"\xff" * 12 else (pp.equip_ascii or pp.equip_hex)
         self.ed_equip = QLineEdit(init_equip)
         self.ed_equip.setFont(mono_font(12))
-        self.ed_equip.setPlaceholderText(tr("Необязательно", "Optional"))
+        self.ed_equip.setPlaceholderText(tr("ui.dialog.zdc.optional"))
 
-        grid.addWidget(QLabel(tr("Номер датасета (F1A0):", "Dataset number (F1A0):")), 0, 0)
+        grid.addWidget(QLabel(tr("ui.dialog.zdc.dataset_number_f1a0")), 0, 0)
         grid.addWidget(self.ed_pn, 0, 1)
-        grid.addWidget(QLabel(tr("Версия (F1A1):", "Version (F1A1):")), 0, 2)
+        grid.addWidget(QLabel(tr("ui.dialog.zdc.version_f1a1")), 0, 2)
         grid.addWidget(self.ed_ver, 0, 3)
-        grid.addWidget(QLabel(tr("Код комплектации (F1A4):", "Equipment code (F1A4):")), 1, 0)
+        grid.addWidget(QLabel(tr("ui.dialog.zdc.equipment_code_f1a4")), 1, 0)
         grid.addWidget(self.ed_equip, 1, 1, 1, 3)
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
         sec_pp.body.addLayout(grid)
 
         self.chk_clean_pads = QCheckBox(
-            tr("Очистить служебные поля паспорта и пересчитать контрольную сумму", "Clean unused passport bytes & recalculate checksum")
+            tr("ui.dialog.zdc.clean_unused_passport_bytes_recalculate_checksum")
         )
         self.chk_clean_pads.setChecked(True)
         sec_pp.body.addWidget(self.chk_clean_pads)
         self.body.addWidget(sec_pp)
 
         sec_blks = Section()
-        sec_blks.set_text(tr("Разделы параметрии в DataFlash", "Parameterization sections in DataFlash"))
+        sec_blks.set_text(tr("ui.dialog.zdc.parameterization_sections_dataflash"))
         self.tbl = QTableWidget(7, 4)
         self.tbl.setHorizontalHeaderLabels(
             [
-                tr("Раздел", "Section"),
-                tr("Назначение", "Subsystem"),
-                tr("Размер", "Size"),
-                tr("Состояние", "State"),
+                tr("ui.dialog.zdc.section"),
+                tr("ui.dialog.zdc.subsystem"),
+                tr("ui.dialog.zdc.size"),
+                tr("common.state"),
             ]
         )
         self.tbl.verticalHeader().setVisible(False)
@@ -1999,15 +1888,15 @@ class ZdcPassportBlocksDialog(Dialog):
 
         sec_blks.body.addLayout(
             row(
-                button(tr("Сохранить раздел в .bin…", "Export section .bin…"), "GhostBtn", slot=self._export_selected),
-                button(tr("Загрузить из файла или донорского дампа…", "Import from .bin or donor dump…"), slot=self._import_selected),
+                button(tr("ui.dialog.zdc.export_section_bin"), "GhostBtn", slot=self._export_selected),
+                button(tr("ui.dialog.zdc.import_bin_donor_dump"), slot=self._import_selected),
                 1,
-                button(tr("Очистить раздел", "Clear section"), "DangerBtn", slot=self._erase_selected),
+                button(tr("ui.dialog.zdc.clear_section"), "DangerBtn", slot=self._erase_selected),
             )
         )
         self.body.addWidget(sec_blks)
 
-        self.btn_ok = button(tr("Сохранить", "Save"), "PrimaryBtn", slot=self._on_accept)
+        self.btn_ok = button(tr("common.save"), "PrimaryBtn", slot=self._on_accept)
         self.finish(ok=self.btn_ok)
         self.tbl.selectRow(4)
         self._refresh_blocks_table()
@@ -2020,19 +1909,19 @@ class ZdcPassportBlocksDialog(Dialog):
         ds = analyze_dflash_datasets(self._df)
         for b in ds.blocks:
             if b.empty:
-                st = tr("не заполнен", "empty")
+                st = tr("ui.dialog.zdc.empty")
                 col = theme.TEXT_MUTED
             elif b.crc_ok:
                 tag = f"({b.version_tag}) " if b.version_tag else ""
-                st = tr(f"✓ записан {tag}", f"✓ valid {tag}").strip()
+                st = tr("ui.dialog.zdc.valid_tag", tag=tag).strip()
                 col = theme.OK
             else:
-                st = tr("✗ ошибка контрольной суммы", "✗ checksum error")
+                st = tr("ui.dialog.zdc.checksum_error")
                 col = theme.ERR
             cells = (
                 f"  ZDC #{b.idx}",
                 b.label,
-                tr(f"{b.size} Б", f"{b.size} B"),
+                tr("ui.dialog.zdc.size_b", size=b.size),
                 st,
             )
             for c, txt in enumerate(cells):
@@ -2049,26 +1938,23 @@ class ZdcPassportBlocksDialog(Dialog):
         raw = export_zdc_block(self._df, idx)
         dest, _ = QFileDialog.getSaveFileName(
             self,
-            tr(f"Сохранить раздел ZDC #{idx}", f"Save section ZDC #{idx}"),
+            tr("ui.dialog.zdc.save_section_zdc_idx", idx=idx),
             f"ZDC_block_{idx}.bin",
-            tr("Бинарные файлы (*.bin);;Все файлы (*)", "Binary (*.bin);;All files (*)"),
+            tr("ui.dialog.zdc.binary_bin_all_files"),
         )
         if dest:
             try:
                 Path(dest).write_bytes(raw)
             except OSError as exc:
-                QMessageBox.critical(self, tr("Ошибка экспорта", "Export error"), str(exc))
+                QMessageBox.critical(self, tr("ui.dialog.zdc.export_error"), str(exc))
 
     def _import_selected(self) -> None:
         idx = self._selected_idx()
         src, _ = QFileDialog.getOpenFileName(
             self,
-            tr(
-                f"Выберите файл раздела ZDC #{idx} (.bin) или полный дамп-донор DataFlash (64 КБ)",
-                f"Choose ZDC #{idx} block (.bin) or a 64 KB donor DataFlash dump",
-            ),
+            tr("ui.dialog.zdc.choose_zdc_idx_block_bin_64_kb", idx=idx),
             "",
-            tr("Бинарные файлы (*.bin);;Все файлы (*)", "Binary (*.bin);;All files (*)"),
+            tr("ui.dialog.zdc.binary_bin_all_files"),
         )
         if not src:
             return
@@ -2077,7 +1963,7 @@ class ZdcPassportBlocksDialog(Dialog):
             self._df = import_zdc_block(self._df, idx, blob, fix_crc=True)
             self._refresh_blocks_table()
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self, tr("Ошибка импорта", "Import error"), str(exc))
+            QMessageBox.critical(self, tr("ui.dialog.zdc.import_error"), str(exc))
 
     def _erase_selected(self) -> None:
         idx = self._selected_idx()
@@ -2094,7 +1980,7 @@ class ZdcPassportBlocksDialog(Dialog):
                 clean_pads=self.chk_clean_pads.isChecked(),
             )
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, tr("Проверьте паспорт датасета", "Check Dataset Passport"), str(exc))
+            QMessageBox.warning(self, tr("ui.dialog.zdc.check_dataset_passport"), str(exc))
             return
         self.accept()
 

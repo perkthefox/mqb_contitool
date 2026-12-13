@@ -20,10 +20,12 @@
    ```bash
    python -m venv .venv
    .venv/bin/pip install -e ".[dev]"          # Windows: .venv\Scripts\pip
-   QT_QPA_PLATFORM=offscreen .venv/bin/pytest -q
+   QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q -n 4 --dist worksteal --durations=10
    .venv/bin/python conti_cp_tool.py           # GUI; с аргументами — CLI
    ```
 3. Откройте pull request в `main` и заполните шаблон.
+
+Полный набор тестов в CI распределяется между четырьмя процессами. Для проверки одного теста или пошаговой отладки уберите `-n 4 --dist worksteal`. Если сборка приложения не нужна, для тестов достаточно `pip install -e ".[test]"`. В PowerShell задайте `$env:QT_QPA_PLATFORM = "offscreen"`, затем используйте `.venv\Scripts\python.exe -m pytest -q -n 4 --dist worksteal`.
 
 ### Правила кода
 
@@ -31,7 +33,9 @@
   смещения в образах, последовательности кадров CAN / ISO-TP в `src/contitool/core/` и `src/contitool/can/` меняются
   только вместе с журналом со стенда (`can.jsonl`, журнал драйвера), где новый вариант работает.
 - **Долгие операции** принимают `OperationReporter` и в GUI выполняются в фоновом потоке — интерфейс не должен зависать.
-- **Каждая строка для пользователя — на двух языках** через `tr(ru, en)`.
+- **Строки для пользователя** получают постоянный ключ, например `tr("ui.start.scan_bus")`. Обновляйте все
+  встроенные каталоги и проверяйте их через `python3 scripts/translations.py check --strict`.
+  [Как добавить или обновить перевод](TRANSLATING.md)
 - **Никаких настоящих идентификаторов** в репозитории: VIN, FAZIT, серийные номера, дампы `*.bin`. В тестах —
   выдуманные значения; тест гигиены репозитория это проверяет.
 - **Изменение поведения — вместе с тестом**, который без этого изменения падает.
@@ -61,10 +65,12 @@
    ```bash
    python -m venv .venv
    .venv/bin/pip install -e ".[dev]"          # Windows: .venv\Scripts\pip
-   QT_QPA_PLATFORM=offscreen .venv/bin/pytest -q
+   QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q -n 4 --dist worksteal --durations=10
    .venv/bin/python conti_cp_tool.py           # GUI; with arguments — CLI
    ```
 3. Open a pull request against `main` and fill in the template.
+
+CI runs the full test suite across four worker processes. Omit `-n 4 --dist worksteal` for a single test or step-by-step debugging. For a test-only environment use `pip install -e ".[test]"`. In PowerShell, set `$env:QT_QPA_PLATFORM = "offscreen"` and run `.venv\Scripts\python.exe -m pytest -q -n 4 --dist worksteal`.
 
 ### Code rules
 
@@ -72,7 +78,9 @@
   offsets, and CAN / ISO-TP frame sequences in `src/contitool/core/` and `src/contitool/can/` change only together
   with a bench log (`can.jsonl`, driver log) showing the new version working.
 - **Long operations** take an `OperationReporter` and run on a background thread in the GUI — the UI must never freeze.
-- **Every user-facing string is bilingual** through `tr(ru, en)`.
+- **User-facing messages** get a stable key such as `tr("ui.start.scan_bus")`. Update all bundled catalogs
+  and validate them with `python3 scripts/translations.py check --strict`.
+  [How to add or update a translation](TRANSLATING.en.md)
 - **No real identifiers** in the repository: VINs, FAZITs, serial numbers, `*.bin` dumps. Tests use made-up values;
   the repository hygiene test checks this.
 - **A change in behaviour comes with a test** that fails without it.

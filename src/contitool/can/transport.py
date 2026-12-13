@@ -41,17 +41,9 @@ def describe_loader_error(raw: bytes) -> str | None:
     if not raw:
         return None
     if raw.startswith(LOADER_ERR_TIMEOUT) or LOADER_ERR_TIMEOUT in raw:
-        return tr(
-            "заводской RAM-Loader прервал приём пакета по таймауту между кадрами (~150 мс) или из-за потери кадра "
-            "адаптером; проверьте USB-кабель / задержки VCI или попробуйте другой порт / адаптер",
-            "factory RAM-Loader aborted the packet due to inter-frame timeout (~150 ms) or a dropped TX frame; "
-            "check USB cable / VCI latency or try another port / adapter",
-        )
+        return tr("can.transport.factory_ram_loader_aborted_packet_due_inter")
     if raw.startswith(LOADER_ERR_UNSYNC) or LOADER_ERR_UNSYNC in raw:
-        return tr(
-            "заводской RAM-Loader потерял синхронизацию пакета (пропущен кадр отправки адаптером)",
-            "factory RAM-Loader lost packet sync (a TX frame was dropped by the adapter)",
-        )
+        return tr("can.transport.factory_ram_loader_lost_packet_sync_tx")
     return None
 
 
@@ -80,35 +72,20 @@ def _validate_and_open_can_bus(kwargs: dict[str, Any]) -> Any:
         or port_str.startswith(("/dev/tty", "/dev/cu."))
     ):
         raise RuntimeError(
-            tr(
-                f"Порт «{port_str}» — виртуальный COM/серийный порт (прошивка SLCAN). "
-                "Для работы через COM-порт выберите интерфейс «slcan», либо прошейте адаптер в режим candleLight (WinUSB) для «gs_usb».",
-                f"Port “{port_str}” is a virtual COM/serial port (SLCAN firmware). "
-                "Select interface “slcan” to use a serial port, or flash candleLight (WinUSB) firmware to use “gs_usb”.",
-            )
+            tr("can.transport.port_port_str_virtual_com_serial_port", port_str=port_str)
         )
     try:
         return can.interface.Bus(**kwargs)
     except (ModuleNotFoundError, ImportError) as exc:
         if interface == "gs_usb" or "usb" in str(exc).lower():
             raise RuntimeError(
-                tr(
-                    f"Для интерфейса «gs_usb» (candleLight) требуется пакет pyusb и системная библиотека libusb ({exc}). "
-                    "Установите pyusb/libusb (или Zadig WinUSB на Windows), либо используйте интерфейс «slcan» (COM-порт).",
-                    f"Interface “gs_usb” (candleLight) requires pyusb and the libusb backend ({exc}). "
-                    "Install pyusb/libusb (or Zadig WinUSB on Windows), or switch to interface “slcan” (serial COM port).",
-                )
+                tr("can.transport.interface_gs_usb_candlelight_requires_pyusb_libusb", exc=exc)
             ) from exc
         raise
     except ValueError as exc:
         if interface == "gs_usb" and port_str and not port_str.isdigit():
             raise RuntimeError(
-                tr(
-                    f"Некорректный канал gs_usb «{port_str}»: для gs_usb укажите номер USB-канала (например 0) "
-                    "или переключите интерфейс на «slcan» для работы с COM-портом.",
-                    f"Invalid gs_usb channel “{port_str}”: specify a numeric USB channel index (e.g. 0) for gs_usb, "
-                    "or switch the interface to “slcan” for a serial COM port.",
-                )
+                tr("can.transport.invalid_gs_usb_channel_port_str_specify", port_str=port_str)
             ) from exc
         raise
 
@@ -814,22 +791,12 @@ class J533CanLink:
                 from contitool.can.dpdu import driver_unstable
 
                 # On a 30+ driver the same flash stops at the same place again: the way out is the 27.2 one.
-                again = tr(
-                    "затем подключитесь через драйвер D-PDU 27.2 (идёт вместе с ContiTool) и запустите ту же "
-                    "прошивку заново: на драйверах 30 и новее обрыв повторится.",
-                    "then connect through D-PDU driver 27.2 (it comes with ContiTool) and run the same flash "
-                    "again: on drivers 30 and newer it breaks off again.",
-                ) if driver_unstable(getattr(self.bus, "driver_version", "")) else tr(
-                    "затем запустите ту же прошивку заново.", "then run the same flash again.")
+                again = tr("can.transport.then_connect_through_d_pdu_driver_27") if driver_unstable(getattr(self.bus, "driver_version", "")) else tr("can.transport.then_run_same_flash_again")
                 raise can.CanOperationError(tr(
-                    f"Связь с VCI потеряна посреди передачи ({req[:3].hex(' ').upper()}: {exc}): адаптер "
-                    "перезагрузился или отключился, продолжить на этом соединении нельзя. Если шла прошивка, блок "
-                    "остался в загрузчике FBL без приложения — это поправимо: выключите и включите питание блока и "
-                    f"VCI, {again}",
-                    f"Lost the VCI mid-transfer ({req[:3].hex(' ').upper()}: {exc}): the adapter rebooted or "
-                    "disconnected, and this connection cannot go on. If a flash was running, the ECU stays in its "
-                    "FBL bootloader without an application — which can be fixed: power-cycle the ECU and the VCI, "
-                    f"{again}",
+                    "can.transport.lost_vci_mid_transfer_req_exc_adapter",
+                    req=req[:3].hex(' ').upper(),
+                    exc=exc,
+                    again=again,
                 )) from exc
             if no_sw_fallback:
                 raise exc

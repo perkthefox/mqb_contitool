@@ -6,11 +6,11 @@ import argparse
 import contextlib
 import inspect
 import os
-from pathlib import Path
 import re
 import shutil
 import sys
 import traceback
+from pathlib import Path
 from typing import Any
 
 from contitool import __version__
@@ -19,6 +19,13 @@ from contitool.can import (
     FPKE_NATIVE_INTERFACES,
     FPKE_PROFILES,
     SUPPORTED_CAN_INTERFACES,
+    can_ars4b_flash_app,
+    can_ars4b_read_app,
+    can_ars4b_read_keys,
+    can_ars4b_read_memory,
+    can_ars4b_read_patch_flash,
+    can_ars4b_status,
+    can_ars4b_write_keys,
     can_backup,
     can_bcm_adapt_ffb,
     can_bcm_adapt_ffb_from_cluster,
@@ -26,6 +33,15 @@ from contitool.can import (
     can_bcm_read_keys,
     can_bcm_status,
     can_bcm_write_keys,
+    can_elv_adapt,
+    can_elv_check_bootloader,
+    can_elv_clear_dtc,
+    can_elv_read_dflash,
+    can_elv_read_dflash_spc,
+    can_elv_read_idp,
+    can_elv_reset_idac,
+    can_elv_status,
+    can_elv_virginize,
     can_fpke_full_read,
     can_fpke_read_region,
     can_fpke_write_dflash,
@@ -45,21 +61,6 @@ from contitool.can import (
     can_mrr_status,
     can_mrr_swap_status,
     can_mrr_write_keys,
-    can_ars4b_flash_app,
-    can_ars4b_read_app,
-    can_ars4b_read_keys,
-    can_ars4b_read_memory,
-    can_ars4b_read_patch_flash,
-    can_ars4b_status,
-    can_ars4b_write_keys,    can_elv_adapt,
-    can_elv_check_bootloader,
-    can_elv_clear_dtc,
-    can_elv_read_dflash,
-    can_elv_read_dflash_spc,
-    can_elv_read_idp,
-    can_elv_reset_idac,
-    can_elv_status,
-    can_elv_virginize,
     can_read_eeprom,
     can_read_memory,
     can_read_opbt,
@@ -87,12 +88,14 @@ from contitool.cli.formatting import (
     format_startup_banner,
     format_uflash_report,
 )
+from contitool.cli.help import ArgumentParser
 from contitool.core import (
     DEFAULT_CAVE_VADDR,
-    FpaDataset,
+    ELV_SPC_DFLASH_SIZE,
     GATEWAY_SWAP_SLOT_ORDER,
     STOCK_FBL_MODULUS,
     STOCK_SWAP_MODULUS,
+    FpaDataset,
     SlotSpec,
     ZdcAutoParamConfig,
     analyze_cflash,
@@ -105,16 +108,6 @@ from contitool.core import (
     analyze_kombi_dflash,
     analyze_opbt,
     analyze_uflash,
-    compare_fpke_immo_passports,
-    extract_fpke_immo_passport,
-    extract_kombi_immo_passport,
-    format_fpke_immo_comparison,
-    format_fpke_report,
-    format_fpke_transfer_plan,
-    format_kombi_report,
-    format_kombi_transfer_plan,
-    plan_fpke_a_to_b_transfer,
-    plan_kombi_a_to_b_transfer,
     apply_cflash_patch,
     apply_cflash_rsa_modulus,
     apply_dflash_swap_fecs,
@@ -131,30 +124,38 @@ from contitool.core import (
     check_key_warnings,
     clean_user_path,
     clear_dflash_slots,
+    compare_fpke_immo_passports,
     discover_hw_identity,
-    ELV_SPC_DFLASH_SIZE,
+    dtc,
+    elv_adapt_dflash,
+    elv_extract_cluster_material,
+    elv_extract_seed10_from_pflash,
     elv_is_dflash_bytes,
     elv_is_spc_dflash_bytes,
+    elv_parse_dflash,
     elv_spc_analyze_dflash,
+    elv_virginize_dflash,
     erase_zdc_block,
     export_zdc_block,
+    extract_fpke_immo_passport,
+    extract_kombi_immo_passport,
+    format_fpke_immo_comparison,
+    format_fpke_report,
+    format_fpke_transfer_plan,
+    format_kombi_report,
+    format_kombi_transfer_plan,
     generate_rsa1024_e3_keypair,
     import_zdc_block,
     inject_bem_preset,
+    inject_mke_preset,
+    inject_ssa_preset,
+    load_rsa1024_key_material,
     mrr_apply_cp_disable_patch,
     mrr_apply_swap_patch,
     mrr_inspect_cflash_cp_state,
     mrr_inspect_cflash_swap_state,
     mrr_parse_dflash_fee,
     mrr_read_frf,
-    elv_adapt_dflash,
-    elv_extract_cluster_material,
-    elv_extract_seed10_from_pflash,
-    elv_parse_dflash,
-    elv_virginize_dflash,
-    inject_mke_preset,
-    inject_ssa_preset,
-    load_rsa1024_key_material,
     parameterize_dflash_for_fecs,
     parse_fec_code,
     parse_fec_list,
@@ -164,19 +165,29 @@ from contitool.core import (
     parse_slot_selector,
     parse_ssa_block,
     parse_zdc_passport,
+    plan_fpke_a_to_b_transfer,
+    plan_kombi_a_to_b_transfer,
     replace_bem_slot_from_rom,
     save_rsa1024_keypair_bundle,
     sign_fbl_odx_application,
     write_dflash_slots,
 )
-from contitool.core import dtc
-from contitool.i18n import detect_early_cli_lang, normalize_lang_code, set_lang, tr
+from contitool.i18n import (
+    available_languages,
+    detect_early_cli_lang,
+    localized,
+    normalize_lang_code,
+    set_lang,
+    tr,
+)
 
 
 def _cli_lang_type(val: str) -> str:
     norm = normalize_lang_code(val)
     if not norm:
-        raise argparse.ArgumentTypeError("Use 'ru' or 'en'")
+        raise argparse.ArgumentTypeError(
+            tr("cli.main.unsupported_language", languages=", ".join(available_languages()))
+        )
     return norm
 
 
@@ -193,7 +204,7 @@ def _make_cli_display(args: argparse.Namespace) -> CliProgressDisplay:
 def _u32_timestamp(ts: int | None) -> int | None:
     """An FSC holds the time in 32 bits: refuse what would be cut to fit."""
     if ts is not None and not 0 <= ts <= 0xFFFFFFFF:
-        raise ValueError(tr(f"--timestamp вне диапазона 0..0xFFFFFFFF: {ts}", f"--timestamp out of range 0..0xFFFFFFFF: {ts}"))
+        raise ValueError(tr("cli.main.timestamp_out_range_0_0xffffffff_ts", ts=ts))
     return ts
 
 
@@ -202,24 +213,24 @@ def _parse_u8_hex(val: str) -> int:
     s = str(val).strip()
     if not s:
         raise argparse.ArgumentTypeError(
-            tr("Ожидается байт в hex (00..FF), получена пустая строка", "Expected hex byte (00..FF), got empty string")
+            tr("cli.main.expected_hex_byte_00_ff_got_empty")
         )
     if s.lower().startswith("0x"):
         body = s[2:]
     elif s.startswith(("+", "-")):
         raise argparse.ArgumentTypeError(
-            tr(f"Недопустимое значение байта в hex: {val!r} (ожидается 00..FF)", f"Invalid hex byte value: {val!r} (expected 00..FF)")
+            tr("cli.main.invalid_hex_byte_value_val_expected_00", val=f'{val!r}')
         )
     else:
         body = s
     if not body or not all(c in "0123456789abcdefABCDEF" for c in body):
         raise argparse.ArgumentTypeError(
-            tr(f"Недопустимое значение байта в hex: {val!r} (ожидается 00..FF)", f"Invalid hex byte value: {val!r} (expected 00..FF)")
+            tr("cli.main.invalid_hex_byte_value_val_expected_00", val=f'{val!r}')
         )
     parsed = int(body, 16)
     if not (0 <= parsed <= 0xFF):
         raise argparse.ArgumentTypeError(
-            tr(f"Байт вне диапазона 0x00..0xFF: {val!r}", f"Byte value out of range 0x00..0xFF: {val!r}")
+            tr("cli.main.byte_value_out_range_0x00_0xff_val", val=f'{val!r}')
         )
     return parsed
 
@@ -255,10 +266,7 @@ def _copy_primary_read_artifact(res: dict[str, Any], out_file: Path) -> None:
     src = Path(df_str) if df_str else (Path(res["session_dir"]) / "Dflash.bin" if res.get("session_dir") else None)
     if src is None or not src.is_file():
         raise FileNotFoundError(
-            tr(
-                f"Не найден основной файл Dflash.bin в сессии для копирования в {out_file}",
-                f"Primary Dflash.bin artifact not found in session to copy to {out_file}",
-            )
+            tr("cli.main.primary_dflash_bin_artifact_not_found_session", out_file=out_file)
         )
     if src.resolve() != out_file.resolve():
         shutil.copy2(src, out_file)
@@ -280,10 +288,7 @@ def _load_cluster_immo_passport(
         obj = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(obj, dict) or "immo" not in obj:
             raise ValueError(
-                tr(
-                    f"Файл {path.name} не является Immo-паспортом JSON (отсутствует ключ 'immo').",
-                    f"File {path.name} is not an Immo passport JSON (missing 'immo' key).",
-                )
+                tr("cli.main.file_path_name_not_immo_passport_json", path_name=path.name)
             )
         return obj
     raw = path.read_bytes()
@@ -309,32 +314,22 @@ def _plan_fpke_transfer_from_passports(donor: dict[str, Any], recipient: dict[st
     warnings: list[str] = []
     if not im_a.get("personalized"):
         warnings.append(
-            tr(
-                "Донор A не персонализирован (CS пустой: FF×16).",
-                "Donor A is not personalized (CS is empty FF*16).",
-            )
+            tr("common.donor_not_personalized_cs_empty_ff_16")
         )
     if im_a.get("vin_state") != "present":
         warnings.append(
-            tr(
-                f"Состояние VIN Донора A: {im_a.get('vin_state')}.",
-                f"Donor A VIN state is {im_a.get('vin_state')}.",
-            )
+            tr("cli.main.donor_vin_state_vin_state", vin_state=im_a.get('vin_state'))
         )
     if s0_s1_a.get("state") != "present":
         warnings.append(
-            tr(
-                "Слоты S0/S1 (0x69) Донора A пусты (норма для режима 1): не вызывайте UDS 02F7 с заглушкой/FF S0/S1.",
-                "Donor A S0/S1 (0x69) is empty (normal in mode 1): do not invoke UDS 02F7 with stub/FF S0/S1.",
-            )
+            tr("common.donor_s0_s1_0x69_empty_normal_mode")
         )
     if donor.get("platform") and recipient.get("platform") and donor.get("platform") != recipient.get("platform"):
         warnings.append(
             tr(
-                f"Межплатформенный перенос ({donor.get('platform')} → {recipient.get('platform')}): "
-                "переносятся только семантические поля WFS5/CP/пробега.",
-                f"Cross-platform transfer ({donor.get('platform')} → {recipient.get('platform')}): "
-                "only semantic WFS5/CP/odometer fields are mapped.",
+                "cli.main.cross_platform_transfer_platform_platform_2_only",
+                platform=donor.get('platform'),
+                platform_2=recipient.get('platform'),
             )
         )
 
@@ -419,10 +414,7 @@ def cmd_guide(args: argparse.Namespace) -> int:
 def cmd_inspect(args: argparse.Namespace) -> int:
     if not (args.cflash or args.dflash or args.uflash or args.eeprom or args.opbt):
         raise ValueError(
-            tr(
-                "Укажите хотя бы один дамп: --cflash, --dflash, --uflash, --eeprom или --opbt",
-                "Provide at least one dump path: --cflash, --dflash, --uflash, --eeprom, or --opbt",
-            )
+            tr("cli.main.provide_least_one_dump_path_cflash_dflash")
         )
     st = _out_style(args)
     blocks: list[str] = []
@@ -475,19 +467,16 @@ def _collect_bank_key_updates(
     if bank or key:
         if not (bank and key):
             raise ValueError(
-                tr(
-                    "Укажите одновременно --bank и --key (либо используйте --set БАНК=КЛЮЧ)",
-                    "Provide both --bank and --key (or use --set BANK=KEY)",
-                )
+                tr("cli.main.provide_both_bank_key_use_set_bank")
             )
         pairs.append((bank, key))
     for item in set_pairs or []:
         if "=" not in item:
-            raise ValueError(tr(f"Неверный формат --set '{item}', ожидается БАНК=КЛЮЧ", f"Invalid --set '{item}', expected BANK=KEY"))
+            raise ValueError(tr("cli.main.invalid_set_item_expected_bank_key", item=item))
         b_tok, k_tok = item.split("=", 1)
         pairs.append((b_tok, k_tok))
     if not pairs:
-        raise ValueError(tr("Не указан ни один банк и ключ для записи", "No target bank & key provided"))
+        raise ValueError(tr("cli.main.no_target_bank_key_provided"))
 
     updates: list[tuple[SlotSpec, bytes]] = []
     for b_tok, k_tok in pairs:
@@ -497,10 +486,7 @@ def _collect_bank_key_updates(
             if sev == "STOP" and not allow_suspicious:
                 raise ValueError(
                     f"{msg}\n"
-                    + tr(
-                        "(Для принудительной записи добавьте --allow-suspicious-key)",
-                        "(Pass --allow-suspicious-key to override)",
-                    )
+                    + tr("cli.main.pass_allow_suspicious_key_override")
                 )
             print(f"⚠ {msg}", file=sys.stderr)
         updates.append((spec, key_bytes))
@@ -592,11 +578,11 @@ def cmd_clear_cp_key(args: argparse.Namespace) -> int:
 
 def cmd_patch_engineering(args: argparse.Namespace) -> int:
     if not args.cflash_in and not args.uflash_in:
-        raise ValueError(tr("Укажите --cflash-in и/или --uflash-in", "Specify --cflash-in and/or --uflash-in"))
+        raise ValueError(tr("cli.main.specify_cflash_uflash"))
     if args.cflash_in and not args.cflash_out:
-        raise ValueError(tr("Для --cflash-in обязательно укажите --cflash-out", "--cflash-out is required with --cflash-in"))
+        raise ValueError(tr("cli.main.cflash_out_required_cflash"))
     if args.uflash_in and not args.uflash_out:
-        raise ValueError(tr("Для --uflash-in обязательно укажите --uflash-out", "--uflash-out is required with --uflash-in"))
+        raise ValueError(tr("cli.main.uflash_out_required_uflash"))
 
     disp = _make_cli_display(args)
     rep = disp.create_reporter()
@@ -631,8 +617,11 @@ def _only_with(option: str, used: list[str]) -> None:
     """Options that change something only together with `option`: refuse them alone rather than ignore them."""
     if used:
         names = ", ".join(used)
-        raise ValueError(tr(f"Без {option} эти параметры ничего не меняют: {names}",
-                            f"Without {option} these options do nothing: {names}"))
+        raise ValueError(tr(
+            "cli.main.without_option_these_options_do_nothing_names",
+            option=option,
+            names=names,
+        ))
 
 
 def cmd_activate_swap(args: argparse.Namespace) -> int:
@@ -654,16 +643,10 @@ def cmd_activate_swap(args: argparse.Namespace) -> int:
     if not enable_tokens and not disable_tokens and not args.replace:
         if args.all_supported:
             raise ValueError(
-                tr(
-                    "В текущем DataFlash нет валидных датасетов ZDC — список поддерживаемых FeC пуст (укажите --fec явно)",
-                    "No valid ZDC datasets found in current DataFlash — supported FeC list is empty (pass --fec explicitly)",
-                )
+                tr("cli.main.no_valid_zdc_datasets_found_current_dataflash")
             )
         raise ValueError(
-            tr(
-                "Укажите --fec / --all-supported / --all-gateway и/или --disable / --replace",
-                "Specify --fec / --all-supported / --all-gateway and/or --disable / --replace",
-            )
+            tr("cli.main.specify_fec_all_supported_all_gateway_disable")
         )
 
     vin_arg: str | None = "" if args.no_vin else args.vin
@@ -700,32 +683,22 @@ def cmd_activate_swap(args: argparse.Namespace) -> int:
     out_p.write_bytes(out_df)
     active_hex = ", ".join(summary["active_fecs"]) or "none"
     print(f"✓ DataFlash Multi-FSC -> {out_p} (NvM 0x7C CRC-32: 0x{summary['nvm_7c_crc32']:08X})")
-    print(tr(f"  Активные FeC ({len(summary['active_fecs'])}): {active_hex}", f"  Active FeCs ({len(summary['active_fecs'])}): {active_hex}"))
+    print(tr(
+        "cli.main.active_fecs_active_fecs_count_active_hex",
+        active_fecs_count=len(summary['active_fecs']),
+        active_hex=active_hex,
+    ))
     return 0
 
 
 def cmd_parameterize(args: argparse.Namespace) -> int:
     if getattr(args, "fpa_schema", None) is not None:
         raise ValueError(
-            tr(
-                "Флаг --fpa-schema игнорируется и больше не поддерживается: встроенные пресеты FPA всегда сохраняют "
-                "собственный тег датасета (PC00/NC00).",
-                "--fpa-schema is ignored and no longer supported: built-in FPA presets always keep their own "
-                "dataset tag (PC00/NC00).",
-            )
+            tr("cli.main.fpa_schema_ignored_no_longer_supported_built")
         )
     if getattr(args, "mfl_long_press", False) or getattr(args, "mfl_hold_ms", None) is not None:
         raise ValueError(
-            tr(
-                "Удержание одной кнопки руля (--mfl-long-press / --mfl-hold-ms) не поддерживается прошивкой шлюза "
-                "J533 (FUN_c0864 сбрасывает таймер S018 на пустых 20 мс тактах очереди MFL_01). Обычные кнопки руля "
-                "работают по одиночному нажатию (--mfl-key); для сенсорной кнопки R используйте --mfl-key 0x71 или "
-                "--mfl-key 0x70 --mfl-second-key 0x71 --mfl-second-ring 6.",
-                "Single-button MFL hold (--mfl-long-press / --mfl-hold-ms) is not supported by J533 firmware "
-                "(FUN_c0864 resets the S018 timer on empty 20 ms MFL_01 queue ticks). Standard wheel buttons trigger "
-                "on press (--mfl-key); for capacitive R buttons use --mfl-key 0x71 or --mfl-key 0x70 "
-                "--mfl-second-key 0x71 --mfl-second-ring 6.",
-            )
+            tr("cli.main.single_button_mfl_hold_mfl_long_press")
         )
     if not args.button_mode:
         _only_with("--button-mode", [o for o, v in (
@@ -734,14 +707,11 @@ def cmd_parameterize(args: argparse.Namespace) -> int:
             ("--console-ring", args.console_ring), ("--mfl-ring", args.mfl_ring)) if v is not None])
     if (args.mfl_second_key is None) != (args.mfl_second_ring is None):
         raise ValueError(
-            tr(
-                "Укажите одновременно --mfl-second-key и --mfl-second-ring (например --mfl-second-key 0x71 --mfl-second-ring 6).",
-                "Specify --mfl-second-key and --mfl-second-ring together (e.g. --mfl-second-key 0x71 --mfl-second-ring 6).",
-            )
+            tr("cli.main.specify_mfl_second_key_mfl_second_ring")
         )
     for opt, kmh in (("--mke-speed-on", args.mke_speed_on), ("--mke-speed-off-high", args.mke_speed_off_high)):
         if kmh is not None and not 0 <= kmh <= 255:
-            raise ValueError(tr(f"{opt}: допустимо 0..255 км/ч, указано {kmh}", f"{opt}: allowed 0..255 km/h, given {kmh}"))
+            raise ValueError(tr("cli.main.opt_allowed_0_255_km_h_given", opt=opt, kmh=kmh))
     raw_df = clean_user_path(args.input).read_bytes()
     disp = _make_cli_display(args)
     rep = disp.create_reporter()
@@ -754,7 +724,7 @@ def cmd_parameterize(args: argparse.Namespace) -> int:
         dest = clean_user_path(p_s)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(export_zdc_block(raw_df, idx))
-        print(tr(f"✓ ZDC #{idx} экспортирован -> {dest}", f"✓ Exported ZDC #{idx} -> {dest}"))
+        print(tr("cli.main.exported_zdc_idx_dest", idx=idx, dest=dest))
 
     modified = False
     out_df = raw_df
@@ -888,17 +858,14 @@ def cmd_parameterize(args: argparse.Namespace) -> int:
 
     if modified:
         if not args.output:
-            raise ValueError(tr("Укажите выходной файл -o / --output", "Provide -o / --output for modified DataFlash"))
+            raise ValueError(tr("cli.main.provide_o_output_modified_dataflash"))
         out_p = clean_user_path(args.output)
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_bytes(out_df)
-        print(tr(f"✓ DataFlash параметрирован -> {out_p}", f"✓ Parameterized DataFlash -> {out_p}"))
+        print(tr("cli.main.parameterized_dataflash_out_p", out_p=out_p))
     elif not args.export_block:
         raise ValueError(
-            tr(
-                "Не указано ни одной операции параметризации или экспорта (см. contitool parameterize --help)",
-                "No parameterization or export options specified (see contitool parameterize --help)",
-            )
+            tr("cli.main.no_parameterization_export_options_specified_see")
         )
     return 0
 
@@ -917,18 +884,13 @@ def cmd_gen_rsa_key(args: argparse.Namespace) -> int:
 
 def cmd_set_rsa_key(args: argparse.Namespace) -> int:
     if not args.cflash_in and not args.dflash_in:
-        raise ValueError(tr("Укажите --cflash-in и/или --dflash-in", "Provide --cflash-in and/or --dflash-in"))
+        raise ValueError(tr("cli.main.provide_cflash_dflash"))
     if args.cflash_in and not args.cflash_out:
-        raise ValueError(tr("Укажите --cflash-out", "Provide --cflash-out"))
+        raise ValueError(tr("cli.main.provide_cflash_out"))
     if args.dflash_in and not args.dflash_out:
-        raise ValueError(tr("Укажите --dflash-out", "Provide --dflash-out"))
+        raise ValueError(tr("cli.main.provide_dflash_out"))
     if args.dflash_in and args.target == "fbl":
-        raise ValueError(tr(
-            "--dflash-in: в DataFlash хранится только ключ SWaP, с --target fbl менять там нечего. "
-            "Уберите --dflash-in или укажите --target swap / both",
-            "--dflash-in: DataFlash holds only the SWaP key, with --target fbl there is nothing to change there. "
-            "Leave out --dflash-in or use --target swap / both",
-        ))
+        raise ValueError(tr("cli.main.dflash_dataflash_holds_only_swap_key_target"))
 
     disp = _make_cli_display(args)
     rep = disp.create_reporter()
@@ -950,10 +912,7 @@ def cmd_set_rsa_key(args: argparse.Namespace) -> int:
         fbl_mod = mod
     else:
         raise ValueError(
-            tr(
-                "Укажите --key, --generate-key или --restore-stock",
-                "Specify --key, --generate-key, or --restore-stock",
-            )
+            tr("cli.main.specify_key_generate_key_restore_stock")
         )
 
     if args.cflash_in:
@@ -996,10 +955,7 @@ def cmd_sign_fsc(args: argparse.Namespace) -> int:
     n_bytes, d_int = load_rsa1024_key_material(args.key)
     if d_int is None:
         raise ValueError(
-            tr(
-                "Для подписи нужен приватный ключ RSA-1024 (.json или .private.pem с экспонентой d)!",
-                "Signing requires a private RSA-1024 key (.json or .private.pem containing private exponent d)!",
-            )
+            tr("cli.main.signing_requires_private_rsa_1024_key_json")
         )
     fec_code = parse_fec_code(args.fec)
     vcrn_5b = b""
@@ -1019,10 +975,7 @@ def cmd_sign_fsc(args: argparse.Namespace) -> int:
 
     if len(vcrn_5b) != 5:
         raise ValueError(
-            tr(
-                "Укажите 5-байтный --vcrn (10 hex-символов) или передайте --dflash для авточтения VCRN!",
-                "Provide 5-byte --vcrn (10 hex chars) or pass --dflash to auto-extract VCRN!",
-            )
+            tr("cli.main.provide_5_byte_vcrn_10_hex_chars")
         )
 
     disp = _make_cli_display(args)
@@ -1050,10 +1003,7 @@ def cmd_sign_odx(args: argparse.Namespace) -> int:
     n_bytes, d_int = load_rsa1024_key_material(args.key)
     if d_int is None:
         raise ValueError(
-            tr(
-                "Для подписи ODX нужен приватный ключ RSA-1024 (.json или .private.pem)!",
-                "ODX signing requires a private RSA-1024 key (.json or .private.pem)!",
-            )
+            tr("cli.main.odx_signing_requires_private_rsa_1024_key")
         )
     disp = _make_cli_display(args)
     sig = sign_fbl_odx_application(
@@ -1080,8 +1030,8 @@ def print_dtc_report(records: list[dict]) -> None:
         code, st = int(str(r.get("dtc", "0")), 16), int(str(r.get("status", "0")), 16)
         groups[dtc.group(st)].append((code, st))
     titles = {
-        "active": tr("Активные — неисправность есть сейчас", "Active — failing now"),
-        "stored": tr("Сохранённые — неисправность была", "Stored — failed earlier"),
+        "active": tr("common.active_failing_now"),
+        "stored": tr("common.stored_failed_earlier"),
     }
     for key in ("active", "stored"):
         if not groups[key]:
@@ -1091,15 +1041,10 @@ def print_dtc_report(records: list[dict]) -> None:
             display, text = dtc.describe(code)
             print(f"  {display or '-':<8} {code:06X}  {text}  [{dtc.status_text(st)}]")
     if not groups["active"] and not groups["stored"]:
-        print(tr("Неисправностей нет.", "No faults."))
+        print(tr("cli.main.no_faults"))
     if groups["untested"]:
         print(
-            tr(
-                f"Ещё {len(groups['untested'])} проверок блок не выполнял после стирания ошибок — результата у них нет, "
-                "это не неисправности.",
-                f"{len(groups['untested'])} more checks have not run since codes were cleared — they have no result, "
-                "these are not faults.",
-            )
+            tr("cli.main.untested_count_more_checks_have_not_run", untested_count=len(groups['untested']))
         )
 
 
@@ -1112,30 +1057,24 @@ def cmd_can(args: argparse.Namespace) -> int:
         passthru = discover_j2534()
         pdu_apis = dpdu.discover_dpdu()
         if not ports and not passthru and not pdu_apis:
-            print(tr("Адаптеры не обнаружены (USB/COM порты и J2534).", "No adapters detected (USB/COM ports and J2534)."))
+            print(tr("cli.main.no_adapters_detected_usb_com_ports_j2534"))
             return 0
         for p in ports:
             tag = "★ CAN" if p.is_likely_can else "  USB"
             print(f"{tag}  {p.device:<36}  {p.description}")
         for d in passthru:
-            note = "" if d.usable else tr(f"  [драйвер {d.bits}-бит — не подходит]", f"  [{d.bits}-bit driver — not usable]")
+            note = "" if d.usable else tr("cli.main.bits_bit_driver_not_usable", bits=d.bits)
             print(f"J2534  {d.name:<36}  {d.dll}{note}")
         if passthru:
-            print(tr('J2534: --interface j2534 --port "<имя>"', 'J2534: --interface j2534 --port "<name>"'))
+            print(tr("cli.main.j2534_interface_j2534_port"))
         for api in pdu_apis:
-            note = "" if dpdu.driver_supported(api["version"]) else tr(
-                "  [30+: нестабилен — нужен --allow-dpdu-driver]", "  [30+: unstable — needs --allow-dpdu-driver]",
-            ) if dpdu.driver_unstable(api["version"]) else tr(
-                "  [версия не проверена — нужен --allow-dpdu-driver]", "  [unverified version — needs --allow-dpdu-driver]")
+            note = "" if dpdu.driver_supported(api["version"]) else tr("cli.main.30_unstable_needs_allow_dpdu_driver") if dpdu.driver_unstable(api["version"]) else tr("cli.main.unverified_version_needs_allow_dpdu_driver")
             print(f"D-PDU  {api['name']:<36}  {api['version'] or '?'}{note}")
         return 0
 
     if not args.port and args.interface not in ("j2534", "dpdu"):  # these pick the installed driver themselves
         raise ValueError(
-            tr(
-                "Укажите порт адаптера через --port (список портов: contitool can ports)",
-                "Specify adapter port via --port (list available ports with: contitool can ports)",
-            )
+            tr("cli.main.specify_adapter_port_via_port_list_available")
         )
 
     _apply_allow_dpdu_driver(args)
@@ -1143,12 +1082,7 @@ def cmd_can(args: argparse.Namespace) -> int:
     write_actions = ("write-uflash", "write-dflash", "write-cflash", "turnkey", "zdc-upload")
     if action in write_actions and not args.yes:
         raise ValueError(
-            tr(
-                f"Операция '{action}' стирает и перепрошивает память шлюза. Убедитесь, что включён CAN-терминатор (или стоит резистор 120 Ом) "
-                "и стабильного питания +12 В, затем добавьте флаг --yes.",
-                f"Operation '{action}' erases and programs gateway flash. Confirm CAN termination is on (or a 120 Ohm resistor is fitted) "
-                "and stable +12V bench power, then pass --yes.",
-            )
+            tr("cli.main.operation_action_erases_programs_gateway_flash", action=action)
         )
 
     base_out = clean_user_path(args.output_dir) if args.output_dir else None
@@ -1169,15 +1103,16 @@ def cmd_can(args: argparse.Namespace) -> int:
             )
             print(
                 tr(
-                    f"\n✓ Топология шины CAN: {scan_res.topology} (найдено блоков: {len(scan_res.ecus)})",
-                    f"\n✓ CAN bus topology: {scan_res.topology} ({len(scan_res.ecus)} ECU(s) discovered)",
+                    "cli.main.can_bus_topology_topology_ecus_count_ecu",
+                    topology=scan_res.topology,
+                    ecus_count=len(scan_res.ecus),
                 )
             )
             for ecu in scan_res.ecus:
                 route = (
-                    tr(f"через шлюз J533 ({ecu.bus_label})", f"via J533 gateway ({ecu.bus_label})")
+                    tr("cli.main.via_j533_gateway_bus_label", bus_label=ecu.bus_label)
                     if ecu.via_gateway
-                    else tr("прямой CAN", "direct CAN")
+                    else tr("can.ars4b.direct_can")
                 )
                 print(
                     f"  [{ecu.diag_addr}] {ecu.part_number:<14} "
@@ -1190,13 +1125,13 @@ def cmd_can(args: argparse.Namespace) -> int:
             print(f"✓ RSA status: {res['rsa_status']} | Session: {res['session_dir']}")
         elif action == "backup":
             ident = can_identify(args.port, interface=args.interface)
-            print(tr("Блок на связи:", "ECU found:"))
+            print(tr("cli.main.ecu_found"))
             for item in ident["ident"]:
-                print(f"  {tr(item['label_ru'], item['label_en']):<22} {item['value']}")
+                print(f"  {localized(item['label_ru'], item['label_en']):<22} {item['value']}")
             if not args.yes and sys.stdin.isatty():
-                answer = input(tr("Продолжить чтение памяти? [y/N] ", "Read the ECU memory? [y/N] ")).strip().lower()
+                answer = input(tr("cli.main.read_ecu_memory_y_n")).strip().lower()
                 if answer not in ("y", "yes", "д", "да"):
-                    print(tr("Отменено.", "Cancelled."))
+                    print(tr("cli.main.cancelled"))
                     return 1
             session_dir = _make_session_dir()
             res = can_backup(
@@ -1249,10 +1184,7 @@ def cmd_can(args: argparse.Namespace) -> int:
         elif action == "read-mem":
             if args.address is None or args.length is None:
                 raise ValueError(
-                    tr(
-                        "Для read-mem укажите --address 0x... и --length ЧИСЛО_БАЙТ",
-                        "read-mem requires --address 0x... and --length BYTE_COUNT",
-                    )
+                    tr("cli.main.read_mem_requires_address_0x_length_byte")
                 )
             session_dir = _make_session_dir()
             out_bin = (
@@ -1269,8 +1201,12 @@ def cmd_can(args: argparse.Namespace) -> int:
                 session_dir=session_dir,
                 reporter=rep,
             )
-            print(tr(f"✓ Дамп памяти ({res['bytes']:,} Б) -> {out_bin} | Сессия: {res['session_dir']}",
-                     f"✓ Memory dump ({res['bytes']:,} B) -> {out_bin} | Session: {res['session_dir']}"))
+            print(tr(
+                "cli.main.memory_dump_bytes_b_out_bin_session",
+                bytes=f"{res['bytes']:,}",
+                out_bin=out_bin,
+                session_dir=res['session_dir'],
+            ))
         elif action == "health":
             session_dir = _make_session_dir()
             res = can_health_check(
@@ -1280,7 +1216,7 @@ def cmd_can(args: argparse.Namespace) -> int:
                 clear_dtc=args.clear_dtc,
                 reporter=rep,
             )
-            print(tr(f"✓ Шлюз на связи | Сессия: {res['session_dir']}", f"✓ Gateway online | Session: {res['session_dir']}"))
+            print(tr("cli.main.gateway_online_session_session_dir", session_dir=res['session_dir']))
             print_dtc_report(res.get("dtc_records") or [])
         elif action == "write-uflash":
             in_uf = clean_user_path(args.input) if args.input else None
@@ -1300,10 +1236,7 @@ def cmd_can(args: argparse.Namespace) -> int:
         elif action == "write-dflash":
             if not args.input:
                 raise ValueError(
-                    tr(
-                        "Для write-dflash укажите -i / --input ПУТЬ_К_DFLASH.bin",
-                        "write-dflash requires -i / --input PATH_TO_DFLASH.bin",
-                    )
+                    tr("cli.main.write_dflash_requires_i_input_path_dflash")
                 )
             in_df = clean_user_path(args.input)
             if not in_df.is_file():
@@ -1323,7 +1256,7 @@ def cmd_can(args: argparse.Namespace) -> int:
             )
         elif action == "write-cflash":
             if not args.input:
-                raise ValueError(tr("Для write-cflash укажите -i / --input ПУТЬ_К_CFLASH.bin", "write-cflash requires -i / --input PATH_TO_CFLASH.bin"))
+                raise ValueError(tr("cli.main.write_cflash_requires_i_input_path_cflash"))
             in_cf = clean_user_path(args.input)
             if not in_cf.is_file():
                 raise FileNotFoundError(str(in_cf))
@@ -1366,10 +1299,7 @@ def cmd_can(args: argparse.Namespace) -> int:
         elif action == "zdc-upload":
             if not args.input:
                 raise ValueError(
-                    tr(
-                        "Для zdc-upload укажите -i / --input ПУТЬ_К_DFLASH.bin",
-                        "zdc-upload requires -i / --input PATH_TO_DFLASH.bin",
-                    )
+                    tr("cli.main.zdc_upload_requires_i_input_path_dflash")
                 )
             zdc_df_bytes = clean_user_path(args.input).read_bytes()
             session_dir = _make_session_dir()
@@ -1380,17 +1310,19 @@ def cmd_can(args: argparse.Namespace) -> int:
                 session_dir=session_dir,
                 reporter=rep,
             )
-            print(tr(f"✓ Загружено блоков ZDC: {len(res['uploaded_blocks'])} | Сессия: {res.get('session_dir', session_dir)}",
-                     f"✓ ZDC blocks uploaded ({len(res['uploaded_blocks'])}) | Session: {res.get('session_dir', session_dir)}"))
+            print(tr(
+                "cli.main.zdc_blocks_uploaded_uploaded_blocks_count_session",
+                uploaded_blocks_count=len(res['uploaded_blocks']),
+                session_dir=res.get('session_dir', session_dir),
+            ))
         elif action == "learn-mfl":
             res = can_learn_mfl_button(args.port, interface=args.interface, reporter=rep)
             if res.get("captured") and res.get("keycode"):
-                print(f"✓ MFL_Tastencode = 0x{int(res['keycode']):02X} ({tr(res.get('label_ru', ''), res.get('label_en', ''))})")
+                print(f"✓ MFL_Tastencode = 0x{int(res['keycode']):02X} ({localized(res.get('label_ru', ''), res.get('label_en', ''))})")
             elif res.get("gra_button_detected"):
-                print(tr("⚠ Нажата кнопка круиз-контроля GRA_Neu / Travel Assist (нет MFL_Tastencode)",
-                         "⚠ GRA_Neu cruise/Travel Assist key detected (no MFL_Tastencode)"))
+                print(tr("cli.main.gra_neu_cruise_travel_assist_key_detected"))
             else:
-                print(tr("⚠ За время ожидания нажатие кнопки руля не обнаружено", "⚠ No MFL button press detected within timeout"))
+                print(tr("cli.main.no_mfl_button_press_detected_within_timeout"))
     finally:
         disp.finish()
     return 0
@@ -1402,41 +1334,35 @@ def cmd_canhacker(args: argparse.Namespace) -> int:
 
     if not args.port:
         raise ValueError(
-            tr(
-                "Укажите порт CAN Hacker через --port (например COM7).",
-                "Specify the CAN Hacker port via --port (e.g. COM7).",
-            )
+            tr("cli.main.specify_can_hacker_port_via_port_e")
         )
     canhacker.load_defaults()
     channel_no = int(args.channel if args.channel is not None else canhacker.default_channel)
     with canhacker.CanHackerBus(args.port, channel_no=channel_no, open_channel=False) as bus:
         info = bus.device_info()
         if args.canhacker_action == "info":
-            print(tr("CAN Hacker", "CAN Hacker"))
-            print(f"  {tr('Аппаратура', 'Hardware')}: {info.get('hardware') or '—'}")
-            print(f"  {tr('Прошивка', 'Firmware')}: {info.get('firmware') or '—'}")
-            print(f"  {tr('Серийный', 'Serial')}: {info.get('serial') or '—'}")
-            print(f"  {tr('Каналы', 'Channels')}: {info.get('channels') or '—'}")
+            print(tr("cli.main.can_hacker"))
+            print(f"  {tr("cli.main.hardware")}: {info.get('hardware') or '—'}")
+            print(f"  {tr("cli.main.firmware")}: {info.get('firmware') or '—'}")
+            print(f"  {tr("cli.main.serial")}: {info.get('serial') or '—'}")
+            print(f"  {tr("cli.main.channels")}: {info.get('channels') or '—'}")
             feats = info.get("channel_features") or {}
             for ch in sorted(feats):
-                names = ", ".join(feats[ch]) or tr("без особенностей", "none")
-                print(f"  {tr('канал', 'channel')} {ch}: {names}")
+                names = ", ".join(feats[ch]) or tr("cli.main.none")
+                print(f"  {tr("cli.main.channel")} {ch}: {names}")
             return 0
 
         feats = info.get("channel_features") or {}
         supported = "TERMINATOR" in feats.get(channel_no, [])
         if not args.on and not args.off:
-            print(tr("Встроенный терминатор 120 Ом по каналам:", "Built-in 120 Ω terminator per channel:"))
+            print(tr("cli.main.built_120_terminator_per_channel"))
             for ch in sorted(feats):
-                print(f"  {tr('канал', 'channel')} {ch}: "
-                      + (tr("терминатор 120 Ом", "120 Ω terminator") if "TERMINATOR" in feats[ch]
-                         else tr("без терминатора", "no terminator")))
+                print(f"  {tr("cli.main.channel")} {ch}: "
+                      + (tr("cli.main.120_terminator") if "TERMINATOR" in feats[ch]
+                         else tr("cli.main.no_terminator")))
             return 0
         if not supported:
-            raise ValueError(tr(
-                f"Канал {channel_no} не поддерживает встроенный терминатор 120 Ом.",
-                f"Channel {channel_no} has no built-in 120 Ω terminator.",
-            ))
+            raise ValueError(tr("cli.main.channel_channel_no_has_no_built_120", channel_no=channel_no))
         enabled = bool(args.on)
         bus.set_terminator(channel_no, enabled)
         # Keep the running process consistent: later links open with the same terminator/channel.
@@ -1444,14 +1370,12 @@ def cmd_canhacker(args: argparse.Namespace) -> int:
         canhacker.default_channel = channel_no
         canhacker.save_defaults()
         print(tr(
-            f"Канал {channel_no}: терминатор 120 Ом {'ВКЛЮЧЕН' if enabled else 'ВЫКЛЮЧЕН'}",
-            f"Channel {channel_no}: 120 Ω terminator {'ON' if enabled else 'OFF'}",
+            "cli.main.channel_channel_no_120_terminator_enabled",
+            channel_no=channel_no,
+            enabled=(tr("cli.main.value") if enabled else tr("cli.main.off")),
         ))
         if enabled:
-            print(tr(
-                "Внимание: на шине автомобиля терминатор должен быть ВЫКЛЮЧЕН — включайте только на стенде.",
-                "Note: on a vehicle bus the terminator must be OFF — enable it only on the bench.",
-            ))
+            print(tr("cli.main.note_vehicle_bus_terminator_must_be_off"))
         return 0
 
 
@@ -1459,16 +1383,13 @@ def cmd_fpke(args: argparse.Namespace) -> int:
     action = args.fpke_action
     if action == "check":
         verify_fpke_self_tests()
-        print(tr("✓ Все самопроверки модуля FPK_E (SW 83A / 1703 / 1711) пройдены успешно.", "✓ All FPK_E (SW 83A / 1703 / 1711) self-tests passed."))
+        print(tr("cli.main.all_fpk_e_sw_83a_1703_1711"))
         return 0
 
     if action == "inspect":
         if not args.dflash and not args.extra:
             raise ValueError(
-                tr(
-                    "Для fpke inspect укажите --dflash ПУТЬ_К_DFLASH.bin и/или --extra ПУТЬ_К_EXTRA.bin",
-                    "fpke inspect requires --dflash PATH_TO_DFLASH.bin and/or --extra PATH_TO_EXTRA.bin",
-                )
+                tr("cli.main.fpke_inspect_requires_dflash_path_dflash_bin")
             )
         cf_bytes = clean_user_path(args.cflash).read_bytes() if args.cflash else None
         df_info = analyze_fpke_dflash(clean_user_path(args.dflash).read_bytes(), cf_bytes) if args.dflash else None
@@ -1480,7 +1401,7 @@ def cmd_fpke(args: argparse.Namespace) -> int:
         import json
 
         if not args.dflash:
-            raise ValueError(tr("Для fpke export-immo укажите --dflash ПУТЬ_К_DFLASH.bin", "fpke export-immo requires --dflash PATH_TO_DFLASH.bin"))
+            raise ValueError(tr("cli.main.fpke_export_immo_requires_dflash_path_dflash"))
         cf_bytes = clean_user_path(args.cflash).read_bytes() if args.cflash else None
         passport = extract_fpke_immo_passport(clean_user_path(args.dflash).read_bytes(), cf_bytes)
         payload = json.dumps(passport, ensure_ascii=False, indent=2) + "\n"
@@ -1488,7 +1409,7 @@ def cmd_fpke(args: argparse.Namespace) -> int:
             out_p = clean_user_path(args.output)
             out_p.parent.mkdir(parents=True, exist_ok=True)
             out_p.write_text(payload, encoding="utf-8")
-            print(tr(f"✓ Immo-паспорт сохранён: {out_p}", f"✓ Immo passport saved: {out_p}"))
+            print(tr("cli.main.immo_passport_saved_out_p", out_p=out_p))
         else:
             print(payload, end="")
         return 0
@@ -1498,10 +1419,7 @@ def cmd_fpke(args: argparse.Namespace) -> int:
 
         if not args.dflash or not args.dflash_b:
             raise ValueError(
-                tr(
-                    "Для fpke compare-immo укажите --dflash ПУТЬ_A и --dflash-b ПУТЬ_B",
-                    "fpke compare-immo requires --dflash PATH_A and --dflash-b PATH_B",
-                )
+                tr("cli.main.fpke_compare_immo_requires_dflash_path_dflash")
             )
         p_a = clean_user_path(args.dflash)
         p_b = clean_user_path(args.dflash_b)
@@ -1520,10 +1438,7 @@ def cmd_fpke(args: argparse.Namespace) -> int:
 
         if not args.dflash or not args.dflash_b:
             raise ValueError(
-                tr(
-                    "Для fpke plan-transfer укажите --dflash ДОНОР_A.bin и --dflash-b РЕЦИПИЕНТ_B.bin",
-                    "fpke plan-transfer requires --dflash DONOR_A.bin and --dflash-b RECIPIENT_B.bin",
-                )
+                tr("cli.main.fpke_plan_transfer_requires_dflash_donor_bin")
             )
         p_a = clean_user_path(args.dflash)
         p_b = clean_user_path(args.dflash_b)
@@ -1553,7 +1468,7 @@ def cmd_fpke(args: argparse.Namespace) -> int:
             out_p = clean_user_path(args.output)
             out_p.parent.mkdir(parents=True, exist_ok=True)
             out_p.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            print(tr(f"\n✓ План переноса сохранён: {out_p}", f"\n✓ Transfer plan saved: {out_p}"))
+            print(tr("cli.main.transfer_plan_saved_out_p", out_p=out_p))
         return 0
 
     via_gw = bool(getattr(args, "via_gateway", False))
@@ -1561,25 +1476,18 @@ def cmd_fpke(args: argparse.Namespace) -> int:
     if args.interface not in allowed_ifaces:
         if args.interface == "dpdu":
             raise ValueError(
-                tr(
-                    "Интерфейс «dpdu» (VAS 6154 / VNCI) для приборной панели FPK_E поддерживается только с флагом --via-gateway.",
-                    "Interface “dpdu” (VAS 6154 / VNCI) for FPK_E is only supported together with --via-gateway.",
-                )
+                tr("cli.main.interface_dpdu_vas_6154_vnci_fpk_e")
             )
         raise ValueError(
             tr(
-                f"Приборная панель FPK_E поддерживает только нативные CAN-адаптеры ({', '.join(FPKE_NATIVE_INTERFACES)}) "
-                f"или «dpdu» с --via-gateway. Интерфейс «{args.interface}» не поддерживается.",
-                f"FPK_E instrument cluster only supports native CAN adapters ({', '.join(FPKE_NATIVE_INTERFACES)}) "
-                f"or “dpdu” with --via-gateway. Interface “{args.interface}” is not supported.",
+                "cli.main.fpk_e_instrument_cluster_only_supports_native",
+                items=', '.join(FPKE_NATIVE_INTERFACES),
+                interface=args.interface,
             )
         )
     if not args.port and args.interface != "dpdu":
         raise ValueError(
-            tr(
-                "Укажите порт нативного CAN-адаптера через --port (список портов: contitool can ports)",
-                "Specify native CAN adapter port via --port (list available ports with: contitool can ports)",
-            )
+            tr("cli.main.specify_native_can_adapter_port_via_port")
         )
     _apply_allow_dpdu_driver(args)
     port = args.port or ""
@@ -1593,19 +1501,11 @@ def cmd_fpke(args: argparse.Namespace) -> int:
         if action == "write-dflash":
             if not args.dflash:
                 raise ValueError(
-                    tr(
-                        "Для fpke write-dflash укажите --dflash ПУТЬ_К_DFLASH.bin",
-                        "fpke write-dflash requires --dflash PATH_TO_DFLASH.bin",
-                    )
+                    tr("cli.main.fpke_write_dflash_requires_dflash_path_dflash")
                 )
             if not getattr(args, "yes", False):
                 raise ValueError(
-                    tr(
-                        "Операция 'fpke write-dflash' записывает изменения в DataFlash приборной панели по CAN. "
-                        "Убедитесь в стабильном питании +12 В и добавьте флаг --yes.",
-                        "Operation 'fpke write-dflash' writes changes to cluster DataFlash over CAN. "
-                        "Confirm stable +12V bench power and pass --yes.",
-                    )
+                    tr("cli.main.operation_fpke_write_dflash_writes_changes_cluster")
                 )
             sdir = default_session_dir(base_out, "fpke_write")
             base_df = clean_user_path(args.base_dflash) if getattr(args, "base_dflash", None) else None
@@ -1713,10 +1613,7 @@ def cmd_kombi(args: argparse.Namespace) -> int:
     if action == "inspect":
         if not args.dflash:
             raise ValueError(
-                tr(
-                    "Для kombi inspect укажите --dflash ПУТЬ_К_DFLASH.bin (или EelLogical.bin)",
-                    "kombi inspect requires --dflash PATH_TO_DFLASH.bin (or EelLogical.bin)",
-                )
+                tr("cli.main.kombi_inspect_requires_dflash_path_dflash_bin")
             )
         cf_bytes = clean_user_path(args.cflash).read_bytes() if args.cflash else None
         df_info = analyze_kombi_dflash(clean_user_path(args.dflash).read_bytes(), cf_bytes)
@@ -1725,7 +1622,7 @@ def cmd_kombi(args: argparse.Namespace) -> int:
 
     if action == "export-immo":
         if not args.dflash:
-            raise ValueError(tr("Для kombi export-immo укажите --dflash ПУТЬ_К_DFLASH.bin", "kombi export-immo requires --dflash PATH_TO_DFLASH.bin"))
+            raise ValueError(tr("cli.main.kombi_export_immo_requires_dflash_path_dflash"))
         cf_bytes = clean_user_path(args.cflash).read_bytes() if args.cflash else None
         passport = extract_kombi_immo_passport(clean_user_path(args.dflash).read_bytes(), cf_bytes)
         payload = json.dumps(passport, ensure_ascii=False, indent=2) + "\n"
@@ -1733,7 +1630,7 @@ def cmd_kombi(args: argparse.Namespace) -> int:
             out_p = clean_user_path(args.output)
             out_p.parent.mkdir(parents=True, exist_ok=True)
             out_p.write_text(payload, encoding="utf-8")
-            print(tr(f"✓ Immo-паспорт 17 Kombi сохранён: {out_p}", f"✓ 17 Kombi immo passport saved: {out_p}"))
+            print(tr("cli.main.17_kombi_immo_passport_saved_out_p", out_p=out_p))
         else:
             print(payload, end="")
         return 0
@@ -1741,10 +1638,7 @@ def cmd_kombi(args: argparse.Namespace) -> int:
     if action == "compare-immo":
         if not args.dflash or not args.dflash_b:
             raise ValueError(
-                tr(
-                    "Для kombi compare-immo укажите --dflash ПУТЬ_A и --dflash-b ПУТЬ_B",
-                    "kombi compare-immo requires --dflash PATH_A and --dflash-b PATH_B",
-                )
+                tr("cli.main.kombi_compare_immo_requires_dflash_path_dflash")
             )
         p_a = clean_user_path(args.dflash)
         p_b = clean_user_path(args.dflash_b)
@@ -1759,10 +1653,7 @@ def cmd_kombi(args: argparse.Namespace) -> int:
     if action == "plan-transfer":
         if not args.dflash or not args.dflash_b:
             raise ValueError(
-                tr(
-                    "Для kombi plan-transfer укажите --dflash ДОНОР_A.bin и --dflash-b РЕЦИПИЕНТ_B.bin",
-                    "kombi plan-transfer requires --dflash DONOR_A.bin and --dflash-b RECIPIENT_B.bin",
-                )
+                tr("cli.main.kombi_plan_transfer_requires_dflash_donor_bin")
             )
         cf_a = clean_user_path(args.cflash).read_bytes() if args.cflash else None
         cf_b = clean_user_path(args.cflash_b).read_bytes() if args.cflash_b else None
@@ -1774,15 +1665,12 @@ def cmd_kombi(args: argparse.Namespace) -> int:
             out_p = clean_user_path(args.output)
             out_p.parent.mkdir(parents=True, exist_ok=True)
             out_p.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            print(tr(f"\n✓ План переноса сохранён: {out_p}", f"\n✓ Transfer plan saved: {out_p}"))
+            print(tr("cli.main.transfer_plan_saved_out_p", out_p=out_p))
         return 0
 
     if not args.port and args.interface not in ("j2534", "dpdu"):
         raise ValueError(
-            tr(
-                "Укажите порт CAN-адаптера через --port (список портов: contitool can ports)",
-                "Specify CAN adapter port via --port (list available ports with: contitool can ports)",
-            )
+            tr("cli.main.specify_can_adapter_port_via_port_list")
         )
     _apply_allow_dpdu_driver(args)
     port = args.port or ""
@@ -1797,19 +1685,11 @@ def cmd_kombi(args: argparse.Namespace) -> int:
         if action == "write-dflash":
             if not args.dflash:
                 raise ValueError(
-                    tr(
-                        "Для kombi write-dflash укажите --dflash ПУТЬ_К_DFLASH.bin",
-                        "kombi write-dflash requires --dflash PATH_TO_DFLASH.bin",
-                    )
+                    tr("cli.main.kombi_write_dflash_requires_dflash_path_dflash")
                 )
             if not getattr(args, "yes", False):
                 raise ValueError(
-                    tr(
-                        "Операция 'kombi write-dflash' записывает блоки EEL DataFlash в приборную панель 17 Kombi по CAN (UDS 0x3D на SL 7). "
-                        "Убедитесь в стабильном питании +12 В и добавьте флаг --yes.",
-                        "Operation 'kombi write-dflash' writes EEL DataFlash records to the 17 Kombi cluster over CAN (UDS 0x3D at SL 7). "
-                        "Confirm stable +12V bench power and pass --yes.",
-                    )
+                    tr("cli.main.operation_kombi_write_dflash_writes_eel_dataflash")
                 )
             sdir = default_session_dir(base_out, "kombi_write")
             base_df = clean_user_path(args.base_dflash) if getattr(args, "base_dflash", None) else None
@@ -1867,24 +1747,15 @@ def cmd_bcm(args: argparse.Namespace) -> int:
     action = args.bcm_action
     if action in ("write-keys", "adapt-ffb") and not bool(getattr(args, "yes", False)):
         raise ValueError(
-            tr(
-                f"Команда bcm {action} записывает ключи/адаптацию в NvM блока 09 BCM. Для подтверждения добавьте флаг --yes.",
-                f"bcm {action} writes keys/adaptation to 09 BCM NvM. Pass --yes to confirm.",
-            )
+            tr("cli.main.bcm_action_writes_keys_adaptation_09_bcm", action=action)
         )
     if action == "write-keys" and not getattr(args, "current_ika", None):
         raise ValueError(
-            tr(
-                "Для bcm write-keys требуется указать --current-ika.",
-                "--current-ika is required for bcm write-keys.",
-            )
+            tr("cli.main.current_ika_required_bcm_write_keys")
         )
     if not args.port and args.interface not in ("j2534", "dpdu"):
         raise ValueError(
-            tr(
-                "Укажите порт CAN-адаптера через --port (список портов: contitool can ports)",
-                "Specify CAN adapter port via --port (list available ports with: contitool can ports)",
-            )
+            tr("cli.main.specify_can_adapter_port_via_port_list")
         )
     # Validate manual adapt-ffb parameters BEFORE touching CAN
     manual_ffb_keys: list[dict[str, object]] = []
@@ -1894,10 +1765,7 @@ def cmd_bcm(args: argparse.Namespace) -> int:
         k_ffb_arg = getattr(args, "k_ffb", None)
         if not (kc_arg or k_ffb_arg):
             raise ValueError(
-                tr(
-                    "Для ручной адаптации bcm adapt-ffb укажите --kc или --k-ffb (либо --cluster-dflash / --from-live-cluster).",
-                    "Manual bcm adapt-ffb requires --kc or --k-ffb (or --cluster-dflash / --from-live-cluster).",
-                )
+                tr("cli.main.manual_bcm_adapt_ffb_requires_kc_k")
             )
         if kc_arg:
             parse_hex_key(kc_arg)
@@ -1908,10 +1776,7 @@ def cmd_bcm(args: argparse.Namespace) -> int:
         raw_ffb_keys = getattr(args, "ffb_keys", None) or []
         if not getattr(args, "clear_all", False) and not raw_ffb_keys:
             raise ValueError(
-                tr(
-                    "Для ручной адаптации bcm adapt-ffb укажите хотя бы один ключ --key SERIAL[:COUNTER] или флаг --clear-all.",
-                    "Manual bcm adapt-ffb requires at least one --key SERIAL[:COUNTER] or --clear-all.",
-                )
+                tr("cli.main.manual_bcm_adapt_ffb_requires_least_one")
             )
         for idx, k_spec in enumerate(raw_ffb_keys, start=1):
             parts = str(k_spec).split(":", 1)
@@ -1919,10 +1784,7 @@ def cmd_bcm(args: argparse.Namespace) -> int:
             ser_clean = "".join(ser_hex.split()).replace("0x", "").replace("0X", "")
             if len(ser_clean) != 8 or not all(c in "0123456789abcdefABCDEF" for c in ser_clean):
                 raise ValueError(
-                    tr(
-                        f"Серийный ID ключа #{idx} должен быть 8 hex-символов, получено: {ser_hex!r}",
-                        f"FFB key #{idx} serial_id must be 8 hex digits, got {ser_hex!r}",
-                    )
+                    tr("cli.main.ffb_key_idx_serial_id_must_be", idx=idx, ser_hex=f'{ser_hex!r}')
                 )
             cnt_str = parts[1].strip() if len(parts) > 1 else ""
             if cnt_str:
@@ -1931,10 +1793,7 @@ def cmd_bcm(args: argparse.Namespace) -> int:
                 cnt_val = 0
             if not (0 <= cnt_val <= 0xFFFFFFFF):
                 raise ValueError(
-                    tr(
-                        f"Счётчик ключа #{idx} вне диапазона 0..0xFFFFFFFF: {cnt_val}",
-                        f"FFB key #{idx} rolling counter out of range 0..0xFFFFFFFF: {cnt_val}",
-                    )
+                    tr("cli.main.ffb_key_idx_rolling_counter_out_range", idx=idx, cnt_val=cnt_val)
                 )
             manual_ffb_keys.append(
                 {
@@ -2020,12 +1879,7 @@ def cmd_bcm(args: argparse.Namespace) -> int:
                         extra_cluster_kw["freq_code"] = freq_arg
                     else:
                         print(
-                            tr(
-                                "⚠ Параметр --freq игнорируется в режиме --from-live-cluster / --cluster-dflash "
-                                "(частота берётся из DID 0x0A65 блока 09 BCM).",
-                                "⚠ --freq is ignored with --from-live-cluster / --cluster-dflash "
-                                "(frequency is read from 09 BCM DID 0x0A65).",
-                            ),
+                            tr("cli.main.freq_ignored_live_cluster_cluster_dflash_frequency"),
                             file=sys.stderr,
                         )
                 res = can_bcm_adapt_ffb_from_cluster(
@@ -2062,7 +1916,7 @@ def cmd_bcm(args: argparse.Namespace) -> int:
                 )
         else:
             raise ValueError(
-                tr(f"Неподдерживаемое действие bcm: {action}", f"Unsupported bcm action: {action}")
+                tr("cli.main.unsupported_bcm_action_action", action=action)
             )
     finally:
         disp.finish()
@@ -2082,10 +1936,7 @@ def _parse_mrr_swap_groups(raw: str | None) -> tuple[int, int, int, int]:
     parts = [p.strip() for p in str(raw).replace(":", ",").replace(" ", ",").split(",") if p.strip()]
     if len(parts) != 4:
         raise ValueError(
-            tr(
-                f"Ожидались 4 варианта групп SWaP Gen 2 (g0,g1,g2,g3), получено: {raw!r}",
-                f"Expected 4 Gen 2 SWaP group variants (g0,g1,g2,g3), got: {raw!r}",
-            )
+            tr("cli.main.expected_4_gen_2_swap_group_variants", raw=f'{raw!r}')
         )
     return (int(parts[0], 0), int(parts[1], 0), int(parts[2], 0), int(parts[3], 0))
 
@@ -2098,10 +1949,7 @@ def cmd_mrr(args: argparse.Namespace) -> int:
         frf_arg = getattr(args, "frf", None)
         if not args.dflash and not args.cflash and not frf_arg:
             raise ValueError(
-                tr(
-                    "Для mrr inspect укажите --dflash, --cflash и/или --frf",
-                    "mrr inspect requires --dflash, --cflash and/or --frf",
-                )
+                tr("cli.main.mrr_inspect_requires_dflash_cflash_frf")
             )
         cf_bytes = clean_user_path(args.cflash).read_bytes() if args.cflash else None
         report: dict[str, object] = {}
@@ -2135,15 +1983,12 @@ def cmd_mrr(args: argparse.Namespace) -> int:
     if action == "patch-cp":
         if not args.cflash or not args.output:
             raise ValueError(
-                tr(
-                    "Для mrr patch-cp укажите --cflash ВХОДНОЙ.bin и -o / --output ВЫХОДНОЙ.bin",
-                    "mrr patch-cp requires --cflash INPUT.bin and -o / --output OUTPUT.bin",
-                )
+                tr("cli.main.mrr_patch_cp_requires_cflash_input_bin")
             )
         src_p = clean_user_path(args.cflash)
         out_p = clean_user_path(args.output)
         if src_p.resolve() == out_p.resolve():
-            raise ValueError(tr("Отказ перезаписывать исходный дамп", "Refusing to overwrite input dump"))
+            raise ValueError(tr("cli.main.refusing_overwrite_input_dump"))
         patched, manifest = mrr_apply_cp_disable_patch(
             src_p.read_bytes(),
             restore_stock=bool(getattr(args, "restore_stock", False)),
@@ -2159,15 +2004,12 @@ def cmd_mrr(args: argparse.Namespace) -> int:
     if action == "patch-swap":
         if not args.cflash or not args.output:
             raise ValueError(
-                tr(
-                    "Для mrr patch-swap укажите --cflash ВХОДНОЙ.bin и -o / --output ВЫХОДНОЙ.bin",
-                    "mrr patch-swap requires --cflash INPUT.bin and -o / --output OUTPUT.bin",
-                )
+                tr("cli.main.mrr_patch_swap_requires_cflash_input_bin")
             )
         src_p = clean_user_path(args.cflash)
         out_p = clean_user_path(args.output)
         if src_p.resolve() == out_p.resolve():
-            raise ValueError(tr("Отказ перезаписывать исходный дамп", "Refusing to overwrite input dump"))
+            raise ValueError(tr("cli.main.refusing_overwrite_input_dump"))
         pkg_idx = 6 if getattr(args, "swap_package", None) is None else int(args.swap_package)
         grp_tuple = _parse_mrr_swap_groups(getattr(args, "swap_groups", None))
         patched, manifest = mrr_apply_swap_patch(
@@ -2186,24 +2028,15 @@ def cmd_mrr(args: argparse.Namespace) -> int:
 
     if action in ("cp-off", "cp-restore", "swap-on", "swap-restore", "flash-frf") and not bool(getattr(args, "yes", False)):
         raise ValueError(
-            tr(
-                f"Команда mrr {action} стирает и перепрошивает Code Flash радара. Для подтверждения добавьте флаг --yes.",
-                f"mrr {action} erases and reprograms live Code Flash on the radar. Pass --yes to confirm.",
-            )
+            tr("cli.main.mrr_action_erases_reprograms_live_code_flash", action=action)
         )
     if action == "flash-frf" and not getattr(args, "frf", None):
         raise ValueError(
-            tr(
-                "Для mrr flash-frf укажите путь к файлу через --frf ПУТЬ_К_ФАЙЛУ.frf (или .odx)",
-                "mrr flash-frf requires --frf PATH_TO_FILE.frf (or .odx)",
-            )
+            tr("cli.main.mrr_flash_frf_requires_frf_path_file")
         )
     if action in ("write-keys", "reset-cp-counter") and not bool(getattr(args, "yes", False)):
         raise ValueError(
-            tr(
-                f"Команда mrr {action} изменяет ключи / состояние CP радара 13 ACC. Для подтверждения добавьте флаг --yes.",
-                f"mrr {action} modifies live CP / keys state on the 13 ACC radar. Pass --yes to confirm.",
-            )
+            tr("cli.main.mrr_action_modifies_live_cp_keys_state", action=action)
         )
 
     if action == "read-mem":
@@ -2211,26 +2044,17 @@ def cmd_mrr(args: argparse.Namespace) -> int:
         len_arg = getattr(args, "length", None)
         if (addr_arg is None) != (len_arg is None):
             raise ValueError(
-                tr(
-                    "Для произвольного диапазона mrr read-mem укажите оба параметра: --address и --length.",
-                    "Custom range for mrr read-mem requires both --address and --length.",
-                )
+                tr("cli.main.custom_range_mrr_read_mem_requires_both")
             )
         reg_arg = (getattr(args, "region", "dflash") or "dflash").strip().lower()
         if getattr(args, "output", None) and reg_arg == "all" and addr_arg is None:
             raise ValueError(
-                tr(
-                    "Флаг -o/--output нельзя использовать вместе с --region all; укажите --output-dir.",
-                    "-o/--output cannot be combined with --region all; use --output-dir instead.",
-                )
+                tr("cli.main.o_output_cannot_be_combined_region_all")
             )
 
     if not args.port and args.interface not in ("j2534", "dpdu"):
         raise ValueError(
-            tr(
-                "Укажите порт CAN-адаптера через --port (список портов: contitool can ports)",
-                "Specify CAN adapter port via --port (list available ports with: contitool can ports)",
-            )
+            tr("cli.main.specify_can_adapter_port_via_port_list")
         )
     _apply_allow_dpdu_driver(args)
     port = args.port or ""
@@ -2392,7 +2216,7 @@ def cmd_mrr(args: argparse.Namespace) -> int:
             )
         else:
             raise ValueError(
-                tr(f"Неподдерживаемое действие mrr: {action}", f"Unsupported mrr action: {action}")
+                tr("cli.main.unsupported_mrr_action_action", action=action)
             )
     finally:
         disp.finish()
@@ -2410,10 +2234,7 @@ def _ars4b_key(value: str, flag: str) -> bytes:
     raw = bytes.fromhex(str(value).strip())
     if len(raw) != 16:
         raise ValueError(
-            tr(
-                f"{flag}: нужен 16-байтный ключ (32 hex-символа)",
-                f"{flag}: a 16-byte key (32 hex digits) is required",
-            )
+            tr("cli.main.flag_16_byte_key_32_hex_digits", flag=flag)
         )
     return raw
 
@@ -2480,10 +2301,7 @@ def cmd_ars4b(args: argparse.Namespace) -> int:
     if action == "inspect":
         if not args.cflash:
             raise ValueError(
-                tr(
-                    "Для ars4b inspect укажите --cflash (образ приложения)",
-                    "ars4b inspect requires --cflash (application image)",
-                )
+                tr("cli.main.ars4b_inspect_requires_cflash_application_image")
             )
         raw_in = clean_user_path(args.cflash).read_bytes()
         app_in = extract_ars4b_odx_app_image(raw_in)["app_image"] if is_ars4b_odx_or_frf_bytes(raw_in) else raw_in
@@ -2494,15 +2312,12 @@ def cmd_ars4b(args: argparse.Namespace) -> int:
     if action == "patch":
         if not args.cflash or not args.output:
             raise ValueError(
-                tr(
-                    "Для ars4b patch укажите --cflash ВХОДНОЙ.bin/.odx/.frf и -o / --output ВЫХОДНОЙ.bin",
-                    "ars4b patch requires --cflash INPUT.bin/.odx/.frf and -o / --output OUTPUT.bin",
-                )
+                tr("cli.main.ars4b_patch_requires_cflash_input_bin_odx")
             )
         src_p = clean_user_path(args.cflash)
         out_p = clean_user_path(args.output)
         if src_p.resolve() == out_p.resolve():
-            raise ValueError(tr("Отказ перезаписывать исходный дамп", "Refusing to overwrite input dump"))
+            raise ValueError(tr("cli.main.refusing_overwrite_input_dump"))
         raw_groups = getattr(args, "swap_groups", None)
         parsed_groups: tuple[int, ...] | None = None
         if raw_groups and not bool(getattr(args, "no_swap", False)):
@@ -2539,18 +2354,12 @@ def cmd_ars4b(args: argparse.Namespace) -> int:
 
     if action in ("write-keys", "flash-app", "auto-patch") and not bool(getattr(args, "yes", False)):
         raise ValueError(
-            tr(
-                f"Команда ars4b {action} меняет ключи или прошивку радара. Для подтверждения добавьте флаг --yes.",
-                f"ars4b {action} changes radar keys or firmware. Pass --yes to confirm.",
-            )
+            tr("cli.main.ars4b_action_changes_radar_keys_firmware_pass", action=action)
         )
 
     if not args.port and args.interface not in ("j2534", "dpdu"):
         raise ValueError(
-            tr(
-                "Укажите порт CAN-адаптера через --port (список портов: contitool can ports)",
-                "Specify CAN adapter port via --port (list available ports with: contitool can ports)",
-            )
+            tr("cli.main.specify_can_adapter_port_via_port_list")
         )
     _apply_allow_dpdu_driver(args)
     port = args.port or ""
@@ -2589,10 +2398,7 @@ def cmd_ars4b(args: argparse.Namespace) -> int:
             len_arg = getattr(args, "length", None)
             if (addr_arg is None) != (len_arg is None):
                 raise ValueError(
-                    tr(
-                        "Для произвольного диапазона ars4b read-mem укажите оба параметра: --address и --length.",
-                        "Custom range for ars4b read-mem requires both --address and --length.",
-                    )
+                    tr("cli.main.custom_range_ars4b_read_mem_requires_both")
                 )
             s_dir = default_session_dir(base_out, "ars4b_read")
             res = _call_ars4b_cli(
@@ -2611,10 +2417,7 @@ def cmd_ars4b(args: argparse.Namespace) -> int:
         elif action == "read-app":
             if base_out is None:
                 raise ValueError(
-                    tr(
-                        "Для ars4b read-app укажите --output-dir (чтение приложения должно сохраняться на диск)",
-                        "ars4b read-app requires --output-dir (the application dump must be saved to disk)",
-                    )
+                    tr("cli.main.ars4b_read_app_requires_output_dir_application")
                 )
             s_dir = _ars4b_cli_resume_session_dir(base_out, "ars4b_app")
             res = _call_ars4b_cli(
@@ -2643,10 +2446,7 @@ def cmd_ars4b(args: argparse.Namespace) -> int:
                 chk_bytes = chk_p.read_bytes()
             if base_out is None:
                 raise ValueError(
-                    tr(
-                        "Для ars4b auto-patch укажите --output-dir",
-                        "ars4b auto-patch requires --output-dir",
-                    )
+                    tr("cli.main.ars4b_auto_patch_requires_output_dir")
                 )
             raw_groups = getattr(args, "swap_groups", None)
             parsed_groups = (
@@ -2678,10 +2478,7 @@ def cmd_ars4b(args: argparse.Namespace) -> int:
             current = _ars4b_key(args.current_ika, "--current-ika") if getattr(args, "current_ika", None) else None
             if current is None:
                 raise ValueError(
-                    tr(
-                        "Для ars4b write-keys укажите --current-ika (32 hex)",
-                        "ars4b write-keys requires --current-ika (32 hex)",
-                    )
+                    tr("cli.main.ars4b_write_keys_requires_current_ika_32")
                 )
             res = _call_ars4b_cli(
                 can_ars4b_write_keys,
@@ -2698,7 +2495,7 @@ def cmd_ars4b(args: argparse.Namespace) -> int:
             )
         elif action == "flash-app":
             if not getattr(args, "image", None):
-                raise ValueError(tr("Для ars4b flash-app укажите --image", "ars4b flash-app requires --image"))
+                raise ValueError(tr("cli.main.ars4b_flash_app_requires_image"))
             image_p = clean_user_path(args.image)
             if not image_p.is_file():
                 raise FileNotFoundError(str(image_p))
@@ -2738,7 +2535,7 @@ def cmd_ars4b(args: argparse.Namespace) -> int:
             )
         else:
             raise ValueError(
-                tr(f"Неподдерживаемое действие ars4b: {action}", f"Unsupported ars4b action: {action}")
+                tr("cli.main.unsupported_ars4b_action_action", action=action)
             )
     finally:
         disp.finish()
@@ -2755,6 +2552,7 @@ def cmd_ars4b(args: argparse.Namespace) -> int:
 def cmd_elv(args: argparse.Namespace) -> int:
     """Offline and live CAN workflows for VAG MQB 2B ELV / J764 (Marquardt 3Q0 905 861)."""
     import json
+
     from contitool.core.elv import _norm_hex_bytes, _norm_vin17, _validate_u8
 
     action = args.elv_action
@@ -2765,10 +2563,7 @@ def cmd_elv(args: argparse.Namespace) -> int:
     seed10_arg = getattr(args, "seed10", None)
     if pflash_arg and seed10_arg:
         raise ValueError(
-            tr(
-                "Укажите либо --pflash, либо --seed10 (не оба одновременно)",
-                "Specify either --pflash or --seed10 (not both)",
-            )
+            tr("cli.main.specify_either_pflash_seed10_not_both")
         )
     if pflash_arg:
         eff_seed10 = elv_extract_seed10_from_pflash(clean_user_path(pflash_arg).read_bytes())
@@ -2778,7 +2573,7 @@ def cmd_elv(args: argparse.Namespace) -> int:
     # ── Offline DFLASH workflows ──
     if action == "inspect":
         if not args.dflash:
-            raise ValueError(tr("Для elv inspect укажите --dflash ПУТЬ_К_ДАМПУ.bin", "elv inspect requires --dflash PATH.bin"))
+            raise ValueError(tr("cli.main.elv_inspect_requires_dflash_path_bin"))
         df_p = clean_user_path(args.dflash)
         raw_df = df_p.read_bytes()
         force_spc = str(getattr(args, "variant", "auto") or "auto") == "spc560d"
@@ -2805,15 +2600,12 @@ def cmd_elv(args: argparse.Namespace) -> int:
     if action == "virginize-dflash":
         if not (args.dflash and args.output):
             raise ValueError(
-                tr(
-                    "Для elv virginize-dflash укажите --dflash ВХОДНОЙ.bin и -o / --output ВЫХОДНОЙ.bin",
-                    "elv virginize-dflash requires --dflash INPUT.bin and -o / --output OUTPUT.bin",
-                )
+                tr("cli.main.elv_virginize_dflash_requires_dflash_input_bin")
             )
         in_p = clean_user_path(args.dflash)
         out_p = clean_user_path(args.output)
         if in_p.resolve() == out_p.resolve():
-            raise ValueError(tr("Отказ перезаписывать исходный дамп", "Refusing to overwrite input dump"))
+            raise ValueError(tr("cli.main.refusing_overwrite_input_dump"))
         new_raw = elv_virginize_dflash(
             in_p.read_bytes(),
             virgin_k5=getattr(args, "virgin_k5", None),
@@ -2830,15 +2622,12 @@ def cmd_elv(args: argparse.Namespace) -> int:
     if action == "adapt-dflash":
         if not (args.dflash and args.output):
             raise ValueError(
-                tr(
-                    "Для elv adapt-dflash укажите --dflash ВХОДНОЙ.bin и -o / --output ВЫХОДНОЙ.bin",
-                    "elv adapt-dflash requires --dflash INPUT.bin and -o / --output OUTPUT.bin",
-                )
+                tr("cli.main.elv_adapt_dflash_requires_dflash_input_bin")
             )
         in_p = clean_user_path(args.dflash)
         out_p = clean_user_path(args.output)
         if in_p.resolve() == out_p.resolve():
-            raise ValueError(tr("Отказ перезаписывать исходный дамп", "Refusing to overwrite input dump"))
+            raise ValueError(tr("cli.main.refusing_overwrite_input_dump"))
         vin = getattr(args, "vin", None)
         k5 = getattr(args, "k5", None)
         pc = getattr(args, "power_class", None)
@@ -2849,12 +2638,7 @@ def cmd_elv(args: argparse.Namespace) -> int:
             mat = elv_extract_cluster_material(cl_df, cl_cf)
             if mat.get("slot_a_crc_ok") is False:
                 raise ValueError(
-                    tr(
-                        "Контрольная сумма CRC-32 ключа Slot A (K_5) в дампе приборной панели FPK_E не совпадает с EEL 0x68 — "
-                        "адаптация дампа ELV отменена во избежание записи повреждённого ключа.",
-                        "Slot A (K_5) key in the FPK_E cluster dump failed CRC-32 verification against EEL 0x68 — "
-                        "ELV dump adaptation aborted to avoid writing a corrupted key.",
-                    )
+                    tr("cli.main.slot_k_5_key_fpk_e_cluster")
                 )
             vin = vin or mat["vin"]
             k5 = k5 or mat["slot_a_hex"]
@@ -2864,10 +2648,7 @@ def cmd_elv(args: argparse.Namespace) -> int:
                 idac = mat["cluster_mac_id"] or None
         if not (vin and k5 and pc is not None):
             raise ValueError(
-                tr(
-                    "Укажите --cluster-dflash или все три параметра: --vin, --k5 и --power-class",
-                    "Specify --cluster-dflash or all three parameters: --vin, --k5, and --power-class",
-                )
+                tr("cli.main.specify_cluster_dflash_all_three_parameters_vin")
             )
         new_raw = elv_adapt_dflash(
             in_p.read_bytes(),
@@ -2900,35 +2681,19 @@ def cmd_elv(args: argparse.Namespace) -> int:
     if needs_confirm and not getattr(args, "yes", False):
         if action == "check-bootloader":
             raise ValueError(
-                tr(
-                    "Команда elv check-bootloader --enter-programming переводит 2B ELV в загрузчик (10 02) "
-                    "и выполняет сброс (11 01). Для подтверждения добавьте флаг --yes.",
-                    "elv check-bootloader --enter-programming switches 2B ELV into bootloader mode (10 02) "
-                    "and resets it (11 01). Pass --yes to confirm.",
-                )
+                tr("cli.main.elv_check_bootloader_enter_programming_switches_2b")
             )
         if action == "read-idp":
             raise ValueError(
-                tr(
-                    "Команда elv read-idp с флагом --reset-idac / --lock-cluster-idac изменяет привязку IDac "
-                    "в блоке 2B ELV. Для подтверждения добавьте флаг --yes.",
-                    "elv read-idp with --reset-idac / --lock-cluster-idac modifies cluster IDac pairing "
-                    "in the 2B ELV module. Pass --yes to confirm.",
-                )
+                tr("cli.main.elv_read_idp_reset_idac_lock_cluster")
             )
         raise ValueError(
-            tr(
-                f"Команда elv {action} изменяет данные в блоке 2B ELV. Для подтверждения добавьте флаг --yes.",
-                f"elv {action} modifies live state in the 2B ELV module. Pass --yes to confirm.",
-            )
+            tr("cli.main.elv_action_modifies_live_state_2b_elv", action=action)
         )
 
     if not args.port and args.interface not in ("j2534", "dpdu"):
         raise ValueError(
-            tr(
-                "Укажите порт CAN-адаптера через --port (список портов: contitool can ports)",
-                "Specify CAN adapter port via --port (list available ports with: contitool can ports)",
-            )
+            tr("cli.main.specify_can_adapter_port_via_port_list")
         )
 
     # Validate ELV parameters BEFORE calling default_session_dir() so invalid arguments never create empty folders
@@ -2959,12 +2724,7 @@ def cmd_elv(args: argparse.Namespace) -> int:
             adapt_cluster_mat = elv_extract_cluster_material(cl_df_bytes, cl_cf_bytes)
             if adapt_cluster_mat.get("slot_a_crc_ok") is False and not adapt_k5:
                 raise RuntimeError(
-                    tr(
-                        "Контрольная сумма CRC-32 ключа Slot A (K_5) в дампе приборной панели FPK_E не совпадает с EEL 0x68 — "
-                        "адаптация ELV отменена во избежание записи повреждённого ключа.",
-                        "Slot A (K_5) key in the FPK_E cluster dump failed CRC-32 verification against EEL 0x68 — "
-                        "ELV adaptation aborted to avoid writing a corrupted key.",
-                    )
+                    tr("can.elv.slot_k_5_key_fpk_e_cluster")
                 )
             adapt_vin = adapt_vin or adapt_cluster_mat.get("vin") or None
             adapt_k5 = adapt_k5 or adapt_cluster_mat.get("slot_a_hex") or None
@@ -2972,10 +2732,7 @@ def cmd_elv(args: argparse.Namespace) -> int:
                 adapt_pc = adapt_cluster_mat.get("power_class")
         if not (adapt_vin and adapt_k5 and adapt_pc is not None):
             raise ValueError(
-                tr(
-                    "Для elv adapt укажите --cluster-dflash или --vin, --k5 и --power-class",
-                    "elv adapt requires --cluster-dflash or --vin, --k5, and --power-class",
-                )
+                tr("cli.main.elv_adapt_requires_cluster_dflash_vin_k5")
             )
         _norm_vin17(adapt_vin)
         _norm_hex_bytes(adapt_k5, 16, "--k5")
@@ -3130,7 +2887,7 @@ def cmd_elv(args: argparse.Namespace) -> int:
                 reporter=rep,
             )
         else:
-            raise ValueError(tr(f"Неподдерживаемое действие elv: {action}", f"Unsupported elv action: {action}"))
+            raise ValueError(tr("cli.main.unsupported_elv_action_action", action=action))
     finally:
         disp.finish()
 
@@ -3144,47 +2901,49 @@ def cmd_elv(args: argparse.Namespace) -> int:
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(
+    ap = ArgumentParser(
         prog="contitool",
-        description=tr(
-            f"ContiTool v{__version__} — Графическая студия и CLI для шлюзов Continental VAG MQB J533 (RH850/F1L)",
-            f"ContiTool v{__version__} — Desktop GUI Studio & CLI for Continental VAG MQB Gateway J533 (RH850/F1L)",
-        ),
+        description=tr("cli.main.contitool_v_version_desktop_gui_studio_cli", version=__version__),
     )
-    ap.add_argument("--version", action="version", version=f"ContiTool v{__version__}")
-    ap.add_argument("-l", "--lang", type=_cli_lang_type, choices=("ru", "en"), help=tr("Язык: ru / en", "Language: ru / en"))
-    ap.add_argument("--no-color", action="store_true", help=tr("Отключить ANSI-цвета", "Disable ANSI colors"))
+    ap.add_argument("--version", action="version", version=f"ContiTool v{__version__}", help=tr("cli.help.version"))
+    languages = tuple(available_languages())
+    ap.add_argument("-l", "--lang", type=_cli_lang_type, choices=languages, help=tr("cli.main.language"))
+    ap.add_argument("--no-color", action="store_true", help=tr("cli.main.disable_ansi_colors"))
 
-    sub_common = argparse.ArgumentParser(add_help=False)
-    sub_common.add_argument("-l", "--lang", type=_cli_lang_type, choices=("ru", "en"), default=argparse.SUPPRESS)
-    sub_common.add_argument("--no-color", action="store_true", default=argparse.SUPPRESS)
+    sub_common = ArgumentParser(add_help=False)
+    sub_common.add_argument(
+        "-l", "--lang", type=_cli_lang_type, choices=languages, default=argparse.SUPPRESS, help=tr("cli.main.language")
+    )
+    sub_common.add_argument(
+        "--no-color", action="store_true", default=argparse.SUPPRESS, help=tr("cli.main.disable_ansi_colors")
+    )
 
     sub = ap.add_subparsers(dest="cmd", required=False)
 
     def _add(name: str, desc: str) -> argparse.ArgumentParser:
-        return sub.add_parser(name, parents=[sub_common], help=desc, description=desc)
+        return sub.add_parser(name, parents=[sub_common], help=desc.replace("%", "%%"), description=desc)
 
-    p_gui = _add("gui", tr("Запустить графическую программу ContiTool (по умолчанию без аргументов)", "Launch ContiTool Desktop GUI (default when run without arguments)"))
+    p_gui = _add("gui", tr("cli.main.launch_contitool_desktop_gui_default_when_run"))
     p_gui.set_defaults(func=cmd_gui)
 
-    p_wiz = _add("wizard", tr("Псевдоним для запуска графического интерфейса ContiTool", "Alias to launch ContiTool Desktop GUI"))
+    p_wiz = _add("wizard", tr("cli.main.alias_launch_contitool_desktop_gui"))
     p_wiz.set_defaults(func=cmd_gui)
 
-    p_bnk = _add("banks", tr("Показать справочник всех 12 банков CP и адресов DataFlash", "Show reference table of all 12 CP banks & DataFlash offsets"))
+    p_bnk = _add("banks", tr("cli.main.show_reference_table_all_12_cp_banks"))
     p_bnk.set_defaults(func=cmd_banks)
 
-    p_gde = _add("guide", tr("Показать краткую памятку (программатор 64 КБ, распиновка T20, ключи IKA)", "Show bench reference guide (64 KB programmer rule, T20 pinout, IKA keys)"))
+    p_gde = _add("guide", tr("cli.main.show_bench_reference_guide_64_kb_programmer"))
     p_gde.set_defaults(func=cmd_guide)
 
-    p_ins = _add("inspect", tr("Проверить дампы CodeFlash, DataFlash, Uflash, внешней EEPROM M95640 и/или OPBT", "Inspect CodeFlash, DataFlash, Uflash, external M95640 EEPROM, and/or OPBT dumps"))
-    p_ins.add_argument("--cflash", help=tr("Путь к CodeFlash.bin (1.5 МБ) или FD_0DATA", "Path to CodeFlash.bin (1.5 MB) or FD_0DATA"))
-    p_ins.add_argument("--dflash", help=tr("Путь к DataFlash.bin (64 КБ)", "Path to DataFlash.bin (64 KB)"))
-    p_ins.add_argument("--uflash", help=tr("Путь к Uflash.bin (32 КБ)", "Path to Uflash.bin (32 KB)"))
-    p_ins.add_argument("--eeprom", help=tr("Путь к Eeprom.bin / m95640.bin (8 КБ SPI EEPROM)", "Path to Eeprom.bin / m95640.bin (8 KB SPI EEPROM)"))
-    p_ins.add_argument("--opbt", help=tr("Путь к Opbt.bin (32/36 Б) или ExtraArea.bin (256 Б)", "Path to Opbt.bin (32/36 B) or ExtraArea.bin (256 B)"))
+    p_ins = _add("inspect", tr("cli.main.inspect_codeflash_dataflash_uflash_external_m95640"))
+    p_ins.add_argument("--cflash", help=tr("cli.main.path_codeflash_bin_1_5_mb_fd"))
+    p_ins.add_argument("--dflash", help=tr("cli.main.path_dataflash_bin_64_kb"))
+    p_ins.add_argument("--uflash", help=tr("cli.main.path_uflash_bin_32_kb"))
+    p_ins.add_argument("--eeprom", help=tr("cli.main.path_eeprom_bin_m95640_bin_8_kb"))
+    p_ins.add_argument("--opbt", help=tr("cli.main.path_opbt_bin_32_36_b_extraarea"))
     p_ins.set_defaults(func=cmd_inspect)
 
-    p_bcp = _add("bind-cp", tr("Под ключ: пропатчить CodeFlash + записать 16Б ключи IKA в DataFlash", "Turnkey: patch CodeFlash + write 16B IKA keys into DataFlash"))
+    p_bcp = _add("bind-cp", tr("cli.main.turnkey_patch_codeflash_write_16b_ika_keys"))
     p_bcp.add_argument("--cflash-in", required=True)
     p_bcp.add_argument("--dflash-in", required=True)
     p_bcp.add_argument("--cflash-out", required=True)
@@ -3198,7 +2957,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_bcp.add_argument("--ignore-input-crc", action="store_true")
     p_bcp.set_defaults(func=cmd_bind_cp)
 
-    p_pat = _add("patch-cflash", tr("Установить гибридный патч KSCHUTZ и пересчитать App CRC-16", "Install hybrid KSCHUTZ CP patch and recalculate App CRC-16"))
+    p_pat = _add("patch-cflash", tr("cli.main.install_hybrid_kschutz_cp_patch_recalculate_app"))
     p_pat.add_argument("-i", "--input", required=True)
     p_pat.add_argument("-o", "--output", required=True)
     mgrp = p_pat.add_mutually_exclusive_group()
@@ -3209,7 +2968,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_pat.add_argument("--ignore-input-crc", action="store_true")
     p_pat.set_defaults(func=cmd_patch_cflash)
 
-    p_key = _add("set-cp-key", tr("Записать 16-байтный открытый ключ IKA в банк(и) 1..12 DataFlash.bin", "Write 16-byte plaintext IKA key into bank(s) 1..12 of DataFlash.bin"))
+    p_key = _add("set-cp-key", tr("cli.main.write_16_byte_plaintext_ika_key_into"))
     p_key.add_argument("-i", "--input", required=True)
     p_key.add_argument("-o", "--output", required=True)
     p_key.add_argument("-b", "-s", "--bank", "--slot", dest="bank")
@@ -3219,14 +2978,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_key.add_argument("--allow-suspicious-key", action="store_true")
     p_key.set_defaults(func=cmd_set_cp_key)
 
-    p_clr = _add("clear-cp-key", tr("Очистить выбранные банки CP в DataFlash.bin (FF..FF)", "Clear selected CP banks in DataFlash.bin back to FF..FF"))
+    p_clr = _add("clear-cp-key", tr("cli.main.clear_selected_cp_banks_dataflash_bin_back"))
     p_clr.add_argument("-i", "--input", required=True)
     p_clr.add_argument("-o", "--output", required=True)
     p_clr.add_argument("-b", "-s", "--bank", "--slot", dest="banks", nargs="+", required=True)
     p_clr.add_argument("--force-master", action="store_true")
     p_clr.set_defaults(func=cmd_clear_cp_key)
 
-    p_eng = _add("patch-engineering", tr("Инженерный режим (RSA-Free Uflash и/или Feature 0x80/81/83 + CCP в CodeFlash)", "Engineering Mode (RSA-Free Uflash and/or Feature 0x80/81/83 + CCP in CodeFlash)"))
+    p_eng = _add("patch-engineering", tr("cli.main.engineering_mode_rsa_free_uflash_feature_0x80"))
     p_eng.add_argument("-i", "--cflash-in", dest="cflash_in")
     p_eng.add_argument("-o", "--cflash-out", dest="cflash_out")
     p_eng.add_argument("--uflash-in")
@@ -3237,66 +2996,60 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     p_asw = _add(
         "activate-swap",
-        tr(
-            "Прямая активация/деактивация функций SWaP FeC в DataFlash (Multi-FSC, без ключей RSA и без патча CodeFlash)",
-            "Directly activate/deactivate SWaP FeC features in DataFlash (Multi-FSC, no RSA keys or CodeFlash edits)",
-        ),
+        tr("cli.main.directly_activate_deactivate_swap_fec_features"),
     )
-    p_asw.add_argument("-i", "--input", required=True, help=tr("Путь к входному DataFlash.bin (64 КБ)", "Input DataFlash.bin path (64 KB)"))
-    p_asw.add_argument("-o", "--output", required=True, help=tr("Путь к выходному DataFlash.bin", "Output DataFlash.bin path"))
+    p_asw.add_argument("-i", "--input", required=True, help=tr("cli.main.input_dataflash_bin_path_64_kb"))
+    p_asw.add_argument("-o", "--output", required=True, help=tr("cli.main.output_dataflash_bin_path"))
     p_asw.add_argument(
         "-f",
         "--fec",
         "--enable",
         dest="enable_fecs",
         nargs="+",
-        help=tr("Коды FeC для активации (напр. 10000100 10000300 10001100)", "FeC codes to enable (e.g. 10000100 10000300 10001100)"),
+        help=tr("cli.main.fec_codes_enable_e_g_10000100_10000300"),
     )
     p_asw.add_argument(
         "--disable",
         dest="disable_fecs",
         nargs="+",
-        help=tr("Коды FeC для отключения", "FeC codes to disable"),
+        help=tr("cli.main.fec_codes_disable"),
     )
     p_asw.add_argument(
         "--all-supported",
         action="store_true",
-        help=tr("Включить все функции FeC, поддерживаемые текущим датасетом ZDC", "Enable all FeCs supported by current ZDC dataset"),
+        help=tr("cli.main.enable_all_fecs_supported_current_zdc_dataset"),
     )
     p_asw.add_argument(
         "--all-gateway",
         action="store_true",
-        help=tr("Включить все 13 стандартных функций шлюза J533", "Enable all 13 standard J533 Gateway FeCs"),
+        help=tr("cli.main.enable_all_13_standard_j533_gateway_fecs"),
     )
     p_asw.add_argument(
         "--replace",
         action="store_true",
-        help=tr("Отключить ранее активные FeC, не вошедшие в список включения", "Deactivate previously active FeCs not in the enabled set"),
+        help=tr("cli.main.deactivate_previously_active_fecs_not_enabled_set"),
     )
     vin_asw = p_asw.add_mutually_exclusive_group()
-    vin_asw.add_argument("--vin", help=tr("Переопределить 17-символьный VIN в слотах FSC", "Override 17-char VIN in FSC slots"))
-    vin_asw.add_argument("--no-vin", action="store_true", help=tr("Не привязывать слоты FSC к VIN (00..00)", "Leave VIN empty (00..00) in FSC slots"))
-    p_asw.add_argument("--timestamp", type=lambda x: int(x, 0), default=None, help=tr("Unix-время для слотов FSC", "Unix timestamp for FSC slots"))
+    vin_asw.add_argument("--vin", help=tr("cli.main.override_17_char_vin_fsc_slots"))
+    vin_asw.add_argument("--no-vin", action="store_true", help=tr("cli.main.leave_vin_empty_00_00_fsc_slots"))
+    p_asw.add_argument("--timestamp", type=lambda x: int(x, 0), default=None, help=tr("cli.main.unix_timestamp_fsc_slots"))
     p_asw.add_argument(
         "--auto-parameterize",
         action="store_true",
-        help=tr("Автоматически параметрировать ZDC #1 / ZDC #4 под включаемые функции FeC", "Auto-parameterize ZDC #1 / ZDC #4 for enabled FeC features"),
+        help=tr("cli.main.auto_parameterize_zdc_1_zdc_4_enabled"),
     )
     p_asw.add_argument("--fpa-preset", choices=("surgical", "fwd", "fwd_dcc", "awd", "awd_dcc"))
     p_asw.add_argument("--button-mode", choices=("keep", "console", "both", "mfl"))
     p_asw.add_argument("--mfl-key", type=lambda x: int(x, 0))
-    p_asw.add_argument("--kl15-memory", action="store_true", help=tr("Оставлять выбранный профиль после выключения зажигания", "Keep the selected profile after the ignition is off"))
+    p_asw.add_argument("--kl15-memory", action="store_true", help=tr("cli.main.keep_selected_profile_after_ignition_off"))
     p_asw.set_defaults(func=cmd_activate_swap)
 
     p_par = _add(
         "parameterize",
-        tr(
-            "Редактирование параметрии ZDC в DataFlash (FPA профили, кнопки MODE+MFL, память Kl.15, MKE, Старт-Стоп, BEM, паспорт)",
-            "Edit ZDC parameterization in DataFlash (FPA profiles, MODE+MFL buttons, Kl.15 memory, MKE, Start-Stop, BEM, passport)",
-        ),
+        tr("cli.main.edit_zdc_parameterization_dataflash_fpa_profiles"),
     )
-    p_par.add_argument("-i", "--input", required=True, help=tr("Входной DataFlash.bin (64 КБ)", "Input DataFlash.bin (64 KB)"))
-    p_par.add_argument("-o", "--output", help=tr("Выходной DataFlash.bin", "Output DataFlash.bin"))
+    p_par.add_argument("-i", "--input", required=True, help=tr("cli.main.input_dataflash_bin_64_kb"))
+    p_par.add_argument("-o", "--output", help=tr("cli.main.output_dataflash_bin"))
     p_par.add_argument("--fpa-preset", choices=("fwd", "fwd_dcc", "awd", "awd_dcc", "erase"))
     p_par.add_argument("--fpa-schema", choices=("JC00", "PC00", "NC00"))
     p_par.add_argument("--enable-fpa-slots", type=int, nargs="+")
@@ -3325,11 +3078,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_par.add_argument("--import-block", action="append", metavar="IDX=PATH")
     p_par.set_defaults(func=cmd_parameterize)
 
-    p_grk = _add("gen-rsa-key", tr("Сгенерировать ключевую пару RSA-1024 (e = 3) в .json + .pem", "Generate RSA-1024 (e = 3) keypair (.json + .pem)"))
+    p_grk = _add("gen-rsa-key", tr("cli.main.generate_rsa_1024_e_3_keypair_json"))
     p_grk.add_argument("-o", "--output", required=True)
     p_grk.set_defaults(func=cmd_gen_rsa_key)
 
-    p_srk = _add("set-rsa-key", tr("Вшить модуль RSA-1024 (e = 3) в CodeFlash и/или DataFlash NvM 0x7C", "Embed RSA-1024 (e = 3) public modulus into CodeFlash and/or DataFlash NvM 0x7C"))
+    p_srk = _add("set-rsa-key", tr("cli.main.embed_rsa_1024_e_3_public_modulus"))
     p_srk.add_argument("-k", "--key")
     p_srk.add_argument("--generate-key")
     p_srk.add_argument("--cflash-in")
@@ -3341,7 +3094,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_srk.add_argument("--ignore-input-crc", action="store_true")
     p_srk.set_defaults(func=cmd_set_rsa_key)
 
-    p_fsc = _add("sign-fsc", tr("Подписать 171-байтный сертификат SWaP FSC v2 (RIPEMD-160 + RSA-1024)", "Sign 171-byte SWaP FSC v2 certificate (RIPEMD-160 + RSA-1024)"))
+    p_fsc = _add("sign-fsc", tr("cli.main.sign_171_byte_swap_fsc_v2_certificate"))
     p_fsc.add_argument("-k", "--key", required=True)
     p_fsc.add_argument("--fec", required=True)
     p_fsc.add_argument("--dflash")
@@ -3353,7 +3106,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_fsc.add_argument("-o", "--output")
     p_fsc.set_defaults(func=cmd_sign_fsc)
 
-    p_odx = _add("sign-odx", tr("Подписать прошивку CodeFlash / FD_0DATA для ODX (<FW-SIGNATURE>)", "Sign CodeFlash / FD_0DATA for ODX (<FW-SIGNATURE>)"))
+    p_odx = _add("sign-odx", tr("cli.main.sign_codeflash_fd_0data_odx"))
     p_odx.add_argument("-i", "--input", required=True)
     p_odx.add_argument("-k", "--key", required=True)
     p_odx.add_argument("-o", "--output")
@@ -3361,18 +3114,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_odx.set_defaults(func=cmd_sign_odx)
 
     iface_choices = tuple(code for code, _, _ in SUPPORTED_CAN_INTERFACES)
-    p_can = _add("can", tr("Работа со шлюзом по Diagnosis CAN (500 кбит/с, нужен CAN-терминатор или резистор 120 Ом)", "Live Diagnosis CAN operations (500 kbit/s, CAN termination or a 120 Ohm resistor required)"))
+    p_can = _add("can", tr("cli.main.live_diagnosis_can_operations_500_kbit_s"))
     p_can.add_argument(
         "can_action",
         choices=("ports", "scan", "verify", "backup", "read-mem", "read-eeprom", "read-opbt", "write-uflash", "write-dflash", "write-cflash", "zdc-upload", "learn-mfl", "health", "turnkey"),
     )
-    p_can.add_argument("--port", help=tr("Порт адаптера (напр. COM4 или /dev/cu.usbmodem...)", "Adapter port (e.g. COM4 or /dev/cu.usbmodem...)"))
+    p_can.add_argument("--port", help=tr("cli.main.adapter_port_e_g_com4_dev_cu"))
     p_can.add_argument("--interface", choices=iface_choices, default="slcan")
     p_can.add_argument(
         "--target",
         choices=("all", "j533", "fpke", "kombi", "bcm", "mrr", "ars4b", "elv"),
         default="all",
-        help=tr("Целевой блок для can scan (all, j533, fpke, kombi, bcm, mrr, elv)", "Target ECU for can scan (all, j533, fpke, kombi, bcm, mrr, elv)"),
+        help=tr("cli.main.target_ecu_can_scan_all_j533_fpke"),
     )
     p_can.add_argument(
         "-i",
@@ -3381,214 +3134,180 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--cflash",
         "--uflash",
         dest="input",
-        help=tr("Входной дамп для write-uflash / write-dflash / write-cflash", "Input dump for write-uflash / write-dflash / write-cflash"),
+        help=tr("cli.main.input_dump_write_uflash_write_dflash_write"),
     )
-    p_can.add_argument("-o", "--output-dir", help=tr("Папка для сохранения бэкапов и отчётов (по умолчанию contitool_runs рядом с программой)", "Base output directory (default: contitool_runs next to the program)"))
-    p_can.add_argument("--address", type=lambda x: int(x, 0), help=tr("Начальный адрес для read-mem (напр. 0xFF200000)", "Start address for read-mem (e.g. 0xFF200000)"))
-    p_can.add_argument("--length", type=lambda x: int(x, 0), help=tr("Длина в байтах для read-mem (напр. 0x10000)", "Byte length for read-mem (e.g. 0x10000)"))
-    p_can.add_argument("--out-file", help=tr("Путь к выходному файлу для read-mem / read-eeprom / read-opbt", "Output file path for read-mem / read-eeprom / read-opbt"))
-    p_can.add_argument("--no-extras", action="store_true", help=tr("Не читать внешнюю EEPROM M95640 и OPBT при полном backup", "Skip external M95640 EEPROM and OPBT during full backup"))
-    p_can.add_argument("--restore-stock", action="store_true", help=tr("Вернуть заводскую проверку RSA в write-uflash", "Restore stock RSA check in write-uflash"))
-    p_can.add_argument("--raw-image", action="store_true", help=tr("Записать входной Uflash без автопатча", "Write raw Uflash image without auto-patching"))
-    p_can.add_argument("--full-rewrite", action="store_true", help=tr("Перезаписать все пользовательские блоки DataFlash (для write-dflash)", "Rewrite all user DataFlash blocks (for write-dflash)"))
-    p_can.add_argument("--allow-icus-tail", action="store_true", help=tr("Разрешить запись в область 0xF800..0xFFFF (только при явной необходимости)", "Allow writing DataFlash tail 0xF800..0xFFFF"))
-    p_can.add_argument("--raw-faci", action="store_true", help=tr("Записать все изменённые блоки CodeFlash напрямую через FACI без UDS", "Write all changed CodeFlash blocks directly via FACI without UDS"))
-    p_can.add_argument("--overwrite-selfid", action="store_true", help=tr("Не сохранять родной SELFID процессора при записи бут-сектора 0xAB00", "Allow overwriting MCU SELFID at 0x0000AB00"))
+    p_can.add_argument("-o", "--output-dir", help=tr("cli.main.base_output_directory_default_contitool_runs_next"))
+    p_can.add_argument("--address", type=lambda x: int(x, 0), help=tr("cli.main.start_address_read_mem_e_g_0xff200000"))
+    p_can.add_argument("--length", type=lambda x: int(x, 0), help=tr("cli.main.byte_length_read_mem_e_g_0x10000"))
+    p_can.add_argument("--out-file", help=tr("cli.main.output_file_path_read_mem_read_eeprom"))
+    p_can.add_argument("--no-extras", action="store_true", help=tr("cli.main.skip_external_m95640_eeprom_opbt_during_full"))
+    p_can.add_argument("--restore-stock", action="store_true", help=tr("cli.main.restore_stock_rsa_check_write_uflash"))
+    p_can.add_argument("--raw-image", action="store_true", help=tr("cli.main.write_raw_uflash_image_without_auto_patching"))
+    p_can.add_argument("--full-rewrite", action="store_true", help=tr("cli.main.rewrite_all_user_dataflash_blocks_write_dflash"))
+    p_can.add_argument("--allow-icus-tail", action="store_true", help=tr("cli.main.allow_writing_dataflash_tail_0xf800_0xffff"))
+    p_can.add_argument("--raw-faci", action="store_true", help=tr("cli.main.write_all_changed_codeflash_blocks_directly_via"))
+    p_can.add_argument("--overwrite-selfid", action="store_true", help=tr("cli.main.allow_overwriting_mcu_selfid_0x0000ab00"))
     p_can.add_argument("--ignore-input-crc", action="store_true")
-    p_can.add_argument("--set", dest="set_pairs", action="append", metavar="BANK=KEY", help=tr("Прописать ключи IKA в DataFlash по CAN (для turnkey)", "Bind IKA keys into DataFlash over CAN (for turnkey)"))
+    p_can.add_argument("--set", dest="set_pairs", action="append", metavar="BANK=KEY", help=tr("cli.main.bind_ika_keys_into_dataflash_over_can"))
     p_can.add_argument("--force-master", action="store_true")
     p_can.add_argument("--allow-suspicious-key", action="store_true")
-    p_can.add_argument("--clear-dtc", action="store_true", help=tr("Очистить ошибки DTC (для health / turnkey)", "Clear DTCs (for health / turnkey)"))
-    p_can.add_argument("--bypass-eeprom-mask", action="store_true", help=tr("Включить обход маски 95640 (для turnkey)", "Enable 95640 mask bypass (for turnkey)"))
-    p_can.add_argument("--no-cp-patch", action="store_true", help=tr("Не патчить KSCHUTZ CP в turnkey", "Skip KSCHUTZ CP patch in turnkey"))
-    p_can.add_argument("--no-engineering-patch", action="store_true", help=tr("Не патчить Engineering Mode в CodeFlash в turnkey", "Skip CodeFlash Engineering patch in turnkey"))
-    p_can.add_argument("--yes", action="store_true", help=tr("Подтвердить запись во Flash и включённый CAN-терминатор", "Confirm flash erase/write and CAN termination"))
+    p_can.add_argument("--clear-dtc", action="store_true", help=tr("cli.main.clear_dtcs_health_turnkey"))
+    p_can.add_argument("--bypass-eeprom-mask", action="store_true", help=tr("cli.main.enable_95640_mask_bypass_turnkey"))
+    p_can.add_argument("--no-cp-patch", action="store_true", help=tr("cli.main.skip_kschutz_cp_patch_turnkey"))
+    p_can.add_argument("--no-engineering-patch", action="store_true", help=tr("cli.main.skip_codeflash_engineering_patch_turnkey"))
+    p_can.add_argument("--yes", action="store_true", help=tr("cli.main.confirm_flash_erase_write_can_termination"))
     p_can.add_argument(
         "--allow-dpdu-driver",
         action="store_true",
-        help=tr("Разрешить установленный драйвер D-PDU непроверенной версии (он перепрошьёт VCI под себя)",
-                "Allow an unverified installed D-PDU driver version (it reflashes the VCI to its own version)"),
+        help=tr("cli.main.allow_unverified_installed_d_pdu_driver_version"),
     )
     p_can.set_defaults(func=cmd_can)
 
     p_canhacker = _add(
         "canhacker",
-        tr(
-            "Адаптер CAN Hacker 3.x (canhacker.ru): информация и встроенный терминатор 120 Ом",
-            "CAN Hacker 3.x adapter (canhacker.ru): info and the built-in 120 Ω terminator",
-        ),
+        tr("cli.main.can_hacker_3_x_adapter_canhacker_ru"),
     )
     p_canhacker.add_argument(
         "canhacker_action",
         choices=("info", "terminator"),
-        help=tr("Действие: info, terminator", "Action: info, terminator"),
+        help=tr("cli.main.action_info_terminator"),
     )
-    p_canhacker.add_argument("--port", help=tr("Порт адаптера (напр. COM7)", "Adapter port (e.g. COM7)"))
-    p_canhacker.add_argument("-c", "--channel", type=int, default=None, help=tr("Канал адаптера (1/2)", "Adapter channel (1/2)"))
+    p_canhacker.add_argument("--port", help=tr("cli.main.adapter_port_e_g_com7"))
+    p_canhacker.add_argument("-c", "--channel", type=int, default=None, help=tr("cli.main.adapter_channel_1_2"))
     term_grp = p_canhacker.add_mutually_exclusive_group()
-    term_grp.add_argument("--on", action="store_true", help=tr("Включить терминатор 120 Ом", "Enable 120 Ω terminator"))
-    term_grp.add_argument("--off", action="store_true", help=tr("Выключить терминатор 120 Ом", "Disable 120 Ω terminator"))
+    term_grp.add_argument("--on", action="store_true", help=tr("cli.main.enable_120_terminator"))
+    term_grp.add_argument("--off", action="store_true", help=tr("cli.main.disable_120_terminator"))
     p_canhacker.set_defaults(func=cmd_canhacker)
 
     p_fpke = _add(
         "fpke",
-        tr(
-            "Работа с приборной панелью VAG FPK_E (Audi 83A920700E SW 83A, VW/Škoda 5E0920790A SW 1703/1711, RH850/D1L): чтение/запись по нативному CAN и разбор EEL T01",
-            "VAG FPK_E (Audi 83A920700E SW 83A, VW/Škoda 5E0920790A SW 1703/1711, RH850/D1L) instrument cluster: native CAN read/write & EEL T01 analysis",
-        ),
+        tr("cli.main.vag_fpk_e_audi_83a920700e_sw_83a"),
     )
     p_fpke.add_argument(
         "fpke_action",
         choices=("check", "inspect", "read", "write-dflash", "export-immo", "compare-immo", "plan-transfer"),
-        help=tr(
-            "Действие: check, inspect, read, write-dflash, export-immo, compare-immo, plan-transfer",
-            "Action: check, inspect, read, write-dflash, export-immo, compare-immo, plan-transfer",
-        ),
+        help=tr("cli.main.action_check_inspect_read_write_dflash_export"),
     )
-    p_fpke.add_argument("--port", help=tr("Порт CAN-адаптера (CANable / SLCAN / candleLight; для dpdu с --via-gateway можно не указывать)", "CAN adapter port (CANable / SLCAN / candleLight; optional for dpdu with --via-gateway)"))
+    p_fpke.add_argument("--port", help=tr("cli.main.can_adapter_port_canable_slcan_candlelight_optional"))
     p_fpke.add_argument("--interface", choices=(*FPKE_NATIVE_INTERFACES, "dpdu"), default="slcan")
     p_fpke.add_argument(
         "--mode",
         choices=("report", "dflash", "cflash", "extra", "uflash", "bflash", "direct", "known-key"),
         default="report",
-        help=tr("Режим чтения по CAN (по умолчанию report: Extra Area + IDAUTH + DFlash + секреты)", "CAN read mode (default report: Extra Area + IDAUTH + DFlash + secrets)"),
+        help=tr("cli.main.can_read_mode_default_report_extra_area"),
     )
-    p_fpke.add_argument("-i", "--dflash", "--donor-dflash", dest="dflash", help=tr("Путь к Dflash.bin (64 КБ) / Донор A", "Path to Dflash.bin (64 KB) / Donor A"))
-    p_fpke.add_argument("--base-dflash", help=tr("Опциональный исходный Dflash.bin для вычисления дельты записей EEL", "Optional original Dflash.bin to compute EEL record delta"))
-    p_fpke.add_argument("--full-rewrite", action="store_true", help=tr("Полная перезапись всех изменённых блоков 64 КБ DataFlash", "Full differential rewrite of all 64 KB DataFlash blocks"))
-    p_fpke.add_argument("--allow-foreign", action="store_true", help=tr("Разрешить запись дампа с отличающимся идентификатором FD11", "Allow writing a dump with a different FD11 identifier"))
-    p_fpke.add_argument("--no-reset", action="store_true", help=tr("Не выполнять аппаратный сброс SWRESA после записи", "Skip SWRESA hardware reset after write"))
-    p_fpke.add_argument("-y", "--yes", action="store_true", help=tr("Подтвердить запись в DataFlash по CAN", "Confirm CAN DataFlash write"))
-    p_fpke.add_argument("--dflash-b", "--recipient-dflash", dest="dflash_b", help=tr("Второй дамп Dflash.bin / Реципиент B (для compare-immo / plan-transfer)", "Second Dflash.bin / Recipient B (for compare-immo / plan-transfer)"))
-    p_fpke.add_argument("--extra", help=tr("Путь к ExtraArea.bin (256 Б) для inspect", "Path to ExtraArea.bin (256 B) for inspect"))
-    p_fpke.add_argument("--cflash", "--donor-cflash", dest="cflash", help=tr("Опциональный путь к Cflash.bin (2 МБ) / Донор A", "Optional Cflash.bin (2 MB) / Donor A"))
-    p_fpke.add_argument("--cflash-b", "--recipient-cflash", dest="cflash_b", help=tr("Опциональный путь к Cflash.bin Реципиента B", "Optional Cflash.bin for Recipient B"))
-    p_fpke.add_argument("--source", type=lambda x: int(x, 0), help=tr("Переопределить адрес чтения (напр. 0xFF200000)", "Override source address (e.g. 0xFF200000)"))
-    p_fpke.add_argument("--length", type=lambda x: int(x, 0), help=tr("Переопределить длину чтения в байтах", "Override read length in bytes"))
-    p_fpke.add_argument("--chunk", type=lambda x: int(x, 0), default=500, help=tr("Размер блока UDS 0x23 (1..500, по умолчанию 500)", "UDS 0x23 chunk size (1..500, default 500)"))
-    p_fpke.add_argument("--frame-delay", type=float, default=FPKE_DEFAULT_FRAME_DELAY, help=tr("Пауза между кадрами потока (с, по умолчанию 0.00035)", "Inter-frame delay for block stream (s, default 0.00035)"))
-    p_fpke.add_argument("--wake-seconds", type=float, default=4.0, help=tr("Время пробуждения панели приборов CAN-посылками (по умолчанию 4.0 с)", "CAN keepalive wake duration (default 4.0 s)"))
-    p_fpke.add_argument("--stream", action="store_true", help=tr("Использовать быстрый поток RSCAN0 TM17 (0x6F1) с авто-откатом на UDS 0x23", "Use fast RSCAN0 TM17 (0x6F1) stream with auto-fallback to UDS 0x23"))
-    p_fpke.add_argument("--no-blank-check", action="store_true", help=tr("Пропустить аппаратный FACI Blank-Check (0x71) при чтении DataFlash (сохранит сырой CPU-дамп с шумом в стёртых ячейках)", "Skip hardware FACI Blank-Check (0x71) when reading DataFlash (saves raw CPU dump with noise in erased cells)"))
-    p_fpke.add_argument("--read-uflash", action="store_true", help=tr("В режиме report также считать UFlash (32 КБ)", "Also read UFlash (32 KB) in report mode"))
-    p_fpke.add_argument("--read-bflash", action="store_true", help=tr("В режиме report также считать BFlash (96 КБ)", "Also read BFlash (96 KB) in report mode"))
-    p_fpke.add_argument("--read-cflash", action="store_true", help=tr("В режиме report также считать CodeFlash (2 МБ)", "Also read CodeFlash (2 MB) in report mode"))
-    p_fpke.add_argument("--idcode", help=tr("Опциональный 16-байтный IDCODE (32 hex) для проверки IDAUTH", "Optional 16-byte IDCODE (32 hex) for IDAUTH verification"))
-    p_fpke.add_argument("--fd11-key", help=tr("Известный 16-байтный ключ FD11 (32 hex) для режима known-key", "Known 16-byte FD11 key (32 hex) for known-key mode"))
+    p_fpke.add_argument("-i", "--dflash", "--donor-dflash", dest="dflash", help=tr("cli.main.path_dflash_bin_64_kb_donor"))
+    p_fpke.add_argument("--base-dflash", help=tr("cli.main.optional_original_dflash_bin_compute_eel_record"))
+    p_fpke.add_argument("--full-rewrite", action="store_true", help=tr("cli.main.full_differential_rewrite_all_64_kb_dataflash"))
+    p_fpke.add_argument("--allow-foreign", action="store_true", help=tr("cli.main.allow_writing_dump_different_fd11_identifier"))
+    p_fpke.add_argument("--no-reset", action="store_true", help=tr("cli.main.skip_swresa_hardware_reset_after_write"))
+    p_fpke.add_argument("-y", "--yes", action="store_true", help=tr("cli.main.confirm_can_dataflash_write"))
+    p_fpke.add_argument("--dflash-b", "--recipient-dflash", dest="dflash_b", help=tr("cli.main.second_dflash_bin_recipient_b_compare_immo"))
+    p_fpke.add_argument("--extra", help=tr("cli.main.path_extraarea_bin_256_b_inspect"))
+    p_fpke.add_argument("--cflash", "--donor-cflash", dest="cflash", help=tr("cli.main.optional_cflash_bin_2_mb_donor"))
+    p_fpke.add_argument("--cflash-b", "--recipient-cflash", dest="cflash_b", help=tr("cli.main.optional_cflash_bin_recipient_b"))
+    p_fpke.add_argument("--source", type=lambda x: int(x, 0), help=tr("cli.main.override_source_address_e_g_0xff200000"))
+    p_fpke.add_argument("--length", type=lambda x: int(x, 0), help=tr("cli.main.override_read_length_bytes"))
+    p_fpke.add_argument("--chunk", type=lambda x: int(x, 0), default=500, help=tr("cli.main.uds_0x23_chunk_size_1_500_default"))
+    p_fpke.add_argument("--frame-delay", type=float, default=FPKE_DEFAULT_FRAME_DELAY, help=tr("cli.main.inter_frame_delay_block_stream_s_default"))
+    p_fpke.add_argument("--wake-seconds", type=float, default=4.0, help=tr("cli.main.can_keepalive_wake_duration_default_4_0"))
+    p_fpke.add_argument("--stream", action="store_true", help=tr("cli.main.use_fast_rscan0_tm17_0x6f1_stream_auto"))
+    p_fpke.add_argument("--no-blank-check", action="store_true", help=tr("cli.main.skip_hardware_faci_blank_check_0x71_when"))
+    p_fpke.add_argument("--read-uflash", action="store_true", help=tr("cli.main.also_read_uflash_32_kb_report_mode"))
+    p_fpke.add_argument("--read-bflash", action="store_true", help=tr("cli.main.also_read_bflash_96_kb_report_mode"))
+    p_fpke.add_argument("--read-cflash", action="store_true", help=tr("cli.main.also_read_codeflash_2_mb_report_mode"))
+    p_fpke.add_argument("--idcode", help=tr("cli.main.optional_16_byte_idcode_32_hex_idauth"))
+    p_fpke.add_argument("--fd11-key", help=tr("cli.main.known_16_byte_fd11_key_32_hex"))
     p_fpke.add_argument(
         "--sw-profile",
         choices=tuple(FPKE_PROFILES),
-        help=tr(
-            "Явно указать профиль ПО FPK_E для восстановления панели с повреждённым DID F189 (напр. 4192, 4320, 5400, 83a)",
-            "Explicitly override FPK_E SW profile for recovering a cluster with wiped DID F189 (e.g. 4192, 4320, 5400, 83a)",
-        ),
+        help=tr("cli.main.explicitly_override_fpk_e_sw_profile_recovering"),
     )
-    p_fpke.add_argument("--via-gateway", action="store_true", help=tr("Работать с панелью приборов через диагностический CAN шлюза J533 (прозрачный RAM-мост ch3 ↔ ch0)", "Access cluster through J533 gateway Diagnosis CAN (transparent RAM-Bridge ch3 ↔ ch0)"))
-    p_fpke.add_argument("--gateway-channel", type=int, default=0, help=tr("Канал RSCAN0 шлюза J533 (по умолчанию 0 — Komfort CAN)", "J533 RSCAN0 sub-bus channel (default 0 — Komfort CAN)"))
-    p_fpke.add_argument("-o", "--output", help=tr("Путь к выходному файлу .bin", "Output .bin file path"))
-    p_fpke.add_argument("--output-dir", help=tr("Папка для сохранения сессии", "Base output directory for session"))
+    p_fpke.add_argument("--via-gateway", action="store_true", help=tr("cli.main.access_cluster_through_j533_gateway_diagnosis_can"))
+    p_fpke.add_argument("--gateway-channel", type=int, default=0, help=tr("cli.main.j533_rscan0_sub_bus_channel_default_0"))
+    p_fpke.add_argument("-o", "--output", help=tr("cli.main.output_bin_file_path"))
+    p_fpke.add_argument("--output-dir", help=tr("cli.main.base_output_directory_session"))
     p_fpke.add_argument(
         "--allow-dpdu-driver",
         action="store_true",
-        help=tr("Разрешить установленный драйвер D-PDU непроверенной версии (он перепрошьёт VCI под себя)",
-                "Allow an unverified installed D-PDU driver version (it reflashes the VCI to its own version)"),
+        help=tr("cli.main.allow_unverified_installed_d_pdu_driver_version"),
     )
     p_fpke.set_defaults(func=cmd_fpke)
 
     p_kombi = _add(
         "kombi",
-        tr(
-            "Работа с приборной панелью 17 Kombi VDD (5NA 920 740 B SW 0310, V850E2/Dx4, EV_DashBoardVDDMQBAB): получение SL 7, чтение/запись всех 132 блоков EEL DataFlash по UDS 0x23/0x3D",
-            "17 Kombi VDD instrument cluster (5NA 920 740 B SW 0310, V850E2/Dx4, EV_DashBoardVDDMQBAB): SL 7 access, read/write all 132 EEL DataFlash records over UDS 0x23/0x3D",
-        ),
+        tr("cli.main.17_kombi_vdd_instrument_cluster_5na_920"),
     )
     p_kombi.add_argument(
         "kombi_action",
         choices=("inspect", "read", "write-dflash", "export-immo", "compare-immo", "plan-transfer"),
-        help=tr(
-            "Действие: inspect, read, write-dflash, export-immo, compare-immo, plan-transfer",
-            "Action: inspect, read, write-dflash, export-immo, compare-immo, plan-transfer",
-        ),
+        help=tr("cli.main.action_inspect_read_write_dflash_export_immo"),
     )
-    p_kombi.add_argument("--port", help=tr("Порт CAN-адаптера", "CAN adapter port"))
+    p_kombi.add_argument("--port", help=tr("cli.main.can_adapter_port"))
     p_kombi.add_argument("--interface", choices=iface_choices, default="slcan")
-    p_kombi.add_argument("-i", "--dflash", "--donor-dflash", dest="dflash", help=tr("Путь к Dflash.bin (64 КБ) или EelLogical.bin (9,533 Б) / Донор A", "Path to Dflash.bin (64 KB) or EelLogical.bin (9,533 B) / Donor A"))
-    p_kombi.add_argument("--base-dflash", help=tr("Опциональный исходный Dflash.bin для вычисления дельты записей EEL", "Optional original Dflash.bin to compute EEL record delta"))
-    p_kombi.add_argument("--allow-foreign", action="store_true", help=tr("Разрешить запись дампа с отличающимся идентификатором FD11", "Allow writing a dump with a different FD11 identifier"))
-    p_kombi.add_argument("--no-reset", action="store_true", help=tr("Не выполнять сброс 11 02 после записи", "Skip 11 02 reset after write"))
-    p_kombi.add_argument("-y", "--yes", action="store_true", help=tr("Подтвердить запись в EEL DataFlash по CAN", "Confirm CAN EEL DataFlash write"))
-    p_kombi.add_argument("--dflash-b", "--recipient-dflash", dest="dflash_b", help=tr("Второй дамп Dflash.bin / Реципиент B (для compare-immo / plan-transfer)", "Second Dflash.bin / Recipient B (for compare-immo / plan-transfer)"))
-    p_kombi.add_argument("--cflash", "--donor-cflash", dest="cflash", help=tr("Опциональный путь к Cflash.bin / Донор A", "Optional Cflash.bin / Donor A"))
-    p_kombi.add_argument("--cflash-b", "--recipient-cflash", dest="cflash_b", help=tr("Опциональный путь к Cflash.bin Реципиента B", "Optional Cflash.bin for Recipient B"))
-    p_kombi.add_argument("--wake-seconds", type=float, default=1.0, help=tr("Время пробуждения панели приборов CAN-посылками (по умолчанию 1.0 с)", "CAN keepalive wake duration (default 1.0 s)"))
-    p_kombi.add_argument("--via-gateway", action="store_true", help=tr("Работать с панелью 17 Kombi через диагностический CAN шлюза J533", "Access 17 Kombi cluster through J533 gateway Diagnosis CAN"))
-    p_kombi.add_argument("--gateway-channel", type=int, default=0, help=tr("Канал RSCAN0 шлюза J533 (по умолчанию 0 — Komfort CAN)", "J533 RSCAN0 sub-bus channel (default 0 — Komfort CAN)"))
-    p_kombi.add_argument("-o", "--output", help=tr("Путь к выходному файлу (.bin или .json)", "Output file path (.bin or .json)"))
-    p_kombi.add_argument("--output-dir", help=tr("Папка для сохранения сессии", "Base output directory for session"))
+    p_kombi.add_argument("-i", "--dflash", "--donor-dflash", dest="dflash", help=tr("cli.main.path_dflash_bin_64_kb_eellogical_bin"))
+    p_kombi.add_argument("--base-dflash", help=tr("cli.main.optional_original_dflash_bin_compute_eel_record"))
+    p_kombi.add_argument("--allow-foreign", action="store_true", help=tr("cli.main.allow_writing_dump_different_fd11_identifier"))
+    p_kombi.add_argument("--no-reset", action="store_true", help=tr("cli.main.skip_11_02_reset_after_write"))
+    p_kombi.add_argument("-y", "--yes", action="store_true", help=tr("cli.main.confirm_can_eel_dataflash_write"))
+    p_kombi.add_argument("--dflash-b", "--recipient-dflash", dest="dflash_b", help=tr("cli.main.second_dflash_bin_recipient_b_compare_immo"))
+    p_kombi.add_argument("--cflash", "--donor-cflash", dest="cflash", help=tr("cli.main.optional_cflash_bin_donor"))
+    p_kombi.add_argument("--cflash-b", "--recipient-cflash", dest="cflash_b", help=tr("cli.main.optional_cflash_bin_recipient_b"))
+    p_kombi.add_argument("--wake-seconds", type=float, default=1.0, help=tr("cli.main.can_keepalive_wake_duration_default_1_0"))
+    p_kombi.add_argument("--via-gateway", action="store_true", help=tr("cli.main.access_17_kombi_cluster_through_j533_gateway"))
+    p_kombi.add_argument("--gateway-channel", type=int, default=0, help=tr("cli.main.j533_rscan0_sub_bus_channel_default_0"))
+    p_kombi.add_argument("-o", "--output", help=tr("cli.main.output_file_path_bin_json"))
+    p_kombi.add_argument("--output-dir", help=tr("cli.main.base_output_directory_session"))
     p_kombi.add_argument(
         "--allow-dpdu-driver",
         action="store_true",
-        help=tr("Разрешить установленный драйвер D-PDU непроверенной версии (он перепрошьёт VCI под себя)",
-                "Allow an unverified installed D-PDU driver version (it reflashes the VCI to its own version)"),
+        help=tr("cli.main.allow_unverified_installed_d_pdu_driver_version"),
     )
     p_kombi.set_defaults(func=cmd_kombi)
 
     p_bcm = _add(
         "bcm",
-        tr(
-            "Работа с блоком бортовой сети 09 BCM / J519 (5Q0 937 084 / 086, MPC5607B): чтение/запись IKA и GFA, адаптация радиоключей FFB (WFS Ch 3)",
-            "09 BCM / J519 Central Electrics (5Q0 937 084 / 086, MPC5607B): read/write IKA & GFA, FFB remote key adaptation (WFS Ch 3)",
-        ),
+        tr("cli.main.09_bcm_j519_central_electrics_5q0_937"),
     )
     p_bcm.add_argument(
         "bcm_action",
         choices=("status", "read-gfa", "read-keys", "write-keys", "adapt-ffb"),
-        help=tr(
-            "Действие: status, read-gfa, read-keys, write-keys, adapt-ffb",
-            "Action: status, read-gfa, read-keys, write-keys, adapt-ffb",
-        ),
+        help=tr("cli.main.action_status_read_gfa_read_keys_write"),
     )
-    p_bcm.add_argument("--port", help=tr("Порт CAN-адаптера (для dpdu / j2534 можно не указывать)", "CAN adapter port (optional for dpdu / j2534)"))
+    p_bcm.add_argument("--port", help=tr("cli.main.can_adapter_port_optional_dpdu_j2534"))
     p_bcm.add_argument("--interface", choices=iface_choices, default="slcan")
-    p_bcm.add_argument("--via-gateway", action="store_true", help=tr("Работать через диагностический CAN шлюза J533 (RAM-мост ch3 ↔ ch0 для XCP/WFS)", "Access BCM through J533 gateway Diagnosis CAN (RAM-Bridge ch3 ↔ ch0 for XCP/WFS)"))
-    p_bcm.add_argument("--gateway-channel", type=int, default=0, help=tr("Канал RSCAN0 шлюза J533 (по умолчанию 0 — Komfort CAN)", "J533 RSCAN0 sub-bus channel (default 0 — Komfort CAN)"))
+    p_bcm.add_argument("--via-gateway", action="store_true", help=tr("cli.main.access_bcm_through_j533_gateway_diagnosis_can"))
+    p_bcm.add_argument("--gateway-channel", type=int, default=0, help=tr("cli.main.j533_rscan0_sub_bus_channel_default_0"))
     p_bcm.add_argument(
         "--profile",
         choices=("ea_0511", "dg_0312", "dd_0273", "bq_0212", "bl_0175", "ac_0137", "s_0112"),
-        help=tr(
-            "Явный профиль адресов ОЗУ BCM (ea_0511, dg_0312, dd_0273, bq_0212, bl_0175, ac_0137 или s_0112)",
-            "Explicit BCM RAM profile (ea_0511, dg_0312, dd_0273, bq_0212, bl_0175, ac_0137, or s_0112)",
-        ),
+        help=tr("cli.main.explicit_bcm_ram_profile_ea_0511_dg"),
     )
-    p_bcm.add_argument("--current-ika", help=tr("Текущий 16-байтный IKA блока BCM (32 hex) для write-keys", "Current 16-byte BCM IKA (32 hex) for write-keys"))
-    p_bcm.add_argument("--new-ika", help=tr("Новый 16-байтный IKA (32 hex) для записи в DID 0x00BE", "New 16-byte IKA (32 hex) to write to DID 0x00BE"))
-    p_bcm.add_argument("--new-gfa", "--gfa", dest="new_gfa", help=tr("16-байтный групповой ключ GFA (32 hex) для write-keys (0x00BD) или adapt-ffb", "16-byte vehicle group key GFA (32 hex) for write-keys (0x00BD) or adapt-ffb"))
-    p_bcm.add_argument("--no-reset", action="store_true", help=tr("Не отправлять 11 01 HardReset после write-keys", "Skip 11 01 HardReset after write-keys"))
-    p_bcm.add_argument("--kc", help=tr("16-байтный мастер-ключ иммо K_c панели приборов (32 hex) для adapt-ffb", "16-byte cluster immobilizer master key K_c (32 hex) for adapt-ffb"))
-    p_bcm.add_argument("--k-ffb", dest="k_ffb", help=tr("16-байтный производный секрет радиоканала K_ffb (32 hex)", "16-byte derived FFB secret K_ffb (32 hex)"))
-    p_bcm.add_argument("--cluster-dflash", help=tr("Путь к Dflash.bin (64 КБ) панели приборов 17 FPK_E для adapt-ffb", "Path to 17 FPK_E cluster Dflash.bin (64 KB) for adapt-ffb"))
-    p_bcm.add_argument("--from-live-cluster", action="store_true", help=tr("Считать панель приборов 17 FPK_E по CAN и адаптировать радиоключи FFB в 09 BCM", "Read 17 FPK_E cluster over CAN and adapt FFB remote keys in 09 BCM"))
-    p_bcm.add_argument("--sync-gfa", action="store_true", help=tr("Записать GFA (/1) панели приборов в 09 BCM (2E 00BD) перед адаптацией FFB", "Write cluster GFA (/1) to 09 BCM (2E 00BD) before FFB adaptation"))
-    p_bcm.add_argument("--key", dest="ffb_keys", action="append", metavar="SERIAL[:COUNTER]", help=tr("Серийный ID радиоключа 8 hex (опционально :COUNTER) для adapt-ffb", "FFB key Serial ID 8 hex (optionally :COUNTER) for adapt-ffb"))
-    p_bcm.add_argument("--freq", type=lambda x: int(x, 0), help=tr("Код частоты DID 0x0A65 (0x00=нет, 0x01=315 МГц, 0x02=433.92 МГц, 0x03=434.42 МГц)", "DID 0x0A65 frequency code (0x00=No RF, 0x01=315MHz, 0x02=433.92MHz, 0x03=434.42MHz)"))
-    p_bcm.add_argument("--clear-all", action="store_true", help=tr("Очистить все слоты радиоключей FFB (80 02 00)", "Clear all FFB remote key slots (80 02 00)"))
-    p_bcm.add_argument("-y", "--yes", action="store_true", help=tr("Подтвердить запись в NvM блока 09 BCM (write-keys / adapt-ffb)", "Confirm live 09 BCM NvM write (write-keys / adapt-ffb)"))
-    p_bcm.add_argument("-o", "--output", help=tr("Путь к выходному JSON-файлу", "Output JSON file path"))
-    p_bcm.add_argument("--output-dir", help=tr("Корневая папка для сохранения отчётов сессии 09 BCM (bcm_report.txt / .json)", "Root folder for automatic 09 BCM session reports (bcm_report.txt / .json)"))
+    p_bcm.add_argument("--current-ika", help=tr("cli.main.current_16_byte_bcm_ika_32_hex"))
+    p_bcm.add_argument("--new-ika", help=tr("cli.main.new_16_byte_ika_32_hex_write"))
+    p_bcm.add_argument("--new-gfa", "--gfa", dest="new_gfa", help=tr("cli.main.16_byte_vehicle_group_key_gfa_32"))
+    p_bcm.add_argument("--no-reset", action="store_true", help=tr("cli.main.skip_11_01_hardreset_after_write_keys"))
+    p_bcm.add_argument("--kc", help=tr("cli.main.16_byte_cluster_immobilizer_master_key_k"))
+    p_bcm.add_argument("--k-ffb", dest="k_ffb", help=tr("cli.main.16_byte_derived_ffb_secret_k_ffb"))
+    p_bcm.add_argument("--cluster-dflash", help=tr("cli.main.path_17_fpk_e_cluster_dflash_bin"))
+    p_bcm.add_argument("--from-live-cluster", action="store_true", help=tr("cli.main.read_17_fpk_e_cluster_over_can"))
+    p_bcm.add_argument("--sync-gfa", action="store_true", help=tr("cli.main.write_cluster_gfa_1_09_bcm_2e"))
+    p_bcm.add_argument("--key", dest="ffb_keys", action="append", metavar="SERIAL[:COUNTER]", help=tr("cli.main.ffb_key_serial_id_8_hex_optionally"))
+    p_bcm.add_argument("--freq", type=lambda x: int(x, 0), help=tr("cli.main.did_0x0a65_frequency_code_0x00_no_rf"))
+    p_bcm.add_argument("--clear-all", action="store_true", help=tr("cli.main.clear_all_ffb_remote_key_slots_80"))
+    p_bcm.add_argument("-y", "--yes", action="store_true", help=tr("cli.main.confirm_live_09_bcm_nvm_write_write"))
+    p_bcm.add_argument("-o", "--output", help=tr("cli.main.output_json_file_path"))
+    p_bcm.add_argument("--output-dir", help=tr("cli.main.root_folder_automatic_09_bcm_session_reports"))
     p_bcm.add_argument(
         "--allow-dpdu-driver",
         action="store_true",
-        help=tr("Разрешить установленный драйвер D-PDU непроверенной версии (он перепрошьёт VCI под себя)",
-                "Allow an unverified installed D-PDU driver version (it reflashes the VCI to its own version)"),
+        help=tr("cli.main.allow_unverified_installed_d_pdu_driver_version"),
     )
     p_bcm.set_defaults(func=cmd_bcm)
 
     p_mrr = _add(
         "mrr",
-        tr(
-            "Работа с радаром 13 ACC / MRRevo14F Gen1 & Gen2 (3Q0 / 5Q0 / 3QF, MPC5674K/MPC5675K): чтение памяти по XCP/0x77E, деактивация CP, активация SWaP/FSC, чтение и запись IKA/GFA",
-            "13 ACC Radar / MRRevo14F Gen1 & Gen2 (3Q0 / 5Q0 / 3QF, MPC5674K/MPC5675K): XCP/0x77E memory read, CP deactivation, SWaP/FSC activation, read/write IKA & GFA",
-        ),
+        tr("cli.main.13_acc_radar_mrrevo14f_gen1_gen2_3q0"),
     )
     p_mrr.add_argument(
         "mrr_action",
@@ -3608,114 +3327,94 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "patch-cp",
             "patch-swap",
         ),
-        help=tr(
-            "Действие: status, swap-status, read-keys, write-keys, read-mem, flash-frf, cp-off, cp-restore, swap-on, swap-restore, reset-cp-counter, inspect, patch-cp, patch-swap",
-            "Action: status, swap-status, read-keys, write-keys, read-mem, flash-frf, cp-off, cp-restore, swap-on, swap-restore, reset-cp-counter, inspect, patch-cp, patch-swap",
-        ),
+        help=tr("cli.main.action_status_swap_status_read_keys_write"),
     )
-    p_mrr.add_argument("--port", help=tr("Порт CAN-адаптера", "CAN adapter port"))
+    p_mrr.add_argument("--port", help=tr("cli.main.can_adapter_port"))
     p_mrr.add_argument("--interface", choices=iface_choices, default="slcan")
-    p_mrr.add_argument("--via-gateway", action="store_true", help=tr("Работать через диагностический CAN шлюза J533 (RAM-мост ch3 ↔ ch2 Extended CAN)", "Access MRR through J533 gateway Diagnosis CAN (RAM-Bridge ch3 ↔ ch2 Extended CAN)"))
-    p_mrr.add_argument("--gateway-channel", type=int, default=2, help=tr("Канал RSCAN0 шлюза J533 (по умолчанию 2 — Extended CAN)", "J533 RSCAN0 sub-bus channel (default 2 — Extended CAN)"))
-    p_mrr.add_argument("--profile", type=str.upper, choices=("0130", "0192", "0194", "0196", "0682", "X720", "0771", "0780"), help=tr("Явный профиль ПО радара", "Explicit radar firmware profile"))
-    p_mrr.add_argument("--region", choices=("dflash", "boot", "app", "cflash", "sram", "all"), default="dflash", help=tr("Область памяти для read-mem", "Memory region for read-mem"))
-    p_mrr.add_argument("--address", type=lambda x: int(x, 0), help=tr("Произвольный адрес для read-mem", "Custom start address for read-mem"))
-    p_mrr.add_argument("--length", type=lambda x: int(x, 0), help=tr("Произвольная длина в байтах для read-mem", "Custom byte length for read-mem"))
-    p_mrr.add_argument("--slow", action="store_true", help=tr("Использовать стандартный XCP SHORT_UPLOAD вместо быстрого драйвера 0x77E", "Use standard XCP SHORT_UPLOAD instead of fast 0x77E burst driver"))
-    p_mrr.add_argument("--current-ika", help=tr("Текущий 16-байтный IKA радара (32 hex) для write-keys (если не указан — считывается по XCP)", "Current 16-byte radar IKA (32 hex) for write-keys (auto-read via XCP if omitted)"))
-    p_mrr.add_argument("--new-ika", help=tr("Новый 16-байтный IKA (32 hex) для записи в DID 0x00BE", "New 16-byte IKA (32 hex) to write to DID 0x00BE"))
-    p_mrr.add_argument("--new-gfa", "--gfa", dest="new_gfa", help=tr("16-байтный групповой ключ GFA (32 hex) для записи в DID 0x00BD", "16-byte vehicle group key GFA (32 hex) to write to DID 0x00BD"))
-    p_mrr.add_argument("--no-reset", action="store_true", help=tr("Не отправлять 11 02 Reset после операции", "Skip 11 02 Reset after operation"))
-    p_mrr.add_argument("--dflash", help=tr("Путь к Dflash.bin (64 КБ) для inspect", "Path to Dflash.bin (64 KB) for inspect"))
-    p_mrr.add_argument("--cflash", "--app", dest="cflash", help=tr("Путь к CodeFlash.bin / Application.bin для inspect, patch-cp, patch-swap, cp-off, cp-restore, swap-on, swap-restore", "Path to CodeFlash.bin / Application.bin for inspect, patch-cp, patch-swap, cp-off, cp-restore, swap-on, swap-restore"))
-    p_mrr.add_argument("--frf", "--odx", dest="frf", help=tr("Путь к заводскому файлу ODIS .frf / .odx для flash-frf или inspect", "Path to factory ODIS .frf / .odx container for flash-frf or inspect"))
-    p_mrr.add_argument("--allow-mismatch", action="store_true", help=tr("Разрешить кросс-прошивку другого номера детали того же МК (flash-frf)", "Allow cross-flashing a different part number on the same MCU (flash-frf)"))
-    p_mrr.add_argument("--recovery", action="store_true", help=tr("Режим восстановления из загрузчика FBLv (если приложение уже стёрто)", "Bootloader recovery mode from FBLv (if application is already erased)"))
-    p_mrr.add_argument("--restore-stock", action="store_true", help=tr("Вернуть заводскую проверку CP / SWaP в patch-cp / patch-swap", "Restore stock CP / SWaP check in patch-cp / patch-swap"))
-    p_mrr.add_argument("--swap-package", type=int, default=6, choices=(0, 1, 2, 4, 5, 6), help=tr("Индекс пакета SWaP Поколения 1 (0130..0196: 6=0x10003800 ACC High Stop&Go, 5=0x10003700 ACC High FTS, 4=0x10003600 ACC High Basis, 2=0x10003300 ACC Low Stop&Go, 1=0x10003200 ACC Low FTS, 0=0x10003100 ACC Low Basis)", "Gen 1 SWaP package index (0130..0196: 6=0x10003800 ACC High Stop&Go, 5=0x10003700 ACC High FTS, 4=0x10003600 ACC High Basis, 2=0x10003300 ACC Low Stop&Go, 1=0x10003200 ACC Low FTS, 0=0x10003100 ACC Low Basis)"))
-    p_mrr.add_argument("--swap-groups", default="8,3,4,7", help=tr("Варианты 4 групп SWaP Поколения 2 g0,g1,g2,g3 (0682/X720/0771/0780; по умолчанию 8,3,4,7)", "Gen 2 SWaP 4-group variants g0,g1,g2,g3 (0682/X720/0771/0780; default 8,3,4,7)"))
-    p_mrr.add_argument("--force", action="store_true", help=tr("Принудительно перепрошить секторы даже при совпадении SHA-256", "Force sector reflash even if SHA-256 already matches"))
-    p_mrr.add_argument("-y", "--yes", action="store_true", help=tr("Подтвердить запись во Flash / NvM (cp-off / cp-restore / swap-on / swap-restore / write-keys / reset-cp-counter)", "Confirm live Flash / NvM write (cp-off / cp-restore / swap-on / swap-restore / write-keys / reset-cp-counter)"))
-    p_mrr.add_argument("-o", "--output", help=tr("Путь к выходному файлу (.bin или .json)", "Output file path (.bin or .json)"))
-    p_mrr.add_argument("--output-dir", help=tr("Базовая папка сессии", "Base session output directory"))
+    p_mrr.add_argument("--via-gateway", action="store_true", help=tr("cli.main.access_mrr_through_j533_gateway_diagnosis_can"))
+    p_mrr.add_argument("--gateway-channel", type=int, default=2, help=tr("cli.main.j533_rscan0_sub_bus_channel_default_2"))
+    p_mrr.add_argument("--profile", type=str.upper, choices=("0130", "0192", "0194", "0196", "0682", "X720", "0771", "0780"), help=tr("cli.main.explicit_radar_firmware_profile"))
+    p_mrr.add_argument("--region", choices=("dflash", "boot", "app", "cflash", "sram", "all"), default="dflash", help=tr("cli.main.memory_region_read_mem"))
+    p_mrr.add_argument("--address", type=lambda x: int(x, 0), help=tr("cli.main.custom_start_address_read_mem"))
+    p_mrr.add_argument("--length", type=lambda x: int(x, 0), help=tr("cli.main.custom_byte_length_read_mem"))
+    p_mrr.add_argument("--slow", action="store_true", help=tr("cli.main.use_standard_xcp_short_upload_instead_fast"))
+    p_mrr.add_argument("--current-ika", help=tr("cli.main.current_16_byte_radar_ika_32_hex"))
+    p_mrr.add_argument("--new-ika", help=tr("cli.main.new_16_byte_ika_32_hex_write"))
+    p_mrr.add_argument("--new-gfa", "--gfa", dest="new_gfa", help=tr("cli.main.16_byte_vehicle_group_key_gfa_32_2"))
+    p_mrr.add_argument("--no-reset", action="store_true", help=tr("cli.main.skip_11_02_reset_after_operation"))
+    p_mrr.add_argument("--dflash", help=tr("cli.main.path_dflash_bin_64_kb_inspect"))
+    p_mrr.add_argument("--cflash", "--app", dest="cflash", help=tr("cli.main.path_codeflash_bin_application_bin_inspect_patch"))
+    p_mrr.add_argument("--frf", "--odx", dest="frf", help=tr("cli.main.path_factory_odis_frf_odx_container_flash"))
+    p_mrr.add_argument("--allow-mismatch", action="store_true", help=tr("cli.main.allow_cross_flashing_different_part_number_same"))
+    p_mrr.add_argument("--recovery", action="store_true", help=tr("cli.main.bootloader_recovery_mode_fblv_if_application"))
+    p_mrr.add_argument("--restore-stock", action="store_true", help=tr("cli.main.restore_stock_cp_swap_check_patch_cp"))
+    p_mrr.add_argument("--swap-package", type=int, default=6, choices=(0, 1, 2, 4, 5, 6), help=tr("cli.main.gen_1_swap_package_index_0130_0196"))
+    p_mrr.add_argument("--swap-groups", default="8,3,4,7", help=tr("cli.main.gen_2_swap_4_group_variants_g0"))
+    p_mrr.add_argument("--force", action="store_true", help=tr("cli.main.force_sector_reflash_even_if_sha_256"))
+    p_mrr.add_argument("-y", "--yes", action="store_true", help=tr("cli.main.confirm_live_flash_nvm_write_cp_off"))
+    p_mrr.add_argument("-o", "--output", help=tr("cli.main.output_file_path_bin_json"))
+    p_mrr.add_argument("--output-dir", help=tr("cli.main.base_session_output_directory"))
     p_mrr.add_argument(
         "--allow-dpdu-driver",
         action="store_true",
-        help=tr("Разрешить установленный драйвер D-PDU непроверенной версии (он перепрошьёт VCI под себя)",
-                "Allow an unverified installed D-PDU driver version (it reflashes the VCI to its own version)"),
+        help=tr("cli.main.allow_unverified_installed_d_pdu_driver_version"),
     )
     p_mrr.set_defaults(func=cmd_mrr)
 
     p_ars4b = _add(
         "ars4b",
-        tr(
-            "Радар 13 ACC Continental ARS4B (2Q0 907 572, NXP S32R274): чтение памяти по XCP, состояние CP/SWaP, чтение и запись IKA/GFA, запись образа приложения через загрузчик VFBL, офлайн-патч CP/SWaP",
-            "Continental ARS4B 13 ACC radar (2Q0 907 572, NXP S32R274): XCP memory read, CP/SWaP state, IKA/GFA read and write, application image write through the VFBL bootloader, offline CP/SWaP patch",
-        ),
+        tr("cli.main.continental_ars4b_13_acc_radar_2q0_907"),
     )
     p_ars4b.add_argument(
         "ars4b_action",
         choices=("status", "read-keys", "read-mem", "read-app", "write-keys", "flash-app", "auto-patch", "inspect", "patch"),
-        help=tr(
-            "Действие: status, read-keys, read-mem, read-app, write-keys, flash-app, auto-patch, inspect, patch",
-            "Action: status, read-keys, read-mem, read-app, write-keys, flash-app, auto-patch, inspect, patch",
-        ),
+        help=tr("cli.main.action_status_read_keys_read_mem_read"),
     )
-    p_ars4b.add_argument("--port", help=tr("Порт CAN-адаптера", "CAN adapter port"))
+    p_ars4b.add_argument("--port", help=tr("cli.main.can_adapter_port"))
     p_ars4b.add_argument("--interface", choices=iface_choices, default="slcan")
     p_ars4b.add_argument(
         "--via-gateway",
         action="store_true",
-        help=tr(
-            "Работать через диагностический CAN шлюза J533 (RAM-мост ch3 ↔ ch2 Extended CAN)",
-            "Access ARS4B through J533 gateway Diagnosis CAN (RAM-Bridge ch3 ↔ ch2 Extended CAN)",
-        ),
+        help=tr("cli.main.access_ars4b_through_j533_gateway_diagnosis_can"),
     )
     p_ars4b.add_argument(
         "--gateway-channel",
         type=int,
         default=2,
-        help=tr(
-            "Канал RSCAN0 шлюза J533 (по умолчанию 2 — Extended CAN)",
-            "J533 RSCAN0 sub-bus channel (default 2 — Extended CAN)",
-        ),
+        help=tr("cli.main.j533_rscan0_sub_bus_channel_default_2"),
     )
-    p_ars4b.add_argument("--region", choices=("app", "dflash", "vfbl", "bres"), default="app", help=tr("Область памяти для read-mem", "Memory region for read-mem"))
-    p_ars4b.add_argument("--address", type=lambda x: int(x, 0), help=tr("Произвольный адрес для read-mem", "Custom start address for read-mem"))
-    p_ars4b.add_argument("--length", type=lambda x: int(x, 0), help=tr("Произвольная длина в байтах для read-mem", "Custom byte length for read-mem"))
-    p_ars4b.add_argument("--current-ika", help=tr("Текущий 16-байтный IKA радара (32 hex) для write-keys", "Current 16-byte radar IKA (32 hex) for write-keys"))
-    p_ars4b.add_argument("--new-ika", help=tr("Новый 16-байтный IKA (32 hex) для записи в DID 0x00BE", "New 16-byte IKA (32 hex) to write to DID 0x00BE"))
-    p_ars4b.add_argument("--new-gfa", "--gfa", dest="new_gfa", help=tr("16-байтный групповой ключ GFA (32 hex) для записи в DID 0x00BD", "16-byte vehicle group key GFA (32 hex) to write to DID 0x00BD"))
-    p_ars4b.add_argument("--no-reset", action="store_true", help=tr("Не отправлять 11 02 Reset после записи ключей", "Skip 11 02 Reset after writing keys"))
-    p_ars4b.add_argument("--cflash", "--app", dest="cflash", help=tr("Образ приложения для inspect и patch", "Application image for inspect and patch"))
-    p_ars4b.add_argument("--image", help=tr("Образ приложения для flash-app", "Application image for flash-app"))
-    p_ars4b.add_argument("--driver", help=tr("Образ драйвера флеши DB_30 для flash-app", "DB_30 flash driver image for flash-app"))
-    p_ars4b.add_argument("--check-payload", help=tr("Полезная нагрузка CheckMemory (31 01 02 02) для flash-app", "CheckMemory payload (31 01 02 02) for flash-app"))
-    p_ars4b.add_argument("--no-launch-gate", action="store_true", help=tr("Не ставить задание NvM-блока 6 после записи", "Do not queue the NvM block 6 job after writing"))
-    p_ars4b.add_argument("--swap-groups", help=tr("4 группы FeC/SWaP g0,g1,g2,g3 (1000900x..1000930x, напр. 8,3,5,7 или 8,0,5,0)", "4 FeC/SWaP groups g0,g1,g2,g3 (1000900x..1000930x, e.g. 8,3,5,7 or 8,0,5,0)"))
-    p_ars4b.add_argument("--swap-level", type=int, default=3, help=tr("Единый уровень SWaP для patch (устаревший режим, если не задан --swap-groups)", "Uniform SWaP level for patch (legacy mode when --swap-groups is not set)"))
-    p_ars4b.add_argument("--no-dflash", action="store_true", help=tr("Не считывать DataFlash при read-app / auto-patch", "Do not read DataFlash in read-app / auto-patch"))
-    p_ars4b.add_argument("--no-swap", action="store_true", help=tr("Не менять уровень SWaP в auto-patch", "Do not change the SWaP level in auto-patch"))
-    p_ars4b.add_argument("--suppress-cp-errors", action="store_true", help=tr("Погасить ошибки автомата CP (U110000, U110100, U111400 и связанные) в patch / auto-patch", "Suppress CP automaton fault codes (U110000, U110100, U111400 and related) in patch / auto-patch"))
-    p_ars4b.add_argument("--no-cp", action="store_true", help=tr("Не отключать защиту компонентов в patch", "Do not disable component protection in patch"))
-    p_ars4b.add_argument("--no-self-check", action="store_true", help=tr("Не обходить самопроверку CRC приложения в patch", "Do not bypass the application CRC self-check in patch"))
-    p_ars4b.add_argument("-y", "--yes", action="store_true", help=tr("Подтвердить запись ключей / прошивки", "Confirm live key / firmware write"))
-    p_ars4b.add_argument("-o", "--output", help=tr("Путь к выходному файлу (.bin или .json)", "Output file path (.bin or .json)"))
-    p_ars4b.add_argument("--output-dir", help=tr("Базовая папка сессии", "Base session output directory"))
+    p_ars4b.add_argument("--region", choices=("app", "dflash", "vfbl", "bres"), default="app", help=tr("cli.main.memory_region_read_mem"))
+    p_ars4b.add_argument("--address", type=lambda x: int(x, 0), help=tr("cli.main.custom_start_address_read_mem"))
+    p_ars4b.add_argument("--length", type=lambda x: int(x, 0), help=tr("cli.main.custom_byte_length_read_mem"))
+    p_ars4b.add_argument("--current-ika", help=tr("cli.main.current_16_byte_radar_ika_32_hex_2"))
+    p_ars4b.add_argument("--new-ika", help=tr("cli.main.new_16_byte_ika_32_hex_write"))
+    p_ars4b.add_argument("--new-gfa", "--gfa", dest="new_gfa", help=tr("cli.main.16_byte_vehicle_group_key_gfa_32_2"))
+    p_ars4b.add_argument("--no-reset", action="store_true", help=tr("cli.main.skip_11_02_reset_after_writing_keys"))
+    p_ars4b.add_argument("--cflash", "--app", dest="cflash", help=tr("cli.main.application_image_inspect_patch"))
+    p_ars4b.add_argument("--image", help=tr("cli.main.application_image_flash_app"))
+    p_ars4b.add_argument("--driver", help=tr("cli.main.db_30_flash_driver_image_flash_app"))
+    p_ars4b.add_argument("--check-payload", help=tr("cli.main.checkmemory_payload_31_01_02_02_flash"))
+    p_ars4b.add_argument("--no-launch-gate", action="store_true", help=tr("cli.main.do_not_queue_nvm_block_6_job"))
+    p_ars4b.add_argument("--swap-groups", help=tr("cli.main.4_fec_swap_groups_g0_g1_g2"))
+    p_ars4b.add_argument("--swap-level", type=int, default=3, help=tr("cli.main.uniform_swap_level_patch_legacy_mode_when"))
+    p_ars4b.add_argument("--no-dflash", action="store_true", help=tr("cli.main.do_not_read_dataflash_read_app_auto"))
+    p_ars4b.add_argument("--no-swap", action="store_true", help=tr("cli.main.do_not_change_swap_level_auto_patch"))
+    p_ars4b.add_argument("--suppress-cp-errors", action="store_true", help=tr("cli.main.suppress_cp_automaton_fault_codes_u110000_u110100"))
+    p_ars4b.add_argument("--no-cp", action="store_true", help=tr("cli.main.do_not_disable_component_protection_patch"))
+    p_ars4b.add_argument("--no-self-check", action="store_true", help=tr("cli.main.do_not_bypass_application_crc_self_check"))
+    p_ars4b.add_argument("-y", "--yes", action="store_true", help=tr("cli.main.confirm_live_key_firmware_write"))
+    p_ars4b.add_argument("-o", "--output", help=tr("cli.main.output_file_path_bin_json"))
+    p_ars4b.add_argument("--output-dir", help=tr("cli.main.base_session_output_directory"))
     p_ars4b.add_argument(
         "--allow-dpdu-driver",
         action="store_true",
-        help=tr("Разрешить установленный драйвер D-PDU непроверенной версии (он перепрошьёт VCI под себя)",
-                "Allow an unverified installed D-PDU driver version (it reflashes the VCI to its own version)"),
+        help=tr("cli.main.allow_unverified_installed_d_pdu_driver_version"),
     )
     p_ars4b.set_defaults(func=cmd_ars4b)
 
     p_elv = _add(
         "elv",
-        tr(
-            "Работа с блокиратором руля 2B ELV / J764: Marquardt 3Q0 905 861 (Renesas V850) — чтение 32 КБ Data Flash по CAN, адаптация WFS5 (2E 02E2), сброс в Virgin, сброс IDac (2E 02E1), офлайн-правка DFLASH 32/64 КБ; Marquardt EV_ELVMarqMQBA0 (ST SPC560D) — чтение 64 КБ Data Flash по CAN (read-dflash-spc)",
-            "2B ELV / J764 Steering Column Lock: Marquardt 3Q0 905 861 (Renesas V850) — CAN 32 KB Data Flash read, WFS5 adaptation (2E 02E2), Virgin reset, IDac reset (2E 02E1), offline 32/64 KB DFLASH tools; Marquardt EV_ELVMarqMQBA0 (ST SPC560D) — CAN 64 KB Data Flash read (read-dflash-spc)",
-        ),
+        tr("cli.main.2b_elv_j764_steering_column_lock_marquardt"),
     )
     p_elv.add_argument(
         "elv_action",
@@ -3733,50 +3432,43 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "virginize-dflash",
             "adapt-dflash",
         ),
-        help=tr(
-            "Действие: status, read-dflash, read-dflash-spc, read-idp, adapt, virginize, reset-idac, check-bootloader, clear-dtc, inspect, virginize-dflash, adapt-dflash",
-            "Action: status, read-dflash, read-dflash-spc, read-idp, adapt, virginize, reset-idac, check-bootloader, clear-dtc, inspect, virginize-dflash, adapt-dflash",
-        ),
+        help=tr("cli.main.action_status_read_dflash_read_dflash_spc"),
     )
-    p_elv.add_argument("--port", help=tr("Порт CAN-адаптера", "CAN adapter port"))
+    p_elv.add_argument("--port", help=tr("cli.main.can_adapter_port"))
     p_elv.add_argument("--interface", choices=iface_choices, default="slcan")
-    p_elv.add_argument("--via-gateway", action="store_true", help=tr("Работать через диагностический CAN шлюза J533 (RAM-мост ch3 ↔ ch0 Komfort CAN)", "Access ELV through J533 gateway Diagnosis CAN (RAM-Bridge ch3 ↔ ch0 Komfort CAN)"))
-    p_elv.add_argument("--gateway-channel", type=int, default=0, help=tr("Канал RSCAN0 шлюза J533 (по умолчанию 0 — Komfort CAN)", "J533 RSCAN0 sub-bus channel (default 0 — Komfort CAN)"))
-    p_elv.add_argument("--dflash", help=tr("Путь к дампу Data Flash ELV (32 КБ или 64 КБ) для inspect / virginize-dflash / adapt-dflash", "Path to ELV Data Flash dump (32 KB or 64 KB) for inspect / virginize-dflash / adapt-dflash"))
-    p_elv.add_argument("--pflash", help=tr("Опциональный путь к PFLASH ELV (256 КБ или сектор 0x3FC00..0x3FFFF 1 КБ) для расчёта нестандартного seed10", "Optional path to ELV PFLASH (256 KB or 1 KB 0x3FC00..0x3FFFF sector) to derive a custom seed10"))
-    p_elv.add_argument("--seed10", help=tr("Опциональный 10-байтный ключ seed10 EEH (20 hex) для нестандартной шифрации Data Flash", "Optional 10-byte EEH seed10 key (20 hex) for custom Data Flash encryption"))
-    p_elv.add_argument("--cluster-dflash", help=tr("Путь к Dflash.bin (64 КБ) панели приборов 17 FPK_E для автозаполнения VIN / Slot A / PowerClass", "Path to 17 FPK_E cluster Dflash.bin (64 KB) to extract VIN / Slot A / PowerClass"))
-    p_elv.add_argument("--cluster-cflash", help=tr("Опциональный Cflash.bin панели приборов 17 FPK_E", "Optional 17 FPK_E cluster Cflash.bin"))
-    p_elv.add_argument("--vin", help=tr("Целевой 17-символьный VIN автомобиля", "Target 17-character vehicle VIN"))
-    p_elv.add_argument("--k5", "--slot-a", dest="k5", help=tr("Новый 16-байтный ключ WFS5 K_5 / Slot A (32 hex)", "New 16-byte WFS5 K_5 / Slot A key (32 hex)"))
-    p_elv.add_argument("--current-k5", help=tr("Текущий 16-байтный ключ K_5 защёлки (32 hex; если не указан — считывается автоматически из Data Flash по CAN)", "Current 16-byte ELV K_5 key (32 hex; auto-read from CAN Data Flash if omitted)"))
-    p_elv.add_argument("--virgin-k5", help=tr("Опциональный 16-байтный транспортный ключ K_5 для Virgin (по умолчанию сохраняется текущий)", "Optional 16-byte Virgin transport K_5 key (keeps current key by default)"))
-    p_elv.add_argument("--power-class", type=_parse_u8_hex, help=tr("Байт PowerClass автомобиля в hex (например 6F или 0x76)", "Vehicle PowerClass byte in hex (e.g. 6F or 0x76)"))
-    p_elv.add_argument("--idac", "--cluster-idac", dest="idac", help=tr("Опциональный 2-байтный IDac приборной панели (4 hex; read-only чтение IDp в read-dflash / read-idp; в adapt-dflash без указания — автообучение 0x00)", "Optional 2-byte instrument cluster IDac (4 hex; read-only IDp probe in read-dflash / read-idp; omit in adapt-dflash for auto-learn 0x00)"))
-    p_elv.add_argument("--reset-idac", action="store_true", help=tr("В read-idp разрешить сброс IDac (2E 02E1) → чтение IDp → возврат в автообучение 0x00 (требует --yes)", "In read-idp allow resetting IDac (2E 02E1) → read IDp → restore auto-learn 0x00 (requires --yes)"))
-    p_elv.add_argument("--lock-cluster-idac", action="store_true", help=tr("В adapt-dflash / read-idp сразу залочить (0xAA) указанный IDac вместо автообучения 0x00", "In adapt-dflash / read-idp lock (0xAA) the supplied cluster IDac instead of restoring auto-learn 0x00"))
-    p_elv.add_argument("--cfg", type=_parse_u8_hex, help=tr("Байт конфигурации WFS5 в hex (например 80 или 0x80, по умолчанию 0x80)", "WFS5 config byte in hex (e.g. 80 or 0x80, default 0x80)"))
-    p_elv.add_argument("--brand", type=_parse_u8_hex, help=tr("Байт бренда WFS5 в hex (например 01 или 0x01, по умолчанию 0x01)", "WFS5 brand byte in hex (e.g. 01 or 0x01, default 0x01)"))
+    p_elv.add_argument("--via-gateway", action="store_true", help=tr("cli.main.access_elv_through_j533_gateway_diagnosis_can"))
+    p_elv.add_argument("--gateway-channel", type=int, default=0, help=tr("cli.main.j533_rscan0_sub_bus_channel_default_0"))
+    p_elv.add_argument("--dflash", help=tr("cli.main.path_elv_data_flash_dump_32_kb"))
+    p_elv.add_argument("--pflash", help=tr("cli.main.optional_path_elv_pflash_256_kb_1"))
+    p_elv.add_argument("--seed10", help=tr("cli.main.optional_10_byte_eeh_seed10_key_20"))
+    p_elv.add_argument("--cluster-dflash", help=tr("cli.main.path_17_fpk_e_cluster_dflash_bin_2"))
+    p_elv.add_argument("--cluster-cflash", help=tr("cli.main.optional_17_fpk_e_cluster_cflash_bin"))
+    p_elv.add_argument("--vin", help=tr("cli.main.target_17_character_vehicle_vin"))
+    p_elv.add_argument("--k5", "--slot-a", dest="k5", help=tr("cli.main.new_16_byte_wfs5_k_5_slot"))
+    p_elv.add_argument("--current-k5", help=tr("cli.main.current_16_byte_elv_k_5_key"))
+    p_elv.add_argument("--virgin-k5", help=tr("cli.main.optional_16_byte_virgin_transport_k_5"))
+    p_elv.add_argument("--power-class", type=_parse_u8_hex, help=tr("cli.main.vehicle_powerclass_byte_hex_e_g_6f"))
+    p_elv.add_argument("--idac", "--cluster-idac", dest="idac", help=tr("cli.main.optional_2_byte_instrument_cluster_idac_4"))
+    p_elv.add_argument("--reset-idac", action="store_true", help=tr("cli.main.read_idp_allow_resetting_idac_2e_02e1"))
+    p_elv.add_argument("--lock-cluster-idac", action="store_true", help=tr("cli.main.adapt_dflash_read_idp_lock_0xaa_supplied"))
+    p_elv.add_argument("--cfg", type=_parse_u8_hex, help=tr("cli.main.wfs5_config_byte_hex_e_g_80"))
+    p_elv.add_argument("--brand", type=_parse_u8_hex, help=tr("cli.main.wfs5_brand_byte_hex_e_g_01"))
     p_elv.add_argument(
         "--variant",
         choices=("auto", "spc560d"),
         default="auto",
-        help=tr(
-            "Вариант блока для read-dflash-spc: auto — требовать подтверждения SPC560D по идентификации; spc560d — принудительно (если паспорт не читается или неоднозначен)",
-            "Unit variant for read-dflash-spc: auto — require SPC560D confirmation from identification; spc560d — force it (when the passport is unreadable or ambiguous)",
-        ),
+        help=tr("cli.main.unit_variant_read_dflash_spc_auto_require"),
     )
-    p_elv.add_argument("--no-verify-02f9", action="store_true", help=tr("Пропустить онлайн-проверку криптоподписи 22 02F9 после read-dflash", "Skip live 22 02F9 MAC check after read-dflash"))
-    p_elv.add_argument("--enter-programming", action="store_true", help=tr("В check-bootloader войти в 10 02 и проверить SecurityAccess 27 11/12 (затем 11 01 Reset)", "In check-bootloader enter 10 02 and test SecurityAccess 27 11/12 (then 11 01 Reset)"))
-    p_elv.add_argument("--records", action="store_true", help=tr("Включить полный список всех 47 записей EEELib в вывод JSON", "Include full list of all 47 EEELib records in JSON output"))
-    p_elv.add_argument("-y", "--yes", action="store_true", help=tr("Подтвердить запись/сброс в блоке 2B ELV (adapt / virginize / reset-idac / clear-dtc / check-bootloader --enter-programming)", "Confirm live write/reset on 2B ELV (adapt / virginize / reset-idac / clear-dtc / check-bootloader --enter-programming)"))
-    p_elv.add_argument("-o", "--output", help=tr("Путь к выходному файлу (.bin или .json)", "Output file path (.bin or .json)"))
-    p_elv.add_argument("--output-dir", help=tr("Базовая папка сессии", "Base session output directory"))
+    p_elv.add_argument("--no-verify-02f9", action="store_true", help=tr("cli.main.skip_live_22_02f9_mac_check_after"))
+    p_elv.add_argument("--enter-programming", action="store_true", help=tr("cli.main.check_bootloader_enter_10_02_test_securityaccess"))
+    p_elv.add_argument("--records", action="store_true", help=tr("cli.main.include_full_list_all_47_eeelib_records"))
+    p_elv.add_argument("-y", "--yes", action="store_true", help=tr("cli.main.confirm_live_write_reset_2b_elv_adapt"))
+    p_elv.add_argument("-o", "--output", help=tr("cli.main.output_file_path_bin_json"))
+    p_elv.add_argument("--output-dir", help=tr("cli.main.base_session_output_directory"))
     p_elv.add_argument(
         "--allow-dpdu-driver",
         action="store_true",
-        help=tr("Разрешить установленный драйвер D-PDU непроверенной версии (он перепрошьёт VCI под себя)",
-                "Allow an unverified installed D-PDU driver version (it reflashes the VCI to its own version)"),
+        help=tr("cli.main.allow_unverified_installed_d_pdu_driver_version"),
     )
     p_elv.set_defaults(func=cmd_elv)
 
@@ -3812,7 +3504,7 @@ def main(argv: list[str] | None = None) -> int:
         print(format_startup_banner(Style(err_color)), file=sys.stderr)
         return args.func(args)
     except (ValueError, RuntimeError, OSError) as exc:
-        print(f"\n✗ {tr('Ошибка', 'Error')}: {exc}", file=sys.stderr)
+        print(f"\n✗ {tr("common.error")}: {exc}", file=sys.stderr)
         print(_issue_hint(), file=sys.stderr)
         return 1
     except Exception:  # noqa: BLE001 - an unexpected error: keep the traceback, point at the issue tracker
@@ -3824,12 +3516,7 @@ def main(argv: list[str] | None = None) -> int:
 def _issue_hint() -> str:
     from contitool.report import ISSUES_PAGE
 
-    return tr(
-        f"Если причина непонятна — опишите проблему в GitHub Issues: {ISSUES_PAGE}\n"
-        "Приложите журналы операции из папки contitool_runs (без дампов *.bin). В личные сообщения автору не пишите.",
-        f"If the cause is unclear, open an issue on GitHub: {ISSUES_PAGE}\n"
-        "Attach the operation logs from the contitool_runs folder (not the *.bin dumps). Please do not message the author.",
-    )
+    return tr("cli.main.if_cause_unclear_open_issue_github_issues", issues_page=ISSUES_PAGE)
 
 
 if __name__ == "__main__":

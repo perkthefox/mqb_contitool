@@ -1,18 +1,12 @@
-"""CAN Bus Topology & Multi-ECU Workbench Screen.
-
-Displays the discovered CAN topology with a live vector schematic and structured ECU cards:
-  - **Level 2 (Via J533 Gateway)**: Master J533 (`19 · 0x710/0x77A`) + connected slaves behind it
-    (`17` Kombi / FPK_E `0x714/0x77E`, `09` BCM `0x70E/0x778`) with transparent RAM-Bridge status (`ch3 ↔ ch0`).
-  - **Level 1 (Direct CAN)**: Direct bench connection to individual ECUs.
-"""
+"""Review a CAN scan, select a unit and open its corresponding workspace."""
 
 from __future__ import annotations
 
 import os
+from datetime import datetime
 from typing import Any
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -31,12 +25,14 @@ from contitool.can.ecus import (
     can_uds_clear_dtc,
     can_uds_read_dtc,
 )
-from contitool.gui import theme
+from contitool.gui import motion
 from contitool.gui.connection import CanConnection, ensure_ready
+from contitool.gui.diagnostics import ScanFaults
 from contitool.gui.screens.fpke import FpkeDtcDialog
 from contitool.gui.theme import mono_font, set_tone, ui_font
 from contitool.gui.widgets.page import (
     Callout,
+    CurrentStack,
     Section,
     button,
     group_label,
@@ -44,201 +40,9 @@ from contitool.gui.widgets.page import (
     status_readout,
     vdivider,
 )
+from contitool.gui.widgets.topology import ScanTree
 from contitool.gui.worker import OperationRunner
 from contitool.i18n import subscribe_lang_change, tr
-
-
-class _LiveTopologyDiagram(QWidget):
-    """Antialiased vector schematic visualizing the actually discovered CAN nodes and bridge route."""
-
-    def __init__(self, scan_result: BusScanResult, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._res = scan_result
-        n_slaves = max(1, len(scan_result.slaves)) if scan_result.topology == "gateway" else max(1, len(scan_result.ecus))
-        self.setFixedHeight(max(78, 22 + n_slaves * 34))
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-
-    def paintEvent(self, _event: Any) -> None:  # noqa: N802
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-
-        w, h = float(self.width()), float(self.height())
-        bg = QPainterPath()
-        bg.addRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 8.0, 8.0)
-        p.fillPath(bg, QColor("#121317"))
-        p.setPen(QPen(QColor("#23262F"), 1.0))
-        p.drawPath(bg)
-
-        cy = h / 2.0
-        f_title = mono_font(11, bold=True)
-        f_sub = mono_font(10)
-        pad = 18.0
-
-        def draw_box(x: float, y: float, bw: float, bh: float, title: str, sub: str, accent: str) -> QRectF:
-            rect = QRectF(x, y, bw, bh)
-            path = QPainterPath()
-            path.addRoundedRect(rect, 6.0, 6.0)
-            fill = "#16251F" if accent == theme.OK else ("#172236" if accent == theme.ACCENT else "#1A1C23")
-            p.fillPath(path, QColor(fill))
-            p.setPen(QPen(QColor(accent), 1.25))
-            p.drawPath(path)
-            p.setFont(f_title)
-            p.setPen(QColor(theme.TEXT))
-            p.drawText(QRectF(x + 9, y + 4, bw - 18, bh * 0.48), Qt.AlignmentFlag.AlignVCenter, title)
-            p.setFont(f_sub)
-            p.setPen(QColor(accent if accent != "#3C4252" else theme.TEXT_MUTED))
-            p.drawText(QRectF(x + 9, y + bh * 0.48, bw - 18, bh * 0.46), Qt.AlignmentFlag.AlignVCenter, sub)
-            return rect
-
-        def draw_arrow(x1: float, y1: float, x2: float, y2: float, color: str, dashed: bool = False) -> None:
-            pen = QPen(QColor(color), 1.4)
-            if dashed:
-                pen.setStyle(Qt.PenStyle.DashLine)
-            p.setPen(pen)
-            p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
-            p.setPen(QPen(QColor(color), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawLine(QPointF(x2 - 5.0, y2 - 3.0), QPointF(x2, y2))
-            p.drawLine(QPointF(x2 - 5.0, y2 + 3.0), QPointF(x2, y2))
-
-        host_w = min(148.0, w * 0.17)
-        node_h = 46.0
-        iface_lbl = (self._res.interface or "slcan").upper()
-        host_r = draw_box(pad, cy - node_h / 2.0, host_w, node_h, f"{iface_lbl} 500k", "Diag CAN", "#3C4252")
-
-        if self._res.topology == "gateway" and self._res.gateway is not None:
-            gw = self._res.gateway
-            gw_w = min(210.0, w * 0.25)
-            sl_w = min(230.0, w * 0.27)
-            gw_x = host_r.right() + max(72.0, (w - pad * 2 - host_w - gw_w - sl_w) * 0.40)
-            gw_accent = theme.OK if self._res.gateway_bridge_capable else theme.INFO
-            gw_sub = f"SW {gw.sw_version} (0x710)" if gw.sw_version else "0x710 / 0x77A"
-            gw_r = draw_box(
-                gw_x,
-                cy - node_h / 2.0,
-                gw_w,
-                node_h,
-                f"[19] {gw.part_number}",
-                gw_sub,
-                gw_accent,
-            )
-            draw_arrow(host_r.right() + 5, cy, gw_r.left() - 5, cy, theme.INFO)
-            p.setFont(f_sub)
-            p.setPen(QColor(theme.TEXT_SECONDARY))
-            p.drawText(QRectF(host_r.right() + 4, cy - 16, gw_r.left() - host_r.right() - 8, 14), Qt.AlignmentFlag.AlignCenter, "ch3 Diag")
-
-            slaves = self._res.slaves
-            sl_x = w - pad - sl_w
-            trunk_col = theme.OK if self._res.gateway_bridge_capable else "#4C556B"
-            branch_x = gw_r.right() + (sl_x - gw_r.right()) * 0.62
-            bus_chs = sorted({int(sl.gateway_channel) for sl in slaves if sl.gateway_channel is not None})
-            if bus_chs == [2]:
-                ch_str, bus_name = "ch2", "Extended CAN"
-            elif 0 in bus_chs and 2 in bus_chs:
-                ch_str, bus_name = "ch0/ch2", "Komfort / Extended"
-            elif bus_chs:
-                ch_str = "/".join(f"ch{c}" for c in bus_chs)
-                bus_name = "Komfort CAN"
-            else:
-                ch_str, bus_name = "ch0/ch2", "Komfort / Extended"
-            p.setFont(f_sub)
-            p.setPen(QColor(trunk_col))
-            p.drawText(
-                QRectF(gw_r.right() + 4, cy - 17, branch_x - gw_r.right() - 8, 14),
-                Qt.AlignmentFlag.AlignCenter,
-                f"RAM-Bridge {ch_str}" if self._res.gateway_bridge_capable else "UDS routing",
-            )
-            p.setPen(QColor(theme.TEXT_MUTED))
-            p.drawText(
-                QRectF(gw_r.right() + 4, cy + 3, branch_x - gw_r.right() - 8, 14),
-                Qt.AlignmentFlag.AlignCenter,
-                bus_name,
-            )
-
-            if slaves:
-                row_h = 28.0
-                gap_y = 6.0
-                total_h = len(slaves) * row_h + (len(slaves) - 1) * gap_y
-                y0 = cy - total_h / 2.0
-                ys = [y0 + i * (row_h + gap_y) + row_h / 2.0 for i in range(len(slaves))]
-
-                p.setPen(QPen(QColor(trunk_col), 1.4))
-                p.drawLine(QPointF(gw_r.right() + 5, cy), QPointF(branch_x, cy))
-                p.drawLine(QPointF(branch_x, min(ys)), QPointF(branch_x, max(ys)))
-
-                for idx, sl in enumerate(slaves):
-                    ry = y0 + idx * (row_h + gap_y)
-                    rect = QRectF(sl_x, ry, sl_w, row_h)
-                    col = (
-                        theme.CAN
-                        if sl.kind in ("fpke", "kombi")
-                        else (
-                            theme.ACCENT
-                            if sl.kind in ("mrr", "ars4b")
-                            else (theme.WARN if sl.kind == "elv" else theme.INFO)
-                        )
-                    )
-                    draw_arrow(branch_x, rect.center().y(), rect.left() - 5, rect.center().y(), col if sl.memory_access_available else "#586278", dashed=not sl.memory_access_available)
-                    sp = QPainterPath()
-                    sp.addRoundedRect(rect, 5.0, 5.0)
-                    p.fillPath(sp, QColor("#1A1C23"))
-                    p.setPen(QPen(QColor(col if sl.memory_access_available else "#363B48"), 1.1))
-                    p.drawPath(sp)
-                    p.setFont(f_title)
-                    p.setPen(QColor(col))
-                    p.drawText(QRectF(rect.x() + 8, rect.y(), 24, rect.height()), Qt.AlignmentFlag.AlignVCenter, sl.diag_addr)
-                    p.setFont(f_sub)
-                    p.setPen(QColor(theme.TEXT))
-                    p.drawText(
-                        QRectF(rect.x() + 30, rect.y(), rect.width() - 86, rect.height()),
-                        Qt.AlignmentFlag.AlignVCenter,
-                        sl.part_number,
-                    )
-                    p.setPen(QColor(theme.TEXT_MUTED))
-                    p.drawText(
-                        QRectF(rect.right() - 56, rect.y(), 48, rect.height()),
-                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
-                        f"0x{sl.uds_tx_id:03X}",
-                    )
-            else:
-                draw_arrow(gw_r.right() + 5, cy, sl_x - 5, cy, "#3A4050", dashed=True)
-                sp = QPainterPath()
-                rect = QRectF(sl_x, cy - 14, sl_w, 28)
-                sp.addRoundedRect(rect, 5.0, 5.0)
-                p.fillPath(sp, QColor("#16181D"))
-                p.setPen(QPen(QColor("#2A2E38"), 1.0, Qt.PenStyle.DashLine))
-                p.drawPath(sp)
-                p.setFont(f_sub)
-                p.setPen(QColor(theme.TEXT_MUTED))
-                empty_lbl = (
-                    tr("Ведомые не опрашивались", "Slaves not probed")
-                    if self._res.scanned_targets == ("j533",)
-                    else tr("Ведомые не найдены", "No slaves detected")
-                )
-                p.drawText(rect, Qt.AlignmentFlag.AlignCenter, empty_lbl)
-        else:
-            ecus = self._res.ecus
-            sl_w = min(260.0, w * 0.36)
-            sl_x = w - pad - sl_w
-            row_h = 34.0
-            gap_y = 6.0
-            total_h = len(ecus) * row_h + max(0, len(ecus) - 1) * gap_y
-            y0 = cy - total_h / 2.0
-            for idx, ecu in enumerate(ecus):
-                ry = y0 + idx * (row_h + gap_y)
-                col = (
-                    theme.CAN
-                    if ecu.kind in ("fpke", "kombi")
-                    else (
-                        theme.ACCENT
-                        if ecu.kind in ("mrr", "ars4b")
-                        else (theme.WARN if ecu.kind == "elv" else theme.OK)
-                    )
-                )
-                r_e = draw_box(sl_x, ry, sl_w, row_h, f"[{ecu.diag_addr}] {ecu.part_number}", f"0x{ecu.uds_tx_id:03X} → 0x{ecu.uds_rx_id:03X}", col)
-                draw_arrow(host_r.right() + 6, cy, r_e.left() - 6, r_e.center().y(), col)
-
-        p.end()
 
 
 class BusScreen(QWidget):
@@ -268,6 +72,8 @@ class BusScreen(QWidget):
         self.conn = conn
         self.runner = runner
         self.scan_result: BusScanResult | None = None
+        self._selected_address = ""
+        self._scan_time = ""
         self.target_kind: str = "all"
         self.j533_loaded: bool = False
         self.fpke_loaded: bool = False
@@ -276,8 +82,7 @@ class BusScreen(QWidget):
         self.mrr_loaded: bool = False
         self.ars4b_loaded: bool = False
         self.elv_loaded: bool = False
-        self._dtc_cache: dict[str, list[dict[str, Any]]] = {}
-        self._status_cache: dict[str, tuple[str, str]] = {}
+        self._faults: dict[str, ScanFaults] = {}
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -287,7 +92,6 @@ class BusScreen(QWidget):
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         outer.addWidget(self.scroll, 1)
 
         self.conn.changed.connect(self.refresh)
@@ -301,14 +105,18 @@ class BusScreen(QWidget):
         return self.scan_result is not None and bool(self.scan_result.ecus)
 
     def set_scan_result(self, result: BusScanResult) -> None:
+        # A previous scan can contain a different physical ECU at the same address.
+        self._faults.clear()
+        self._scan_time = datetime.now().strftime("%H:%M:%S")
         self.scan_result = result
         self.refresh()
 
     def clear_scan(self) -> None:
         if self.scan_result is not None:
             self.scan_result = None
-            self._dtc_cache.clear()
-            self._status_cache.clear()
+            self._selected_address = ""
+            self._scan_time = ""
+            self._faults.clear()
             self.refresh()
 
     def set_loaded_flags(
@@ -364,11 +172,14 @@ class BusScreen(QWidget):
         lay.addWidget(self.lbl_topology, 0, Qt.AlignmentFlag.AlignVCenter)
         lay.addStretch(1)
 
-        self.btn_scan = button("", "PrimaryBtn", slot=self._emit_scan)
+        self.lbl_time = QLabel()
+        self.lbl_time.setObjectName("Hint")
+        lay.addWidget(self.lbl_time)
+        self.btn_scan = button("", slot=self._emit_scan, symbol="refresh")
         self.btn_scan.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_scan.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
-        self.btn_back = button("", "GhostBtn", slot=self.back_requested.emit)
+        self.btn_back = button("", "GhostBtn", slot=self.back_requested.emit, symbol="home")
         self.btn_back.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_back.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
@@ -383,28 +194,30 @@ class BusScreen(QWidget):
         if not _qt_valid(self):
             return
         busy = self.runner.is_busy
-        self.btn_scan.setText(tr("Сканировать", "Rescan") if self.has_scan else tr("Сканировать шину", "Scan bus"))
+        self.btn_scan.setText(tr("ui.bus.rescan") if self.has_scan else tr("ui.bus.scan_bus"))
         self.btn_scan.setEnabled(not busy)
-        self.btn_back.setText(tr("На главную", "Start"))
+        self.btn_back.setText(tr("ui.bus.select_ecu"))
+        self.lbl_time.setText(tr("ui.bus.last_scan") + "  " + self._scan_time)
+        self.lbl_time.setVisible(bool(self._scan_time))
 
         res = self.scan_result
         if res is None or not res.ecus:
-            self.lbl_title.setText(tr("Шина CAN", "CAN Bus"))
-            self.lbl_topology.setText(tr("Нет данных", "Idle"))
+            self.lbl_title.setText(tr("ui.bus.can_bus"))
+            self.lbl_topology.setText(tr("ui.bus.idle"))
             set_tone(self.lbl_topology, "muted")
         elif res.topology == "gateway":
-            self.lbl_title.setText(tr(f"Шина CAN ({len(res.ecus)})", f"CAN Bus ({len(res.ecus)})"))
+            self.lbl_title.setText(tr("ui.bus.can_bus_ecus_count", ecus_count=len(res.ecus)))
             if res.gateway_bridge_capable:
                 bus_chs = sorted({int(sl.gateway_channel) for sl in res.slaves if sl.gateway_channel is not None})
                 ch_s = "/".join(f"ch{c}" for c in bus_chs) if bus_chs else "ch0/ch2"
-                self.lbl_topology.setText(tr(f"Через шлюз (RAM-мост {ch_s})", f"Via gateway (RAM-Bridge {ch_s})"))
+                self.lbl_topology.setText(tr("ui.bus.via_gateway_ram_bridge_ch_s", ch_s=ch_s))
                 set_tone(self.lbl_topology, "ok")
             else:
-                self.lbl_topology.setText(tr("Через шлюз (UDS)", "Via gateway (UDS)"))
+                self.lbl_topology.setText(tr("ui.bus.via_gateway_uds"))
                 set_tone(self.lbl_topology, "info")
         else:
-            self.lbl_title.setText(tr(f"Прямой CAN ({len(res.ecus)})", f"Direct CAN ({len(res.ecus)})"))
-            self.lbl_topology.setText(tr("Прямое подключение", "Direct connection"))
+            self.lbl_title.setText(tr("ui.bus.direct_can_ecus_count", ecus_count=len(res.ecus)))
+            self.lbl_topology.setText(tr("ui.bus.direct_connection"))
             set_tone(self.lbl_topology, "info")
         self.lbl_topology.setVisible(True)
 
@@ -413,142 +226,121 @@ class BusScreen(QWidget):
     def _render_body(self) -> None:
         page = QWidget()
         page.setObjectName("PageCanvas")
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(28, 18, 28, 24)
-        lay.setSpacing(12)
-
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 20, 24, 24)
+        layout.setSpacing(16)
         res = self.scan_result
+        self.tree = None
+        self.details = None
         if res is None or not res.ecus:
             empty = Section()
             empty.set_text(
-                tr("Шина CAN не просканирована", "CAN bus not scanned"),
-                tr(
-                    "Подключите адаптер к CAN шлюза (T20: Pin 19 / 9) или напрямую к блоку (панель T18, защёлка ELV T4).",
-                    "Connect to gateway CAN (T20: Pin 19 / 9) or directly to an ECU (cluster T18, ELV T4).",
-                ),
+                tr("ui.bus.no_ecus_responded") if res else tr("ui.bus.no_scan_results"),
+                tr("ui.bus.check_power_adapter_connection_then_scan_bus"),
             )
-            btn_go = button(tr("Сканировать шину", "Scan CAN bus"), "PrimaryBtn", slot=self._emit_scan)
-            btn_go.setEnabled(not self.runner.is_busy)
-            empty.add_footer(btn_go)
-            lay.addWidget(empty)
-            lay.addStretch(1)
+            layout.addWidget(empty)
+            layout.addStretch(1)
             self.scroll.setWidget(page)
             return
-
-        # Live vector topology diagram instead of verbose text walls
-        lay.addWidget(_LiveTopologyDiagram(res))
-
         if res.adapter_warning:
             warn = Callout("warn")
             warn.label.setText(res.adapter_warning)
-            lay.addWidget(warn)
+            layout.addWidget(warn)
 
-        if res.topology == "gateway":
-            if res.gateway is not None:
-                lay.addWidget(group_label(tr("ШЛЮЗ ДИАГНОСТИКИ (0x19)", "DIAGNOSTIC GATEWAY (0x19)")))
-                lay.addWidget(self._build_ecu_card(res.gateway))
-
-            only_gw_probed = res.scanned_targets == ("j533",)
-            lay.addWidget(
-                group_label(
-                    tr(
-                        f"ВЕДОМЫЕ БЛОКИ ЗА ШЛЮЗОМ ({len(res.slaves)})",
-                        f"SLAVE ECUS BEHIND GATEWAY ({len(res.slaves)})",
-                    )
-                )
-            )
-            if res.slaves:
-                for slave in res.slaves:
-                    lay.addWidget(self._build_ecu_card(slave))
-            elif only_gw_probed:
+        selected = next((i for i, unit in enumerate(res.ecus) if unit.diag_addr == self._selected_address), 0)
+        self._selected_address = res.ecus[selected].diag_addr
+        split = QHBoxLayout()
+        split.setSpacing(20)
+        self.tree = ScanTree(res, selected)
+        self.tree.setMinimumWidth(282)
+        self.tree.setMaximumWidth(322)
+        split.addWidget(self.tree, 3, Qt.AlignmentFlag.AlignTop)
+        self.details = CurrentStack()
+        for ecu in res.ecus:
+            self.details.addWidget(self._build_ecu_card(ecu))
+        self.details.setCurrentIndex(selected)
+        self.tree.selected.connect(self._select_result)
+        split.addWidget(self.details, 7)
+        layout.addLayout(split)
+        if res.topology == "gateway" and not res.slaves:
+            if res.scanned_targets == ("j533",):
                 no_sl = Section()
                 no_sl.set_text(
-                    tr("Опрашивался только шлюз 19 J533", "Only 19 J533 gateway was probed"),
-                    tr(
-                        "Просканируйте всю шину, чтобы найти панель (17), BCM (09), защёлку руля ELV (2B) и радар ACC (13) за шлюзом.",
-                        "Scan the full bus to find the cluster (17), BCM (09), steering lock ELV (2B), and ACC radar (13) behind the gateway.",
-                    ),
+                    tr("ui.bus.only_19_j533_gateway_was_probed"),
+                    tr("ui.bus.scan_full_bus_find_cluster_17_bcm"),
                 )
                 btn_all = button(
-                    tr("Сканировать всю шину", "Scan full bus"),
+                    tr("ui.bus.scan_full_bus"),
                     slot=lambda: self.scan_requested.emit("all"),
                 )
                 btn_all.setEnabled(not self.runner.is_busy)
                 no_sl.add_footer(btn_all)
-                lay.addWidget(no_sl)
+                layout.addWidget(no_sl)
             else:
                 no_sl = Section()
                 no_sl.set_text(
-                    tr("Ведомые блоки не ответили", "No slave ECUs responded"),
-                    tr(
-                        "Проверьте питание ведомых блоков и шины шлюза: Komfort CAN ch0 (T20 Pin 5 / 15: 17 Kombi, 09 BCM, 2B ELV) "
-                        "или Extended CAN ch2 (T20 Pin 7 / 17: 13 ACC).",
-                        "Check slave power and gateway buses: Komfort CAN ch0 (T20 Pin 5 / 15: 17 Kombi, 09 BCM, 2B ELV) "
-                        "or Extended CAN ch2 (T20 Pin 7 / 17: 13 ACC).",
-                    ),
+                    tr("ui.bus.no_slave_ecus_responded"),
+                    tr("ui.bus.check_slave_power_gateway_buses_komfort_can"),
                 )
-                lay.addWidget(no_sl)
-        else:
-            lay.addWidget(group_label(tr("ПРЯМОЕ ПОДКЛЮЧЕНИЕ CAN", "DIRECT CAN CONNECTION")))
-            for ecu in res.ecus:
-                lay.addWidget(self._build_ecu_card(ecu))
-
-        lay.addStretch(1)
+                layout.addWidget(no_sl)
+        layout.addStretch(1)
         self.scroll.setWidget(page)
+
+    def _select_result(self, index: int) -> None:
+        if self.scan_result is None or self.details is None:
+            return
+        self._selected_address = self.scan_result.ecus[index].diag_addr
+        self.details.setCurrentIndex(index)
+        motion.reveal(self.details)
 
     def _build_ecu_card(self, ecu: DiscoveredEcu) -> QWidget:
         busy = self.runner.is_busy
+        card = QWidget()
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(14)
+        title = QLabel(f"{ecu.diag_addr}   {ecu.display_name}")
+        title.setObjectName("PageTitle")
+        title.setWordWrap(True)
+        layout.addWidget(title)
         sec = Section()
-        sec.head.setContentsMargins(16, 12, 16, 4)
-        sec.body.setContentsMargins(16, 4, 16, 10)
-        sec.body.setSpacing(8)
-
-        # Replace plain title with address badge + mono part number + sans short name + mono CAN IDs
-        addr_badge = QLabel(ecu.diag_addr)
-        addr_badge.setObjectName("AddrBadge")
-        addr_badge.setFont(mono_font(11, bold=True))
-        addr_tone = "ok" if ecu.kind == "j533" else ("can" if ecu.kind in ("fpke", "kombi") else "accent")
-        set_tone(addr_badge, addr_tone)
-        sec.head.insertWidget(0, addr_badge, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        sec.lbl_title.setText(ecu.part_number)
-        sec.lbl_title.setFont(mono_font(13, bold=True))
-
-        lbl_short = QLabel(ecu.spec.short_name)
-        lbl_short.setObjectName("Hint")
-        sec.head.insertWidget(2, lbl_short, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        id_tag = QLabel(f"0x{ecu.uds_tx_id:03X}→0x{ecu.uds_rx_id:03X}")
-        id_tag.setObjectName("DumpTag")
-        id_tag.setFont(mono_font(10))
-        sec.head.insertWidget(3, id_tag, 0, Qt.AlignmentFlag.AlignVCenter)
-
+        sec.set_text(ecu.part_number)
+        sec.lbl_title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        sec.lbl_title.setFont(mono_font(15, bold=True))
+        unverified_cluster = ecu.kind in ("fpke", "kombi") and not ecu.officially_supported
         if ecu.unsupported_reason:
             tone = "err"
-        elif ecu.in_fbl:
+        elif ecu.in_fbl or unverified_cluster:
             tone = "warn"
         elif ecu.memory_access_available:
             tone = "ok"
         else:
             tone = "info"
-        badge = status_readout(ecu.access_summary, tone)
+        # The route is already in the scan header. Keep the compatibility verdict
+        # on one line and expose the exact channel to readers and on hover.
+        access = ecu.access_summary
+        if unverified_cluster and ecu.memory_access_available and not ecu.in_fbl and not ecu.unsupported_reason:
+            badge = status_readout(tr("ui.bus.memory_unverified"), tone)
+            badge.setToolTip(access)
+            badge.setAccessibleDescription(access)
+        else:
+            badge = status_readout(access, tone)
+        badge.setMaximumWidth(360)
+        badge.setWordWrap(badge.sizeHint().width() > 350)
         sec.head.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        if ecu.unsupported_reason:
-            un_box = Callout("err")
-            un_box.label.setText(ecu.unsupported_reason)
-            sec.body.addWidget(un_box)
-        elif ecu.support_warning:
-            sup_tone = ecu.support_warning_tone if ecu.support_warning_tone in ("warn", "info") else "warn"
-            sup_box = Callout(sup_tone)
-            sup_box.label.setText(ecu.support_warning)
-            sec.body.addWidget(sup_box)
+        if warning := ecu.localized_support_warning:
+            warning_tone = ecu.support_warning_tone if ecu.support_warning_tone in ("warn", "info") else "warn"
+            box = Callout("err" if ecu.unsupported_reason else warning_tone)
+            box.label.setTextFormat(Qt.TextFormat.PlainText)
+            box.label.setText(warning)
+            sec.body.addWidget(box)
 
         # Compact tabular passport columns
         vals = {it.get("did", ""): it.get("value", "").strip() for it in ecu.ident}
         fields: list[tuple[str, str]] = []
         if vals.get("F197"):
-            fields.append((tr("СИСТЕМА", "SYSTEM"), vals["F197"]))
+            fields.append((tr("ui.bus.system"), vals["F197"]))
         if vals.get("F189"):
             fields.append(("SW (F189)", vals["F189"]))
         if vals.get("F191"):
@@ -561,50 +353,81 @@ class BusScreen(QWidget):
         if vals.get("F17C"):
             fields.append(("FAZIT", vals["F17C"]))
 
-        if fields:
-            grid = QGridLayout()
-            grid.setHorizontalSpacing(22)
-            grid.setVerticalSpacing(2)
-            for col, (k, v) in enumerate(fields):
-                lbl_k = QLabel(k)
-                lbl_k.setObjectName("GroupLabel")
-                lbl_v = QLabel(v)
-                lbl_v.setFont(mono_font(12))
-                lbl_v.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-                grid.addWidget(lbl_k, 0, col)
-                grid.addWidget(lbl_v, 1, col)
-            grid.setColumnStretch(len(fields), 1)
-            sec.body.addLayout(grid)
 
-        # Inline DTC / status strip
-        st_entry = self._status_cache.get(ecu.diag_addr)
-        dtcs = self._dtc_cache.get(ecu.diag_addr)
-        if st_entry is not None:
+        fields.append(("CAN ID", f"0x{ecu.uds_tx_id:03X} / 0x{ecu.uds_rx_id:03X}"))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(4)
+        for i, (caption, text) in enumerate(fields):
+            line, col = divmod(i, 3)
+            key = group_label(caption)
+            if line:
+                key.setContentsMargins(0, 7, 0, 0)
+            value = QLabel()
+            value.setTextFormat(Qt.TextFormat.PlainText)
+            value.setText(text)
+            value.setWordWrap(True)
+            value.setFont(mono_font(13))
+            value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            grid.addWidget(key, line * 2, col)
+            grid.addWidget(value, line * 2 + 1, col)
+            grid.setColumnStretch(col, 1)
+        sec.body.addLayout(grid)
+        self._add_workspace_actions(sec, ecu, busy)
+        layout.addWidget(sec)
+        dtc = Section()
+        dtc.set_text(tr("common.fault_codes_dtc"))
+        faults = self._faults.get(ecu.diag_addr)
+        if faults is not None:
             strip = QFrame()
             strip.setObjectName("ResultStrip")
             sl = QHBoxLayout(strip)
             sl.setContentsMargins(12, 5, 12, 5)
             sl.setSpacing(10)
-            lbl_st = QLabel(st_entry[0])
+            lbl_st = QLabel()
+            lbl_st.setTextFormat(Qt.TextFormat.PlainText)
+            lbl_st.setText(faults.summary(ecu.diag_addr, ecu.kind))
             lbl_st.setWordWrap(True)
-            set_tone(lbl_st, st_entry[1])
+            set_tone(lbl_st, faults.tone)
             sl.addWidget(lbl_st, 1)
-            if dtcs:
+            if faults.rows:
                 btn_list = button(
-                    tr("Список…", "List…"),
+                    tr("common.list"),
                     "Chip",
                     slot=lambda e=ecu: self._show_dtc_dialog(e),
                 )
                 btn_list.setCursor(Qt.CursorShape.PointingHandCursor)
                 sl.addWidget(btn_list, 0, Qt.AlignmentFlag.AlignVCenter)
-            sec.body.addWidget(strip)
+            dtc.body.addWidget(strip)
+        else:
+            dtc.set_text(
+                tr("common.fault_codes_dtc"),
+                tr("ui.bus.fault_codes_have_not_been_read_ecu"),
+            )
 
-        # Footer action bar: bordered primary/tool buttons on left, secondary/recovery ghost actions neatly grouped
+        btn_dtc = button(
+            tr("common.read_fault_codes"),
+            "PrimaryBtn" if ecu.kind not in ("j533", "fpke", "kombi", "bcm", "mrr", "ars4b", "elv") else "",
+            slot=lambda e=ecu: self._read_ecu_dtcs(e), symbol="wave",
+        )
+        btn_dtc.setEnabled(not busy)
+        btn_clr = button(
+            tr("common.clear_fault_codes"),
+            "DangerBtn",
+            slot=lambda e=ecu: self._clear_ecu_dtcs(e),
+        )
+        btn_clr.setEnabled(not busy)
+        dtc.add_footer(btn_dtc, btn_clr)
+        layout.addWidget(dtc)
+        layout.addStretch(1)
+        return card
+
+    def _add_workspace_actions(self, sec: Section, ecu: DiscoveredEcu, busy: bool) -> None:
         left_actions: list[QWidget] = []
         right_actions: list[QWidget] = []
         if ecu.kind == "j533":
             btn_read = button(
-                tr("Считать память", "Read memory"),
+                tr("ui.bus.read_memory"),
                 "PrimaryBtn",
                 slot=lambda e=ecu: self.read_ecu_requested.emit(e),
             )
@@ -613,14 +436,14 @@ class BusScreen(QWidget):
 
             if self.j533_loaded:
                 btn_open = button(
-                    tr("Открыть 19", "Open 19"),
+                    tr("ui.bus.open_19"),
                     slot=self.open_j533_workspace_requested.emit,
                 )
                 btn_open.setEnabled(not busy)
                 left_actions.append(btn_open)
 
             btn_restore = button(
-                tr("Залить бэкап…", "Write backup…"),
+                tr("ui.bus.restore_backup"),
                 "PrimaryBtn" if ecu.in_fbl else "GhostBtn",
                 slot=lambda e=ecu: self.restore_ecu_requested.emit(e),
             )
@@ -628,7 +451,7 @@ class BusScreen(QWidget):
             (left_actions if ecu.in_fbl else right_actions).append(btn_restore)
         elif ecu.kind == "fpke":
             btn_read_fpk = button(
-                tr("Считать (Level 8)", "Read (Level 8)"),
+                tr("ui.bus.read_level_8"),
                 "PrimaryBtn",
                 slot=lambda e=ecu: self.read_ecu_requested.emit(e),
             )
@@ -636,14 +459,14 @@ class BusScreen(QWidget):
             left_actions.append(btn_read_fpk)
 
             btn_open_fpk = button(
-                tr("Открыть 17", "Open 17") if self.fpke_loaded else tr("Панель 17 (UDS)", "Workbench 17"),
+                tr("ui.bus.open_17") if self.fpke_loaded else tr("ui.bus.open_cluster_uds"),
                 slot=lambda e=ecu: self.open_fpke_workspace_requested.emit(e),
             )
             btn_open_fpk.setEnabled(not busy)
             left_actions.append(btn_open_fpk)
 
             btn_restore_fpk = button(
-                tr("Залить Dflash…", "Write Dflash…"),
+                tr("ui.bus.write_dataflash"),
                 "GhostBtn",
                 slot=lambda e=ecu: self.restore_ecu_requested.emit(e),
             )
@@ -651,7 +474,7 @@ class BusScreen(QWidget):
             right_actions.append(btn_restore_fpk)
         elif ecu.kind == "kombi":
             btn_read_kombi = button(
-                tr("Считать (SL 7)", "Read (SL 7)"),
+                tr("ui.bus.read_sl_7"),
                 "PrimaryBtn",
                 slot=lambda e=ecu: self.read_ecu_requested.emit(e),
             )
@@ -659,14 +482,14 @@ class BusScreen(QWidget):
             left_actions.append(btn_read_kombi)
 
             btn_open_kombi = button(
-                tr("Открыть 17 Kombi", "Open 17 Kombi") if self.kombi_loaded else tr("Панель 17 Kombi (UDS)", "Workbench 17 Kombi"),
+                tr("ui.bus.open_17_kombi") if self.kombi_loaded else tr("ui.bus.open_kombi_uds"),
                 slot=lambda e=ecu: self.open_kombi_workspace_requested.emit(e),
             )
             btn_open_kombi.setEnabled(not busy)
             left_actions.append(btn_open_kombi)
 
             btn_restore_kombi = button(
-                tr("Залить EEL…", "Write EEL…"),
+                tr("ui.bus.write_eel"),
                 "GhostBtn",
                 slot=lambda e=ecu: self.restore_ecu_requested.emit(e),
             )
@@ -674,7 +497,7 @@ class BusScreen(QWidget):
             right_actions.append(btn_restore_kombi)
         elif ecu.kind == "bcm":
             btn_read_bcm = button(
-                tr("Считать 09 BCM", "Read 09 BCM"),
+                tr("common.read_09_bcm"),
                 "PrimaryBtn",
                 slot=lambda e=ecu: self.read_ecu_requested.emit(e),
             )
@@ -683,14 +506,14 @@ class BusScreen(QWidget):
 
             if self.bcm_loaded:
                 btn_open_bcm = button(
-                    tr("Открыть 09", "Open 09"),
+                    tr("ui.bus.open_09"),
                     slot=lambda e=ecu: self.open_bcm_workspace_requested.emit(e),
                 )
                 btn_open_bcm.setEnabled(not busy)
                 left_actions.append(btn_open_bcm)
         elif ecu.kind == "mrr":
             btn_read_mrr = button(
-                tr("Считать 13 Радар", "Read 13 Radar"),
+                tr("ui.bus.read_radar_13"),
                 "PrimaryBtn",
                 slot=lambda e=ecu: self.read_ecu_requested.emit(e),
             )
@@ -698,14 +521,14 @@ class BusScreen(QWidget):
             left_actions.append(btn_read_mrr)
 
             btn_open_mrr = button(
-                tr("Открыть 13", "Open 13") if self.mrr_loaded else tr("Рабочее место 13", "Workbench 13"),
+                tr("ui.bus.open_13") if self.mrr_loaded else tr("ui.bus.open_radar_13"),
                 slot=lambda e=ecu: self.open_mrr_workspace_requested.emit(e),
             )
             btn_open_mrr.setEnabled(not busy)
             left_actions.append(btn_open_mrr)
         elif ecu.kind == "ars4b":
             btn_read_ars = button(
-                tr("Считать 13 Радар", "Read 13 Radar"),
+                tr("ui.bus.read_radar_13"),
                 "PrimaryBtn",
                 slot=lambda e=ecu: self.read_ecu_requested.emit(e),
             )
@@ -713,14 +536,14 @@ class BusScreen(QWidget):
             left_actions.append(btn_read_ars)
 
             btn_open_ars = button(
-                tr("Открыть 13", "Open 13") if self.ars4b_loaded else tr("Рабочее место 13", "Workbench 13"),
+                tr("ui.bus.open_13") if self.ars4b_loaded else tr("ui.bus.open_radar_13"),
                 slot=lambda e=ecu: self.open_ars4b_workspace_requested.emit(e),
             )
             btn_open_ars.setEnabled(not busy)
             left_actions.append(btn_open_ars)
         elif ecu.kind == "elv":
             btn_read_elv = button(
-                tr("Считать 2B ELV", "Read 2B ELV"),
+                tr("common.read_2b_elv"),
                 "PrimaryBtn",
                 slot=lambda e=ecu: self.read_ecu_requested.emit(e),
             )
@@ -728,49 +551,29 @@ class BusScreen(QWidget):
             left_actions.append(btn_read_elv)
 
             btn_open_elv = button(
-                tr("Открыть 2B", "Open 2B") if self.elv_loaded else tr("Рабочее место 2B", "Workbench 2B"),
+                tr("ui.bus.open_2b") if self.elv_loaded else tr("ui.bus.open_ecu_2b"),
                 slot=lambda e=ecu: self.open_elv_workspace_requested.emit(e),
             )
             btn_open_elv.setEnabled(not busy)
             left_actions.append(btn_open_elv)
-
-        btn_dtc = button(
-            tr("Ошибки DTC", "Read DTCs"),
-            "PrimaryBtn" if ecu.kind not in ("j533", "fpke", "kombi", "bcm", "mrr", "ars4b", "elv") else "",
-            slot=lambda e=ecu: self._read_ecu_dtcs(e),
-        )
-        btn_dtc.setEnabled(not busy)
-        left_actions.append(btn_dtc)
-
-        btn_clr = button(
-            tr("Сброс DTC", "Clear DTCs"),
-            "GhostBtn",
-            slot=lambda e=ecu: self._clear_ecu_dtcs(e),
-        )
-        btn_clr.setEnabled(not busy)
-        left_actions.append(btn_clr)
-
         if ecu.kind not in ("j533", "fpke", "kombi"):
             btn_term = button(
-                tr("CAN-терминал", "CAN terminal"),
+                tr("common.can_terminal"),
                 "",
                 slot=lambda e=ecu: self.open_terminal_requested.emit(e),
             )
             btn_term.setEnabled(not busy)
             right_actions.append(btn_term)
+        if left_actions or right_actions:
+            foot = sec.add_footer(*left_actions)
+            for b in right_actions:
+                foot.addWidget(b)
 
-        for b in (*left_actions, *right_actions):
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        foot = sec.add_footer(*left_actions)
-        for b in right_actions:
-            foot.addWidget(b)
-        foot.setContentsMargins(16, 2, 16, 12)
-        return sec
 
     def _read_ecu_dtcs(self, ecu: DiscoveredEcu) -> None:
         if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
+        scan = self.scan_result
         port, iface = self.conn.port, self.conn.interface
 
         def task(rep: Any) -> dict[str, Any]:
@@ -785,34 +588,21 @@ class BusScreen(QWidget):
             )
 
         def done(res: dict[str, Any]) -> None:
-            if not _qt_valid(self):
+            if not _qt_valid(self) or scan is not self.scan_result:
                 return
-            dtcs = list(res.get("dtcs") or [])
-            self._dtc_cache[ecu.diag_addr] = dtcs
-            if dtcs:
-                act = int(res.get("active_count", 0))
-                sto = int(res.get("stored_count", 0))
-                preview = "; ".join(f"{d['display']} — {d['description']}" for d in dtcs[:2])
-                msg = tr(
-                    f"[{ecu.diag_addr}] Ошибок: {len(dtcs)} (акт.: {act}, пам.: {sto}) — {preview}",
-                    f"[{ecu.diag_addr}] {len(dtcs)} DTC(s) ({act} active, {sto} stored) — {preview}",
-                )
-                tone = "warn" if act > 0 else "info"
-            else:
-                msg = tr(f"[{ecu.diag_addr}] Ошибок нет.", f"[{ecu.diag_addr}] No fault codes.")
-                tone = "ok"
-            self._status_cache[ecu.diag_addr] = (msg, tone)
-            self.note.emit(msg)
+            faults = ScanFaults.from_read(res)
+            self._faults[ecu.diag_addr] = faults
+            self.note.emit(faults.summary(ecu.diag_addr, ecu.kind))
             self.refresh()
             if (
-                dtcs
+                faults.rows
                 and self.window().isVisible()
                 and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
             ):
                 self._show_dtc_dialog(ecu)
 
         self.runner.run_task(
-            tr(f"DTC [{ecu.diag_addr}] {ecu.part_number}", f"DTCs [{ecu.diag_addr}] {ecu.part_number}"),
+            tr("ui.bus.dtcs_diag_addr_part_number", diag_addr=ecu.diag_addr, part_number=ecu.part_number),
             task,
             on_success=lambda res: QTimer.singleShot(0, lambda: done(res)),
         )
@@ -820,6 +610,7 @@ class BusScreen(QWidget):
     def _clear_ecu_dtcs(self, ecu: DiscoveredEcu) -> None:
         if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
+        scan = self.scan_result
         port, iface = self.conn.port, self.conn.interface
 
         def task(rep: Any) -> dict[str, Any]:
@@ -834,27 +625,27 @@ class BusScreen(QWidget):
             )
 
         def done(res: dict[str, Any]) -> None:
-            if not _qt_valid(self):
+            if not _qt_valid(self) or scan is not self.scan_result:
                 return
-            self._dtc_cache[ecu.diag_addr] = []
-            msg = f"[{ecu.diag_addr}] " + str(res.get("summary") or tr("Ошибки сброшены.", "DTCs cleared."))
-            self._status_cache[ecu.diag_addr] = (msg, "ok")
+            self._faults[ecu.diag_addr] = ScanFaults(cleared=True)
+            msg = f"[{ecu.diag_addr}] " + str(res.get("summary") or tr("ui.bus.dtcs_cleared"))
             self.note.emit(msg)
             self.refresh()
 
         self.runner.run_task(
-            tr(f"Сброс DTC [{ecu.diag_addr}] {ecu.part_number}", f"Clear DTCs [{ecu.diag_addr}] {ecu.part_number}"),
+            tr("ui.bus.clear_dtcs_diag_addr_part_number", diag_addr=ecu.diag_addr, part_number=ecu.part_number),
             task,
             on_success=lambda res: QTimer.singleShot(0, lambda: done(res)),
         )
 
     def _show_dtc_dialog(self, ecu: DiscoveredEcu) -> None:
-        dtcs = self._dtc_cache.get(ecu.diag_addr) or []
-        if not dtcs:
+        faults = self._faults.get(ecu.diag_addr)
+        if not faults or not faults.rows:
             return
         dlg = FpkeDtcDialog(
-            dtcs,
+            list(faults.rows),
             part_number=f"[{ecu.diag_addr}] {ecu.part_number}",
+            family=ecu.kind,
             clear_callback=None,
             parent=self.window(),
         )

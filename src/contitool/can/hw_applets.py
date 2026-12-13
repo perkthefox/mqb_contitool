@@ -11,6 +11,8 @@ from __future__ import annotations
 import hashlib
 import struct
 
+from contitool.i18n import source_pair
+
 RESULT_BASE = 0xFEDE9000
 EEPROM_DATA_BASE = 0xFEDEA000
 
@@ -1363,11 +1365,11 @@ J533_BRIDGE_DIAG_CHANNEL = 3
 
 # Verified from Continental 3Q0 907 530 Cflash (0x0D474..0x0D5DC, 0x0DA40, 0x0446BC CanTrcv switch, 0x0C5B4 Port_Config)
 J533_BUS_CHANNELS: dict[int, tuple[str, str, str]] = {
-    0: ("komfort", "Komfort CAN (панель приборов 17, BCM 09)", "Komfort CAN (cluster 17, BCM 09)"),
-    1: ("antrieb", "Antrieb CAN (двигатель 01, КПП 02)", "Drivetrain CAN (engine 01, TCU 02)"),
-    2: ("extended", "Extended CAN (ассистенты 13, A5, 3C)", "Extended CAN (ADAS 13, A5, 3C)"),
-    4: ("infotainment", "Infotainment CAN (MIB 5F, звук 47)", "Infotainment CAN (MIB 5F, sound 47)"),
-    5: ("fahrwerk", "Fahrwerk CAN (ESP 03, руль 44)", "Chassis CAN (ESP 03, steering 44)"),
+    0: ("komfort", *source_pair("labels.can.hw_applets.komfort_can_cluster_17_bcm_09")),
+    1: ("antrieb", *source_pair("labels.can.hw_applets.drivetrain_can_engine_01_tcu_02")),
+    2: ("extended", *source_pair("labels.can.hw_applets.extended_can_adas_13_a5_3c")),
+    4: ("infotainment", *source_pair("labels.can.hw_applets.infotainment_can_mib_5f_sound_47")),
+    5: ("fahrwerk", *source_pair("labels.can.hw_applets.chassis_can_esp_03_steering_44")),
 }
 
 J533_BRIDGE_READY_ID = 0x6F1

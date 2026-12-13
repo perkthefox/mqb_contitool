@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 
 from contitool.core import DetectedDumpFile, clean_user_path, detect_dump_file
 from contitool.gui.theme import set_tone
-from contitool.i18n import subscribe_lang_change, tr
+from contitool.i18n import localized, subscribe_lang_change, tr
 
 
 class DumpFileSelector(QFrame):
@@ -90,12 +90,12 @@ class DumpFileSelector(QFrame):
         self.retranslate_ui()
 
     def retranslate_ui(self) -> None:
-        self.lbl_title.setText(tr(self._title_ru, self._title_en))
-        self.lbl_hint.setText(tr(self._hint_ru, self._hint_en))
+        self.lbl_title.setText(localized(self._title_ru, self._title_en))
+        self.lbl_hint.setText(localized(self._hint_ru, self._hint_en))
         self.lbl_hint.setVisible(bool(self._hint_ru or self._hint_en))
-        self.ed_path.setPlaceholderText(tr("Перетащите файл или выберите…", "Drop a file or browse…"))
-        self.btn_browse.setText(tr("Обзор…", "Browse…"))
-        self.btn_clear.setToolTip(tr("Очистить", "Clear"))
+        self.ed_path.setPlaceholderText(tr("ui.file_drop.drop_file_browse"))
+        self.btn_browse.setText(tr("ui.file_drop.browse"))
+        self.btn_clear.setToolTip(tr("common.clear_4"))
         self._refresh_badge()
 
     @property
@@ -132,7 +132,7 @@ class DumpFileSelector(QFrame):
         start_dir = str(self.current_path.parent) if self.current_path else str(Path.cwd())
         chosen, _ = QFileDialog.getOpenFileName(
             self,
-            tr(self._title_ru, self._title_en),
+            localized(self._title_ru, self._title_en),
             start_dir,
             self._dialog_filter,
         )
@@ -156,7 +156,7 @@ class DumpFileSelector(QFrame):
         det = self._detected
         if det is None:
             set_tone(self.lbl_badge, "muted")
-            self.lbl_badge.setText(tr("Файл не выбран", "No file selected"))
+            self.lbl_badge.setText(tr("ui.file_drop.no_file_selected"))
         elif not det.valid:
             set_tone(self.lbl_badge, "err")
             self.lbl_badge.setText(f"✗  {det.summary_text}")
@@ -165,8 +165,9 @@ class DumpFileSelector(QFrame):
             exp_str = " / ".join(self._expected_kinds)
             self.lbl_badge.setText(
                 tr(
-                    f"✗  Не тот тип файла ({det.summary_text}). Ожидается: {exp_str}",
-                    f"✗  Wrong file type ({det.summary_text}). Expected: {exp_str}",
+                    "ui.file_drop.wrong_file_type_summary_text_expected_exp",
+                    summary_text=det.summary_text,
+                    exp_str=exp_str,
                 )
             )
         else:

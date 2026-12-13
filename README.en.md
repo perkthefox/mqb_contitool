@@ -31,9 +31,9 @@
 | **Pick this one** for rock-solid daily `J533` servicing. Switch to the `candidate` update channel in **Settings** anytime. | **Unstable channel:** features may fail, misbehave, or be outright broken. Bench use with full backups only — please report bugs in [Issues](https://github.com/perkthefox/mqb_contitool/issues). |
 | 👉 **[Download stable v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest)** | 👉 **[Try v2.3.0-rc27](https://github.com/perkthefox/mqb_contitool/releases/tag/v2.3.0-rc27)** |
 
-<p align="center">
-  <img src="assets/screenshots/en_features.png" alt="ContiTool: an open ECU, SWaP feature activation with the gateway's own answer" width="100%">
-</p>
+**Interface preview for `candidate/2.3.0-reskin`.** Select an ECU in the list or on the vehicle diagram. To work offline, drop a folder or files into the window. These screenshots use test data. Published releases have a different interface.
+
+![ECU selection on the vehicle diagram and the drop area for local files](assets/screenshots/en_reskin_start.png)
 
 ---
 
@@ -104,11 +104,25 @@ Servicing VAG MQB control units normally means juggling expensive dongles, bench
 
 ## Screenshots
 
+| Scan results | 2Q0 radar |
+|:---:|:---:|
+| ![Unverified memory access warning for an instrument cluster](assets/screenshots/en_reskin_bus.png) | ![Overview of radar functions in a local file](assets/screenshots/en_reskin_radar.png) |
+| Select an ECU in the tree to see its identity and compatibility status. | **Overview** shows the current state. Choose new values in **Settings**. |
+
+<details>
+<summary>Screenshots of the previous interface</summary>
+
+<p align="center">
+  <img src="assets/screenshots/en_features.png" alt="ContiTool: an open ECU, SWaP feature activation with the gateway's own answer" width="100%">
+</p>
+
 | | |
 |:---:|:---:|
 | <img src="assets/screenshots/en_zdc.png" alt="Parameterization" width="100%"><br>**Parameterization** — driving profiles, MKE, start-stop, alternator | <img src="assets/screenshots/en_fpa.png" alt="FPA profile editor" width="100%"><br>**Driving profiles & buttons** — the FPA editor |
 | <img src="assets/screenshots/en_dtc.png" alt="DTC memory" width="100%"><br>**DTC memory** — ODIS codes with plain descriptions | <img src="assets/screenshots/en_terminal.png" alt="CAN terminal" width="100%"><br>**CAN terminal** — UDS over ISO-TP with decoded replies |
 | <img src="assets/screenshots/en_connection.png" alt="ECU connection" width="100%"><br>**Connection** — found adapters and the T20 wiring diagram | <img src="assets/screenshots/en_restore.png" alt="Write a backup back" width="100%"><br>**Write a backup back** — only into the same ECU (FAZIT / VCRN) |
+
+</details>
 
 ---
 
@@ -134,9 +148,15 @@ pip install -r requirements.txt
 python3 conti_cp_tool.py         # no args -> Desktop GUI; subcommand -> CLI
 ```
 
-Build standalone packages locally: `pip install -r requirements-dev.txt && python3 scripts/build_release.py` (output in `dist/release/`).
+Run `pip install -r requirements-dev.txt`, then `python3 scripts/build_release.py` to build standalone packages in `dist/release/`. Repeat builds reuse the PyInstaller cache. Add `--clean` for a clean build.
 
 ---
+
+## Languages and translations
+
+This test branch includes Russian, English, Turkish and Simplified Chinese. Select a language in the top right. Use **View → Languages and translations…** to install a JSON file and refresh the translation while the app is running.
+
+[Add a language, validate your translation and update it for a new release](TRANSLATING.en.md)
 
 ## Bench Wiring Reference
 
@@ -271,15 +291,21 @@ Byte-accurate `J533` specifications live in **[`docs/`](docs/README.md)**:
 ├── conti_cp_tool.py              # Entry point (no args -> Qt 6 GUI, subcommand -> CLI)
 ├── CHANGELOG.md                  # Full release history (RU / EN)
 ├── docs/                         # Concrete hardware, memory & protocol docs (RU / EN)
+├── TRANSLATING.en.md             # How to add and validate a translation
 ├── scripts/build_release.py      # Cross-platform PyInstaller builder (.exe / .app / .dmg / .tar.gz)
+├── scripts/translations.py       # Generate and check translation files
 ├── src/
 │   ├── contitool/
 │   │   ├── core/                 # Analyzers, crypto & patchers (J533, FPK_E, Kombi, BCM, MRR, ELV, ZDC, FRF)
 │   │   ├── can/                  # ISO-TP / D-PDU / J2534, J533 RAM-Bridge, RH850/VLE applets & workflows
 │   │   ├── cli/                  # Terminal tables, progress bar & CLI subcommands
+│   │   ├── locales/              # Bundled JSON translations
+│   │   ├── localization/         # Translation loader, validation and translator CLI
 │   │   └── gui/                  # PySide6 / Qt 6 Desktop GUI, Bus Scanner & CAN Terminal
+│   │       ├── cluster/          # Instrument cluster pages and actions
+│   │       └── ars4b/            # 2Q0 radar pages and actions
 │   └── openpdu/                  # Experimental portable VAS 6154 TCP client (no vendor D-PDU driver)
-└── tests/                        # 745+ unit, protocol, emulator & headless GUI tests (pytest)
+└── tests/                        # Core, protocol, emulator and GUI tests
 ```
 
 ---

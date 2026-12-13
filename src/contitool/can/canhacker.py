@@ -247,8 +247,9 @@ class CanHackerBus(can.BusABC):
             with contextlib.suppress(Exception):
                 super().shutdown()
             raise can.CanInitializationError(tr(
-                f"Не удалось открыть порт CAN Hacker «{channel}»: {exc}",
-                f"Could not open CAN Hacker port “{channel}”: {exc}",
+                "can.canhacker.could_not_open_can_hacker_port_channel",
+                channel=channel,
+                exc=exc,
             )) from exc
 
         try:
@@ -269,10 +270,9 @@ class CanHackerBus(can.BusABC):
                         self.set_terminator(self.channel_no, True)
                     except CarBusError as exc:
                         raise can.CanInitializationError(tr(
-                            f"Канал {self.channel_no} не подтвердил встроенный терминатор 120 Ом ({exc}). "
-                            "Выключите его: contitool canhacker terminator --off",
-                            f"Channel {self.channel_no} did not accept the built-in 120 Ω terminator ({exc}). "
-                            "Turn it off: contitool canhacker terminator --off",
+                            "can.canhacker.channel_channel_no_did_not_accept_built",
+                            channel_no=self.channel_no,
+                            exc=exc,
                         )) from exc
         except BaseException:
             self.shutdown()
@@ -289,10 +289,7 @@ class CanHackerBus(can.BusABC):
                 buf += self.ser.read(4096)
                 if b"\x5a\x00\x5a\x00" in buf:
                     return
-        raise CarBusError(tr(
-            "Нет ответа на SYNC — это точно CAN Hacker и порт не занят CarBUS Analyzer?",
-            "No answer to SYNC — is this really a CAN Hacker and is the port free of CarBUS Analyzer?",
-        ))
+        raise CarBusError(tr("can.canhacker.no_answer_sync_really_can_hacker_port"))
 
     def _next_seq(self) -> int:
         with self._lock:
@@ -318,13 +315,14 @@ class CanHackerBus(can.BusABC):
         if not ev.wait(timeout):
             with self._lock:
                 self._pending.pop(seq, None)
-            raise CarBusError(tr(f"Таймаут ответа на команду 0x{cmd:02X}", f"Timeout waiting for command 0x{cmd:02X}"))
+            raise CarBusError(tr("can.canhacker.timeout_waiting_command_0x_cmd", cmd=f'{cmd:02X}'))
         with self._lock:
             _ev, r_cmd, r_flags, r_payload = self._pending.pop(seq, (ev, 0, 0, b""))
         if r_cmd == CMD_ERROR:
             raise CarBusError(tr(
-                f"Адаптер вернул ERROR на 0x{cmd:02X}: {r_payload.hex(' ')}",
-                f"Adapter returned ERROR for 0x{cmd:02X}: {r_payload.hex(' ')}",
+                "can.canhacker.adapter_returned_error_0x_cmd_r_payload",
+                cmd=f'{cmd:02X}',
+                r_payload=r_payload.hex(' '),
             ))
         return r_cmd, r_flags, r_payload
 
@@ -448,8 +446,9 @@ class CanHackerBus(can.BusABC):
         mode_val = {"normal": 0, "listen": 1, "loopback": 2}[mode]
         if bitrate not in BITRATE_INDEX:
             raise ValueError(tr(
-                f"Неизвестная скорость {bitrate}, доступно: {sorted(BITRATE_INDEX)}",
-                f"Unknown bitrate {bitrate}, available: {sorted(BITRATE_INDEX)}",
+                "can.canhacker.unknown_bitrate_bitrate_available_bitrate_index",
+                bitrate=bitrate,
+                bitrate_index=sorted(BITRATE_INDEX),
             ))
         params = [0x11000000 | mode_val, 0x12000000, 0x01000000 | BITRATE_INDEX[bitrate]]
         self.request(
@@ -482,8 +481,8 @@ class CanHackerBus(can.BusABC):
             else:
                 if cmd != (CMD_CHANNEL_CONFIG | 0x80):
                     raise CarBusError(tr(
-                        f"Неожиданный ответ на TERMINATOR: 0x{cmd:02X}",
-                        f"Unexpected TERMINATOR response: 0x{cmd:02X}",
+                        "can.canhacker.unexpected_terminator_response_0x_cmd",
+                        cmd=f'{cmd:02X}',
                     ))
                 self._terminator = enabled
                 return
@@ -491,7 +490,7 @@ class CanHackerBus(can.BusABC):
     # ---------------------------------------------------------------- BusABC
     def send(self, msg: can.Message, timeout: float | None = None) -> None:  # noqa: ARG002 - python-can API
         if self._stop.is_set():
-            raise can.CanOperationError(tr("CAN Hacker: порт закрыт", "CAN Hacker: port closed"))
+            raise can.CanOperationError(tr("can.canhacker.can_hacker_port_closed"))
         mflags = (MF_EXTID if msg.is_extended_id else 0) | (MF_RTR if msg.is_remote_frame else 0) | MF_BLOCK_TX
         raw_id = msg.arbitration_id & (0x1FFFFFFF if msg.is_extended_id else 0x7FF)
         payload = struct.pack("<IIII", mflags, 0, raw_id, len(msg.data)) + bytes(msg.data)
@@ -500,7 +499,7 @@ class CanHackerBus(can.BusABC):
     def send_batch(self, msgs: list[can.Message], timeout: float | None = None) -> None:  # noqa: ARG002
         """Send several frames in one serial write: one USB-CDC transaction instead of one per frame."""
         if self._stop.is_set():
-            raise can.CanOperationError(tr("CAN Hacker: порт закрыт", "CAN Hacker: port closed"))
+            raise can.CanOperationError(tr("can.canhacker.can_hacker_port_closed"))
         blobs: list[bytes] = []
         for msg in msgs:
             mflags = (MF_EXTID if msg.is_extended_id else 0) | (MF_RTR if msg.is_remote_frame else 0) | MF_BLOCK_TX

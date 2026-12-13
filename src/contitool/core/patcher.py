@@ -64,7 +64,7 @@ from contitool.core.constants import (
     UNSUPPORTED_DATASET_RU,
     UNSUPPORTED_DATASET_WARNING,
 )
-from contitool.i18n import get_lang, tr
+from contitool.i18n import localized, tr
 from contitool.progress import NULL_REPORTER, OperationReporter
 
 
@@ -76,7 +76,7 @@ def apply_engineering_patch(
     reporter: OperationReporter = NULL_REPORTER,
 ) -> tuple[bytes, str, int]:
     """Enable (or restore stock) Engineering Mode in CodeFlash.bin / FD_0DATA and update CRC-16 @ 0xC21C."""
-    reporter.step(1, 3, tr("Проверка входного образа CodeFlash и CRC-16", "Validating input CodeFlash & CRC-16"))
+    reporter.step(1, 3, tr("core.patcher.validating_input_codeflash_crc_16"))
     prefix, app = split_cflash_or_app(raw)
     prefix_mut = bytearray(prefix)
 
@@ -86,49 +86,39 @@ def apply_engineering_patch(
             struct.pack_into("<H", app, 0x1E, 1)
         else:
             raise RuntimeError(
-                tr(
-                    "Поле [0x0000C21E] == 0 (счётчик диапазонов CRC-16 занулён — FBL FF 01 отвергает такой образ). "
-                    "Включите игнорирование/ремонт входного CRC-16.",
-                    "Header field [0x0000C21E] == 0 (CRC-16 range count zeroed — rejected by FBL FF 01). "
-                    "Enable ignore/repair input CRC-16.",
-                )
+                tr("core.patcher.header_field_0x0000c21e_0_crc_16_range")
             )
     elif not ignore_input_crc:
         stored_crc, calc_crc = app_crc(app)
         if stored_crc != calc_crc:
             raise RuntimeError(
                 tr(
-                    f"Не совпадает входной CRC-16 @ 0x0000C21C (в файле 0x{stored_crc:04X}, расчёт 0x{calc_crc:04X}).",
-                    f"Input Application CRC-16 mismatch @ 0x0000C21C (stored 0x{stored_crc:04X}, calculated 0x{calc_crc:04X}).",
+                    "core.patcher.input_application_crc_16_mismatch_0x0000c21c_stored",
+                    stored_crc=f'{stored_crc:04X}',
+                    calc_crc=f'{calc_crc:04X}',
                 )
             )
     reporter.progress(33, 100)
 
-    reporter.step(2, 3, tr("Поиск сигнатур Feature Gate, CCP и 0xA167 RAM-Loader", "Locating Feature Gate, CCP & 0xA167 sites"))
+    reporter.step(2, 3, tr("core.patcher.locating_feature_gate_ccp_0xa167_sites"))
     app_ro = bytes(app)
     eng_hits = find_eng_feature_gate_sites(app_ro)
     ccp_bl_hits = find_ccp_blacklist_sites(app_ro)
     a167_hits = find_ramloader_a167_sites(app_ro)
     if len(eng_hits) != 1:
         raise RuntimeError(
-            tr(
-                f"Ожидалась ровно 1 точка Feature 0x80/0x81/0x83 gate, найдено: {len(eng_hits)}",
-                f"Expected exactly 1 Feature 0x80/0x81/0x83 gate site, found: {len(eng_hits)}",
-            )
+            tr("core.patcher.expected_exactly_1_feature_0x80_0x81_0x83", eng_hits_count=len(eng_hits))
         )
     if len(ccp_bl_hits) != 1:
         raise RuntimeError(
             tr(
-                f"Ожидалась ровно 1 точка фильтра адресов CCP_CheckAddr, найдено: {len(ccp_bl_hits)}",
-                f"Expected exactly 1 CCP_CheckAddr blacklist site, found: {len(ccp_bl_hits)}",
+                "core.patcher.expected_exactly_1_ccp_checkaddr_blacklist_site",
+                ccp_bl_hits_count=len(ccp_bl_hits),
             )
         )
     if len(a167_hits) != 1:
         raise RuntimeError(
-            tr(
-                f"Ожидалась ровно 1 точка проверки 0xA167 CAN RAM-Loader, найдено: {len(a167_hits)}",
-                f"Expected exactly 1 0xA167 CAN RAM-Loader check site, found: {len(a167_hits)}",
-            )
+            tr("core.patcher.expected_exactly_1_0xa167_can_ram_loader", a167_hits_count=len(a167_hits))
         )
 
     eoff = eng_hits[0]
@@ -145,8 +135,10 @@ def apply_engineering_patch(
         if prefix_mut:
             prefix_mut[OTP_ENG_FLAG_OFFSET] = 0xFF
         desc = tr(
-            f"возврат заводской защиты Feature 0x80/0x81/0x83 @ 0x{evaddr:06X} + фильтра CCP @ 0x{bvaddr:06X} + закрытие 0xA167 @ 0x{avaddr:06X}",
-            f"restored stock Feature 0x80/0x81/0x83 gate @ 0x{evaddr:06X} + CCP filter @ 0x{bvaddr:06X} + locked 0xA167 @ 0x{avaddr:06X}",
+            "core.patcher.restored_stock_feature_0x80_0x81_0x83_gate",
+            evaddr=f'{evaddr:06X}',
+            bvaddr=f'{bvaddr:06X}',
+            avaddr=f'{avaddr:06X}',
         )
     else:
         app[eoff : eoff + 4] = PATCH_ENG_GATE_HEAD
@@ -154,16 +146,17 @@ def apply_engineering_patch(
         app[aoff : aoff + 2] = PATCH_A167_NOP
         if prefix_mut:
             prefix_mut[OTP_ENG_FLAG_OFFSET] = 0x00
-        otp_note = tr(" + OTP [0x0000A167]=0x00", " + OTP [0x0000A167]=0x00") if prefix_mut else ""
+        otp_note = tr("core.patcher.otp_0x0000a167_0x00") if prefix_mut else ""
         desc = tr(
-            f"инженерный режим ВКЛЮЧЕН: Feature 0x80/0x81/0x83 @ 0x{evaddr:06X} + полный CCP Flash/RAM @ 0x{bvaddr:06X} "
-            f"+ 0x07FC80FE RAM-Loader @ 0x{avaddr:06X}{otp_note}",
-            f"Engineering Mode ENABLED: Feature 0x80/0x81/0x83 @ 0x{evaddr:06X} + full CCP Flash/RAM @ 0x{bvaddr:06X} "
-            f"+ 0x07FC80FE RAM-Loader @ 0x{avaddr:06X}{otp_note}",
+            "core.patcher.engineering_mode_enabled_feature_0x80_0x81_0x83",
+            evaddr=f'{evaddr:06X}',
+            bvaddr=f'{bvaddr:06X}',
+            avaddr=f'{avaddr:06X}',
+            otp_note=otp_note,
         )
     reporter.progress(70, 100)
 
-    reporter.step(3, 3, tr("Пересчёт Application CRC-16/MODBUS @ 0x0000C21C", "Recalculating Application CRC-16/MODBUS @ 0x0000C21C"))
+    reporter.step(3, 3, tr("core.patcher.recalculating_application_crc_16_modbus_0x0000c21c"))
     _, new_crc = app_crc(app)
     struct.pack_into("<H", app, 0x001C, new_crc)
     reporter.progress(100, 100)
@@ -178,7 +171,7 @@ def apply_uflash_rsa_patch(
     reporter: OperationReporter = NULL_REPORTER,
 ) -> tuple[bytes, str]:
     """Patch (or restore) Uflash.bin (+0x342A / +0x3444) so FBL CheckMemory (31 01 02 02) accepts unsigned .odx."""
-    reporter.step(1, 2, tr("Проверка сигнатуры бутлодера Uflash", "Validating Uflash FBL signature"))
+    reporter.step(1, 2, tr("core.patcher.validating_uflash_fbl_signature"))
     validate_uflash_bytes(uf_raw)
     uinfo = analyze_uflash(uf_raw)
     cmp_off = uinfo.rsa_cmp_offset if uinfo.rsa_cmp_offset is not None else UFLASH_RSA_CMP_OFFSET
@@ -187,24 +180,15 @@ def apply_uflash_rsa_patch(
     reporter.step(
         2,
         2,
-        tr(
-            f"Модификация инструкции проверки RSA @ 0x{cmp_vaddr:08X}",
-            f"Updating RSA verification instruction @ 0x{cmp_vaddr:08X}",
-        ),
+        tr("core.patcher.updating_rsa_verification_instruction_0x_cmp_vaddr", cmp_vaddr=f'{cmp_vaddr:08X}'),
     )
     uf = bytearray(uf_raw)
     if restore_stock:
         uf[cmp_off : cmp_off + 4] = STOCK_UFLASH_RSA_CMOV
-        desc = tr(
-            f"возврат штатной проверки RSA-1024 в Uflash.bin @ 0x{cmp_vaddr:08X} (e2 57 14 eb)",
-            f"restored stock RSA-1024 verification in Uflash.bin @ 0x{cmp_vaddr:08X} (e2 57 14 eb)",
-        )
+        desc = tr("core.patcher.restored_stock_rsa_1024_verification_uflash_bin", cmp_vaddr=f'{cmp_vaddr:08X}')
     else:
         uf[cmp_off : cmp_off + 4] = PATCH_UFLASH_RSA_OK
-        desc = tr(
-            f"инженерный RSA-Free загрузчик в Uflash.bin @ 0x{cmp_vaddr:08X} (00 ea 00 00: приём любых .odx по UDS без RSA)",
-            f"Engineering RSA-Free FBL in Uflash.bin @ 0x{cmp_vaddr:08X} (00 ea 00 00: accepts any .odx over UDS without RSA)",
-        )
+        desc = tr("core.patcher.engineering_rsa_free_fbl_uflash_bin_0x", cmp_vaddr=f'{cmp_vaddr:08X}')
     reporter.progress(100, 100)
     reporter.success(desc)
     return bytes(uf), desc
@@ -222,12 +206,9 @@ def apply_cflash_rsa_modulus(
     """Replace 128-byte RSA-1024 modulus (e=3) in Cflash (SWaP and/or FBL Sector 5) and update CRC-16."""
     if len(modulus_128b) != 128 or (modulus_128b[0] & 0x80) == 0:
         raise ValueError(
-            tr(
-                "Модуль RSA-1024 должен быть 128 байт со старшим битом 1.",
-                "RSA-1024 modulus must be 128 bytes with MSB=1.",
-            )
+            tr("core.patcher.rsa_1024_modulus_must_be_128_bytes")
         )
-    reporter.step(1, 2, tr("Замена модуля RSA-1024 в CodeFlash", "Updating RSA-1024 modulus in CodeFlash"))
+    reporter.step(1, 2, tr("core.patcher.updating_rsa_1024_modulus_codeflash"))
     prefix, app = split_cflash_or_app(raw)
     prefix_mut = bytearray(prefix)
 
@@ -237,18 +218,16 @@ def apply_cflash_rsa_modulus(
             struct.pack_into("<H", app, 0x1E, 1)
         else:
             raise RuntimeError(
-                tr(
-                    "Поле [0x0000C21E] == 0 (счётчик диапазонов CRC-16 занулён). Включите автоисправление CRC.",
-                    "Header field [0x0000C21E] == 0 (CRC-16 range count zeroed). Enable ignore/repair input CRC.",
-                )
+                tr("core.patcher.header_field_0x0000c21e_0_crc_16_range_2")
             )
     else:
         stored_crc, calc_crc = app_crc(app)
         if stored_crc != calc_crc and not ignore_input_crc:
             raise RuntimeError(
                 tr(
-                    f"Не совпадает входной CRC-16 @ 0x0000C21C (в файле 0x{stored_crc:04X}, расчёт 0x{calc_crc:04X}).",
-                    f"Input Application CRC-16 mismatch @ 0x0000C21C (stored 0x{stored_crc:04X}, calculated 0x{calc_crc:04X}).",
+                    "core.patcher.input_application_crc_16_mismatch_0x0000c21c_stored",
+                    stored_crc=f'{stored_crc:04X}',
+                    calc_crc=f'{calc_crc:04X}',
                 )
             )
 
@@ -257,39 +236,35 @@ def apply_cflash_rsa_modulus(
         swap_hits = find_swap_rsa_modulus_sites(bytes(app))
         if len(swap_hits) != 1:
             raise RuntimeError(
-                tr(
-                    f"Не найден уникальный ключ SWaP RSA-1024 в CodeFlash (совпадений: {len(swap_hits)})",
-                    f"Unique SWaP RSA-1024 key not found in CodeFlash (matches: {len(swap_hits)})",
-                )
+                tr("core.patcher.unique_swap_rsa_1024_key_not_found", swap_hits_count=len(swap_hits))
             )
         soff = swap_hits[0]
         app[soff : soff + 128] = modulus_128b
         notes.append(
             tr(
-                f"SWaP RSA-1024 N в CodeFlash @ 0x{APP_BASE + soff:06X} ({modulus_128b[:8].hex()}…)",
-                f"SWaP RSA-1024 N in CodeFlash @ 0x{APP_BASE + soff:06X} ({modulus_128b[:8].hex()}…)",
+                "core.patcher.swap_rsa_1024_n_codeflash_0x_app",
+                app_base=f'{APP_BASE + soff:06X}',
+                modulus_128b=modulus_128b[:8].hex(),
             )
         )
 
     if patch_fbl:
         if not prefix_mut:
             raise ValueError(
-                tr(
-                    "Ключ FBL RSA-1024 лежит в Sector 5 @ 0x0000A2F7 — нужен полный 1.5 МБ CodeFlash.bin (не FD_0DATA)!",
-                    "FBL RSA-1024 key resides in Sector 5 @ 0x0000A2F7 — full 1.5 MB CodeFlash.bin is required (not FD_0DATA)!",
-                )
+                tr("core.patcher.fbl_rsa_1024_key_resides_sector_5")
             )
         prefix_mut[FBL_EXP_OFFSET : FBL_EXP_OFFSET + 128] = (b"\x00" * 127) + b"\x03"
         prefix_mut[FBL_MOD_OFFSET : FBL_MOD_OFFSET + 128] = modulus_128b
         notes.append(
             tr(
-                f"FBL (ODX) RSA-1024 N в Sector 5 @ 0x{FBL_MOD_OFFSET:06X} ({modulus_128b[:8].hex()}…)",
-                f"FBL (ODX) RSA-1024 N in Sector 5 @ 0x{FBL_MOD_OFFSET:06X} ({modulus_128b[:8].hex()}…)",
+                "core.patcher.fbl_odx_rsa_1024_n_sector_5",
+                fbl_mod_offset=f'{FBL_MOD_OFFSET:06X}',
+                modulus_128b=modulus_128b[:8].hex(),
             )
         )
 
     reporter.progress(60, 100)
-    reporter.step(2, 2, tr("Пересчёт Application CRC-16 @ 0x0000C21C", "Recalculating Application CRC-16 @ 0x0000C21C"))
+    reporter.step(2, 2, tr("core.patcher.recalculating_application_crc_16_0x0000c21c"))
     _, new_crc = app_crc(app)
     struct.pack_into("<H", app, 0x001C, new_crc)
     reporter.progress(100, 100)
@@ -308,19 +283,13 @@ def apply_dflash_swap_rsa_modulus(
     validate_dflash_bytes(df_raw)
     if len(modulus_128b) != 128 or (modulus_128b[0] & 0x80) == 0:
         raise ValueError(
-            tr(
-                "Модуль RSA-1024 должен быть 128 байт со старшим битом 1.",
-                "RSA-1024 modulus must be 128 bytes with MSB=1.",
-            )
+            tr("core.patcher.rsa_1024_modulus_must_be_128_bytes")
         )
     df = bytearray(df_raw)
     magic, = struct.unpack_from("<I", df, DFLASH_SWAP_NVM_OFF)
     if magic != 0x55555555:
         reporter.warning(
-            tr(
-                "Блок NvM 0x7C @ 0xDB00 пуст (Virgin) — шлюз сам скопирует ключ из CodeFlash при первом старте.",
-                "NvM 0x7C @ 0xDB00 is uninitialized (Virgin) — gateway will populate it from CodeFlash on first boot.",
-            )
+            tr("core.patcher.nvm_0x7c_0xdb00_uninitialized_virgin_gateway_will")
         )
         return bytes(df), 0, b""
 
@@ -334,8 +303,9 @@ def apply_dflash_swap_rsa_modulus(
     struct.pack_into("<I", df, DFLASH_SWAP_CRC_OFF, new_crc32)
     reporter.success(
         tr(
-            f"Кэш SWaP RSA в DataFlash NvM 0x7C @ 0xDB04 обновлён (CRC-32=0x{new_crc32:08X}, VCRN={vcrn_5b.hex().upper()})",
-            f"Updated SWaP RSA cache in DataFlash NvM 0x7C @ 0xDB04 (CRC-32=0x{new_crc32:08X}, VCRN={vcrn_5b.hex().upper()})",
+            "core.patcher.updated_swap_rsa_cache_dataflash_nvm_0x7c",
+            new_crc32=f'{new_crc32:08X}',
+            vcrn_5b=vcrn_5b.hex().upper(),
         )
     )
     return bytes(df), new_crc32, vcrn_5b
@@ -351,14 +321,11 @@ def parse_fec_code(raw: str | int) -> int:
             tok = tok[2:]
         if not tok or len(tok) > 8 or not re.fullmatch(r"[0-9a-fA-F]+", tok):
             raise ValueError(
-                tr(
-                    f"Неверный формат кода FeC '{raw}' — ожидается 8 hex-символов (напр. 10000100)",
-                    f"Invalid FeC code '{raw}' — expected up to 8 hex characters (e.g. 10000100)",
-                )
+                tr("core.patcher.invalid_fec_code_raw_expected_up_8", raw=raw)
             )
         val = int(tok, 16)
     if not (0 < val <= 0xFFFFFFFF):
-        raise ValueError(tr(f"Код FeC вне диапазона: 0x{val:X}", f"FeC code out of range: 0x{val:X}"))
+        raise ValueError(tr("core.patcher.fec_code_out_range_0x_val", val=f'{val:X}'))
     return val
 
 
@@ -394,13 +361,13 @@ def build_factory_multi_fsc_slot(
     """
     if len(vcrn_5b) != 5:
         raise ValueError(
-            tr("VCRN должен иметь длину ровно 5 байт (10 hex-символов)", "VCRN must be exactly 5 bytes (10 hex chars)")
+            tr("core.patcher.vcrn_must_be_exactly_5_bytes_10")
         )
     vin_clean = vin_str.strip().upper()
     if vin_clean:
         if len(vin_clean) != 17 or not all(0x20 <= ord(ch) <= 0x7E for ch in vin_clean):
             raise ValueError(
-                tr("VIN должен содержать ровно 17 ASCII-символов", "VIN must be exactly 17 ASCII characters")
+                tr("common.vin_must_be_exactly_17_ascii_characters")
             )
         vin_field = vin_clean.encode("ascii") + b"\x00"
     else:
@@ -409,7 +376,7 @@ def build_factory_multi_fsc_slot(
     fec_u32 = parse_fec_code(fec_code)
     ts = int(time.time()) if timestamp_unix is None else int(timestamp_unix)
     if not 0 <= ts <= 0xFFFFFFFF:  # the slot holds it in 32 bits: refuse, never cut to fit
-        raise ValueError(tr(f"Время вне диапазона 0..0xFFFFFFFF: {ts}", f"Timestamp out of range 0..0xFFFFFFFF: {ts}"))
+        raise ValueError(tr("core.crypto.timestamp_out_range_0_0xffffffff_ts", ts=ts))
     ts_u32 = max(1, ts & 0xFFFFFFFF)
 
     spay = (
@@ -456,21 +423,13 @@ def apply_dflash_swap_fecs(
     reporter.step(
         1,
         3,
-        tr(
-            "Проверка кэша SWaP (NvM 0x7C) и текущих датасетов ZDC в DataFlash",
-            "Validating SWaP cache (NvM 0x7C) & current ZDC datasets in DataFlash",
-        ),
+        tr("core.patcher.validating_swap_cache_nvm_0x7c_current_zdc"),
     )
     validate_dflash_bytes(df_raw)
     sw_before = analyze_dflash_swap(df_raw)
     if not sw_before.magic_ok or not sw_before.initialized or sw_before.vcrn in (b"", b"\x00" * 5, b"\xff" * 5):
         raise ValueError(
-            tr(
-                "Область SWaP NvM 0x7C (0xDB00) пуста или не инициализирована (нет аппаратного VCRN). "
-                "Один раз запустите шлюз на столе и вычитайте инициализированный DataFlash.",
-                "SWaP NvM 0x7C (0xDB00) is empty or uninitialized (missing hardware VCRN). "
-                "Boot the gateway once on bench and read back the initialized DataFlash.",
-            )
+            tr("core.patcher.swap_nvm_0x7c_0xdb00_empty_uninitialized_missing")
         )
 
     enable_list = parse_fec_list(enable_fecs)
@@ -486,7 +445,7 @@ def apply_dflash_swap_fecs(
     effective_vin = sw_before.vin if vin is None else vin.strip().upper()
     if effective_vin and (len(effective_vin) != 17 or not all(0x20 <= ord(ch) <= 0x7E for ch in effective_vin)):
         raise ValueError(
-            tr("VIN должен содержать ровно 17 ASCII-символов", "VIN must be exactly 17 ASCII characters")
+            tr("common.vin_must_be_exactly_17_ascii_characters")
         )
 
     ds_summary = analyze_dflash_datasets(df_raw)
@@ -496,7 +455,7 @@ def apply_dflash_swap_fecs(
         sup = check_fec_dataset_support(ds_summary, fec, raw_df=df_raw)
         if not sup.supported:
             unsupported_fecs.append(fec)
-            msg = f"{tr(UNSUPPORTED_DATASET_RU, UNSUPPORTED_DATASET_WARNING)} (0x{fec:08X} — {sup.reason})"
+            msg = f"{localized(UNSUPPORTED_DATASET_RU, UNSUPPORTED_DATASET_WARNING)} (0x{fec:08X} — {sup.reason})"
             warnings.append(msg)
             reporter.warning(msg)
 
@@ -504,10 +463,7 @@ def apply_dflash_swap_fecs(
     reporter.step(
         2,
         3,
-        tr(
-            "Запись слотов Multi-FSC (0xDD00..0xE83F) без модификации RSA-ключей",
-            "Writing Multi-FSC slots (0xDD00..0xE83F) without modifying RSA keys",
-        ),
+        tr("core.patcher.writing_multi_fsc_slots_0xdd00_0xe83f_without"),
     )
 
     df = bytearray(df_raw)
@@ -549,10 +505,7 @@ def apply_dflash_swap_fecs(
                 used_slots.add(s)
                 return s
         raise ValueError(
-            tr(
-                f"Нет свободных слотов FSC (все 15 слотов заняты) для FeC 0x{fec_val:08X}",
-                f"No free FSC slots available (all 15 slots occupied) for FeC 0x{fec_val:08X}",
-            )
+            tr("core.patcher.no_free_fsc_slots_available_all_15", fec_val=f'{fec_val:08X}')
         )
 
     existing_active_by_fec = {f.fec_code: f for f in sw_before.active_fscs}
@@ -577,8 +530,10 @@ def apply_dflash_swap_fecs(
         disabled_applied.append(fec)
         reporter.info(
             tr(
-                f"Деактивирован FeC 0x{fec:08X} (слот #{slot:02d} @ 0x{off:04X} -> FF..FF)",
-                f"Deactivated FeC 0x{fec:08X} (slot #{slot:02d} @ 0x{off:04X} -> FF..FF)",
+                "core.patcher.deactivated_fec_0x_fec_slot_slot_0x",
+                fec=f'{fec:08X}',
+                slot=f'{slot:02d}',
+                off=f'{off:04X}',
             )
         )
 
@@ -608,20 +563,15 @@ def apply_dflash_swap_fecs(
         if cur_foreign is not None:
             reporter.info(
                 tr(
-                    f"Сертификат 0x{fec:08X} от другого блока (чужой VCRN {cur_foreign.vcrn_hex.upper()}) "
-                    f"заменяется записью Multi-FSC под текущий VCRN {vcrn_5b.hex().upper()}",
-                    f"Replacing foreign-VCRN certificate 0x{fec:08X} (donor VCRN {cur_foreign.vcrn_hex.upper()}) "
-                    f"with a Multi-FSC record for this ECU's VCRN {vcrn_5b.hex().upper()}",
+                    "core.patcher.replacing_foreign_vcrn_certificate_0x_fec_donor",
+                    fec=f'{fec:08X}',
+                    vcrn_hex=cur_foreign.vcrn_hex.upper(),
+                    vcrn_5b=vcrn_5b.hex().upper(),
                 )
             )
         elif cur_active is not None and cur_active.crc_ok and not cur_active.factory_eol:
             reporter.warning(
-                tr(
-                    f"Подписанный сертификат 0x{fec:08X} заменяется записью без подписи (другой VIN или время) — "
-                    "подпись VAG останется только в исходном бэкапе",
-                    f"The signed certificate 0x{fec:08X} is replaced by an unsigned record (other VIN or time) — "
-                    "the VAG signature stays only in the original backup",
-                )
+                tr("core.patcher.signed_certificate_0x_fec_replaced_unsigned_record", fec=f'{fec:08X}')
             )
 
         prev_ts = sw_before.slot_timestamps.get(fec, 0)
@@ -636,11 +586,14 @@ def apply_dflash_swap_fecs(
         pay[ent_slice] = ent_hdr
         enabled_applied.append(fec)
         fec_names = KNOWN_GATEWAY_FECS.get(fec)
-        desc = (fec_names[1] if get_lang() == "en" else fec_names[0]) if fec_names else f"0x{fec:08X}"
+        desc = (localized(fec_names[0], fec_names[1])) if fec_names else f"0x{fec:08X}"
         reporter.success(
             tr(
-                f"Активирован Multi-FSC слот #{slot:02d} @ 0x{off:04X}: {desc} (CRC-32=0x{slot_crc:08X})",
-                f"Activated Multi-FSC slot #{slot:02d} @ 0x{off:04X}: {desc} (CRC-32=0x{slot_crc:08X})",
+                "core.patcher.activated_multi_fsc_slot_slot_0x_off",
+                slot=f'{slot:02d}',
+                off=f'{off:04X}',
+                desc=desc,
+                slot_crc=f'{slot_crc:08X}',
             )
         )
 
@@ -648,10 +601,7 @@ def apply_dflash_swap_fecs(
     reporter.step(
         3,
         3,
-        tr(
-            "Пересчёт контрольной суммы NvM 0x7C CRC-32 @ 0xDCE4",
-            "Recalculating NvM 0x7C CRC-32 @ 0xDCE4",
-        ),
+        tr("core.patcher.recalculating_nvm_0x7c_crc_32_0xdce4"),
     )
     df[pay_start : pay_start + DFLASH_SWAP_PAY_SIZE] = pay
     nvm7c_crc = zlib.crc32(pay) & 0xFFFFFFFF
@@ -662,8 +612,9 @@ def apply_dflash_swap_fecs(
     reporter.progress(100, 100)
     reporter.success(
         tr(
-            f"DataFlash SWaP обновлён: активных функций {len(sw_after.active_fscs)}, NvM 0x7C CRC-32=0x{nvm7c_crc:08X}",
-            f"DataFlash SWaP updated: {len(sw_after.active_fscs)} active feature(s), NvM 0x7C CRC-32=0x{nvm7c_crc:08X}",
+            "core.patcher.dataflash_swap_updated_active_fscs_count_active",
+            active_fscs_count=len(sw_after.active_fscs),
+            nvm7c_crc=f'{nvm7c_crc:08X}',
         )
     )
     summary: dict[str, Any] = {
@@ -691,7 +642,7 @@ def apply_cflash_patch(
     reporter: OperationReporter = NULL_REPORTER,
 ) -> tuple[bytes, str, int]:
     """Patch or restore KSCHUTZ CP callback in Cflash/FD_0DATA and return (out_bytes, description, new_crc16)."""
-    reporter.step(1, 3, tr("Проверка входного CodeFlash и заголовка @ 0x0000C200", "Checking input CodeFlash & header @ 0x0000C200"))
+    reporter.step(1, 3, tr("core.patcher.checking_input_codeflash_header_0x0000c200"))
     prefix, app = split_cflash_or_app(raw)
     _, range_cnt = struct.unpack_from("<HH", app, 0x1C)
     if range_cnt == 0:
@@ -699,34 +650,25 @@ def apply_cflash_patch(
             struct.pack_into("<H", app, 0x1E, 1)
         else:
             raise RuntimeError(
-                tr(
-                    "Поле [0x0000C21E] == 0 (счётчик диапазонов CRC-16 занулён — FBL FF 01 отвергает такой образ). "
-                    "Включите игнорирование/ремонт входного CRC-16.",
-                    "Header field [0x0000C21E] == 0 (CRC-16 range count zeroed — rejected by FBL FF 01). "
-                    "Enable ignore/repair input CRC-16.",
-                )
+                tr("core.patcher.header_field_0x0000c21e_0_crc_16_range")
             )
     else:
         stored_crc, calc_crc = app_crc(app)
         if stored_crc != calc_crc and not ignore_input_crc:
             raise RuntimeError(
                 tr(
-                    f"Не совпадает входной CRC-16 приложения @ 0x0000C21C "
-                    f"(в файле 0x{stored_crc:04X}, расчёт 0x{calc_crc:04X}).",
-                    f"Input Application CRC-16 mismatch @ 0x0000C21C "
-                    f"(stored 0x{stored_crc:04X}, calculated 0x{calc_crc:04X}).",
+                    "core.patcher.input_application_crc_16_mismatch_0x0000c21c_stored_2",
+                    stored_crc=f'{stored_crc:04X}',
+                    calc_crc=f'{calc_crc:04X}',
                 )
             )
     reporter.progress(30, 100)
 
-    reporter.step(2, 3, tr("Установка патча KSCHUTZ и проверка области трамплина", "Applying KSCHUTZ patch & verifying trampoline cave"))
+    reporter.step(2, 3, tr("core.patcher.applying_kschutz_patch_verifying_trampoline_cave"))
     hits = find_kschutz_hook_sites(bytes(app))
     if len(hits) != 1:
         raise RuntimeError(
-            tr(
-                f"Ожидалась ровно 1 точка KSCHUTZ callback, найдено: {len(hits)}",
-                f"Expected exactly 1 KSCHUTZ callback site, found: {len(hits)}",
-            )
+            tr("core.patcher.expected_exactly_1_kschutz_callback_site_found", hits_count=len(hits))
         )
     hook_off = hits[0]
     hook_vaddr = APP_BASE + hook_off
@@ -736,10 +678,7 @@ def apply_cflash_patch(
     cave_off = cave_vaddr - APP_BASE
     if not (0x0040 <= cave_off <= len(app) - CAVE_SIZE) or (cave_vaddr & 3) != 0:
         raise ValueError(
-            tr(
-                f"Некорректный адрес трамплина cave_vaddr: 0x{cave_vaddr:06X}",
-                f"Invalid trampoline address cave_vaddr: 0x{cave_vaddr:06X}",
-            )
+            tr("core.patcher.invalid_trampoline_address_cave_vaddr_0x_cave", cave_vaddr=f'{cave_vaddr:06X}')
         )
 
     if old_jr is not None:
@@ -754,56 +693,46 @@ def apply_cflash_patch(
         app[hook_off : hook_off + 4] = STOCK_MOVEA_0X40
         for moff in mask_hits:
             app[moff : moff + 2] = b"\x82\x3d"
-        desc = tr(
-            f"возврат заводского кода movea 0x40 @ 0x{hook_vaddr:06X} + восстановление проверки 95640",
-            f"restored stock movea 0x40 @ 0x{hook_vaddr:06X} + restored 95640 mask check",
-        )
+        desc = tr("core.patcher.restored_stock_movea_0x40_0x_hook_vaddr", hook_vaddr=f'{hook_vaddr:06X}')
     elif mode == "global_plain":
         app[hook_off : hook_off + 4] = PATCH_MOVEA_0X10
-        desc = tr(
-            f"глобальный стендовый режим movea 0x10 @ 0x{hook_vaddr:06X}",
-            f"global bench mode movea 0x10 @ 0x{hook_vaddr:06X}",
-        )
+        desc = tr("core.patcher.global_bench_mode_movea_0x10_0x_hook", hook_vaddr=f'{hook_vaddr:06X}')
     elif mode == "hybrid":
         cave_slice = bytes(app[cave_off : cave_off + CAVE_SIZE])
         expected_cave = build_hybrid_cave(cave_vaddr, hook_vaddr + 4)
         if cave_slice != (b"\xff" * CAVE_SIZE) and cave_slice != expected_cave:
             raise RuntimeError(
                 tr(
-                    f"Область под трамплин @ 0x{cave_vaddr:06X} не пуста (не 0xFF): {cave_slice.hex()}",
-                    f"Trampoline cave region @ 0x{cave_vaddr:06X} is not empty (not 0xFF): {cave_slice.hex()}",
+                    "core.patcher.trampoline_cave_region_0x_cave_vaddr_not",
+                    cave_vaddr=f'{cave_vaddr:06X}',
+                    cave_slice=cave_slice.hex(),
                 )
             )
         app[cave_off : cave_off + CAVE_SIZE] = expected_cave
         app[hook_off : hook_off + 4] = encode_jr_disp22(hook_vaddr, cave_vaddr)
         desc = tr(
-            f"гибридный трамплин jr 0x{cave_vaddr:06X} @ 0x{hook_vaddr:06X} "
-            f"({CAVE_SIZE} Б -> возврат 0x{hook_vaddr + 4:06X})",
-            f"hybrid trampoline jr 0x{cave_vaddr:06X} @ 0x{hook_vaddr:06X} "
-            f"({CAVE_SIZE} B -> return 0x{hook_vaddr + 4:06X})",
+            "core.patcher.hybrid_trampoline_jr_0x_cave_vaddr_0x",
+            cave_vaddr=f'{cave_vaddr:06X}',
+            hook_vaddr=f'{hook_vaddr:06X}',
+            cave_size=CAVE_SIZE,
+            hook_vaddr_2=f'{hook_vaddr + 4:06X}',
         )
     else:
-        raise ValueError(tr(f"Неизвестный режим патча: {mode}", f"Unknown patch mode: {mode}"))
+        raise ValueError(tr("core.patcher.unknown_patch_mode_mode", mode=mode))
 
     if mode != "restore_stock":
         if bypass_eeprom_mask:
             if len(mask_hits) != 1:
                 raise RuntimeError(
-                    tr(
-                        f"Ожидалась ровно 1 точка проверки маски 95640, найдено: {len(mask_hits)}",
-                        f"Expected exactly 1 95640 EEPROM mask check site, found: {len(mask_hits)}",
-                    )
+                    tr("core.patcher.expected_exactly_1_95640_eeprom_mask_check", mask_hits_count=len(mask_hits))
                 )
             app[mask_hits[0] : mask_hits[0] + 2] = b"\x00\x00"
-            desc += tr(
-                f" + обход маски 95640 @ 0x{APP_BASE + mask_hits[0]:06X}",
-                f" + 95640 mask bypass @ 0x{APP_BASE + mask_hits[0]:06X}",
-            )
+            desc += tr("core.patcher.95640_mask_bypass_0x_app_base", app_base=f'{APP_BASE + mask_hits[0]:06X}')
         elif not preserve_existing_mask_bypass and len(mask_hits) == 1:
             app[mask_hits[0] : mask_hits[0] + 2] = b"\x82\x3d"
 
     reporter.progress(70, 100)
-    reporter.step(3, 3, tr("Пересчёт Application CRC-16 @ 0x0000C21C", "Recalculating Application CRC-16 @ 0x0000C21C"))
+    reporter.step(3, 3, tr("core.patcher.recalculating_application_crc_16_0x0000c21c"))
     _, new_crc = app_crc(app)
     struct.pack_into("<H", app, 0x001C, new_crc)
     reporter.progress(100, 100)
@@ -815,10 +744,7 @@ def build_plaintext_dflash_record(spec: SlotSpec, key_bytes: bytes) -> tuple[byt
     """Build 128-byte Dflash record (0x55555555 + plaintext 16B key + zero tail + trailer + CRC-32)."""
     if len(key_bytes) != 16:
         raise ValueError(
-            tr(
-                f"Ключ CP должен быть ровно 16 байт (32 hex-символа), получено {len(key_bytes)} Б",
-                f"CP key must be exactly 16 bytes (32 hex chars), got {len(key_bytes)} B",
-            )
+            tr("core.patcher.cp_key_must_be_exactly_16_bytes", key_bytes_count=len(key_bytes))
         )
     payload = bytearray(spec.rec_size)
     payload[0:16] = key_bytes
@@ -856,8 +782,13 @@ def write_dflash_slots(
         reporter.progress(idx, total)
         reporter.success(
             tr(
-                f"Записан Банк #{spec.slot} (ЭБУ {spec.ecu_addr} — {spec.short}) @ 0x{spec.off1:04X}/0x{spec.off2:04X}, CRC-32=0x{crc:08X}",
-                f"Wrote Bank #{spec.slot} (ECU {spec.ecu_addr} — {spec.short}) @ 0x{spec.off1:04X}/0x{spec.off2:04X}, CRC-32=0x{crc:08X}",
+                "core.patcher.wrote_bank_slot_ecu_ecu_addr_short",
+                slot=spec.slot,
+                ecu_addr=spec.ecu_addr,
+                short=spec.short,
+                off1=f'{spec.off1:04X}',
+                off2=f'{spec.off2:04X}',
+                crc=f'{crc:08X}',
             )
         )
     return bytes(df), written
@@ -880,8 +811,11 @@ def clear_dflash_slots(
         reporter.progress(idx, total)
         reporter.info(
             tr(
-                f"Очищен Банк #{spec.slot} (ЭБУ {spec.ecu_addr}) @ 0x{spec.off1:04X}/0x{spec.off2:04X} -> FF..FF",
-                f"Cleared Bank #{spec.slot} (ECU {spec.ecu_addr}) @ 0x{spec.off1:04X}/0x{spec.off2:04X} -> FF..FF",
+                "core.patcher.cleared_bank_slot_ecu_ecu_addr_0x",
+                slot=spec.slot,
+                ecu_addr=spec.ecu_addr,
+                off1=f'{spec.off1:04X}',
+                off2=f'{spec.off2:04X}',
             )
         )
     return bytes(df)
@@ -898,7 +832,7 @@ def bind_cp_turnkey(
     reporter: OperationReporter = NULL_REPORTER,
 ) -> tuple[bytes, bytes, dict]:
     """Turnkey offline CP binding: analyzes empty banks, patches Cflash (hybrid + auto 95640 mask), writes Dflash."""
-    reporter.step(1, 3, tr("Анализ существующих банков CP в DataFlash (64 КБ)", "Analyzing existing CP banks in DataFlash (64 KB)"))
+    reporter.step(1, 3, tr("core.patcher.analyzing_existing_cp_banks_dataflash_64_kb"))
     before_states = {st.spec.slot: st for st in analyze_dflash(dflash_raw)}
     empty_retrofits = [
         spec for spec, _ in updates if spec.slot > 0 and before_states[spec.slot].empty
@@ -907,14 +841,11 @@ def bind_cp_turnkey(
     if empty_retrofits and need_mask_bypass:
         names = ", ".join(f"#{s.slot} ({s.ecu_addr})" for s in empty_retrofits)
         reporter.info(
-            tr(
-                f"Обнаружено дооснащение в ранее пустые банки [{names}] — автоматически включён обход маски 95640 SPI EEPROM.",
-                f"Detected retrofit into previously empty banks [{names}] — automatically enabling 95640 SPI EEPROM mask bypass.",
-            )
+            tr("core.patcher.detected_retrofit_into_previously_empty_banks_names", names=names)
         )
     reporter.progress(30, 100)
 
-    reporter.step(2, 3, tr("Установка гибридного патча KSCHUTZ в CodeFlash", "Installing hybrid KSCHUTZ patch in CodeFlash"))
+    reporter.step(2, 3, tr("core.patcher.installing_hybrid_kschutz_patch_codeflash"))
     patched_cf, cf_desc, new_crc = apply_cflash_patch(
         cflash_raw,
         mode="hybrid",
@@ -926,7 +857,7 @@ def bind_cp_turnkey(
     reporter.info(f"{cf_desc} (CRC-16: 0x{new_crc:04X})")
     reporter.progress(65, 100)
 
-    reporter.step(3, 3, tr("Запись 16-байтных ключей IKA и пересчёт CRC-32 в DataFlash", "Writing 16-byte IKA keys & CRC-32 into DataFlash"))
+    reporter.step(3, 3, tr("core.patcher.writing_16_byte_ika_keys_crc_32"))
     patched_df, written_crcs = write_dflash_slots(dflash_raw, updates, reporter=reporter)
     reporter.progress(100, 100)
     summary = {
@@ -943,7 +874,7 @@ def parse_slot_selector(token: str, *, allow_master: bool = False) -> SlotSpec:
     """Resolve bank number ('1'..'12', 'bank7', 'slot5') OR VAG ECU code ('17', '09', '5F', '47', 'A5', ...)."""
     t = token.strip().lower()
     if not t:
-        raise ValueError(tr("Пустой идентификатор банка/блока", "Empty bank/ECU selector"))
+        raise ValueError(tr("core.patcher.empty_bank_ecu_selector"))
 
     for pfx in ("bank", "slot", "банк", "слот", "b"):
         if t.startswith(pfx) and t[len(pfx):].strip().isdigit():
@@ -952,17 +883,11 @@ def parse_slot_selector(token: str, *, allow_master: bool = False) -> SlotSpec:
                 if s.slot == num:
                     if s.slot == 0 and not allow_master:
                         raise ValueError(
-                            tr(
-                                "Банк 0 (мастер-ключ самого шлюза 19) защищён от случайной перезаписи.",
-                                "Bank 0 (Gateway 19 own master key) is protected from accidental overwrite.",
-                            )
+                            tr("core.patcher.bank_0_gateway_19_own_master_key")
                         )
                     return s
             raise ValueError(
-                tr(
-                    f"Неизвестный номер банка: {num} (доступны банки 1..12)",
-                    f"Unknown bank number: {num} (valid slave banks are 1..12)",
-                )
+                tr("core.patcher.unknown_bank_number_num_valid_slave_banks", num=num)
             )
 
     if t in ("09", "0x09", "ecu09", "stg09"):
@@ -975,12 +900,7 @@ def parse_slot_selector(token: str, *, allow_master: bool = False) -> SlotSpec:
         if num == 0:
             if not allow_master:
                 raise ValueError(
-                    tr(
-                        "Банк 0 — это собственный мастер-ключ шлюза 19 (NvM 0x7B). "
-                        "Для привязки ведомых блоков выбирайте банки 1..12 (либо флаг --force-master).",
-                        "Bank 0 is Gateway 19's own master key (NvM 0x7B). "
-                        "Select slave banks 1..12 when binding ECUs (or pass --force-master).",
-                    )
+                    tr("core.patcher.bank_0_gateway_19s_own_master_key")
                 )
             return MASTER_SLOT
 
@@ -993,29 +913,21 @@ def parse_slot_selector(token: str, *, allow_master: bool = False) -> SlotSpec:
         if t_clean == s.ecu_addr.lower() or t in s.aliases or t_clean in s.aliases:
             if s.slot == 0 and not allow_master:
                 raise ValueError(
-                    tr(
-                        "Блок 19 (мастер-ключ самого шлюза) трогать при привязке блоков не нужно!",
-                        "Module 19 (Gateway own master key) must not be modified when binding slave ECUs!",
-                    )
+                    tr("core.patcher.module_19_gateway_own_master_key_must")
                 )
             return s
 
-    bank_word = tr("банк", "bank")
+    bank_word = tr("core.patcher.bank")
     valid_ecus = ", ".join(f"{s.ecu_addr} ({bank_word} {s.slot})" for s in SLAVE_SLOTS)
     raise ValueError(
-        tr(
-            f"Не удалось распознать банк или адрес ЭБУ '{token}'. "
-            f"Укажите номер банка 1..12 или адрес блока VAG: {valid_ecus}",
-            f"Could not recognize bank or VAG ECU address '{token}'. "
-            f"Specify bank number 1..12 or VAG ECU code: {valid_ecus}",
-        )
+        tr("core.patcher.could_not_recognize_bank_vag_ecu_address", token=token, valid_ecus=valid_ecus)
     )
 
 
 def parse_slot_list(raw: str, *, allow_master: bool = False) -> list[SlotSpec]:
     parts = [p for p in re.split(r"[,;\s]+", raw.strip()) if p]
     if not parts:
-        raise ValueError(tr("Не указан ни один банк", "No bank specified"))
+        raise ValueError(tr("core.patcher.no_bank_specified"))
     seen: set[int] = set()
     result: list[SlotSpec] = []
     for p in parts:
@@ -1032,17 +944,11 @@ def parse_hex_key(raw: str) -> bytes:
     cleaned = re.sub(r"[\s:,\-_]+", "", cleaned)
     if not cleaned or not re.fullmatch(r"[0-9a-fA-F]+", cleaned):
         raise ValueError(
-            tr(
-                "Ключ должен состоять только из шестнадцатеричных символов (0-9, A-F).",
-                "Key must contain hexadecimal characters only (0-9, A-F).",
-            )
+            tr("core.patcher.key_must_contain_hexadecimal_characters_only_0")
         )
     if len(cleaned) != 32:
         raise ValueError(
-            tr(
-                f"Ключ CP должен иметь длину ровно 16 байт (32 hex-символа), вы ввели {len(cleaned)} симв.",
-                f"CP key must be exactly 16 bytes (32 hex characters); you entered {len(cleaned)} chars.",
-            )
+            tr("core.patcher.cp_key_must_be_exactly_16_bytes_2", cleaned_count=len(cleaned))
         )
     return bytes.fromhex(cleaned)
 
@@ -1053,43 +959,21 @@ def check_key_warnings(key_bytes: bytes) -> list[tuple[str, str]]:
     if key_bytes == SHE_M1_RAMKEY_KEY2:
         warnings.append((
             "STOP",
-            tr(
-                "Вы ввели '000000000000000000000000000000E5' — это НЕ ключ блока, а заголовок M1 "
-                "зашифрованного контейнера SHE из самого гейтвея! Настоящий 16-байтный рабочий ключ IKA "
-                "нужно вычитать из привязываемого ЭБУ (или задать одинаковый кастомный ключ с обеих сторон).",
-                "You entered '000000000000000000000000000000E5' — that is NOT an ECU key, it is the SHE M1 "
-                "container header from the gateway itself! Read the real 16-byte active IKA key from the "
-                "target slave ECU (or program the same custom key into both sides).",
-            ),
+            tr("core.patcher.you_entered_000000000000000000000000000000e5_not"),
         ))
     elif key_bytes == b"\x00" * 16:
         warnings.append((
             "STOP",
-            tr(
-                "Вы ввели 16 нулевых байтов (00..00). Запись нулей в гейтвей НЕ отключает CP: "
-                "блокировку включает САМ ведомый ЭБУ у себя внутри, сверяя ответ шлюза со своим ключом IKA (00 BE)! "
-                "Ключ 00..00 сработает ТОЛЬКО если 00..00 также записаны в слот IKA самого блока.",
-                "You entered 16 zero bytes (00..00). Writing zeros in the gateway NEVER bypasses CP: functional "
-                "locks are enforced INSIDE the slave ECU against its own IKA (00 BE)! "
-                "00..00 works ONLY if 00..00 is also written into the slave ECU's own IKA slot.",
-            ),
+            tr("core.patcher.you_entered_16_zero_bytes_00_00"),
         ))
     elif key_bytes == b"\xff" * 16:
         warnings.append((
             "WARN",
-            tr(
-                "Вы ввели 16 байтов FF..FF (транспортный ключ нового Virgin-блока). Это сработает только "
-                "если в самом привязываемом блоке рабочий слот IKA содержит 16x0xFF.",
-                "You entered 16 bytes of FF..FF (Virgin transport key). This works ONLY if the slave ECU's "
-                "active IKA slot actually holds 16x0xFF.",
-            ),
+            tr("core.patcher.you_entered_16_bytes_ff_ff_virgin"),
         ))
     elif len(set(key_bytes)) == 1:
         warnings.append((
             "WARN",
-            tr(
-                f"Все 16 байт ключа одинаковы (0x{key_bytes[0]:02X}). Убедитесь, что это действительно рабочий ключ IKA вашего блока.",
-                f"All 16 bytes of the key are identical (0x{key_bytes[0]:02X}). Make sure this is really your ECU's active IKA key.",
-            ),
+            tr("core.patcher.all_16_bytes_key_identical_0x_key", key_bytes=f'{key_bytes[0]:02X}'),
         ))
     return warnings

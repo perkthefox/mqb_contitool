@@ -17,7 +17,7 @@ from contitool.core import (
 from contitool.can.workflows import SWAP_STATUS_ACTIVE
 from contitool.core.analyzer import analyze_dflash_swap
 from contitool.gui.workspace import Workspace
-from contitool.i18n import tr
+from contitool.i18n import localized, source_pair, tr
 
 
 @dataclasses.dataclass
@@ -35,7 +35,7 @@ UNKNOWN = "—"
 
 
 def _unknown(need: str) -> State:
-    return State(UNKNOWN, "muted", tr(f"Нужен дамп {need}", f"Requires the {need} dump"), known=False, key="unknown")
+    return State(UNKNOWN, "muted", tr("ui.status.requires_need_dump", need=need), known=False, key="unknown")
 
 
 def component_protection(ws: Workspace) -> State:
@@ -52,25 +52,22 @@ def component_protection(ws: Workspace) -> State:
     )
     if mode == "STOCK":
         return State(
-            tr("заводская", "factory"),
+            tr("ui.status.factory"),
             "ok",
-            tr(
-                "Адаптированы только заводские модули автомобиля.",
-                "The gateway only works with the vehicle's factory-paired modules.",
-            ),
+            tr("ui.status.gateway_only_works_vehicles_factory_paired_modules"),
             key="stock",
         )
     if mode in ("HYBRID", "GLOBAL_PLAIN"):
         detail = (
-            tr(f"Заводские модули не затронуты, привязано своих: {bound}.", f"Factory modules untouched, {bound} bound by key.")
+            tr("ui.status.factory_modules_untouched_bound_bound_key", bound=bound)
             if mode == "HYBRID"
-            else tr("Все модули проверяются по открытому ключу.", "All modules are checked against a plaintext key.")
+            else tr("ui.status.all_modules_checked_against_plaintext_key")
         )
-        return State(tr("изменена", "modified"), "info", detail, key="modified")
+        return State(tr("ui.status.modified"), "info", detail, key="modified")
     return State(
-        tr("не распознана", "unrecognised"),
+        tr("ui.status.unrecognised"),
         "warn",
-        tr(f"Прошивка содержит неизвестную модификацию ({mode}).", f"The firmware contains an unknown modification ({mode})."),
+        tr("ui.status.firmware_contains_unknown_modification_mode", mode=mode),
         key="unknown",
     )
 
@@ -84,19 +81,16 @@ def engineering(ws: Workspace) -> State:
     parts = [c.eng_gate_unlocked, c.ccp_blacklist_bypassed, c.a167_branch_bypassed]
     names = ("Feature 0x80/81/83", "ASAM CCP", "RAM-Loader 0x6F0")
     if all(parts):
-        return State(tr("включён", "on"), "info", ", ".join(names) + ".", key="on")
+        return State(tr("ui.status.value"), "info", ", ".join(names) + ".", key="on")
     if not any(parts):
         return State(
-            tr("выключен", "off"),
+            tr("ui.status.off"),
             "ok",
-            tr(
-                "Заводское состояние: инженерные службы выключены.",
-                "Factory state: the engineering services are off.",
-            ),
+            tr("ui.status.factory_state_engineering_services_off"),
             key="off",
         )
     on = ", ".join(n for n, p in zip(names, parts, strict=True) if p)
-    return State(tr("частично", "partial"), "warn", tr(f"Включено: {on}.", f"Enabled: {on}."), key="partial")
+    return State(tr("common.partial"), "warn", tr("ui.status.enabled", on=on), key="partial")
 
 
 def bootloader(ws: Workspace) -> State:
@@ -107,25 +101,22 @@ def bootloader(ws: Workspace) -> State:
     u = inf.uflash_info
     if not u.signature_found:
         return State(
-            tr("не распознан", "unrecognised"),
+            tr("ui.status.unrecognised_2"),
             "warn",
-            tr("Сигнатура загрузчика не найдена по известному адресу.", "The bootloader signature is not at the known address."),
+            tr("ui.status.bootloader_signature_not_known_address"),
             key="unknown",
         )
     if u.rsa_bypassed:
         return State(
-            tr("инженерный", "engineering"),
+            tr("ui.status.engineering"),
             "info",
-            tr(
-                "Подпись VAG не проверяется — изменённый CodeFlash записывается по CAN.",
-                "The VAG signature is not checked — a modified CodeFlash can be written over CAN.",
-            ),
+            tr("ui.status.vag_signature_not_checked_modified_codeflash_can"),
             key="open",
         )
     return State(
-        tr("заводской", "factory"),
+        tr("common.factory"),
         "ok",
-        tr("Принимается только CodeFlash с подписью VAG.", "Only CodeFlash signed by VAG is accepted."),
+        tr("ui.status.only_codeflash_signed_vag_accepted"),
         key="stock",
     )
 
@@ -137,8 +128,11 @@ def _key(ws: Workspace, which: str) -> State:
     c = inf.cflash_info
     mod, stock = (c.swap_rsa_mod, STOCK_SWAP_MODULUS) if which == "swap" else (c.fbl_rsa_mod, STOCK_FBL_MODULUS)
     if not mod or mod == stock:
-        return State(tr("заводской VAG", "factory VAG"), "ok", key="stock")
-    return State(tr("свой", "custom"), "info", tr(f"Модуль {mod[:6].hex().upper()}…", f"Modulus {mod[:6].hex().upper()}…"), key="custom")
+        return State(tr("common.factory_vag"), "ok", key="stock")
+    return State(tr("ui.status.custom"), "info", tr(
+        "ui.status.modulus_mod",
+        mod=mod[:6].hex().upper(),
+    ), key="custom")
 
 
 def swap_key(ws: Workspace) -> State:
@@ -157,8 +151,8 @@ def active_features(ws: Workspace) -> list[tuple[str, str, bool]]:
 
 
 def fec_name(code: int) -> str:
-    ru, en = KNOWN_GATEWAY_FECS.get(code, ("Неизвестная функция", "Unknown feature"))
-    return tr(ru, en).replace(f" (0x{code:08X})", "")
+    ru, en = KNOWN_GATEWAY_FECS.get(code, source_pair("labels.status.unknown_feature"))
+    return localized(ru, en).replace(f" (0x{code:08X})", "")
 
 
 def active_features_detailed(ws: Workspace) -> list[tuple[int, str, str, bool, bool]]:
@@ -185,23 +179,23 @@ def foreign_features_detailed(ws: Workspace) -> list[tuple[int, str, str, str, s
 
 # Status bits of one feature in UDS 22 3C 00 (VW SWaP): 0xFF = active, 0xB0 = supported but no certificate
 _SWAP_CHECKS = (
-    (0x02, "сторнирована", "cancelled"),
-    (0x04, "сертификат выпущен для другого блока (VCRN)", "the certificate is for another ECU (VCRN)"),
-    (0x08, "истёк срок или не выполнено условие действия", "expired or its validity condition is not met"),
-    (0x10, "не подходит к конфигурации блока", "does not fit the ECU configuration"),
-    (0x20, "этой функции нет в прошивке", "this firmware has no such feature"),
-    (0x40, "подпись сертификата не прошла проверку", "the certificate signature check failed"),
+    (0x02, *source_pair("labels.core.mrr.cancelled")),
+    (0x04, *source_pair("labels.status.certificate_another_ecu_vcrn")),
+    (0x08, *source_pair("labels.status.expired_its_validity_condition_not_met")),
+    (0x10, *source_pair("labels.status.does_not_fit_ecu_configuration")),
+    (0x20, *source_pair("labels.status.firmware_has_no_such_feature")),
+    (0x40, *source_pair("labels.status.certificate_signature_check_failed")),
 )
 
 
 def swap_live_state(st: int) -> State:
     """What the gateway's own status byte for one feature means; `detail` lists the failed checks."""
     if st & SWAP_STATUS_ACTIVE == SWAP_STATUS_ACTIVE:  # the gateway's own test (IsFecActive)
-        return State(tr("активна", "active"), "ok", key="on")
+        return State(tr("common.active"), "ok", key="on")
     if not st & 0x01:
-        return State(tr("не активирована", "not activated"), "muted", key="off")
-    why = "; ".join(tr(ru, en) for bit, ru, en in _SWAP_CHECKS if not st & bit)
-    return State(tr("не принята", "rejected"), "err", why, key="err")
+        return State(tr("labels.core.mrr.not_activated"), "muted", key="off")
+    why = "; ".join(localized(ru, en) for bit, ru, en in _SWAP_CHECKS if not st & bit)
+    return State(tr("labels.core.mrr.rejected"), "err", why, key="err")
 
 
 def swap_live_summary(features: list[dict], ws: Workspace) -> State:
@@ -213,12 +207,12 @@ def swap_live_summary(features: list[dict], ws: Workspace) -> State:
     missing = rejected + sorted(expected - active - set(rejected))
     if missing:
         names = ", ".join(fec_name(c) for c in missing)
-        return State(tr(f"Блок не принял: {names}", f"The ECU did not accept: {names}"), "err", key="err")
+        return State(tr("ui.status.ecu_did_not_accept_names", names=names), "err", key="err")
     if not active:
-        return State(tr("Активных функций в блоке нет", "No features are active in the ECU"), "muted", key="off")
-    text = tr(f"Активно в блоке: {len(active)}", f"Active in the ECU: {len(active)}")
+        return State(tr("ui.status.no_features_active_ecu"), "muted", key="off")
+    text = tr("ui.status.active_ecu_active_count", active_count=len(active))
     if expected:
-        text += tr(" — всё, что записано в DataFlash, принято", " — everything in DataFlash was accepted")
+        text += tr("ui.status.everything_dataflash_was_accepted")
     return State(text, "ok", key="on")
 
 
@@ -260,16 +254,16 @@ def dataset_state(ws: Workspace) -> State:
     ds = inf.dflash_datasets
     if not ds.has_any_valid_dataset:
         return State(
-            tr("датасет пуст", "dataset empty"),
+            tr("ui.status.dataset_empty"),
             "warn",
-            tr("Параметрия ZDC в DataFlash не записана.", "No ZDC dataset flashed in DataFlash."),
+            tr("ui.status.no_zdc_dataset_flashed_dataflash"),
             key="off",
         )
-    label = ds.dataset_pn or ds.maingw_tag or tr("датасет ОК", "dataset OK")
+    label = ds.dataset_pn or ds.maingw_tag or tr("ui.status.dataset_ok")
     return State(
         label,
         "ok",
-        tr(f"Поддерживается FeC: {len(ds.supported_fecs)}.", f"{len(ds.supported_fecs)} FeCs supported."),
+        tr("ui.status.supported_fecs_count_fecs_supported", supported_fecs_count=len(ds.supported_fecs)),
         key="on",
     )
 
@@ -283,34 +277,24 @@ def parameterization(ws: Workspace) -> State:
     valid_cnt = sum(1 for b in ds.blocks if b.crc_ok)
     if not ds.has_any_valid_dataset:
         return State(
-            tr("пусто", "empty"),
+            tr("ui.status.not_set_up"),
             "warn",
-            tr(
-                "Параметрия в этом дампе не настроена. Её можно создать по шаблону автомобиля.",
-                "This dump has no parameterization yet. It can be created from a car template.",
-            ),
+            tr("ui.status.dump_has_no_settings_yet_select_section"),
             key="off",
         )
     unsup = unsupported_active_fecs(ws)
     if unsup:
         return State(
-            tr("нужна настройка", "needs setup"),
+            tr("ui.status.needs_setup"),
             "warn",
-            tr(
-                f"Для части включённых FEC ({len(unsup)}) в параметрии нет данных. Кнопка ниже их добавит.",
-                f"The parameterization has no data for some enabled FECs ({len(unsup)}). The button below adds "
-                "them.",
-            ),
+            tr("ui.status.parameterization_has_no_data_some_enabled_fecs", unsup_count=len(unsup)),
             key="warn",
         )
-    label = ds.dataset_pn or tr("настроено", "configured")
+    label = ds.dataset_pn or tr("ui.status.configured")
     return State(
         label,
         "ok",
-        tr(
-            f"Настроено разделов параметрии: {valid_cnt} из 7.",
-            f"Configured parameterization sections: {valid_cnt} of 7.",
-        ),
+        tr("ui.status.configured_parameterization_sections_valid_cnt_7", valid_cnt=valid_cnt),
         key="on",
     )
 
@@ -323,9 +307,9 @@ def swap_features(ws: Workspace) -> State:
     sw = inf.dflash_swap
     if not sw.initialized:
         return State(
-            tr("не настроены", "not set up"),
+            tr("ui.status.not_set_up_2"),
             "muted",
-            tr("Область SWaP в DataFlash пуста.", "The SWaP area in DataFlash is empty."),
+            tr("ui.status.swap_area_dataflash_empty"),
             key="off",
         )
     active = len(sw.active_fscs)
@@ -333,21 +317,18 @@ def swap_features(ws: Workspace) -> State:
         if sw.foreign_fscs:
             n = len(sw.foreign_fscs)
             return State(
-                tr(f"чужой VCRN: {n}", f"foreign VCRN: {n}"),
+                tr("ui.status.foreign_vcrn_n", n=n),
                 "warn",
-                tr(
-                    f"В DataFlash {n} сертификат(ов) от другого блока (чужой VCRN). Пересоберите их через «Настроить функции SWaP…».",
-                    f"DataFlash has {n} certificate(s) for another ECU (foreign VCRN). Rebuild them via “Configure SWaP features…”.",
-                ),
+                tr("ui.status.dataflash_has_n_certificate_s_another_ecu", n=n),
                 key="warn",
             )
         return State(
-            tr("нет активных", "none active"),
+            tr("common.none_active"),
             "muted",
-            tr(f"Свободных слотов: {sw.free_slots}.", f"{sw.free_slots} free slots."),
+            tr("ui.status.free_slots_free_slots", free_slots=sw.free_slots),
             key="off",
         )
-    return State(tr(f"активно: {active}", f"{active} active"), "info", key="on")
+    return State(tr("ui.status.active_active", active=active), "info", key="on")
 
 
 def passport_rows(ws: Workspace) -> list[tuple[str, str, str]]:
@@ -360,18 +341,18 @@ def passport_rows(ws: Workspace) -> list[tuple[str, str, str]]:
         c = cf.cflash_info
         sw_pn = c.sw_pn or (e.part_number if e and c.sw_ver and e.sw_version == c.sw_ver else "")
         if sw_pn:
-            rows.append((tr("Номер ПО", "SW part"), sw_pn, "muted"))
+            rows.append((tr("ui.status.sw_part"), sw_pn, "muted"))
         if c.sw_ver:
-            rows.append((tr("Версия ПО", "Software"), c.sw_ver, "muted"))
+            rows.append((tr("ui.status.software"), c.sw_ver, "muted"))
         if sw_pn and c.hw_pn:
-            rows.append((tr("Железо", "HW part"), c.hw_pn, "muted"))
+            rows.append((tr("ui.status.hw_part"), c.hw_pn, "muted"))
         if c.hw_ver:
-            rows.append((tr("Ревизия HW", "Hardware"), c.hw_ver, "muted"))
+            rows.append((tr("ui.status.hardware"), c.hw_ver, "muted"))
         rows.append(
             (
-                tr("Контрольная сумма", "Checksum"),
-                tr("верна", "valid") if c.crc_ok else tr("не сходится", "mismatch") if c.crc_range_count
-                else tr("нет таблицы CRC: приложение стёрто или повреждено", "no CRC table: application erased or damaged"),
+                tr("ui.status.checksum"),
+                tr("ui.status.valid") if c.crc_ok else tr("ui.status.mismatch") if c.crc_range_count
+                else tr("ui.status.no_crc_table_application_erased_damaged"),
                 "ok" if c.crc_ok else "err",
             )
         )
@@ -389,9 +370,9 @@ def passport_rows(ws: Workspace) -> list[tuple[str, str, str]]:
             rows.append(("VIN", e.vin, "muted"))
         if not cf:
             if e.part_number:
-                rows.append((tr("Номер ПО (EEPROM)", "SW part (EEPROM)"), e.part_number, "muted"))
+                rows.append((tr("ui.status.sw_part_eeprom"), e.part_number, "muted"))
             if e.sw_version:
-                rows.append((tr("Версия ПО (EEPROM)", "Software (EEPROM)"), e.sw_version, "muted"))
+                rows.append((tr("ui.status.software_eeprom"), e.sw_version, "muted"))
     idcode = getattr(ws, "idcode", b"") or (cf.cflash_info.idcode if cf and cf.cflash_info else b"")
     if idcode:
         rows.append(("IDCODE", format_idcode(idcode), "muted"))
@@ -408,36 +389,36 @@ def hardware_extras(ws: Workspace) -> State:
     warns = ws.read_warnings
     if warns and not (has_ee and has_op):
         return State(
-            tr("предупреждение", "warning"),
+            tr("ui.status.warning"),
             "warn",
             " ".join(warns.values()),
             key="warn",
         )
     if has_ee and has_op:
         return State(
-            tr("EEPROM + OPBT", "EEPROM + OPBT"),
+            tr("ui.status.eeprom_opbt"),
             "ok",
-            tr("Загружены внешняя EEPROM M95640 (8 КБ) и OPBT0..OPBT8 (36 Б).", "External M95640 EEPROM (8 KB) and OPBT0..OPBT8 (36 B) loaded."),
+            tr("ui.status.external_m95640_eeprom_8_kb_opbt0_opbt8"),
             key="on",
         )
     if has_ee:
         return State(
             "EEPROM",
             "ok",
-            tr("Загружена внешняя SPI EEPROM M95640 (8 КБ).", "External M95640 SPI EEPROM (8 KB) loaded."),
+            tr("ui.status.external_m95640_spi_eeprom_8_kb_loaded"),
             key="partial",
         )
     if has_op:
         return State(
             "OPBT",
             "ok",
-            tr("Загружены опционные байты RH850 OPBT.", "RH850 Option Bytes (OPBT) loaded."),
+            tr("ui.status.rh850_option_bytes_opbt_loaded"),
             key="partial",
         )
     return State(
         UNKNOWN,
         "muted",
-        tr("Дампы Eeprom.bin и Opbt.bin ещё не прочитаны (режим только чтение).", "Eeprom.bin and Opbt.bin are not loaded yet (read-only)."),
+        tr("ui.status.eeprom_bin_opbt_bin_not_loaded_yet"),
         known=False,
         key="unknown",
     )

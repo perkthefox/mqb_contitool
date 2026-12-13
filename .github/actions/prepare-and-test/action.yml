@@ -1,0 +1,74 @@
+name: Prepare and test ContiTool
+description: Install the test or packaging environment and run the matching checks.
+inputs:
+  python-version:
+    description: Python version used by this job
+    required: true
+  packaging:
+    description: Include PyInstaller and run platform smoke tests instead of the full suite
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: ${{ inputs.python-version }}
+        cache: pip
+        cache-dependency-path: pyproject.toml
+
+    - name: Install missing Linux Qt libraries
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        package_installed() {
+          dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'ok installed'
+        }
+        missing=()
+        for package in libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1 fonts-dejavu-core; do
+          package_installed "$package" || missing+=("$package")
+        done
+        # QtCore needs GLib even in offscreen mode. The runtime package
+        # changed names with the time64 transition.
+        glib_missing=false
+        if ! package_installed libglib2.0-0t64 && ! package_installed libglib2.0-0; then
+          glib_missing=true
+        fi
+        if (( ${#missing[@]} == 0 )) && [[ "$glib_missing" == false ]]; then
+          exit 0
+        fi
+        sudo apt-get update -qq
+        if [[ "$glib_missing" == true ]]; then
+          if apt-cache show libglib2.0-0t64 >/dev/null 2>&1; then
+            missing+=(libglib2.0-0t64)
+          else
+            missing+=(libglib2.0-0)
+          fi
+        fi
+        sudo apt-get install -y --no-install-recommends "${missing[@]}"
+
+    - name: Install dependencies
+      shell: bash
+      env:
+        EXTRA: ${{ inputs.packaging == 'true' && 'dev' || 'test' }}
+      run: python -m pip install --disable-pip-version-check -e ".[$EXTRA]"
+
+    - name: Run full suite
+      if: inputs.packaging != 'true'
+      shell: bash
+      env:
+        QT_QPA_PLATFORM: offscreen
+      run: python -m pytest -q -n 4 --dist worksteal --durations=10
+
+    - name: Check platform transport, translations and updater
+      if: inputs.packaging == 'true'
+      shell: bash
+      env:
+        QT_QPA_PLATFORM: offscreen
+      run: >-
+        python -m pytest -q
+        tests/openpdu/test_openpdu_session.py
+        tests/test_dpdu_lifecycle.py
+        tests/test_i18n.py
+        tests/test_updates.py

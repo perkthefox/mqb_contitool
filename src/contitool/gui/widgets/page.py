@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QGuiApplication, QShowEvent
+from collections.abc import Callable
+
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QGuiApplication, QMouseEvent, QShowEvent
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -13,16 +15,31 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from contitool.gui import icons, motion, theme
 from contitool.gui.theme import mono_font, set_tone
+from contitool.gui.widgets.action_row import ActionRow
 from contitool.i18n import tr
 
 
+class CurrentStack(QStackedWidget):
+    """Inactive documents must not reserve room for their optional panels."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.currentChanged.connect(self.updateGeometry)
+
+    def minimumSizeHint(self):
+        widget = self.currentWidget()
+        return widget.minimumSizeHint() if widget is not None else super().minimumSizeHint()
+
+
 class Section(QFrame):
-    """Unified single-surface architectural card: title row, body, and optional bottom action row."""
+    """Task group with a heading, body and optional command row."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -37,8 +54,8 @@ class Section(QFrame):
         self.head.setSpacing(10)
         self.lbl_title = QLabel()
         self.lbl_title.setObjectName("SectionTitle")
-        self.head.addWidget(self.lbl_title, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.head.addStretch(1)
+        self.lbl_title.setWordWrap(True)
+        self.head.addWidget(self.lbl_title, 1, Qt.AlignmentFlag.AlignVCenter)
         self._outer.addWidget(self._head_bar)
 
         self._body_wrap = QWidget()
@@ -58,18 +75,66 @@ class Section(QFrame):
         self._head_bar.setVisible(False)
         self.body.setContentsMargins(16, 12, 16, 12)
 
-    def add_footer(self, *buttons: QWidget) -> QHBoxLayout:
+    def add_footer(self, *buttons: QWidget) -> ActionRow:
         """Append a clean action row inside the same card surface."""
         self.body.setContentsMargins(18, 4, 18, 8)
         foot = QWidget()
-        lay = QHBoxLayout(foot)
+        lay = ActionRow(foot)
         lay.setContentsMargins(18, 6, 18, 14)
         lay.setSpacing(8)
         for b in buttons:
             lay.addWidget(b)
-        lay.addStretch(1)
+        lay.align_remaining_right()
         self._outer.addWidget(foot)
         return lay
+
+    def make_collapsible(self, expanded: bool, on_change: Callable[[bool], None] | None = None) -> None:
+        """Keep the heading and state visible, and fold the form together with its commands."""
+        details = motion.Disclosure(expanded=expanded)
+        stack = QVBoxLayout(details.content)
+        stack.setContentsMargins(0, 0, 0, 0)
+        stack.setSpacing(0)
+        while self._outer.count() > 1:
+            item = self._outer.takeAt(1)
+            if item is None:
+                break
+            child = item.widget()
+            if child is None:
+                stack.addItem(item)
+            else:
+                stack.addWidget(child)
+        self._outer.addWidget(details)
+        self.head.setContentsMargins(16, 9, 12, 9)
+        self._head_bar.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._head_bar.installEventFilter(self)
+        self.toggle = button("", "DisclosureBtn")
+        self.toggle.setCheckable(True)
+        self.toggle.setChecked(expanded)
+        self.head.addWidget(self.toggle, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        def label(opened: bool) -> None:
+            action = tr("common.collapse") if opened else tr("common.expand")
+            self.toggle.setText(action)
+            self.toggle.setAccessibleName(f"{action} — {self.lbl_title.text()}")
+            icons.decorate(self.toggle, "down" if opened else "next", size=15)
+
+        label(expanded)
+        self.toggle.toggled.connect(label)
+        if on_change is not None:
+            self.toggle.toggled.connect(on_change)
+        self.toggle.toggled.connect(details.expand)
+
+    def eventFilter(self, obj, event: QEvent) -> bool:
+        if (
+            obj is self._head_bar
+            and isinstance(event, QMouseEvent)
+            and event.type() == QEvent.Type.MouseButtonRelease
+            and event.button() == Qt.MouseButton.LeftButton
+            and obj.rect().contains(event.position().toPoint())
+        ):
+            self.toggle.click()
+            return True
+        return super().eventFilter(obj, event)
 
     def set_text(self, title: str, desc: str = "") -> None:
         self.lbl_title.setText(title)
@@ -78,18 +143,23 @@ class Section(QFrame):
 
 
 class Callout(QFrame):
-    """Tinted note with a coloured left rule; tone = info | ok | warn | err."""
+    """A message with a shape as well as a semantic colour."""
 
     def __init__(self, tone: str = "info", parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("Callout")
         set_tone(self, tone)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 10, 14, 10)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 11, 14, 11)
+        lay.setSpacing(10)
+        marker = QLabel()
+        symbol = {"warn": "alert", "err": "alert", "ok": "check"}.get(tone, "info")
+        marker.setPixmap(icons.pixmap(symbol, theme.TONES.get(tone, theme.INFO), 18))
+        lay.addWidget(marker, 0, Qt.AlignmentFlag.AlignTop)
         self.label = QLabel()
         self.label.setWordWrap(True)
         self.label.setTextFormat(Qt.TextFormat.RichText)
-        lay.addWidget(self.label)
+        lay.addWidget(self.label, 1)
 
 
 def pill(text: str = "", tone: str = "muted") -> QLabel:
@@ -136,12 +206,14 @@ def clear_layout(layout: QLayout) -> None:
     widget keeps its parent and stays painted on top of whatever replaces it."""
     while layout.count():
         item = layout.takeAt(0)
+        if item is None:
+            break
         w = item.widget()
         if w is not None:
             w.setParent(None)
             w.deleteLater()
-        elif item.layout() is not None:
-            clear_layout(item.layout())
+        elif (nested := item.layout()) is not None:
+            clear_layout(nested)
 
 
 def divider() -> QFrame:
@@ -156,14 +228,39 @@ def vdivider() -> QFrame:
     return line
 
 
-def button(text: str, kind: str = "", slot=None) -> QPushButton:  # noqa: ANN001
+class _CaptionButton(QPushButton):
+    """Use literal ampersands for both native layout and paint, keeping plain captions for callers."""
+
+    def __init__(self, caption: str) -> None:
+        super().__init__(caption.replace(" & ", " && "))
+
+    def setText(self, text: str) -> None:
+        super().setText(text.replace(" & ", " && "))
+
+    def text(self) -> str:
+        return super().text().replace(" && ", " & ")
+
+
+def button(text: str, kind: str = "", slot=None, *, symbol: str = "") -> QPushButton:
     """QPushButton with an optional style kind (PrimaryBtn / DangerBtn / GhostBtn) and click handler."""
-    b = QPushButton(text)
+    b = _CaptionButton(text) if " & " in text else QPushButton(text)
     if kind:
         b.setObjectName(kind)
+    b.setCursor(Qt.CursorShape.PointingHandCursor)
+    if symbol:
+        icons.decorate(b, symbol)
     if slot is not None:
         b.clicked.connect(lambda _c=False: slot())
     return b
+
+
+def copy_button(slot) -> QPushButton:
+    """Compact copy command for a single field, with a keyboard and screen-reader label."""
+    control = button("", "IconBtn", slot=slot, symbol="copy")
+    label = tr("common.copy_value")
+    control.setAccessibleName(label)
+    control.setToolTip(label)
+    return control
 
 
 def row(*items: QWidget | QLayout | int, spacing: int = 8) -> QHBoxLayout:
@@ -197,33 +294,38 @@ class Dialog(QDialog):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
-        self._scroll = QScrollArea()
-        self._scroll.setWidgetResizable(True)
-        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
-        content = QWidget()
-        self.body = QVBoxLayout(content)
-        self.body.setContentsMargins(22, 18, 22, 18)
-        self.body.setSpacing(12)
-        self._scroll.setWidget(content)
-        outer.addWidget(self._scroll, 1)
-        self._footer = QWidget()
-        self._footer.setObjectName("DialogFooter")
-        self.buttons = QHBoxLayout(self._footer)
-        self.buttons.setContentsMargins(22, 11, 22, 13)
-        self.buttons.setSpacing(8)
-        self._footer.setHidden(True)  # finish() shows it
-        outer.addWidget(self._footer)
+        self._heading = QFrame()
+        self._heading.setObjectName("DialogHeading")
+        heading = QVBoxLayout(self._heading)
+        heading.setContentsMargins(24, 19, 24, 16)
+        heading.setSpacing(6)
         self._lbl_title = QLabel(title)
         self._lbl_title.setObjectName("PageTitle")
         self._lbl_title.setWordWrap(True)
         self._title_row = QHBoxLayout()
-        self._title_row.setContentsMargins(0, 0, 0, 0)
         self._title_row.setSpacing(12)
         self._title_row.addWidget(self._lbl_title, 1, Qt.AlignmentFlag.AlignVCenter)
-        self.body.addLayout(self._title_row)
+        heading.addLayout(self._title_row)
         if subtitle:
-            self.body.addWidget(hint(subtitle))
-        self.body.addWidget(divider())
+            heading.addWidget(hint(subtitle))
+        outer.addWidget(self._heading)
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._content = QWidget()
+        self.body = QVBoxLayout(self._content)
+        self.body.setContentsMargins(24, 18, 24, 20)
+        self.body.setSpacing(12)
+        self._scroll.setWidget(self._content)
+        outer.addWidget(self._scroll, 1)
+        self._footer = QWidget()
+        self._footer.setObjectName("DialogFooter")
+        self.buttons = QHBoxLayout(self._footer)
+        self.buttons.setContentsMargins(24, 12, 24, 14)
+        self.buttons.setSpacing(8)
+        self._footer.setHidden(True)  # finish() shows it
+        outer.addWidget(self._footer)
+
         self._btn_cancel: QPushButton | None = None
         self.resize(width, 10)
 
@@ -232,25 +334,28 @@ class Dialog(QDialog):
         for w in left:
             self.buttons.addWidget(w)
         self.buttons.addStretch(1)
-        self._btn_cancel = button(cancel_text or tr("Отмена", "Cancel"), slot=self.reject)
+        self._btn_cancel = button(cancel_text or tr("common.cancel"), slot=self.reject)
         self.buttons.addWidget(self._btn_cancel)
         if ok is not None:
             ok.setDefault(True)
             self.buttons.addWidget(ok)
         self._footer.setHidden(False)
         self.ensurePolished()  # style-sheet fonts first
-        content = self._scroll.widget().sizeHint().width() + self._scroll.verticalScrollBar().sizeHint().width()
+        content = self._content.sizeHint().width() + self._scroll.verticalScrollBar().sizeHint().width()
         self.resize(max(content, self._footer.sizeHint().width(), self._min_width), self.height())
         self.fit_height()
 
     def fit_height(self) -> None:
         """Height for the current width, never taller than the screen — what does not fit scrolls. adjustSize()
         underestimates wrapped text and only sees the scroll area; call this again after showing or hiding a text."""
-        h = (self.body.totalHeightForWidth(self.width()) if self.body.hasHeightForWidth()
-             else self._scroll.widget().sizeHint().height())
+        self._fit_screen()
+        width = self.width()
+        h = (self.body.totalHeightForWidth(width) if self.body.hasHeightForWidth()
+             else self._content.sizeHint().height())
+        h += self._heading.heightForWidth(width)
         if not self._footer.isHidden():
             h += self._footer.sizeHint().height()
-        self.resize(self.width(), h)
+        self.resize(width, h + 4)
         self._fit_screen()
 
     def _fit_screen(self) -> None:
@@ -265,7 +370,7 @@ class Dialog(QDialog):
         if (w, h) != (self.width(), self.height()):
             self.resize(w, h)
 
-    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt naming
+    def showEvent(self, event: QShowEvent) -> None:
         """Sizes set by a subclass (resize(940, 780)…) are checked against the screen here, and the window is moved
         fully onto it: centred over a parent near a screen edge it could open half outside."""
         super().showEvent(event)
@@ -303,12 +408,17 @@ class TextResultDialog(Dialog):
         width: int = 760,
         actions: tuple[QPushButton, ...] = (),
     ) -> None:
+        from contitool.gui.widgets.find_bar import FindBar
+
         super().__init__(parent, title, subtitle, width)
         self.txt = QPlainTextEdit(text)
+        self.find_bar = FindBar(self, lambda: self.txt)
+        self._title_row.addWidget(self.find_bar.trigger)
+        self.body.addWidget(self.find_bar)
         self.txt.setReadOnly(True)
         self.txt.setFont(mono_font(12))
         self.txt.setMinimumHeight(320)
         self.body.addWidget(self.txt, 1)
-        copy = button(tr("Копировать", "Copy"), slot=lambda: QGuiApplication.clipboard().setText(text))
-        self.finish(copy, *actions, cancel_text=tr("Закрыть", "Close"))
+        copy = button(tr("common.copy"), slot=lambda: QGuiApplication.clipboard().setText(text), symbol="copy")
+        self.finish(copy, *actions, cancel_text=tr("common.close"))
         self.resize(width, 560)

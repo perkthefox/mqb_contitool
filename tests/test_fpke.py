@@ -2117,10 +2117,13 @@ def test_fpke_gui_one_click_write_to_ecu_staged_write_bar_and_cli(
         app.processEvents()
 
         def wait_idle() -> None:
-            deadline = time.monotonic() + 5.0
+            # The full mock transfer and verification can take more than five
+            # seconds on a busy runner. Never close the window mid-operation.
+            deadline = time.monotonic() + 15.0
             while win.runner.is_busy and time.monotonic() < deadline:
                 app.processEvents()
                 time.sleep(0.005)
+            assert not win.runner.is_busy, "The mock transfer did not finish in time"
             for _ in range(15):
                 app.processEvents()
                 time.sleep(0.003)

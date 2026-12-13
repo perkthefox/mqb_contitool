@@ -25,8 +25,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+test = [
+    "pytest>=8.0.0",
+    "pytest-xdist>=3.6.1,<4",
+]
 dev = [
     "pytest>=8.0.0",
+    "pytest-xdist>=3.6.1,<4",
     "pyinstaller>=6.5.0",
 ]
 
@@ -40,12 +45,17 @@ Drive2 = "https://www.drive2.ru/users/perkthefox/"
 
 [project.scripts]
 contitool = "contitool.cli.main:main"
+contitool-i18n = "contitool.localization.__main__:main"
 
 [project.gui-scripts]
 contitool-gui = "contitool.gui.app:run_gui"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"contitool" = ["locales/*.json"]
+"contitool.gui" = ["assets/*.qss", "assets/*.svg", "assets/*.webp"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

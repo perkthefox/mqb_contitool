@@ -160,10 +160,7 @@ def _gen_prime_512_for_e3(reporter: OperationReporter, label: str, base_pct: int
             cand += 4
         if cand.bit_length() == 512 and (cand % 3) == 2 and _is_probable_prime(cand):
             reporter.info(
-                tr(
-                    f"Найдено простое 512-бит число {label} за {attempts} попыток",
-                    f"Found 512-bit prime {label} in {attempts} attempts",
-                )
+                tr("core.crypto.found_512_bit_prime_label_attempts_attempts", label=label, attempts=attempts)
             )
             return cand
 
@@ -248,11 +245,11 @@ def rsassa_pkcs1_v15_verify(msg: bytes, sig: bytes, n_bytes: bytes, e_int: int, 
 
 def generate_rsa1024_e3_keypair(*, reporter: OperationReporter = NULL_REPORTER) -> dict:
     """Generate a cryptographic 1024-bit RSA keypair with public exponent e = 3."""
-    reporter.step(1, 3, tr("Поиск 512-битного простого числа p (e = 3)", "Searching 512-bit prime p (e = 3)"))
+    reporter.step(1, 3, tr("core.crypto.searching_512_bit_prime_p_e_3"))
     reporter.progress(5, 100)
     while True:
         p = _gen_prime_512_for_e3(reporter, "p", 5)
-        reporter.step(2, 3, tr("Поиск 512-битного простого числа q (e = 3)", "Searching 512-bit prime q (e = 3)"))
+        reporter.step(2, 3, tr("core.crypto.searching_512_bit_prime_q_e_3"))
         reporter.progress(45, 100)
         q = _gen_prime_512_for_e3(reporter, "q", 45)
         if p == q or abs(p - q).bit_length() < 496:
@@ -265,10 +262,7 @@ def generate_rsa1024_e3_keypair(*, reporter: OperationReporter = NULL_REPORTER) 
         reporter.step(
             3,
             3,
-            tr(
-                "Вычисление приватной экспоненты d и самопроверка подписи PKCS#1 v1.5",
-                "Computing private exponent d & verifying PKCS#1 v1.5 self-test",
-            ),
+            tr("core.crypto.computing_private_exponent_d_verifying_pkcs_1"),
         )
         phi = (p - 1) * (q - 1)
         d = pow(3, -1, phi)
@@ -278,10 +272,7 @@ def generate_rsa1024_e3_keypair(*, reporter: OperationReporter = NULL_REPORTER) 
             raise RuntimeError("RSA-1024 self-test failed")
         reporter.progress(100, 100)
         reporter.success(
-            tr(
-                f"Ключевая пара RSA-1024 (e=3) успешно сгенерирована: N={n_bytes[:8].hex()}…",
-                f"RSA-1024 (e=3) keypair generated: N={n_bytes[:8].hex()}…",
-            )
+            tr("core.crypto.rsa_1024_e_3_keypair_generated_n", n_bytes=n_bytes[:8].hex())
         )
         return {
             "algorithm": "RSA-1024",
@@ -354,10 +345,7 @@ def load_rsa1024_key_material(raw_spec: str | Path) -> tuple[bytes, int | None]:
         if len(data) == 128:
             if (data[0] & 0x80) == 0:
                 raise ValueError(
-                    tr(
-                        "Старший бит 128-байтного модуля RSA должен быть 1 (1024 бита).",
-                        "Top bit of the 128-byte RSA modulus must be 1 (full 1024-bit modulus).",
-                    )
+                    tr("core.crypto.top_bit_128_byte_rsa_modulus_must")
                 )
             return data, None
         txt = data.decode("utf-8", errors="replace").strip()
@@ -366,25 +354,16 @@ def load_rsa1024_key_material(raw_spec: str | Path) -> tuple[bytes, int | None]:
             n_hex = re.sub(r"[\s:]+", "", str(obj.get("n_hex", "")))
             if len(n_hex) != 256:
                 raise ValueError(
-                    tr(
-                        "Поле n_hex в JSON должно быть 256 hex-символов (128 Б)",
-                        "JSON n_hex must be 256 hex chars (128 B)",
-                    )
+                    tr("core.crypto.json_n_hex_must_be_256_hex")
                 )
             if int(obj.get("e", 3)) != 3:
                 raise ValueError(
-                    tr(
-                        "Экспонента e загрузчика должна быть равна 3!",
-                        "Bootloader public exponent e must be 3!",
-                    )
+                    tr("core.crypto.bootloader_public_exponent_e_must_be_3")
                 )
             n_bytes = bytes.fromhex(n_hex)
             if (n_bytes[0] & 0x80) == 0:
                 raise ValueError(
-                    tr(
-                        "Старший бит 128-байтного модуля RSA должен быть 1 (1024 бита).",
-                        "Top bit of the 128-byte RSA modulus must be 1 (full 1024-bit modulus).",
-                    )
+                    tr("core.crypto.top_bit_128_byte_rsa_modulus_must")
                 )
             d_val = int(obj["d_hex"], 16) if obj.get("d_hex") else None
             return n_bytes, d_val
@@ -396,10 +375,7 @@ def load_rsa1024_key_material(raw_spec: str | Path) -> tuple[bytes, int | None]:
             )
             if not pem_blocks:
                 raise ValueError(
-                    tr(
-                        "В PEM-файле не найден корректный блок BEGIN/END!",
-                        "No valid BEGIN/END block found in PEM file!",
-                    )
+                    tr("core.crypto.no_valid_begin_end_block_found_pem")
                 )
             found_pub: tuple[bytes, int | None] | None = None
             saw_bad_exp = False
@@ -408,7 +384,7 @@ def load_rsa1024_key_material(raw_spec: str | Path) -> tuple[bytes, int | None]:
                     der = base64.b64decode("".join(block.split()), validate=True)
                 except (binascii.Error, ValueError) as exc:
                     raise ValueError(
-                        tr("Некорректные данные base64 в PEM-файле!", "Invalid base64 data in PEM file!")
+                        tr("core.crypto.invalid_base64_data_pem_file")
                     ) from exc
                 ints = _parse_der_integers(der)
                 mod_idx = next((idx for idx, x in enumerate(ints) if x.bit_length() == 1024), None)
@@ -427,16 +403,10 @@ def load_rsa1024_key_material(raw_spec: str | Path) -> tuple[bytes, int | None]:
                 return found_pub
             if saw_bad_exp:
                 raise ValueError(
-                    tr(
-                        "Экспонента e в PEM-файле не равна 3 (загрузчик требует e=3)!",
-                        "PEM public exponent e is not 3 (bootloader requires e=3)!",
-                    )
+                    tr("core.crypto.pem_public_exponent_e_not_3_bootloader")
                 )
             raise ValueError(
-                tr(
-                    "В PEM-файле не найден 1024-битный модуль RSA!",
-                    "No 1024-bit RSA modulus found in PEM file!",
-                )
+                tr("core.crypto.no_1024_bit_rsa_modulus_found_pem")
             )
         raw_spec = txt
 
@@ -444,18 +414,12 @@ def load_rsa1024_key_material(raw_spec: str | Path) -> tuple[bytes, int | None]:
     cleaned = re.sub(r"[\s:,\-_]+", "", cleaned)
     if len(cleaned) != 256 or not re.fullmatch(r"[0-9a-fA-F]{256}", cleaned):
         raise ValueError(
-            tr(
-                "Укажите путь к файлу ключей (.json / .pem / 128B .bin) или 256 hex-символов модуля RSA-1024.",
-                "Provide a path to a key file (.json / .pem / 128B .bin) or a 256-hex-char RSA-1024 modulus.",
-            )
+            tr("core.crypto.provide_path_key_file_json_pem_128b")
         )
     mod = bytes.fromhex(cleaned)
     if (mod[0] & 0x80) == 0:
         raise ValueError(
-            tr(
-                "Старший бит модуля RSA-1024 должен быть равен 1 (первый байт >= 0x80).",
-                "Top bit of RSA-1024 modulus must be 1 (first byte >= 0x80).",
-            )
+            tr("core.crypto.top_bit_rsa_1024_modulus_must_be")
         )
     return mod, None
 
@@ -471,22 +435,22 @@ def build_signed_fsc(
     reporter: OperationReporter = NULL_REPORTER,
 ) -> bytes:
     """Build & sign a 171-byte (0xAB) VAG SWaP FSC v2 certificate for Continental FSAG."""
-    reporter.step(1, 2, tr("Формирование 43-байтного контейнера VAG SWaP FSC v2", "Building 43-byte VAG SWaP FSC v2 body"))
+    reporter.step(1, 2, tr("core.crypto.building_43_byte_vag_swap_fsc_v2"))
     if len(vcrn_5b) != 5:
         raise ValueError(
-            tr("VCRN должен иметь длину ровно 5 байт (10 hex-символов)", "VCRN must be 5 bytes (10 hex chars)")
+            tr("core.crypto.vcrn_must_be_5_bytes_10_hex")
         )
     vin_clean = vin_str.strip().upper()
     if vin_clean and (len(vin_clean) != 17 or not all(0x20 <= ord(c) <= 0x7E for c in vin_clean)):
         raise ValueError(
-            tr("VIN должен содержать ровно 17 ASCII-символов", "VIN must be exactly 17 ASCII characters")
+            tr("common.vin_must_be_exactly_17_ascii_characters")
         )
     vin_field = (vin_clean.encode("ascii") + b"\x00") if vin_clean else (b"\x00" * 18)
     ts = int(time.time()) if timestamp_unix is None else int(timestamp_unix)
     if not 0 <= fec_code <= 0xFFFFFFFF:  # the certificate holds both in 32 bits: refuse, never cut to fit
-        raise ValueError(tr(f"Код FeC вне диапазона 0..0xFFFFFFFF: {fec_code:#x}", f"FeC code out of range 0..0xFFFFFFFF: {fec_code:#x}"))
+        raise ValueError(tr("core.crypto.fec_code_out_range_0_0xffffffff_fec", fec_code=f'{fec_code:#x}'))
     if not 0 <= ts <= 0xFFFFFFFF:
-        raise ValueError(tr(f"Время вне диапазона 0..0xFFFFFFFF: {ts}", f"Timestamp out of range 0..0xFFFFFFFF: {ts}"))
+        raise ValueError(tr("core.crypto.timestamp_out_range_0_0xffffffff_ts", ts=ts))
     validity_9b = b"\x00" * 9
     body = (
         b"\x11\x02"
@@ -502,10 +466,7 @@ def build_signed_fsc(
     reporter.step(
         2,
         2,
-        tr(
-            "Подпись RIPEMD-160 + RSA-1024 (e=3) и самопроверка сертификата",
-            "Signing RIPEMD-160 + RSA-1024 (e=3) & verifying certificate",
-        ),
+        tr("core.crypto.signing_ripemd_160_rsa_1024_e_3"),
     )
     n_int = int.from_bytes(n_bytes, "big")
     sig = rsassa_pkcs1_v15_sign(body, n_int, d_int, "ripemd160")
@@ -515,10 +476,7 @@ def build_signed_fsc(
     assert len(fsc) == FSC_TOTAL_SIZE
     reporter.progress(100, 100)
     reporter.success(
-        tr(
-            f"Сертификат FSC v2 для FeC 0x{fec_code:08X} подписан (171 байт)",
-            f"Signed FSC v2 certificate for FeC 0x{fec_code:08X} (171 bytes)",
-        )
+        tr("core.crypto.signed_fsc_v2_certificate_fec_0x_fec", fec_code=f'{fec_code:08X}')
     )
     return fsc
 
@@ -531,14 +489,16 @@ def _extract_app_slice(raw_cflash_or_app: bytes) -> bytes:
     if len(raw_cflash_or_app) in (DFLASH_SIZE, UFLASH_SIZE):
         raise ValueError(
             tr(
-                f"Ожидался CodeFlash ({CFLASH_SIZE:,} Б) или FD_0DATA ({APP_SIZE:,} Б), получен {len(raw_cflash_or_app):,} Б",
-                f"Expected CodeFlash ({CFLASH_SIZE:,} B) or FD_0DATA ({APP_SIZE:,} B), got {len(raw_cflash_or_app):,} B",
+                "core.crypto.expected_codeflash_cflash_size_b_fd_0data",
+                cflash_size=f'{CFLASH_SIZE:,}',
+                app_size=f'{APP_SIZE:,}',
+                raw_cflash_or_app_count=f'{len(raw_cflash_or_app):,}',
             )
         )
     raise ValueError(
         tr(
-            f"Неверный размер прошивки: {len(raw_cflash_or_app):,} Б",
-            f"Invalid firmware size: {len(raw_cflash_or_app):,} B",
+            "core.crypto.invalid_firmware_size_raw_cflash_app_count",
+            raw_cflash_or_app_count=f'{len(raw_cflash_or_app):,}',
         )
     )
 
@@ -552,31 +512,25 @@ def sign_fbl_odx_application(
     reporter: OperationReporter = NULL_REPORTER,
 ) -> bytes:
     """Sign FD_0DATA (0x0000C200..0x0017FFFF) for Continental FBL CheckMemory (0x31 01 02 02)."""
-    reporter.step(1, 2, tr("Проверка App CRC-16 @ 0x0000C21C перед подписью ODX", "Validating App CRC-16 @ 0x0000C21C"))
+    reporter.step(1, 2, tr("core.crypto.validating_app_crc_16_0x0000c21c"))
     app = _extract_app_slice(raw_cflash_or_app)
     _, range_cnt = struct.unpack_from("<HH", app, 0x1C)
     if range_cnt == 0 and not ignore_input_crc:
         raise ValueError(
-            tr(
-                "Поле [0x0000C21E] == 0! Бутлодер FBL в CheckProgrammingDependencies (31 01 FF 01) "
-                "отвергнет такую прошивку даже с верной подписью RSA. Сначала исправьте образ через патчинг.",
-                "Header field [0x0000C21E] == 0! FBL CheckProgrammingDependencies (31 01 FF 01) "
-                "rejects [0xC21E]==0 even with a valid RSA signature. Repair the image first.",
-            )
+            tr("core.crypto.header_field_0x0000c21e_0_fbl")
         )
     if range_cnt != 0:
         stored_crc, calc_crc = app_crc(app)
         if stored_crc != calc_crc and not ignore_input_crc:
             raise ValueError(
                 tr(
-                    f"Не совпадает App CRC-16 @ 0x0000C21C (в файле 0x{stored_crc:04X}, расчёт 0x{calc_crc:04X})! "
-                    "Сначала обновите CRC-16 утилитой.",
-                    f"Application CRC-16 mismatch @ 0x0000C21C (stored 0x{stored_crc:04X}, calculated 0x{calc_crc:04X})! "
-                    "Update CRC-16 with this tool before signing.",
+                    "core.crypto.application_crc_16_mismatch_0x0000c21c_stored_0x",
+                    stored_crc=f'{stored_crc:04X}',
+                    calc_crc=f'{calc_crc:04X}',
                 )
             )
     reporter.progress(45, 100)
-    reporter.step(2, 2, tr("Вычисление SHA-1 и подписи RSA-1024 (e=3) блока FD_0DATA", "Computing SHA-1 & RSA-1024 signature"))
+    reporter.step(2, 2, tr("core.crypto.computing_sha_1_rsa_1024_signature"))
     msg = struct.pack(">II", APP_BASE, APP_SIZE) + bytes(app)
     n_int = int.from_bytes(n_bytes, "big")
     sig = rsassa_pkcs1_v15_sign(msg, n_int, d_int, "sha1")
@@ -584,9 +538,6 @@ def sign_fbl_odx_application(
         raise RuntimeError("ODX signature verification failed")
     reporter.progress(100, 100)
     reporter.success(
-        tr(
-            f"Подпись ODX <FW-SIGNATURE> успешно создана ({sig[:8].hex()}…)",
-            f"ODX <FW-SIGNATURE> created ({sig[:8].hex()}…)",
-        )
+        tr("core.crypto.odx_created_sig", sig=sig[:8].hex())
     )
     return sig

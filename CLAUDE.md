@@ -50,4 +50,4 @@ QT_QPA_PLATFORM=offscreen ./.venv/bin/pytest -v
 
 1. **Preserve Hardware-Verified Protocols & Checksums**: Never alter verified `CRC-16` / `CRC-32` polynomials, cryptographic primitives, binary offsets, or CAN / ISO-TP frame sequences in `src/contitool/core/` and `src/contitool/can/`.
 2. **Real-Time User Feedback**: Every long-running operation must accept an `OperationReporter` and run on a background worker in the GUI so the main Qt event loop never blocks.
-3. **Bilingual Parity**: All user-facing GUI and CLI strings must provide both Russian and English translations via `tr(ru, en)`.
+3. **Translation parity**. Keep Russian and English complete for every user-facing GUI and CLI message. Use `tr("stable.message_key")` and update all bundled catalogs in `src/contitool/locales/`. See [the translation guide](TRANSLATING.en.md).

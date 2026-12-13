@@ -7,11 +7,11 @@ from pathlib import Path
 import time
 from typing import Any
 
-from PySide6.QtCore import QObject, QSettings, Qt, QUrl, Signal
+from PySide6.QtCore import QObject, QSettings, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -26,10 +26,12 @@ from shiboken6 import isValid as _qt_valid
 
 from contitool.can import SUPPORTED_CAN_INTERFACES, FoundAdapter, can_identify, discover_adapters, unsupported_ecu_reason
 from contitool.can import dpdu, canhacker
+from contitool.gui import icons, motion, theme
 from contitool.gui.theme import set_tone
-from contitool.gui.widgets.page import Dialog, button, group_label, hint, row, run_dialog
+from contitool.gui.widgets.labels import PathLabel, WrapCheckBox
+from contitool.gui.widgets.page import Dialog, button, divider, hint, row, run_dialog
 from contitool.gui.worker import OperationWorker
-from contitool.i18n import tr
+from contitool.i18n import localized, tr
 from contitool.report import Failure
 from contitool.storage import runs_root
 
@@ -56,7 +58,7 @@ class CanConnection(QObject):
     def busy_reason(self) -> str:
         """Why no new CAN link may open now (an operation, the terminal, a link check still running), or ""."""
         if any(w.isRunning() for w in _ORPHANS if w.objectName() == "link-check"):
-            return tr("Ещё идёт проверка связи — подождите несколько секунд.", "A link check is still running — wait a few seconds.")
+            return tr("ui.connection.link_check_still_running_wait_few_seconds")
         return self.in_use()
 
     @property
@@ -82,7 +84,7 @@ class CanConnection(QObject):
     def adapter_name(self) -> str:
         for code, en_name, ru_name in SUPPORTED_CAN_INTERFACES:
             if code == self.interface:
-                return tr(ru_name, en_name).split(" (")[0]
+                return localized(ru_name, en_name).split(" (")[0]
         return self.interface
 
     def display(self) -> str:
@@ -116,7 +118,7 @@ def _let_finish(worker: OperationWorker | None) -> None:
         worker.deleteLater()
 
 
-DIALOG_SIZE = (720, 560)  # the dialog keeps it; texts come and go with the adapter, the body scrolls
+DIALOG_SIZE = (760, 660)  # the dialog keeps it; texts come and go with the adapter, the body scrolls
 
 
 def _link(text: str, slot: Any) -> Any:
@@ -125,79 +127,14 @@ def _link(text: str, slot: Any) -> Any:
     return b
 
 
-class _ClickLabel(QLabel):
-    clicked = Signal()
-
-    def mousePressEvent(self, event: Any) -> None:  # noqa: N802 - Qt naming
-        self.clicked.emit()
-        super().mousePressEvent(event)
-
-
-class WrapCheckBox(QWidget):
-    """A checkbox whose text wraps to the dialog's width (a QCheckBox never wraps and widens the whole dialog);
-    clicking the text toggles it, as with a plain checkbox."""
-
-    toggled = Signal(bool)
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.box = QCheckBox()
-        self.label = _ClickLabel()
-        self.label.setWordWrap(True)
-        self.label.clicked.connect(lambda: self.box.isEnabled() and self.box.toggle())
-        self.box.toggled.connect(self.toggled.emit)
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(4)
-        lay.addWidget(self.box, 0, Qt.AlignmentFlag.AlignTop)
-        lay.addWidget(self.label, 1)
-
-    def setText(self, text: str) -> None:  # noqa: N802 - QCheckBox API
-        self.label.setText(text)
-
-    def text(self) -> str:
-        return self.label.text()
-
-    def setChecked(self, on: bool) -> None:  # noqa: N802 - QCheckBox API
-        self.box.setChecked(on)
-
-    def isChecked(self) -> bool:  # noqa: N802 - QCheckBox API
-        return self.box.isChecked()
-
-
-class PathLabel(QLabel):
-    """A long folder path shortened in the middle to the width it gets (the full one is in the tooltip), so it never
-    widens the dialog."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._full = ""
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-
-    def set_path(self, path: str) -> None:
-        self._full = path
-        self.setToolTip(path)
-        self._elide()
-
-    def resizeEvent(self, event: Any) -> None:  # noqa: N802 - Qt naming
-        super().resizeEvent(event)
-        self._elide()
-
-    def _elide(self) -> None:
-        self.setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideMiddle, max(60, self.width())))
-
-
 class ConnectionDialog(Dialog):
     """Found adapters as a list (one is picked for you), manual entry folded away, a link check, the terminator box."""
 
-    def __init__(self, conn: CanConnection, parent: QWidget | None = None) -> None:
+    def __init__(self, conn: CanConnection, parent: QWidget | None = None, *, resume: bool = False) -> None:
         super().__init__(
             parent,
-            tr("Подключение к блоку", "ECU connection"),
-            tr(
-                "Блок на стенде подключается к адаптеру по шине CAN (500 кбит/с).",
-                "The bench ECU connects to the adapter over CAN (500 kbit/s).",
-            ),
+            tr("ui.connection.can_connection"),
+            tr("ui.connection.select_adapter_you_can_check_ecu_link"),
             width=DIALOG_SIZE[0],
         )
         self.conn = conn
@@ -206,101 +143,130 @@ class ConnectionDialog(Dialog):
         self._first_scan = True
         self._closed = False
 
-        self.body.addLayout(row(group_label(tr("Адаптер", "Adapter")), 1,
-                                button(tr("Обновить", "Refresh"), "GhostBtn", slot=self.refresh)))
+        self._manual_open = False
+        self._check_failure: Failure | None = None
+        self.btn_help = button(tr("common.help"), "GhostBtn", slot=self._open_help, symbol="book")
+        self.btn_help.setToolTip(tr("ui.connection.t20_t18_t4_wiring_diagrams"))
+        self._title_row.addWidget(self.btn_help)
+        self._build_adapters()
+        self._build_checks()
+        self._build_folder()
+
+        self.lbl_next = hint()
+        self.lbl_next.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        label = tr("ui.connection.save_continue") if resume else tr("common.save")
+        self.btn_ok = button(label, "PrimaryBtn", slot=self._save)
+        self.finish(self.lbl_next, ok=self.btn_ok)
+        self.buttons.setStretchFactor(self.lbl_next, 8)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.resize(*DIALOG_SIZE)
+        self._fit_screen()
+        self._toggle_manual(False)
+        self.refresh()
+
+    def _build_adapters(self) -> None:
+        self.body.setSpacing(12)
+        title = QLabel(tr("ui.connection.adapters"))
+        title.setObjectName("SectionTitle")
+        self.btn_manual = button("", "GhostBtn", slot=self._toggle_manual)
+        self.btn_refresh = button(tr("ui.connection.refresh"), "GhostBtn", slot=self.refresh, symbol="refresh")
+        self.body.addLayout(row(title, 1, self.btn_manual, self.btn_refresh))
         self.list = QListWidget()
         self.list.setObjectName("Adapters")
+        self.list.setAccessibleName(title.text())
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.currentItemChanged.connect(lambda *_a: self._picked())
         self.list.itemClicked.connect(lambda *_a: self._toggle_manual(False))
         self.body.addWidget(self.list)
 
-        # Manual entry: for adapters the search cannot see (gs_usb, a port behind a hub, a remote can0…)
-        self.btn_manual = _link("", self._toggle_manual)
-        self.manual = QWidget()
-        lay = QVBoxLayout(self.manual)
+        self.empty = QFrame()
+        self.empty.setObjectName("AdapterEmpty")
+        empty = QVBoxLayout(self.empty)
+        empty.setContentsMargins(22, 32, 22, 32)
+        empty.setSpacing(9)
+        plug = QLabel()
+        plug.setPixmap(icons.pixmap("plug", theme.INFO, 32))
+        self.search_label = QLabel()
+        self.search_label.setObjectName("SectionTitle")
+        self.search_hint = hint()
+        self.search_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty.addWidget(plug, 0, Qt.AlignmentFlag.AlignCenter)
+        empty.addWidget(self.search_label, 0, Qt.AlignmentFlag.AlignCenter)
+        empty.addWidget(self.search_hint)
+        self.body.addWidget(self.empty)
+        self.manual = motion.Disclosure()
+        lay = QVBoxLayout(self.manual.content)
         lay.setContentsMargins(0, 0, 0, 0)
         self.cmb_iface = QComboBox()
         self.cmb_iface.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.cmb_iface.setMinimumContentsLength(18)
         self.cmb_iface.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         for code, en_name, ru_name in SUPPORTED_CAN_INTERFACES:
-            self.cmb_iface.addItem(tr(ru_name, en_name), code)
+            description = localized(ru_name, en_name)
+            self.cmb_iface.addItem(description.split(" (")[0], code)
+            self.cmb_iface.setItemData(self.cmb_iface.count() - 1, description, Qt.ItemDataRole.ToolTipRole)
         self.ed_port = QLineEdit()
         self.ed_port.setMinimumWidth(140)
-        self.ed_port.setPlaceholderText(tr("Порт: COM4, /dev/cu.usbmodem…, can0", "Port: COM4, /dev/cu.usbmodem…, can0"))
+        self.ed_port.setPlaceholderText(tr("ui.connection.port_channel_e_g_com4"))
         self.ed_port.textChanged.connect(lambda *_a: self._picked())
-        lay.addLayout(row(self.cmb_iface, self.ed_port, 0))
-        self.manual.setVisible(False)
-        self._manual_open = False  # isVisible() is False for every child until the dialog is shown
-        self.body.addLayout(row(self.btn_manual))
+        self.cmb_iface.setAccessibleName(tr("ui.connection.interface"))
+        self.ed_port.setAccessibleName(tr("ui.connection.port_channel"))
+        self.cmb_iface.currentIndexChanged.connect(self._picked)
+        self.ed_port.setToolTip(tr("ui.connection.adapter_port_channel") + " (COM4, /dev/cu.usbmodem…, can0)")
+        fields = QHBoxLayout()
+        fields.setSpacing(12)
+        fields.addWidget(self.cmb_iface, 1)
+        fields.addWidget(self.ed_port, 1)
+        lay.addLayout(fields)
         self.body.addWidget(self.manual)
 
-        self.btn_check = button(tr("Проверить связь", "Check link"), slot=self._check_link)
+        self.btn_check = button(tr("ui.connection.check_link"), slot=self._check_link, symbol="wave")
         self.lbl_check = hint()
-        self.lbl_check.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self.btn_report = _link(tr("Сообщить о проблеме…", "Report a problem…"), self._report_check)
+        self.lbl_check.setTextFormat(Qt.TextFormat.PlainText)
+        self.lbl_check.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.btn_report = _link(tr("common.report_problem"), self._report_check)
         self.btn_report.hide()
-        self._check_failure: Failure | None = None
-        self.body.addLayout(row(self.btn_check, self.lbl_check, 0, self.btn_report))
+        check_row = row(self.btn_check, self.lbl_check, self.btn_report, 0)
+        check_row.setStretchFactor(self.lbl_check, 1)
+        self.body.addLayout(check_row)
 
+    def _build_checks(self) -> None:
+        self.checks = QFrame()
+        self.checks.setObjectName("ConnectionChecks")
+        checks = QVBoxLayout(self.checks)
+        checks.setContentsMargins(16, 13, 16, 13)
+        checks.setSpacing(10)
         self.chk_120ohm = WrapCheckBox()
-        self._term_confirmed = conn.wiring_confirmed  # what the user ticked for an adapter without its own terminator
-        self.chk_120ohm.setChecked(conn.wiring_confirmed)
+        self._term_confirmed = self.conn.wiring_confirmed  # what the user ticked for an adapter without its own terminator
+        self.chk_120ohm.setChecked(self.conn.wiring_confirmed)
         self.chk_120ohm.toggled.connect(self._term_toggled)
-        self.body.addWidget(self.chk_120ohm)
-        self.lbl_term_help = hint(tr(
-            "<b>На стенде</b> включите терминатор в адаптере (перемычка/переключатель) или поставьте 120 Ом между CAN-H и CAN-L.<br>"
-            "<b>В автомобиле (через OBD-II)</b> терминатор адаптера должен быть <b>ВЫКЛЮЧЕН</b> — шина машины уже терминирована.<br>"
-            "<b>Галочка — только напоминание: ContiTool ничего не измеряет.</b>",
-            "<b>On the bench</b>, enable the adapter's terminator (jumper/switch) or fit 120 Ω between CAN-H and CAN-L.<br>"
-            "<b>In a vehicle (via OBD-II)</b>, keep the adapter's 120 Ω terminator <b>OFF</b> — the car bus is already terminated.<br>"
-            "<b>The checkbox is only a reminder: ContiTool measures nothing.</b>",
-        ))
-        self.body.addWidget(self.lbl_term_help)
+        checks.addWidget(self.chk_120ohm)
+        self.lbl_term_help = hint(tr("ui.connection.bench_enable_adapters_terminator_jumper_switch_fit"))
+        checks.addWidget(self.lbl_term_help)
         self.chk_canhacker_term = WrapCheckBox()
-        self.chk_canhacker_term.setText(tr(
-            "Включить встроенный терминатор 120 Ом адаптера (только стенд; в автомобиле — выключен)",
-            "Enable the adapter's built-in 120 Ω terminator (bench only; OFF in a vehicle)",
-        ))
+        self.chk_canhacker_term.setText(tr("ui.connection.enable_adapters_built_120_terminator_bench_only"))
         self.chk_canhacker_term.toggled.connect(self._canhacker_term_toggled)
-        self.body.addWidget(self.chk_canhacker_term)
+        checks.insertWidget(0, self.chk_canhacker_term)
         self.chk_driver = WrapCheckBox()  # a D-PDU driver version ContiTool was not checked with
         self.chk_driver.toggled.connect(lambda *_a: self._sync())
-        self.body.addWidget(self.chk_driver)
-        self.lbl_vnci = hint(tr(
-            "<b>Драйвер D-PDU обновит прошивку VCI (~30 с)</b> — не отключайте адаптер. Это безопасно: ODIS позже вернёт свою версию.<br>"
-            "<b>Закройте ODIS и VCTool</b> перед работой в ContiTool.",
-            "<b>The D-PDU driver reflashes the VCI (~30 s)</b> — do not unplug. This is safe: ODIS writes its own version back later.<br>"
-            "<b>Close ODIS and VCTool</b> while ContiTool is running.",
-        ))
-        self.body.addWidget(self.lbl_vnci)
-        self.btn_help = _link(tr("Справка", "Help"), self._open_help)
-        self.btn_help.setToolTip(
-            tr(
-                "Схемы подключения на стенде: J533 (T20) и Kombi FPK_E (T18)",
-                "Bench wiring diagrams: J533 (T20) and Kombi FPK_E (T18)",
-            )
-        )
-        self.body.addLayout(row(self.btn_help))
+        checks.addWidget(self.chk_driver)
+        self.lbl_vnci = hint(tr("ui.connection.d_pdu_driver_reflashes_vci_30_s"))
+        checks.addWidget(self.lbl_vnci)
+        self.body.addWidget(self.checks)
 
-        self.out_dir = conn.out_dir
+    def _build_folder(self) -> None:
+        self.body.addStretch(1)
+        self.body.addWidget(divider())
+        self.out_dir = self.conn.out_dir
         self.lbl_outdir = PathLabel()
         self.lbl_outdir.setObjectName("Hint")
-        self.body.addWidget(group_label(tr("Папка с дампами и сессиями", "Dumps and sessions folder")))
-        out_row = row(self.lbl_outdir, button(tr("Открыть", "Open"), "InlineBtn", slot=self._open_outdir), 0)
+        label = QLabel(tr("ui.connection.dumps_sessions"))
+        label.setObjectName("FieldLabel")
+        open_dir = button(tr("common.open_2"), "InlineBtn", slot=self._open_outdir, symbol="folder")
+        out_row = row(label, self.lbl_outdir, open_dir, 0, spacing=12)
         out_row.setStretchFactor(self.lbl_outdir, 1)
         self.body.addLayout(out_row)
-        self.body.addStretch(1)  # the dialog keeps its size: spare room goes below, not between the rows
         self._show_outdir()
-
-        self.btn_ok = button(tr("Готово", "Done"), "PrimaryBtn", slot=self._save)
-        self.finish(ok=self.btn_ok)
-        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.resize(*DIALOG_SIZE)
-        self._fit_screen()
-
-        self._toggle_manual(self._manual_open)
-        self.refresh()
 
     # ---------------------------------------------------------------- adapter list
     def refresh(self) -> None:
@@ -308,11 +274,11 @@ class ConnectionDialog(Dialog):
         if self._scan is not None:
             return
         self.list.clear()
-        item = QListWidgetItem(tr("Поиск адаптеров…", "Looking for adapters…"))
-        item.setFlags(Qt.ItemFlag.NoItemFlags)
-        self.list.addItem(item)
-        self.list.setFixedHeight(52)
-        self._scan = OperationWorker(tr("Поиск адаптеров", "Adapter search"), lambda _rep: discover_adapters(), self)
+        self.list.hide()
+        self.empty.show()
+        self.search_label.setText(tr("ui.connection.looking_adapters"))
+        self.search_hint.setText(tr("ui.connection.checking_available_can_interfaces"))
+        self._scan = OperationWorker(tr("ui.connection.adapter_search"), lambda _rep: discover_adapters(), self)
         self._scan.succeeded.connect(self._show_found)
         self._scan.failed.connect(lambda _msg, _tb: self._show_found([]))
         self._scan.start()
@@ -330,33 +296,44 @@ class ConnectionDialog(Dialog):
             item.setData(Qt.ItemDataRole.UserRole, a)
             if a.problem:
                 item.setFlags(Qt.ItemFlag.NoItemFlags)
+            description = a.problem or a.detail
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{a.title} {description}")
+            item.setToolTip(f"{a.title}\n{description}")
             card = QWidget()
-            lay = QVBoxLayout(card)
-            lay.setContentsMargins(10, 6, 10, 6)
-            lay.setSpacing(1)
-            title = QLabel(a.title)
+            lay = QHBoxLayout(card)
+            lay.setContentsMargins(13, 6, 13, 6)
+            lay.setSpacing(13)
+            mark = QLabel()
+            mark.setPixmap(icons.pixmap("alert" if a.problem else "plug", theme.WARN if a.problem else theme.INFO, 21))
+            lay.addWidget(mark)
+            lines = QVBoxLayout()
+            lines.setSpacing(2)
+            title = PathLabel()
             title.setObjectName("AdapterTitle")
-            detail = QLabel(a.problem or a.detail)
+            title.set_path(a.title)
+            detail = PathLabel()
             detail.setObjectName("Hint")
+            detail.set_path(description)
             set_tone(detail, "warn" if a.problem else "")
             set_tone(title, "muted" if a.problem else "")
-            lay.addWidget(title)
-            lay.addWidget(detail)
-            item.setSizeHint(card.sizeHint())
+            lines.addWidget(title)
+            lines.addWidget(detail)
+            lay.addLayout(lines, 1)
+            item.setSizeHint(QSize(0, 54))
             self.list.addItem(item)
             self.list.setItemWidget(item, card)
+        self.list.setVisible(bool(found))
+        self.empty.setVisible(not found)
         if not found:
-            item = QListWidgetItem(tr("Адаптеры не найдены — подключите адаптер и нажмите «Обновить»",
-                                      "No adapters found — plug one in and press Refresh"))
-            item.setFlags(Qt.ItemFlag.NoItemFlags)
-            self.list.addItem(item)
+            self.search_label.setText(tr("ui.connection.no_adapters_found"))
+            self.search_hint.setText(tr("ui.connection.plug_adapter_click_refresh_enter_its_port"))
         usable = [i for i in range(self.list.count()) if self.list.item(i).flags() & Qt.ItemFlag.ItemIsEnabled]
         saved = [i for i in usable if self._adapter(self.list.item(i)).channel == self.conn.port]
         # `0483:5740` yields two rows for one port: prefer the protocol that was saved, not just the port
         saved_iface = [i for i in saved if self._adapter(self.list.item(i)).interface == self.conn.interface]
         if saved or usable:
             self.list.setCurrentRow((saved_iface or saved or usable)[0])
-        self.list.setFixedHeight(min(5, max(1, self.list.count())) * 46 + 6)
+        self.list.setFixedHeight(12 + min(4, len(found)) * 54)
         if self._first_scan and self.list.currentItem() is None and self.conn.port:  # saved adapter not found
             self.cmb_iface.setCurrentIndex(max(0, self.cmb_iface.findData(self.conn.interface)))
             self.ed_port.setText(self.conn.port)
@@ -381,9 +358,12 @@ class ConnectionDialog(Dialog):
     def _toggle_manual(self, show: bool | None = None) -> None:
         show = not self._manual_open if show is None else show
         self._manual_open = show
-        self.manual.setVisible(show)
-        self.btn_manual.setText(tr("Нет в списке? Указать вручную ", "Not listed? Enter manually ") + ("▾" if show else "▸"))
-        self._sync()
+        self.manual.expand(show)
+        if show and self.isVisible():
+            self.ed_port.setFocus()
+        self.btn_manual.setText(tr("ui.connection.hide_manual_input") if show else tr("ui.connection.enter_manually"))
+        icons.decorate(self.btn_manual, "down" if show else "next", size=15)
+        self._picked()
 
     def _open_help(self) -> None:
         from contitool.gui.dialogs.guide import GuideDialog
@@ -426,24 +406,18 @@ class ConnectionDialog(Dialog):
 
     def _sync(self) -> None:
         iface, port, _title = self.selection()
+        self.cmb_iface.setToolTip(self.cmb_iface.currentData(Qt.ItemDataRole.ToolTipRole) or "")
         builtin = iface in BUILTIN_TERMINATION  # VAS 6154 / VNCI and J2534 terminate the bus themselves: nothing to ask
         is_canhacker = iface == "canhacker"
         # CAN Hacker has a real terminator switch instead of the reminder. With that switch OFF the line still has to be
         # terminated (the car via OBD-II, or a bench resistor), so the reminder stays as the user's confirmation.
         hide_reminder = builtin or (is_canhacker and canhacker.default_terminator)
         self.chk_120ohm.setText(
-            tr(
-                "Шина терминирована: в автомобиле — через OBD-II, на стенде — внешним резистором 120 Ом "
-                "(встроенный терминатор адаптера выключен)",
-                "Bus is terminated: by the car via OBD-II, or by an external 120 Ω resistor on the bench "
-                "(the adapter's built-in terminator is OFF)",
-            )
+            tr("ui.connection.bus_terminated_car_via_obd_ii_external")
             if is_canhacker
-            else tr(
-                "На стенде установлен резистор 120 Ом между CAN-H и CAN-L (в авто через OBD-II — выкл.), питание +12 В стабильное",
-                "120 Ω resistor between CAN-H and CAN-L on bench (OFF via in-vehicle OBD-II), +12 V supply is stable",
-            )
+            else tr("ui.connection.120_resistor_between_can_h_can_l")
         )
+        self.checks.setVisible(bool(iface) and iface != "j2534")
         self.chk_120ohm.setVisible(not hide_reminder)
         self.lbl_term_help.setVisible(not hide_reminder)
         self.chk_120ohm.blockSignals(True)
@@ -457,34 +431,48 @@ class ConnectionDialog(Dialog):
         drv = self._unverified_driver()
         self.chk_driver.setVisible(drv is not None)
         if dpdu.driver_unstable(drv or ""):
-            self.chk_driver.setText(tr(
-                f"Использовать драйвер D-PDU {drv} (версии 30+ нестабильны и могут зависать при прошивке; "
-                "надёжнее выбрать встроенный драйвер 27.2)",
-                f"Use D-PDU driver {drv} anyway (versions 30+ are unstable and may hang during flash; "
-                "prefer the bundled driver 27.2)",
-            ))
+            self.chk_driver.setText(tr("ui.connection.use_d_pdu_driver_drv_anyway_versions", drv=drv))
         else:
             self.chk_driver.setText(tr(
-                f"Разрешить непроверенный драйвер D-PDU {drv or '?'} (обновит прошивку VCI)",
-                f"Allow unverified D-PDU driver {drv or '?'} (reflashes VCI firmware)",
+                "ui.connection.allow_unverified_d_pdu_driver_drv_reflashes",
+                drv=drv or '?',
             ))
-        self.chk_driver.setToolTip(tr(f"Проверены: {', '.join(dpdu.SUPPORTED_DRIVERS)}",
-                                      f"Verified: {', '.join(dpdu.SUPPORTED_DRIVERS)}"))
+        self.chk_driver.setToolTip(tr("ui.connection.verified_items", items=', '.join(dpdu.SUPPORTED_DRIVERS)))
         driver_ok = drv is None or self.chk_driver.isChecked()
         picked = bool(iface) and (bool(port) or iface in ("j2534", "dpdu")) and driver_ok
         busy = self._check is not None
         taken = self.conn.busy_reason()
-        self.btn_check.setEnabled(picked and not busy and not taken)
+        # A link check belongs to exactly one selection, including its manual interface.
+        self.list.setEnabled(not busy)
+        set_tone(self.list, "inactive" if self._manual_wins() else "")
+        self.manual.setEnabled(not busy)
+        self.btn_manual.setEnabled(not busy)
+        self.btn_refresh.setEnabled(not busy and self._scan is None)
+        self.btn_check.setEnabled(picked and not busy and not taken and self._scan is None)
+        self.btn_check.setVisible(bool(iface) or self._manual_open)
         self.btn_check.setToolTip(taken)
         terminated = self._terminated()
         ok = picked and terminated and not busy
         self.btn_ok.setEnabled(ok)
+        if busy:
+            message = tr("ui.connection.checking_ecu_link")
+        elif not driver_ok:
+            message = tr("ui.connection.confirm_driver_selection")
+        elif not picked:
+            message = tr("ui.connection.select_adapter_enter_port")
+        elif not terminated:
+            message = tr("ui.connection.confirm_bus_wiring")
+        else:
+            message = (
+                tr("ui.connection.using_manual_adapter_settings")
+                if self._manual_wins() else tr("ui.connection.ready_save")
+            )
+        self.lbl_next.setText(message)
+        set_tone(self.lbl_next, "muted" if ok or not picked else "info")
         self.btn_ok.setToolTip(
             "" if ok else (
-                tr("Включите встроенный терминатор 120 Ом адаптера или подтвердите, что шина терминирована",
-                   "Enable the adapter's built-in 120 Ω terminator or confirm the bus is terminated")
-                if is_canhacker else tr("Выберите адаптер и подтвердите, что CAN-терминатор включён (и драйвер D-PDU, если спрошено)",
-                                        "Pick an adapter and confirm the CAN terminator is on (and the D-PDU driver, if asked)")
+                tr("ui.connection.enable_adapters_built_120_terminator_confirm_bus")
+                if is_canhacker else tr("ui.connection.select_adapter_confirm_bus_wiring_confirm_d")
             )
         )
 
@@ -497,16 +485,16 @@ class ConnectionDialog(Dialog):
             return
         self._accept_driver()
         set_tone(self.lbl_check, "")
-        self.lbl_check.setText(tr("Проверяю связь с блоком…", "Checking the link to the ECU…"))
+        self.lbl_check.setText(tr("ui.connection.checking_link_ecu"))
         self._check = OperationWorker(
-            tr("Проверка связи", "Link check"), lambda rep: can_identify(port, interface=iface, reporter=rep), self
+            tr("ui.connection.link_check"), lambda rep: can_identify(port, interface=iface, reporter=rep), self
         )
         self._check.setObjectName("link-check")
         self._check.succeeded.connect(self._check_ok)
         started = time.time()
 
         def failed(msg: str, tb: str) -> None:
-            self._check_failure = Failure(tr("Проверка связи", "Link check"), msg, tb, started)
+            self._check_failure = Failure(tr("ui.connection.link_check"), msg, tb, started)
             self._check_done(msg, "err")
 
         self._check.failed.connect(failed)
@@ -523,15 +511,15 @@ class ConnectionDialog(Dialog):
             "" if ecu_kind in ("fpke", "bcm", "mrr") else unsupported_ecu_reason(res.get("ident", []))
         )
         if unsupported:
-            msg = "⚠ " + tr("Блок отвечает, но не поддерживается", "ECU answers, but is not supported")
+            msg = "⚠ " + tr("ui.connection.ecu_answers_but_not_supported")
             self._check_done(msg + (f": {found}" if found else "") + f" — {unsupported}", "warn")
             return
         if res.get("adapter_warning"):
-            msg = "⚠ " + tr("Блок отвечает", "ECU answers") + (f": {found}" if found else "")
+            msg = "⚠ " + tr("ui.connection.ecu_answers") + (f": {found}" if found else "")
             self._check_done(f"{msg}\n{res['adapter_warning']}", "warn")
             return
         if res.get("in_fbl"):
-            msg = "✓ " + tr("Блок отвечает (в режиме загрузчика FBL)", "ECU answers (in FBL bootloader mode)")
+            msg = "✓ " + tr("ui.connection.ecu_answers_fbl_bootloader_mode")
             self._check_done(msg + (f": {found}" if found else ""), "warn")
             return
         tag = (
@@ -539,7 +527,7 @@ class ConnectionDialog(Dialog):
             if ecu_kind == "bcm"
             else (" [17 FPK_E]" if ecu_kind == "fpke" else (" [13 ACC]" if ecu_kind == "mrr" else ""))
         )
-        self._check_done("✓ " + tr("Блок отвечает", "ECU answers") + tag + (f": {found}" if found else ""), "ok")
+        self._check_done("✓ " + tr("ui.connection.ecu_answers") + tag + (f": {found}" if found else ""), "ok")
 
     def _check_done(self, text: str, tone: str) -> None:
         if not _qt_valid(self) or getattr(self, "_closed", False):
@@ -587,8 +575,8 @@ def ensure_ready(conn: CanConnection, parent: QWidget) -> bool:
     """Open the connection dialog if the adapter is not set up yet. True when CAN work may start."""
     taken = conn.busy_reason()
     if taken:
-        QMessageBox.information(parent, tr("Адаптер занят", "Adapter busy"), taken)
+        QMessageBox.information(parent, tr("common.adapter_busy"), taken)
         return False
     if not conn.ready:
-        run_dialog(ConnectionDialog(conn, parent))
+        run_dialog(ConnectionDialog(conn, parent, resume=True))
     return conn.ready

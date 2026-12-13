@@ -7,36 +7,17 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   test:
     name: Test Suite (Linux)
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/prepare-and-test
         with:
           python-version: "3.12"
-          cache: pip
-
-      - name: Install Linux headless Qt libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-
-      - name: Run full test suite
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: pytest -v
 
   build-executables:
     name: Build (${{ matrix.target_name }})
@@ -53,33 +34,14 @@ jobs:
             os: ubuntu-latest
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/prepare-and-test
         with:
           python-version: "3.12"
-          cache: pip
-
-      - name: Install Linux headless Qt libraries
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1
-
-      - name: Install package & PyInstaller
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-
-      - name: Platform smoke test (transport & updater)
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: pytest tests/openpdu/test_openpdu_session.py tests/test_updates.py -q
+          packaging: "true"
 
       - name: Build standalone GUI executable (.exe / .app / .dmg)
-        run: python scripts/build_release.py
+        run: python scripts/build_release.py --clean
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -87,56 +49,37 @@ jobs:
           name: ContiTool-${{ matrix.target_name }}
           path: dist/release/*
           if-no-files-found: error
+          compression-level: 0  # Already compressed archives and disk images.
 
   publish-github-release:
     name: Publish GitHub Release
     needs: [test, build-executables]
+    permissions:
+      contents: write
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
       - name: Extract release notes from CHANGELOG.md
         id: notes
-        run: |
-          python3 - <<'PY'
-          import os, re, subprocess
-          from pathlib import Path
-
-          tag = os.environ["GITHUB_REF_NAME"]
-          ver = tag.lstrip("v")
-          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
-          m = re.search(rf"^## {re.escape(ver)}\b[^\n]*\n+(.*?)(?=^## |\Z)", text, flags=re.M | re.S)
-          out = Path(os.environ["GITHUB_OUTPUT"])
-          if m and m.group(1).strip():
-              notes = m.group(1).strip()
-              tags = subprocess.run(
-                  ["git", "tag", "--sort=-creatordate"], capture_output=True, text=True, check=True
-              ).stdout.splitlines()
-              prev = next((t for t in tags if t.startswith("v") and t != tag), "")
-              if prev:
-                  repo = os.environ["GITHUB_REPOSITORY"]
-                  notes = f"{notes}\n\n**Full Changelog**: https://github.com/{repo}/compare/{prev}...{tag}"
-              Path("release_notes.md").write_text(notes + "\n", encoding="utf-8")
-              out.write_text(out.read_text(encoding="utf-8") + "has_changelog=true\n" if out.exists() else "has_changelog=true\n", encoding="utf-8")
-          else:
-              out.write_text(out.read_text(encoding="utf-8") + "has_changelog=false\n" if out.exists() else "has_changelog=false\n", encoding="utf-8")
-          is_pre = "-" in ver
-          rel_name = f"{tag} — Release Candidate" if "-rc" in ver else (f"{tag} — Pre-release" if is_pre else tag)
-          with out.open("a", encoding="utf-8") as fh:
-              fh.write(f"is_prerelease={'true' if is_pre else 'false'}\n")
-              fh.write(f"make_latest={'false' if is_pre else 'true'}\n")
-              fh.write(f"release_name={rel_name}\n")
-          PY
+        run: python3 scripts/release_notes.py
 
       - name: Download all platform release archives
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
+
+      - name: Package translation tools and verify release checksums
+        run: |
+          python3 scripts/build_release.py --translation-kit release-assets
+          cd release-assets
+          sha256sum ContiTool-"${GITHUB_REF_NAME}"-* > SHA256SUMS
+          sha256sum --check SHA256SUMS
 
       - name: Create / Update GitHub Release
         uses: softprops/action-gh-release@v2

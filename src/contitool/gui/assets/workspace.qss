@@ -1,0 +1,137 @@
+/* Type and meaning */
+QLabel { background: transparent; }
+QLabel#AppName { color: $TEXT; font-size: 18px; font-weight: 700; }
+QLabel#PageTitle { color: $TEXT; font-size: 21px; font-weight: 650; }
+QLabel#PartNumber { color: $TEXT; font-size: 17px; font-weight: 600; }
+QLabel#SectionTitle { color: $TEXT; font-size: 15px; font-weight: 600; }
+QLabel#GroupLabel { color: $TEXT_MUTED; font-size: 11px; font-weight: 600; }
+QLabel#FieldLabel { font-weight: 600; color: $TEXT; }
+QLabel#FieldKey, QLabel#Hint { color: $TEXT_SECONDARY; font-size: 13px; }
+QLabel#Pill { font-size: 12px; color: $TEXT_MUTED; }
+QLabel#StatusReadout {
+    background: $BG_HEADER; border: 0; border-radius: 5px;
+    padding: 3px 8px; font-size: 12px; font-weight: 600; color: $TEXT_SECONDARY;
+}
+QLabel#AddrBadge { color: $INFO; background: $BG_SELECTED; padding: 3px 7px; border-radius: 5px; }
+QLabel#DumpTag { color: $TEXT_SECONDARY; background: $BG_INPUT; padding: 3px 6px; border-radius: 4px; }
+QLabel#StepNum { color: $ACCENT_TEXT; background: $BG_SELECTED; border-radius: 5px; font-size: 12px; font-weight: 600; }
+QLabel[tone="ok"], QLabel#Hint[tone="ok"], QLabel#FieldLabel[tone="ok"], QLabel#Pill[tone="ok"] { color: $OK; }
+QLabel[tone="warn"], QLabel#Hint[tone="warn"], QLabel#FieldLabel[tone="warn"], QLabel#Pill[tone="warn"] { color: $WARN; }
+QLabel[tone="err"], QLabel#Hint[tone="err"], QLabel#FieldLabel[tone="err"], QLabel#Pill[tone="err"] { color: $ERR; }
+QLabel[tone="info"], QLabel#Hint[tone="info"], QLabel#FieldLabel[tone="info"], QLabel#Pill[tone="info"] { color: $INFO; }
+QLabel[tone="muted"], QLabel#Hint[tone="muted"], QLabel#FieldLabel[tone="muted"] { color: $TEXT_MUTED; }
+QLabel#FieldLabel[tone="muted"] { font-weight: normal; }
+QLabel#StatusReadout[tone="ok"] { background: $OK_FILL; color: $OK; }
+QLabel#StatusReadout[tone="info"] { background: $BG_CONTROL; color: $INFO; }
+QLabel#StatusReadout[tone="warn"] { background: $WARN_FILL; color: $WARN; }
+QLabel#StatusReadout[tone="err"] { background: $ERR_FILL; color: $ERR; }
+QLabel#StatusReadout[tone="muted"] { background: $BG_CONTROL; color: $TEXT_SECONDARY; }
+
+/* Application frame */
+QFrame#Header { background: $BG_CHROME; border-bottom: 1px solid $BORDER; min-height: 56px; }
+QFrame#ModeTrack { background: transparent; border: none; }
+QFrame#WorkspaceTabs { background: $BG_SIDEBAR; border-bottom: 1px solid $BORDER_SUBTLE; }
+QPushButton#TabBtn {
+    background: transparent; color: $TEXT_SECONDARY; border: 1px solid transparent;
+    border-radius: 7px; padding: 6px 12px; min-height: 21px; font-size: 13px; font-weight: 600;
+}
+QPushButton#TabBtn:hover:!checked { background: $BG_HEADER; color: $TEXT; }
+QPushButton#TabBtn:checked { background: $BG_SELECTED; color: $TEXT; border-color: $CURRENT_BORDER; }
+QPushButton#TabBtn:disabled { color: $DISABLED; }
+QFrame#WorkspaceTabs QPushButton { padding: 3px 12px; font-size: 12px; }
+QFrame#Header QPushButton#Chip { padding: 6px 10px; min-height: 20px; font-size: 13px; }
+QFrame#Header QPushButton#SegBtn { min-height: 24px; }
+QWidget#PageCanvas { background: $BG_WINDOW; }
+QFrame#IdentityBar { background: $BG_SIDEBAR; border-bottom: 1px solid $BORDER; }
+QFrame#NavPane { background: $BG_SIDEBAR; border-right: 1px solid $BORDER; }
+QFrame#NavDumps { background: transparent; border-top: 1px solid $BORDER; }
+QListWidget#Nav { background: transparent; border: 0; outline: 0; }
+QListWidget#Nav::item { border-radius: 8px; margin: 1px 3px; border: 1px solid transparent; }
+QFrame#Selection { background: $BG_SELECTED; border: 1px solid $CURRENT_BORDER; border-radius: 8px; }
+QListWidget#Nav::item:selected { background: transparent; }
+QListWidget#Nav:focus::item:selected { border-color: $TRACE; }
+QListWidget#Nav::item:hover:!selected:enabled { background: $BG_HEADER; }
+QListWidget#Nav QLabel#GroupLabel { color: $TEXT_MUTED; font-size: 11px; }
+QLabel#NavName { font-size: 13px; color: $TEXT; }
+QLabel#NavName[active="true"] { font-weight: 600; color: $ACCENT_TEXT; }
+QListWidget#Nav QLabel#Pill { font-size: 11px; }
+QFrame#WriteBar { background: $BG_SELECTED; border-top: 1px solid $CURRENT_BORDER; }
+
+/* Work areas */
+QPushButton#DisclosureBtn {
+    color: $TEXT_SECONDARY; background: transparent; padding: 4px 8px; border: 1px solid transparent;
+    font-size: 12px; min-height: 18px;
+}
+QPushButton#DisclosureBtn:hover { color: $TEXT; background: $BG_CONTROL; }
+QPushButton#DisclosureBtn:focus { border-color: $FOCUS; }
+QPushButton#DisclosureBtn:checked { color: $TEXT; }
+QFrame#SettingsList { background: $BG_SECTION; border: 1px solid $BORDER; border-radius: 11px; }
+QPushButton#SettingRow { background: transparent; padding: 0; border: 1px solid transparent; border-radius: 8px; }
+QPushButton#SettingRow:hover { background: $BG_CONTROL; }
+QPushButton#SettingRow:pressed { background: $BG_SELECTED; }
+QPushButton#SettingRow:focus { border-color: $FOCUS; }
+QPushButton#SettingRow QLabel:disabled { color: $DISABLED; }
+QLabel#SettingName { font-size: 14px; font-weight: 600; color: $TEXT; }
+QFrame#Section, QFrame#Step { background: $BG_SECTION; border: 1px solid $BORDER; border-radius: 11px; }
+QFrame#MetaStrip, QFrame#ResultStrip, QFrame#DpadWell { background: $BG_INPUT; border-radius: 7px; }
+QFrame#TableHead, QFrame#TableRow { background: transparent; border-bottom: 1px solid $BORDER; }
+QFrame#TableRow[last="true"] { border: none; }
+QFrame#Divider { background: $BORDER; max-height: 1px; min-height: 1px; border: none; }
+QFrame#VDivider { background: $BORDER; max-width: 1px; min-width: 1px; border: none; }
+QFrame#Callout { border-radius: 8px; border: 1px solid $BORDER_STRONG; background: $BG_HEADER; }
+QFrame#Callout[tone="ok"] { border-color: $OK_BORDER; background: $OK_FILL; }
+QFrame#Callout[tone="warn"] { border-color: $WARN_BORDER; background: $WARN_FILL; }
+QFrame#Callout[tone="err"] { border-color: $ERR_BORDER; background: $ERR_FILL; }
+QFrame#Callout QLabel { color: $TEXT; font-size: 13px; }
+QFrame#Callout QLabel#FieldLabel { color: $TEXT; }
+QDialog { background: $BG_WINDOW; }
+QFrame#DialogHeading { background: $BG_SIDEBAR; border-bottom: 1px solid $BORDER; }
+QFrame#DialogHeading QLabel#PageTitle { font-size: 20px; }
+QWidget#DialogFooter { background: $BG_SIDEBAR; border-top: 1px solid $BORDER; }
+QFrame#IdentitySummary, QFrame#AdapterEmpty, QFrame#ConnectionChecks { background: $BG_SECTION; border: 1px solid $BORDER; border-radius: 10px; }
+QListWidget#Adapters { background: $BG_INPUT; border: 1px solid $BORDER; border-radius: 9px; padding: 4px; outline: 0; }
+QListWidget#Adapters::item { border: 1px solid transparent; border-radius: 6px; margin: 1px; }
+QListWidget#Adapters::item:selected { background: $BG_SELECTED; border-color: $CURRENT_BORDER; }
+QListWidget#Adapters:focus::item:selected { border-color: $TRACE; }
+QListWidget#Adapters[tone="inactive"]::item:selected { background: transparent; border-color: transparent; }
+QListWidget#Adapters::item:hover:!selected:enabled { background: $BG_HEADER; }
+QLabel#AdapterTitle { color: $TEXT; font-size: 14px; font-weight: 600; }
+QLabel#AdapterTitle[tone="muted"] { color: $TEXT_MUTED; }
+
+/* Operation history */
+QFrame#StatusStrip { background: $BG_CHROME; border-top: 1px solid $BORDER; }
+QFrame#Console { background: $BG_INPUT; }
+QFrame#ConsoleHeader { background: $BG_SIDEBAR; border-bottom: 1px solid $BORDER; }
+QFrame#ConsoleHeader QPushButton#GhostBtn, QFrame#StatusStrip QPushButton#DangerBtn, QPushButton#StatusBtn {
+    padding: 3px 8px; min-height: 18px; font-size: 12px;
+}
+QFrame#Console QTextEdit, QFrame#Console QPlainTextEdit { background: $BG_INPUT; border: none; padding: 9px 18px; }
+
+QTabBar#RadarTabs::tab:selected:focus {
+    color: $TEXT; background: $BG_SELECTED; border-bottom-color: $FOCUS;
+    border-top-left-radius: 6px; border-top-right-radius: 6px;
+}
+
+/* Keyboard focus must survive object-name rules. */
+QPushButton:focus, QToolButton:focus, QPushButton#GhostBtn:focus, QPushButton#Chip:focus,
+QPushButton#TabBtn:focus, QPushButton#SegBtn:focus, QPushButton#IconBtn:focus,
+QPushButton#InlineBtn:focus, QPushButton#LinkBtn:focus, QPushButton#DangerBtn:focus,
+QPushButton#StatusBtn:focus { border-color: $FOCUS; }
+QPushButton#PrimaryBtn:focus { border-color: $FOCUS; }
+
+/* ECU identity and collapsible workspace summary */
+QLabel#UnitAddress { background: $BG_SELECTED; color: $ACCENT_TEXT; border-radius: 10px; }
+QFrame#IdentityBar QPushButton#GhostBtn { padding: 4px 7px; min-height: 18px; font-size: 12px; }
+QPushButton#LedgerToggle {
+    text-align: left; padding: 4px 0; min-height: 18px; color: $TEXT_SECONDARY; font-size: 13px;
+    background: transparent; border: 1px solid transparent; font-weight: 600;
+}
+QPushButton#LedgerToggle:hover { color: $TEXT; }
+QPushButton#LedgerToggle:focus { border-color: $FOCUS; }
+
+/* Last CAN scan */
+QFrame#ScanTree { background: $BG_SIDEBAR; border: 1px solid $BORDER; border-radius: 12px; }
+QPushButton#BusNode { background: $BG_SECTION; border: 1px solid $BORDER; min-height: 64px; padding: 0; border-radius: 8px; }
+QPushButton#BusNode:hover { background: $BG_HOVER; }
+QPushButton#BusNode:checked { background: $BG_SELECTED; border-color: $CURRENT_BORDER; }
+QPushButton#BusNode:focus { border-color: $FOCUS; }

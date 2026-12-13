@@ -1,5 +1,20 @@
 # Changelog / История изменений
 
+## Тестовая ветка `candidate/2.3.0-reskin` · Unreleased
+
+- **D-PDU.** Исправлены обработка потери адаптера и остановки приёмника, закрытие занятого канала и одновременное открытие адаптера. Отмена отправки драйвером теперь прерывает операцию.
+- **Панели 17.** Стандартная диагностика и поддержка памяти показываются отдельно. При ошибке контрольного чтения Kombi программа объясняет причину и указывает файл с результатом.
+- **Сборка.** Тесты в CI запускаются параллельно. Локальная пересборка сохраняет соседние файлы в `build` и `dist`.
+- **D-PDU.** Improved error handling for adapter disconnects, stopped receivers, concurrent opens and busy links during shutdown. A driver cancellation now interrupts transmission.
+- **Instrument clusters.** Standard diagnostics and memory support are shown separately. Failed Kombi readback checks explain the discrepancy and identify the saved file.
+- **Builds.** CI runs tests in parallel. Local rebuilds preserve unrelated files in `build` and `dist`.
+- **Панель приборов.** Для `3G0920791D` с ПО `4191` и вариантом `EV_DashBoardVDDMQBAB` исправлено ошибочное определение FPK_E. Панель распознаётся как Kombi. Предупреждение о непроверенном сочетании оборудования и ПО сохранено.
+- **Instrument cluster.** The `3G0920791D` cluster with software `4191` and variant `EV_DashBoardVDDMQBAB` is now identified as Kombi. The warning for an unverified hardware and software combination remains in place.
+- **Интерфейс.** Обновлены подключение, выбор блока и рабочие экраны. В 2Q0 текущее состояние и настройки разделены. Второстепенные действия собраны в меню. Анимации можно отключить в настройках.
+- **Языки.** В комплекте русский, английский, турецкий и упрощённый китайский. Окно «Языки и переводы» позволяет добавить JSON-файл и обновить текст без перезапуска. [Инструкция для переводчиков](TRANSLATING.md)
+- **Interface.** Redesigned connection, ECU selection and workspaces. The 2Q0 screen separates current values from pending settings. Secondary actions share menus. Motion can be disabled in settings.
+- **Languages.** Russian, English, Turkish and Simplified Chinese are included. Install a JSON file and refresh the text in Languages and translations without restarting. [Translator guide](TRANSLATING.en.md)
+
 ## 2.3.0-rc27 — 2026-12-11
 
 > [!WARNING]

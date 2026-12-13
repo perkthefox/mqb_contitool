@@ -2,11 +2,13 @@
 """Cross-platform standalone release builder for ContiTool (.exe / .app / .dmg / .zip).
 
 Usage:
-  python3 scripts/build_release.py
+  python3 scripts/build_release.py [--clean]
+  python3 scripts/build_release.py --translation-kit OUTPUT_DIR
 """
 
 from __future__ import annotations
 
+import argparse
 import os
 from pathlib import Path
 import platform
@@ -92,16 +94,15 @@ def _zip_directory(source_dir: Path, zip_path: Path, arc_prefix: str = "") -> No
                 zf.write(item, arcname)
 
 
-def build() -> None:
+def build(*, clean: bool = False) -> None:
     import PyInstaller.__main__
 
-    build_dir = ROOT_DIR / "build"
+    # Only PyInstaller's work area belongs to this build. In particular,
+    # build/reskin previews and dist/*.whl must survive a desktop rebuild.
+    build_dir = ROOT_DIR / "build" / "standalone"
     dist_dir = ROOT_DIR / "dist"
     rel_dir = dist_dir / "release"
-    if build_dir.exists():
-        shutil.rmtree(build_dir)
-    if dist_dir.exists():
-        shutil.rmtree(dist_dir)
+    build_dir.mkdir(parents=True, exist_ok=True)
     rel_dir.mkdir(parents=True, exist_ok=True)
 
     icon_path = _generate_icons(build_dir / "icons")
@@ -112,7 +113,6 @@ def build() -> None:
         str(ROOT_DIR / "conti_cp_tool.py"),
         "--name=ContiTool",
         "--noconfirm",
-        "--clean",
         "--noupx",
         "--windowed",
         f"--paths={SRC_DIR}",
@@ -127,6 +127,13 @@ def build() -> None:
         "--hidden-import=usb",
         "--hidden-import=gs_usb",
     ]
+    if clean:
+        pyi_args.append("--clean")
+    for pattern in ("*.qss", "*.svg", "*.webp"):
+        source = SRC_DIR / "contitool/gui/assets" / pattern
+        pyi_args.append(f"--add-data={source}{os.pathsep}contitool/gui/assets")
+    catalogs = SRC_DIR / "contitool/locales/*.json"
+    pyi_args.append(f"--add-data={catalogs}{os.pathsep}contitool/locales")
     # inside the bundle, so they are part of what PyInstaller signs on macOS
     pyi_args += [f"--add-data={ROOT_DIR / name}{os.pathsep}{name if name == 'LICENSES' else '.'}" for name in LEGAL_FILES]
     if sys_name == "Darwin":
@@ -193,5 +200,56 @@ def _copy_legal_files(app_folder: Path) -> None:
             shutil.copy2(src, app_folder / name)
 
 
+def build_translation_kit(output: Path) -> Path:
+    """Package the guides and the dependency-free CLI once for all platforms."""
+    output.mkdir(parents=True, exist_ok=True)
+    target = output / f"ContiTool-v{__version__}-translations.zip"
+    files = [
+        ROOT_DIR / "TRANSLATING.md",
+        ROOT_DIR / "TRANSLATING.en.md",
+        ROOT_DIR / "translations.schema.json",
+        ROOT_DIR / "scripts/translations.py",
+        SRC_DIR / "contitool/__init__.py",
+        *sorted((SRC_DIR / "contitool/localization").glob("*.py")),
+        *sorted((SRC_DIR / "contitool/locales").glob("*.json")),
+        ROOT_DIR / "LICENSE",
+        ROOT_DIR / "THIRD_PARTY_NOTICES.md",
+        *sorted((ROOT_DIR / "LICENSES").glob("*.txt")),
+    ]
+    # Keep one source for the example copied by readers and the installable example.
+    guide = (ROOT_DIR / "TRANSLATING.md").read_text(encoding="utf-8")
+    example = guide.split("```json\n", 1)[1].split("\n```", 1)[0] + "\n"
+    introduction = (
+        "Русский — откройте TRANSLATING.md\n"
+        "English — start with TRANSLATING.en.md\n"
+        "Türkçe — İngilizce kılavuz için TRANSLATING.en.md dosyasını açın\n"
+        "简体中文 — 英文指南见 TRANSLATING.en.md\n\n"
+        "Python 3.12+\n"
+        "python3 scripts/translations.py check examples/fr.json\n"
+        "python3 scripts/translations.py check --strict\n"
+    )
+    with zipfile.ZipFile(target, "w") as archive:
+        def add(name: str, data: bytes) -> None:
+            # ZipInfo's fixed timestamp keeps identical checkouts reproducible.
+            entry = zipfile.ZipInfo(f"ContiTool-translations/{name}")
+            entry.create_system = 3
+            entry.external_attr = 0o100644 << 16
+            archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
+
+        add("README.txt", introduction.encode("utf-8"))
+        add("examples/fr.json", example.encode("utf-8"))
+        for path in files:
+            add(path.relative_to(ROOT_DIR).as_posix(), path.read_bytes())
+    return target
+
+
 if __name__ == "__main__":
-    build()
+    parser = argparse.ArgumentParser(description="Build standalone ContiTool archives.")
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--clean", action="store_true", help="Discard PyInstaller's cache before packaging.")
+    options.add_argument("--translation-kit", type=Path, metavar="OUTPUT_DIR", help="Only build the translation ZIP.")
+    args = parser.parse_args()
+    if args.translation_kit:
+        print(build_translation_kit(args.translation_kit))
+    else:
+        build(clean=args.clean)

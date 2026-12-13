@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -19,12 +19,9 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
     QListWidgetItem,
     QMessageBox,
     QPushButton,
-    QScrollArea,
-    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -75,10 +72,10 @@ from contitool.core.elv_spc import (
 )
 from contitool.core.fpke import is_fpke_dflash
 from contitool.core.kombi import is_kombi_dflash
-from contitool.gui import theme
 from contitool.gui.connection import CanConnection, ensure_ready
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.page import (
+    copy_button,
     Callout,
     Dialog,
     Section,
@@ -87,12 +84,14 @@ from contitool.gui.widgets.page import (
     divider,
     group_label,
     hint,
-    pill,
     run_dialog,
     set_pill,
     status_readout,
-    vdivider,
 )
+from contitool.gui.widgets.action_row import ActionRow
+from contitool.gui.widgets.fields import field_box, ledger_row, metric_strip
+from contitool.gui.widgets.commands import CommandMenu
+from contitool.gui.widgets.unit_screen import UnitScreen
 from contitool.gui.worker import OperationRunner
 from contitool.i18n import subscribe_lang_change, tr
 from contitool.storage import new_session, unit_name
@@ -113,10 +112,10 @@ _SIBLING_DFLASH_NAMES: tuple[str, ...] = (
 
 def _elv_nav_title(key: str) -> str:
     return {
-        "immo": tr("Иммобилайзер и ключи", "Immobilizer & Keys"),
-        "adapt": tr("Привязка и сброс", "Adaptation & Reset"),
-        "status": tr("Паспорт и память", "Passport & Memory"),
-        "dtc": tr("Ошибки (DTC)", "Fault codes (DTC)"),
+        "immo": tr("ui.elv.immobilizer_keys"),
+        "adapt": tr("ui.elv.adaptation_reset"),
+        "status": tr("ui.elv.passport_memory"),
+        "dtc": tr("common.fault_codes_dtc"),
     }[key]
 
 
@@ -129,18 +128,17 @@ def _validate_hex_exact(txt: str, expected_bytes: int, label: str) -> str:
     if len(cleaned) != expected_bytes * 2:
         raise ValueError(
             tr(
-                f"Поле «{label}» должно содержать ровно {expected_bytes * 2} HEX-символов ({expected_bytes} Б).",
-                f"“{label}” must be exactly {expected_bytes * 2} hex characters ({expected_bytes} B).",
+                "ui.elv.label_must_be_exactly_expected_bytes_hex",
+                label=label,
+                expected_bytes=expected_bytes * 2,
+                expected_bytes_2=expected_bytes,
             )
         )
     try:
         bytes.fromhex(cleaned)
     except ValueError as exc:
         raise ValueError(
-            tr(
-                f"Поле «{label}» содержит недопустимые символы (допускаются только 0–9 и A–F).",
-                f"“{label}” contains invalid characters (only 0–9 and A–F are allowed).",
-            )
+            tr("ui.elv.label_contains_invalid_characters_only_0_9", label=label)
         ) from exc
     return cleaned.upper()
 
@@ -149,38 +147,29 @@ def _parse_hex_byte(txt: str, label: str) -> int:
     cleaned = _clean_hex(txt)
     if not cleaned or len(cleaned) > 2:
         raise ValueError(
-            tr(
-                f"Поле «{label}» должно быть одним байтом в HEX от 00 до FF.",
-                f"“{label}” must be a single hex byte between 00 and FF.",
-            )
+            tr("ui.elv.label_must_be_single_hex_byte_between", label=label)
         )
     try:
         val = int(cleaned, 16)
     except ValueError as exc:
         raise ValueError(
-            tr(
-                f"Поле «{label}» должно содержать HEX-значение (00..FF).",
-                f"“{label}” must be a valid hex byte (00..FF).",
-            )
+            tr("ui.elv.label_must_be_valid_hex_byte_00", label=label)
         ) from exc
     if not (0 <= val <= 0xFF):
         raise ValueError(
-            tr(
-                f"Значение «{label}» должно быть в диапазоне 0x00..0xFF.",
-                f"“{label}” must be in range 0x00..0xFF.",
-            )
+            tr("ui.elv.label_must_be_range_0x00_0xff", label=label)
         )
     return val
 
 
 def _short_mode_badge(mode: int | None) -> tuple[str, str]:
     if mode == 0x01:
-        return tr("Новая (Virgin)", "New (Virgin)"), "ok"
+        return tr("ui.elv.new_virgin"), "ok"
     if mode == 0x02:
-        return tr("Адаптирована", "Adapted"), "info"
+        return tr("ui.elv.adapted"), "info"
     if mode == 0xFF:
-        return tr("Заводская (0xFF)", "Plant (0xFF)"), "warn"
-    return tr("Неизвестно", "Unknown"), "muted"
+        return tr("ui.elv.plant_0xff"), "warn"
+    return tr("common.unknown"), "muted"
 
 
 def _is_dtc_active(item: dict[str, Any]) -> bool:
@@ -377,26 +366,6 @@ def _sanitize_dflash_parsed(
     return out
 
 
-class _ElvNavRow(QWidget):
-    """Unified ContiTool sidebar row matching BcmScreen / MrrScreen / FpkeScreen."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 0, 10, 0)
-        lay.setSpacing(8)
-        self.lbl_name = QLabel()
-        self.pill = pill()
-        lay.addWidget(self.lbl_name, 1)
-        lay.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
-
-    def set_active(self, active: bool) -> None:
-        f = self.lbl_name.font()
-        f.setWeight(f.Weight.DemiBold if active else f.Weight.Normal)
-        self.lbl_name.setFont(f)
-        self.lbl_name.setStyleSheet(f"color: {'#FFFFFF' if active else theme.TEXT};")
-
-
 class ElvConfirmWriteDialog(Dialog):
     """Confirmation dialog before a mutating CAN write on 2B ELV (`2E 02E2` or `2E 02E1`)."""
 
@@ -429,37 +398,18 @@ class ElvConfirmWriteDialog(Dialog):
         safe = Callout("info")
         if via_gateway and not uses_bridge:
             safe.label.setText(
-                tr(
-                    "<b>Проверка ключа перед записью:</b> программа сверит указанный ключ <code>K_5</code> "
-                    "через <code>22 02F9</code>, чтобы не сработал защитный таймер <code>02EF</code>. "
-                    "Автоматический бэкап Data Flash по 29-бит CAN через обычный шлюз недоступен.",
-                    "<b>Pre-write key check:</b> ContiTool verifies the entered <code>K_5</code> via "
-                    "<code>22 02F9</code> so the <code>02EF</code> security lockout timer is not triggered. "
-                    "Automatic 29-bit Data Flash backup is unavailable over a UDS-only gateway.",
-                )
+                tr("ui.elv.pre_write_key_check_contitool_verifies_entered")
             )
         else:
             safe.label.setText(
-                tr(
-                    "<b>Автоматический бэкап и проверка:</b> перед записью программа сохранит резервную копию "
-                    "Data Flash и проверит текущий ключ <code>K_5</code> через <code>22 02F9</code>, "
-                    "чтобы не сработал защитный таймер <code>02EF</code>.",
-                    "<b>Automatic backup & verification:</b> before writing, ContiTool saves a Data Flash backup "
-                    "and verifies the current <code>K_5</code> via <code>22 02F9</code> so the <code>02EF</code> "
-                    "security lockout timer is not triggered.",
-                )
+                tr("ui.elv.automatic_backup_verification_before_writing")
             )
         self.body.addWidget(safe)
 
         if uses_bridge:
             br_warn = Callout("warn")
             br_warn.label.setText(
-                tr(
-                    "<b>Через RAM-мост шлюза J533:</b> на время чтения Data Flash шлюз временно приостановит "
-                    "обмен по остальным шинам автомобиля — не выключайте питание и не запускайте двигатель до завершения.",
-                    "<b>Via J533 RAM-Bridge:</b> the gateway temporarily pauses other vehicle CAN buses while "
-                    "reading Data Flash — keep power stable and do not start the engine until finished.",
-                )
+                tr("ui.elv.via_j533_ram_bridge_gateway_temporarily_pauses")
             )
             self.body.addWidget(br_warn)
 
@@ -467,21 +417,13 @@ class ElvConfirmWriteDialog(Dialog):
             if via_gateway:
                 eng_warn = Callout("warn")
                 eng_warn.label.setText(
-                    tr(
-                        "<b>Условие записи (2E 02E2):</b> двигатель автомобиля должен быть заглушен.",
-                        "<b>Write precondition (2E 02E2):</b> the vehicle engine must be OFF.",
-                    )
+                    tr("ui.elv.write_precondition_2e_02e2_vehicle_engine_must")
                 )
                 self.body.addWidget(eng_warn)
         else:
             idac_note = Callout("info")
             idac_note.label.setText(
-                tr(
-                    "<b>Безопасный сброс (2E 02E1):</b> VIN, ключ <code>K_5</code> и PowerClass не изменяются — "
-                    "очищается только привязка к старой приборной панели (<code>IDac</code>).",
-                    "<b>Non-destructive reset (2E 02E1):</b> VIN, <code>K_5</code>, and PowerClass remain intact — "
-                    "only the learned cluster link (<code>IDac</code>) is cleared.",
-                )
+                tr("ui.elv.non_destructive_reset_2e_02e1_vin_k")
             )
             self.body.addWidget(idac_note)
 
@@ -504,11 +446,8 @@ class ElvReadIdpDialog(Dialog):
     ) -> None:
         super().__init__(
             parent,
-            tr("Чтение IDp (MAC ELV) по WFS5 0x01B/0x01A", "Read IDp (ELV MAC) via WFS5 0x01B/0x01A"),
-            tr(
-                "Считывает 2-байтный партнёрский IDp (MAC ELV) напрямую по шине Komfort CAN с подтверждением по двум независимым челленджам.",
-                "Reads ELV's 2-byte partner IDp (ELV MAC) directly over Komfort CAN, confirmed across two independent challenges.",
-            ),
+            tr("ui.elv.read_idp_elv_mac_via_wfs5_0x01b"),
+            tr("ui.elv.reads_elvs_2_byte_partner_idp_elv"),
             width=600,
         )
         self.body.setSpacing(10)
@@ -517,70 +456,40 @@ class ElvReadIdpDialog(Dialog):
         info = Callout("info")
         if idac_locked is False:
             info.label.setText(
-                tr(
-                    "<b>Привязка приборки сейчас сброшена (<code>IDac = 0x00</code>):</b> программа выполнит "
-                    "2-шаговый обмен <code>0x01B → 0x01A</code>, подтвердит <code>IDp</code> и автоматически "
-                    "вернёт <code>IDac</code> обратно в автообучение (<code>0x00</code>).",
-                    "<b>Cluster pairing is currently unlearned (<code>IDac = 0x00</code>):</b> ContiTool will run "
-                    "the 2-step <code>0x01B → 0x01A</code> handshake, verify <code>IDp</code>, and automatically "
-                    "restore <code>IDac</code> back to auto-learn (<code>0x00</code>).",
-                )
+                tr("ui.elv.cluster_pairing_currently_unlearned_idac_0x00")
             )
         else:
             info.label.setText(
-                tr(
-                    "<b>Режим без записи (read-only):</b> если известен <code>IDac</code> приборной панели, "
-                    "привязанной к этой ELV (4 HEX), укажите его ниже — ELV подтвердит пару и вернёт "
-                    "<code>IDp</code> без каких-либо записей и без счётчиков ошибок.<br>"
-                    "<b>Если <code>IDac</code> неизвестен (донорская ELV):</b> включите опцию сброса "
-                    "<code>2E 02E1</code> — программа проверит связь и закрытый ригель, временно сбросит "
-                    "<code>IDac</code>, считает <code>IDp</code> и вернёт <code>IDac</code> в автообучение (<code>0x00</code>).",
-                    "<b>Read-only mode (0 writes):</b> if you know the paired cluster's <code>IDac</code> (4 hex), "
-                    "enter it below — ELV verifies it and returns <code>IDp</code> with zero ECU writes and zero error counters.<br>"
-                    "<b>If <code>IDac</code> is unknown (donor ELV):</b> enable the <code>2E 02E1</code> reset option — "
-                    "ContiTool preflights the bus and locked bolt first, resets <code>IDac</code>, reads <code>IDp</code>, "
-                    "and restores <code>IDac</code> back to auto-learn (<code>0x00</code>).",
-                )
+                tr("ui.elv.read_only_mode_0_writes_if_you")
             )
         self.body.addWidget(info)
 
         bolt_note = Callout("warn")
         bolt_note.label.setText(
-            tr(
-                "<b>Условие:</b> ригель рулевой колонки должен быть <b>закрыт (<code>0x5A</code>)</b>, режим — "
-                "<code>Adapted (Mode 2)</code>. При открытом ригеле (<code>0xC3</code>) обмен безопасно отменится до любых записей.",
-                "<b>Precondition:</b> steering lock bolt must be <b>locked (<code>0x5A</code>)</b> in "
-                "<code>Adapted (Mode 2)</code>. If the bolt is unlocked (<code>0xC3</code>), preflight aborts before any writes.",
-            )
+            tr("ui.elv.precondition_steering_lock_bolt_must_be_locked")
         )
         self.body.addWidget(bolt_note)
 
         if uses_bridge:
             br_box = Callout("warn")
             br_box.label.setText(
-                tr(
-                    "<b>Через RAM-мост шлюза J533:</b> на время обмена WFS5 шлюз временно переводит канал ch0 в режим моста.",
-                    "<b>Via J533 RAM-Bridge:</b> the gateway temporarily bridges Komfort channel ch0 during the WFS5 exchange.",
-                )
+                tr("ui.elv.via_j533_ram_bridge_gateway_temporarily_bridges")
             )
             self.body.addWidget(br_box)
 
         if not has_k5:
             k5_note = hint(
-                tr(
-                    "Текущий ключ K_5 ещё не считан — при запуске он будет автоматически получен из Data Flash / RAM.",
-                    "Current K_5 is not loaded yet — it will be auto-resolved from Data Flash / RAM.",
-                )
+                tr("ui.elv.current_k_5_not_loaded_yet_it")
             )
             self.body.addWidget(k5_note)
 
         self.ed_idac = QLineEdit(initial_idac.strip().upper())
         self.ed_idac.setFont(mono_font(12))
         self.ed_idac.setPlaceholderText(
-            tr("4 HEX, например A1B2 (пусто при сбросе IDac)", "4 hex, e.g. A1B2 (optional if resetting IDac)")
+            tr("ui.elv.4_hex_e_g_a1b2_optional_if")
         )
-        cell_idac, lbl_badge = ElvScreen._field_box(
-            tr("ID ПРИБОРНОЙ ПАНЕЛИ (IDAC, 2 БАЙТА HEX)", "CLUSTER ID (IDAC, 2 BYTES HEX)"),
+        cell_idac, lbl_badge = field_box(
+            tr("ui.elv.cluster_id_idac_2_bytes_hex"),
             self.ed_idac,
         )
         ElvScreen._bind_hex_validator(
@@ -588,22 +497,19 @@ class ElvReadIdpDialog(Dialog):
             lbl_badge,
             2,
             allow_empty=True,
-            empty_label=tr("опц.", "opt."),
+            empty_label=tr("ui.elv.opt"),
         )
         self.body.addWidget(cell_idac)
 
         self.cb_reset_idac = QCheckBox(
-            tr(
-                "Разрешить сброс привязки IDac (2E 02E1) с автовозвратом в 0x00, если IDac неизвестен / не совпал",
-                "Allow IDac reset (2E 02E1) with auto-restore to 0x00 if IDac is unknown or mismatched",
-            )
+            tr("ui.elv.allow_idac_reset_2e_02e1_auto_restore")
         )
         self.cb_reset_idac.setChecked(idac_locked is True and not initial_idac.strip())
         if idac_locked is False:
             self.cb_reset_idac.setVisible(False)
         self.body.addWidget(self.cb_reset_idac)
 
-        self.btn_ok = button(tr("Считать IDp", "Read IDp"), "PrimaryBtn", slot=self._try_accept)
+        self.btn_ok = button(tr("ui.elv.read_idp"), "PrimaryBtn", slot=self._try_accept)
         self.btn_ok.setCursor(Qt.CursorShape.PointingHandCursor)
         self.finish(ok=self.btn_ok)
 
@@ -637,26 +543,22 @@ class ElvReadIdpDialog(Dialog):
             try:
                 _validate_hex_exact(raw, 2, "IDac")
             except ValueError as exc:
-                QMessageBox.warning(self, tr("Проверьте IDac", "Check IDac"), str(exc))
+                QMessageBox.warning(self, tr("ui.elv.check_idac"), str(exc))
                 return
         elif self._idac_locked is not False and not self.cb_reset_idac.isChecked():
             QMessageBox.warning(
                 self,
-                tr("Укажите IDac или разрешите сброс", "Enter IDac or Allow Reset"),
-                tr(
-                    "Введите известный IDac приборной панели (4 HEX) для read-only чтения либо отметьте сброс IDac (2E 02E1).",
-                    "Enter the known cluster IDac (4 hex) for read-only readout, or check IDac reset (2E 02E1).",
-                ),
+                tr("ui.elv.enter_idac_allow_reset"),
+                tr("ui.elv.enter_known_cluster_idac_4_hex_read"),
             )
             return
         self.accept()
 
 
-class ElvScreen(QWidget):
+class ElvScreen(UnitScreen):
     """Unified workspace for 2B ELV / J764 (Marquardt 3Q0 905 861) matching BcmScreen and MrrScreen."""
 
     changed = Signal()
-    close_requested = Signal()
     open_terminal_requested = Signal(str)
     note = Signal(str)
 
@@ -728,17 +630,7 @@ class ElvScreen(QWidget):
         self.btn_read_df: QPushButton | None = None
         self.btn_read_df_spc: QPushButton | None = None
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        outer.addWidget(self._build_identity())
-
-        split = QHBoxLayout()
-        split.setContentsMargins(0, 0, 0, 0)
-        split.setSpacing(0)
-        split.addWidget(self._build_nav())
-        split.addWidget(self._build_page_area(), 1)
-        outer.addLayout(split, 1)
+        self._build_workspace("2B", ELV_GROUPS, self._workspace_actions())
 
         self.conn.changed.connect(self._on_conn_or_busy)
         self.runner.busy_changed.connect(lambda _b: self._on_conn_or_busy())
@@ -1119,11 +1011,11 @@ class ElvScreen(QWidget):
             data = json.loads(raw_text)
         except json.JSONDecodeError as exc:
             raise ValueError(
-                tr(f"Некорректный JSON-отчёт ELV: {exc}", f"Invalid ELV JSON report: {exc}")
+                tr("ui.elv.invalid_elv_json_report_exc", exc=exc)
             ) from exc
         if not isinstance(data, dict):
             raise ValueError(
-                tr("JSON-отчёт ELV должен содержать объект.", "ELV JSON report must contain a JSON object.")
+                tr("ui.elv.elv_json_report_must_contain_json_object")
             )
 
         # Look for a sibling DFLASH binary (and matching PFLASH if needed) in the same session folder
@@ -1380,121 +1272,15 @@ class ElvScreen(QWidget):
 
     # ────────────────────────────── Layout Builders (Unified IdentityBar + NavPane + PageArea) ──────────────────────────────
 
-    def _build_identity(self) -> QWidget:
-        self.sec_id = QFrame()
-        self.sec_id.setObjectName("IdentityBar")
-        body = QVBoxLayout(self.sec_id)
-        body.setContentsMargins(24, 10, 24, 10)
-        body.setSpacing(8)
+    def _workspace_actions(self) -> CommandMenu:
+        return self._device_commands(
+            self.action_read_status, self.action_export_json, lambda: self.open_terminal_requested.emit("elv")
+        )
 
-        head = QHBoxLayout()
-        head.setSpacing(10)
-
-        self.lbl_pn = QLabel()
-        self.lbl_pn.setObjectName("PartNumber")
-        self.lbl_pn.setFont(mono_font(18, bold=True))
-        self.lbl_pn.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-
-        self.lbl_sys = QLabel()
-        self.lbl_sys.setObjectName("Hint")
-        self.sep_source = vdivider()
-        self.sep_source.setFixedHeight(14)
-        self.pill_source = QLabel()
-        self.pill_source.setObjectName("Hint")
-
-        head.addWidget(self.lbl_pn, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.lbl_sys, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.sep_source, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.pill_source, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addStretch(1)
-
-        self.btn_poll_top = button("", slot=self.action_read_status)
-        self.btn_export_top = button("", slot=self.action_export_json)
-        self.btn_term_top = button("", slot=lambda: self.open_terminal_requested.emit("elv"))
-        self.btn_close_top = button("", "GhostBtn", slot=self.close_requested.emit)
-        for b in (self.btn_poll_top, self.btn_export_top, self.btn_term_top, self.btn_close_top):
-            b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            head.addWidget(b)
-        body.addLayout(head)
-
-        body.addWidget(divider())
-
-        self.grid_id = QGridLayout()
-        self.grid_id.setHorizontalSpacing(20)
-        self.grid_id.setVerticalSpacing(2)
-        body.addLayout(self.grid_id)
-        return self.sec_id
-
-    def _build_nav(self) -> QWidget:
-        pane = QFrame()
-        pane.setObjectName("NavPane")
-        pane.setFixedWidth(284)
-        lay = QVBoxLayout(pane)
-        lay.setContentsMargins(6, 6, 6, 0)
-        lay.setSpacing(0)
-
-        self.nav = QListWidget()
-        self.nav.setObjectName("Nav")
-        self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.nav.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-        self._nav_rows: dict[str, _ElvNavRow] = {}
-        self._nav_items: dict[str, QListWidgetItem] = {}
-        self._group_labels: dict[str, QLabel] = {}
-
-        for group, keys in ELV_GROUPS:
-            hdr = QListWidgetItem(self.nav)
-            hdr.setFlags(Qt.ItemFlag.NoItemFlags)
-            hdr.setSizeHint(QSize(0, 24))
-            lbl = group_label()
-            lbl.setContentsMargins(12, 7, 0, 0)
-            self.nav.setItemWidget(hdr, lbl)
-            self._group_labels[group] = lbl
-            for key in keys:
-                item = QListWidgetItem(self.nav)
-                item.setData(Qt.ItemDataRole.UserRole, key)
-                item.setSizeHint(QSize(0, 32))
-                row_w = _ElvNavRow()
-                self.nav.setItemWidget(item, row_w)
-                self._nav_rows[key] = row_w
-                self._nav_items[key] = item
-
-        self.nav.currentItemChanged.connect(self._on_nav_changed)
-        lay.addWidget(self.nav, 1)
-
-        self.nav_dumps = QFrame()
-        self.nav_dumps.setObjectName("NavDumps")
-        nd_lay = QVBoxLayout(self.nav_dumps)
-        nd_lay.setContentsMargins(16, 10, 16, 12)
-        nd_lay.setSpacing(4)
-        self.lbl_state_hdr = group_label()
-        nd_lay.addWidget(self.lbl_state_hdr)
-        self.state_list = QVBoxLayout()
-        self.state_list.setContentsMargins(0, 1, 0, 0)
-        self.state_list.setSpacing(3)
-        nd_lay.addLayout(self.state_list)
-        lay.addWidget(self.nav_dumps)
-        return pane
-
-    def _build_page_area(self) -> QWidget:
-        self.page_area = QScrollArea()
-        self.page_area.setWidgetResizable(True)
-        self.page_area.setFrameShape(QFrame.Shape.NoFrame)
-        self.page_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        return self.page_area
-
-    def _on_nav_changed(self, cur: QListWidgetItem | None, _prev: QListWidgetItem | None) -> None:
-        if cur is None:
-            return
-        key = cur.data(Qt.ItemDataRole.UserRole)
-        if not isinstance(key, str) or key not in self._nav_rows:
-            return
-        self._sync_drafts()
-        self._key = key
-        for k, row_w in self._nav_rows.items():
-            row_w.set_active(k == self._key)
-        self._render_page()
+    def _on_nav(self, item: QListWidgetItem | None, prev: QListWidgetItem | None) -> None:
+        if item is not None and item.data(Qt.ItemDataRole.UserRole) in self.nav_rows:
+            self._sync_drafts()
+        super()._on_nav(item, prev)
 
     def _on_conn_or_busy(self) -> None:
         if not self._is_open or not _qt_valid(self):
@@ -1513,74 +1299,6 @@ class ElvScreen(QWidget):
         return sec
 
     @staticmethod
-    def _ledger_row(name: str, val: str, tone: str = "muted", tip: str = "") -> QWidget:
-        w = QWidget()
-        if tip:
-            w.setToolTip(tip)
-        lay = QHBoxLayout(w)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
-        lbl_n = QLabel(name)
-        lbl_n.setObjectName("Hint")
-        if tone == "muted":
-            set_tone(lbl_n, "muted")
-        lbl_v = QLabel(val)
-        lbl_v.setFont(mono_font(11))
-        set_tone(lbl_v, tone if tone in ("warn", "err", "info", "ok") else "muted")
-        lay.addWidget(lbl_n, 1)
-        lay.addWidget(lbl_v, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        return w
-
-    @staticmethod
-    def _field_box(
-        caption: str,
-        control: QWidget,
-        *,
-        badge_text: str = "",
-        badge_tone: str = "muted",
-        trailing: tuple[QWidget, ...] = (),
-        tip: str = "",
-    ) -> tuple[QWidget, QLabel]:
-        """Architectural form cell matching BcmScreen & MrrScreen: uppercase GroupLabel + right badge above input."""
-        cell = QWidget()
-        if tip:
-            cell.setToolTip(tip)
-        vlay = QVBoxLayout(cell)
-        vlay.setContentsMargins(0, 0, 0, 0)
-        vlay.setSpacing(3)
-
-        top = QHBoxLayout()
-        top.setContentsMargins(1, 0, 1, 0)
-        top.setSpacing(6)
-        lbl_cap = group_label(caption)
-        lbl_cap.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        lbl_badge = QLabel(badge_text)
-        lbl_badge.setFont(mono_font(10))
-        set_tone(lbl_badge, badge_tone)
-        if not badge_text:
-            lbl_badge.hide()
-        top.addWidget(lbl_cap, 1)
-        top.addWidget(lbl_badge, 0)
-        vlay.addLayout(top)
-
-        if isinstance(control, QLineEdit):
-            control.setMinimumWidth(0)
-            control.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-
-        if trailing:
-            in_row = QHBoxLayout()
-            in_row.setContentsMargins(0, 0, 0, 0)
-            in_row.setSpacing(6)
-            in_row.addWidget(control, 1)
-            for btn_w in trailing:
-                btn_w.setCursor(Qt.CursorShape.PointingHandCursor)
-                in_row.addWidget(btn_w)
-            vlay.addLayout(in_row)
-        else:
-            vlay.addWidget(control)
-        return cell, lbl_badge
-
-    @staticmethod
     def _bind_hex_validator(
         ed: QLineEdit,
         badge: QLabel,
@@ -1593,7 +1311,7 @@ class ElvScreen(QWidget):
             raw = _clean_hex(txt)
             if not raw:
                 set_tone(ed, "")
-                badge.setText(empty_label or (tr("опц.", "opt.") if allow_empty else f"0/{expected_bytes} B"))
+                badge.setText(empty_label or (tr("ui.elv.opt") if allow_empty else f"0/{expected_bytes} B"))
                 set_tone(badge, "muted")
                 badge.setVisible(True)
                 return
@@ -1632,33 +1350,6 @@ class ElvScreen(QWidget):
         _check(ed.text())
 
     @staticmethod
-    def _metric_strip(items: list[tuple[str, str, str]]) -> QFrame:
-        """Recessed horizontal architectural KPI strip (label uppercase + monospace semantic value)."""
-        strip = QFrame()
-        strip.setObjectName("MetaStrip")
-        lay = QHBoxLayout(strip)
-        lay.setContentsMargins(14, 9, 14, 9)
-        lay.setSpacing(14)
-        for idx, (cap, val, tone) in enumerate(items):
-            if idx > 0:
-                sep = vdivider()
-                sep.setFixedHeight(28)
-                lay.addWidget(sep, 0, Qt.AlignmentFlag.AlignVCenter)
-            col = QVBoxLayout()
-            col.setContentsMargins(0, 0, 0, 0)
-            col.setSpacing(2)
-            lk = group_label(cap)
-            lv = QLabel(val)
-            lv.setFont(mono_font(12, bold=(tone in ("ok", "warn", "err"))))
-            if tone in ("ok", "warn", "err", "info", "muted"):
-                set_tone(lv, tone)
-            lv.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            col.addWidget(lk)
-            col.addWidget(lv)
-            lay.addLayout(col, 1)
-        return strip
-
-    @staticmethod
     def _kv_cell(k_txt: str, v_txt: str, tone: str = "", tip: str = "") -> QWidget:
         """Compact vertical label+value pair matching MrrScreen."""
         w = QWidget()
@@ -1668,6 +1359,7 @@ class ElvScreen(QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(2)
         lk = group_label(k_txt)
+        lk.setWordWrap(True)
         lv = QLabel(str(v_txt))
         lv.setFont(mono_font(12, bold=(tone in ("ok", "warn", "err"))))
         if tone in ("ok", "warn", "err", "info", "muted"):
@@ -1679,12 +1371,7 @@ class ElvScreen(QWidget):
         return w
 
     def _bridge_blocked_tip(self) -> str:
-        return tr(
-            "Требуется прямое подключение к Komfort CAN (4 провода) или RAM-мост шлюза Continental 3Q0 907 530 "
-            "(29-бит чтение памяти 0x1BFD8A0B недоступно через обычный шлюз).",
-            "Requires a direct 4-wire Komfort CAN connection or a Continental 3Q0 907 530 gateway RAM-Bridge "
-            "(29-bit memory read 0x1BFD8A0B is unavailable over a UDS-only gateway).",
-        )
+        return tr("ui.elv.requires_direct_4_wire_komfort_can_connection")
 
     def _copy_text(self, value: str, label: str) -> None:
         cleaned = value.strip()
@@ -1693,7 +1380,7 @@ class ElvScreen(QWidget):
         cb = QGuiApplication.clipboard()
         if cb is not None:
             cb.setText(cleaned)
-            self.note.emit(tr(f"Скопировано в буфер: {label}", f"Copied to clipboard: {label}"))
+            self.note.emit(tr("ui.elv.copied_clipboard_label", label=label))
 
     # ────────────────────────────── Draft Sync & Cluster Cache (M2) ──────────────────────────────
 
@@ -1770,7 +1457,7 @@ class ElvScreen(QWidget):
         b34 = (self._dflash_parsed or {}).get("block34") or {}
 
         self.lbl_pn.setText(self.part_number)
-        self.lbl_sys.setText(tr("Защёлка руля ELV (2B)", "Steering Lock ELV (2B)"))
+        self.lbl_sys.set_path(tr("ui.elv.steering_lock_elv_2b"))
 
         if self._offline_mode:
             src_name = (
@@ -1778,7 +1465,7 @@ class ElvScreen(QWidget):
                 if self._dflash_path is not None
                 else (self._report_path.name if self._report_path is not None else "")
             )
-            self.pill_source.setText(tr("Локальный файл (офлайн)", "Local file (offline)"))
+            self.pill_source.setText(tr("ui.elv.local_file_offline"))
             self.pill_source.setToolTip(
                 str(self._dflash_path or self._report_path or src_name)
             )
@@ -1787,35 +1474,30 @@ class ElvScreen(QWidget):
             if self._gateway_bridge:
                 self.pill_source.setText(
                     tr(
-                        f"Через шлюз J533 (RAM-мост ch{self._gateway_channel})",
-                        f"Via J533 gateway (RAM-Bridge ch{self._gateway_channel})",
+                        "ui.cluster.navigation.via_j533_gateway_ram_bridge_ch_gateway",
+                        gateway_channel=self._gateway_channel,
                     )
                 )
                 self.pill_source.setToolTip("")
                 set_tone(self.pill_source, "ok")
             else:
-                self.pill_source.setText(tr("Через шлюз J533 (только UDS)", "Via J533 gateway (UDS only)"))
+                self.pill_source.setText(tr("common.via_j533_gateway_uds_only"))
                 self.pill_source.setToolTip(self._bridge_blocked_tip())
                 set_tone(self.pill_source, "warn")
         else:
-            self.pill_source.setText(tr("Прямой Komfort CAN", "Direct Komfort CAN"))
+            self.pill_source.setText(tr("ui.elv.direct_komfort_can"))
             self.pill_source.setToolTip("")
             set_tone(self.pill_source, "info")
 
-        self.btn_poll_top.setText(tr("Опросить ELV", "Poll ELV"))
+        self.btn_poll_top.setText(tr("ui.elv.poll_elv"))
         self.btn_poll_top.setEnabled(not busy)
-        self.btn_export_top.setText(tr("Экспорт JSON", "Export JSON"))
+        self.btn_export_top.setText(tr("common.save_data_as_json"))
         self.btn_export_top.setEnabled(
             not busy and bool(self._dflash_parsed or self._spc_dflash_analysis or self._passport or self._status)
         )
-        self.btn_term_top.setText(tr("CAN-терминал", "CAN terminal"))
+        self.btn_term_top.setText(tr("common.open_can_terminal"))
         self.btn_term_top.setEnabled(not busy)
-        self.btn_close_top.setText(tr("Закрыть", "Close"))
         self.btn_close_top.setEnabled(not busy)
-
-        clear_layout(self.grid_id)
-        for c in range(8):
-            self.grid_id.setColumnStretch(c, 0)
 
         sw = str(self._passport.get("sw_version") or ident.get("sw_version") or "")
         hw_pn = str(self._passport.get("hw_part_number") or ident.get("hw_part_number") or "")
@@ -1829,34 +1511,24 @@ class ElvScreen(QWidget):
 
         top_fields: list[tuple[str, str, str]] = []
         if sw:
-            top_fields.append((tr("ВЕРСИЯ ПО", "SOFTWARE"), sw, ""))
+            top_fields.append((tr("common.software"), sw, ""))
         if hw_pn or hw_v:
             hw_disp = f"{hw_pn} / {hw_v}" if (hw_pn and hw_v) else (hw_pn or hw_v)
-            top_fields.append((tr("ОБОРУДОВАНИЕ", "HARDWARE"), hw_disp, ""))
+            top_fields.append((tr("common.hardware"), hw_disp, ""))
         if fazit:
             top_fields.append(("FAZIT", fazit, ""))
         if vin:
             top_fields.append(("VIN", vin, ""))
-        top_fields.append((tr("РЕЖИМ", "MODE"), mode_txt, mode_tone))
+        top_fields.append((tr("ui.elv.mode"), mode_txt, mode_tone))
         top_fields.append(("CAN UDS", f"{tx_id} → {rx_id}", ""))
 
-        for col, (k_txt, v_txt, tone) in enumerate(top_fields):
-            lbl_k = QLabel(k_txt)
-            lbl_k.setObjectName("GroupLabel")
-            lbl_v = QLabel(v_txt)
-            lbl_v.setFont(mono_font(12, bold=(tone in ("ok", "warn", "err"))))
-            if tone in ("ok", "warn", "err", "info", "muted"):
-                set_tone(lbl_v, tone)
-            lbl_v.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            self.grid_id.addWidget(lbl_k, 0, col)
-            self.grid_id.addWidget(lbl_v, 1, col)
-        self.grid_id.setColumnStretch(len(top_fields), 1)
+        self._set_passport(top_fields)
 
     def _refresh_nav(self) -> None:
-        self._group_labels["main"].setText(tr("ОСНОВНОЕ", "MAIN"))
-        self._group_labels["service"].setText(tr("СЕРВИС", "SERVICE"))
+        self._group_labels["main"].setText(tr("common.main"))
+        self._group_labels["service"].setText(tr("common.service"))
 
-        for key, row_w in self._nav_rows.items():
+        for key, row_w in self.nav_rows.items():
             row_w.lbl_name.setText(_elv_nav_title(key))
             row_w.set_active(key == self._key)
 
@@ -1866,60 +1538,60 @@ class ElvScreen(QWidget):
             t_cnt = self._dflash_parsed.get("crc_total_count")
             if v_cnt is not None and t_cnt:
                 ok = bool(self._dflash_parsed.get("all_crc_ok"))
-                set_pill(self._nav_rows["immo"].pill, f"{v_cnt}/{t_cnt}", "ok" if ok else "err")
+                set_pill(self.nav_rows["immo"].pill, f"{v_cnt}/{t_cnt}", "ok" if ok else "err")
             elif self.current_k5_hex:
-                set_pill(self._nav_rows["immo"].pill, "K_5", "info")
+                set_pill(self.nav_rows["immo"].pill, "K_5", "info")
             else:
-                set_pill(self._nav_rows["immo"].pill, tr("отчёт", "report"), "info")
+                set_pill(self.nav_rows["immo"].pill, tr("ui.elv.report_2"), "info")
         else:
-            set_pill(self._nav_rows["immo"].pill, tr("нет дампа", "no dump"), "muted")
+            set_pill(self.nav_rows["immo"].pill, tr("ui.elv.no_dump"), "muted")
 
         # Page 2: Adaptation & Reset pill
         mode = self._current_mode()
         if mode == 0x01:
-            set_pill(self._nav_rows["adapt"].pill, tr("новая", "virgin"), "ok")
+            set_pill(self.nav_rows["adapt"].pill, tr("ui.elv.virgin"), "ok")
         elif mode == 0x02:
-            set_pill(self._nav_rows["adapt"].pill, tr("привязана", "adapted"), "info")
+            set_pill(self.nav_rows["adapt"].pill, tr("ui.elv.adapted_2"), "info")
         elif mode == 0xFF:
-            set_pill(self._nav_rows["adapt"].pill, tr("завод.", "plant"), "warn")
+            set_pill(self.nav_rows["adapt"].pill, tr("ui.elv.plant"), "warn")
         else:
-            set_pill(self._nav_rows["adapt"].pill, "—", "muted")
+            set_pill(self.nav_rows["adapt"].pill, "—", "muted")
 
         # Page 3: Passport & Memory pill
         recs = (self._dflash_parsed or {}).get("records") or []
         if recs:
             set_pill(
-                self._nav_rows["status"].pill,
-                tr(f"{len(recs)} зап.", f"{len(recs)} rec"),
+                self.nav_rows["status"].pill,
+                tr("ui.elv.recs_count_rec", recs_count=len(recs)),
                 "info",
             )
         elif self._passport:
             sw = str(self._passport.get("sw_version") or "UDS")
-            set_pill(self._nav_rows["status"].pill, sw, "info")
+            set_pill(self.nav_rows["status"].pill, sw, "info")
         else:
-            set_pill(self._nav_rows["status"].pill, "—", "muted")
+            set_pill(self.nav_rows["status"].pill, "—", "muted")
 
         # Page 4: DTC pill
         if self._dtcs is None:
             n_stored = len((self._dflash_parsed or {}).get("stored_dtcs") or [])
             set_pill(
-                self._nav_rows["dtc"].pill,
-                tr(f"{n_stored} в дампе", f"{n_stored} dump") if n_stored else "—",
+                self.nav_rows["dtc"].pill,
+                tr("ui.elv.n_stored_dump", n_stored=n_stored) if n_stored else "—",
                 "warn" if n_stored else "muted",
             )
         elif len(self._dtcs) == 0:
-            set_pill(self._nav_rows["dtc"].pill, tr("нет", "none"), "ok")
+            set_pill(self.nav_rows["dtc"].pill, tr("common.none"), "ok")
         else:
             n_act = sum(1 for d in self._dtcs if _is_dtc_active(d))
             set_pill(
-                self._nav_rows["dtc"].pill,
-                tr(f"{len(self._dtcs)} шт.", f"{len(self._dtcs)}"),
+                self.nav_rows["dtc"].pill,
+                tr("ui.ars4b.navigation.dtcs_count", dtcs_count=len(self._dtcs)),
                 "err" if n_act else "warn",
             )
 
         # Bottom summary ledger (`NavDumps`)
-        self.lbl_state_hdr.setText(tr("ДАННЫЕ 2B ELV", "2B ELV DATA"))
-        clear_layout(self.state_list)
+        self.ledger_title.setText(tr("ui.elv.2b_elv_data"))
+        clear_layout(self.ledger)
 
         if self._dflash_bytes is not None and self._dflash_parsed:
             sz_kb = 64 if len(self._dflash_bytes) == ELV_DFLASH_RAW64K_SIZE else 32
@@ -1927,9 +1599,9 @@ class ElvScreen(QWidget):
             t_cnt = self._dflash_parsed.get("crc_total_count", 47)
             crc_ok = bool(self._dflash_parsed.get("all_crc_ok"))
             df_txt = (
-                tr(f"{sz_kb} КБ · {v_cnt}/{t_cnt} OK", f"{sz_kb} KB · {v_cnt}/{t_cnt} OK")
+                tr("ui.elv.sz_kb_kb_v_cnt_t_cnt", sz_kb=sz_kb, v_cnt=v_cnt, t_cnt=t_cnt)
                 if crc_ok
-                else tr(f"{sz_kb} КБ · {v_cnt}/{t_cnt} ERR", f"{sz_kb} KB · {v_cnt}/{t_cnt} ERR")
+                else tr("ui.elv.sz_kb_kb_v_cnt_t_cnt_2", sz_kb=sz_kb, v_cnt=v_cnt, t_cnt=t_cnt)
             )
             df_tone = "ok" if crc_ok else "err"
             df_tip = str(self._dflash_path) if self._dflash_path else ""
@@ -1937,19 +1609,19 @@ class ElvScreen(QWidget):
             t_cnt = self._dflash_parsed.get("crc_total_count")
             if t_cnt and not self._dflash_parsed.get("all_crc_ok"):
                 v_cnt = self._dflash_parsed.get("crc_valid_count", 0)
-                df_txt, df_tone = tr(f"отчёт · {v_cnt}/{t_cnt} ERR", f"report · {v_cnt}/{t_cnt} ERR"), "err"
+                df_txt, df_tone = tr("ui.elv.report_v_cnt_t_cnt_err", v_cnt=v_cnt, t_cnt=t_cnt), "err"
             else:
-                df_txt, df_tone = tr("из отчёта", "from report"), "info"
+                df_txt, df_tone = tr("ui.elv.report_3"), "info"
             df_tip = str(self._report_path) if self._report_path else ""
         elif self._spc_dflash_analysis:
             used_cnt = len(self._spc_dflash_analysis.get("used_blocks") or [])
             tot_cnt = len(self._spc_dflash_analysis.get("blocks") or []) or 4
-            df_txt = tr(f"64 КБ SPC · {used_cnt}/{tot_cnt}", f"64 KB SPC · {used_cnt}/{tot_cnt}")
+            df_txt = tr("ui.elv.64_kb_spc_used_cnt_tot_cnt", used_cnt=used_cnt, tot_cnt=tot_cnt)
             df_tone = "ok" if not self._spc_dflash_analysis.get("all_blank") else "warn"
             df_tip = str(self._dflash_path or self._report_path or "")
         else:
-            df_txt, df_tone, df_tip = tr("не считан", "not read"), "muted", ""
-        self.state_list.addWidget(self._ledger_row("Data Flash", df_txt, df_tone, df_tip))
+            df_txt, df_tone, df_tip = tr("common.not_read"), "muted", ""
+        self.ledger.addWidget(ledger_row("Data Flash", df_txt, df_tone, df_tip))
 
         k5_hex = self.current_k5_hex
         k5_ram = bool(k5_hex and _is_ram_k5_confirmed(self._dflash_parsed, self._verify_02f9))
@@ -1960,16 +1632,16 @@ class ElvScreen(QWidget):
             and not self._is_block34_k5_valid()
         )
         if k5_hex and k5_ram:
-            k5_txt, k5_tone = tr("из RAM (02F9)", "RAM (02F9)"), "ok"
+            k5_txt, k5_tone = tr("ui.elv.ram_02f9"), "ok"
         elif k5_hex:
-            k5_txt, k5_tone = tr("считан", "read"), "ok"
+            k5_txt, k5_tone = tr("common.read"), "ok"
         elif k5_crc_err:
-            k5_txt, k5_tone = tr("ошибка CRC", "CRC error"), "err"
+            k5_txt, k5_tone = tr("common.crc_error"), "err"
         else:
-            k5_txt, k5_tone = tr("нет", "none"), "muted"
-        self.state_list.addWidget(
-            self._ledger_row(
-                tr("Ключ K_5", "Key K_5"),
+            k5_txt, k5_tone = tr("common.none"), "muted"
+        self.ledger.addWidget(
+            ledger_row(
+                tr("ui.elv.key_k_5"),
                 k5_txt,
                 k5_tone,
                 k5_hex,
@@ -1993,12 +1665,12 @@ class ElvScreen(QWidget):
         elif idp_hex:
             idp_txt, idp_tone = idp_hex, "info"
         elif idp_crc_err:
-            idp_txt, idp_tone = tr("ошибка CRC", "CRC error"), "err"
+            idp_txt, idp_tone = tr("common.crc_error"), "err"
         else:
             idp_txt, idp_tone = "—", "muted"
-        self.state_list.addWidget(
-            self._ledger_row(
-                tr("Партнёр IDp", "Partner IDp"),
+        self.ledger.addWidget(
+            ledger_row(
+                tr("ui.elv.partner_idp"),
                 idp_txt,
                 idp_tone,
             )
@@ -2007,14 +1679,14 @@ class ElvScreen(QWidget):
         if self._cluster_material:
             cm = self._cluster_material
             if cm.get("slot_a_crc_ok") is False:
-                cl_txt, cl_tone = tr("ошибка CRC", "CRC error"), "err"
+                cl_txt, cl_tone = tr("common.crc_error"), "err"
             else:
-                cl_txt, cl_tone = tr("загружена", "loaded"), "ok"
+                cl_txt, cl_tone = tr("ui.elv.loaded"), "ok"
             cl_tip = f"{cm.get('part_number') or '17 FPK_E'} · {cm.get('vin') or ''}".strip(" ·")
         else:
-            cl_txt, cl_tone, cl_tip = tr("не открыта", "not open"), "muted", ""
-        self.state_list.addWidget(
-            self._ledger_row(tr("Панель 17 FPK_E", "17 FPK_E cluster"), cl_txt, cl_tone, cl_tip)
+            cl_txt, cl_tone, cl_tip = tr("common.not_open"), "muted", ""
+        self.ledger.addWidget(
+            ledger_row(tr("ui.elv.17_fpk_e_cluster"), cl_txt, cl_tone, cl_tip)
         )
 
     def _render_page(self) -> None:
@@ -2036,50 +1708,37 @@ class ElvScreen(QWidget):
         saved_scroll = vbar.value() if self._last_rendered_key == self._key else 0
 
         busy = self.runner.is_busy
-        page = QWidget()
-        page.setObjectName("PageCanvas")
-        outer = QHBoxLayout(page)
-        outer.setContentsMargins(24, 8, 24, 18)
-        outer.setSpacing(0)
+        page, lay = self._new_page()
 
-        column = QWidget()
-        column.setMaximumWidth(960)
-        lay = QVBoxLayout(column)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(10)
-
-        head_row = QHBoxLayout()
+        head_row = ActionRow()
         head_row.setContentsMargins(0, 0, 0, 2)
         head_row.setSpacing(8)
         title = QLabel(_elv_nav_title(self._key))
         title.setObjectName("PageTitle")
         head_row.addWidget(title)
-        head_row.addStretch(1)
+        head_row.align_remaining_right()
 
         if self._key == "immo":
-            btn_open = button(tr("Открыть .bin…", "Open .bin…"), "InlineBtn", slot=self.action_open_dflash_file)
-            btn_pflash = button(tr("Загрузить PFLASH…", "Load PFLASH…"), "InlineBtn", slot=self.action_load_pflash_file)
-            btn_pflash.setToolTip(
-                tr(
-                    "Загрузить PFLASH (256 КБ или сектор 0x3FC00..0x3FFFF 1 КБ) для расчёта seed10 и расшифровки 47/47",
-                    "Load PFLASH (256 KB or 1 KB 0x3FC00..0x3FFFF sector) to derive seed10 and decrypt all 47/47 records",
-                )
+            files = CommandMenu(tr("common.memory_files"))
+            files.add("folder", self.action_open_dflash_file, tr("ui.elv.open_dflash"), enabled=not busy)
+            files.add(
+                "files", self.action_load_pflash_file, tr("ui.elv.load_pflash"), enabled=not busy,
+                tip=tr("ui.elv.full_pflash_256_kb_sector_0x3fc00_0x3ffff"),
             )
-            btn_save = button(tr("Сохранить DFLASH…", "Save DFLASH…"), "InlineBtn", slot=self.action_save_dflash)
-            btn_open.setEnabled(not busy)
-            btn_pflash.setEnabled(not busy)
-            btn_save.setEnabled(not busy and self._dflash_bytes is not None)
-            for b in (btn_open, btn_pflash, btn_save):
-                b.setCursor(Qt.CursorShape.PointingHandCursor)
-                head_row.addWidget(b)
+            files.separate()
+            files.add(
+                "save", self.action_save_dflash, tr("ui.elv.save_dflash"),
+                enabled=not busy and self._dflash_bytes is not None,
+            )
+            head_row.addWidget(files)
         elif self._key == "adapt":
             btn_from_17 = button(
-                tr("Из открытой 17 FPK_E", "From open 17 FPK_E"),
+                tr("common.open_17_fpk_e"),
                 "InlineBtn",
                 slot=self._sync_cluster_from_open_workspace,
             )
             btn_file_17 = button(
-                tr("Загрузить Dflash.bin…", "Load Dflash.bin…"),
+                tr("common.load_dflash_bin"),
                 "InlineBtn",
                 slot=self.action_load_cluster_dflash,
             )
@@ -2088,8 +1747,8 @@ class ElvScreen(QWidget):
                 b.setCursor(Qt.CursorShape.PointingHandCursor)
                 head_row.addWidget(b)
         elif self._key == "dtc":
-            btn_read_dtc = button(tr("Считать ошибки", "Read fault codes"), "PrimaryBtn", slot=self.action_read_status)
-            btn_clear_dtc = button(tr("Очистить ошибки", "Clear fault codes"), "DangerBtn", slot=self.action_clear_dtc)
+            btn_read_dtc = button(tr("common.read_fault_codes"), "PrimaryBtn", slot=self.action_read_status)
+            btn_clear_dtc = button(tr("common.clear_fault_codes"), "DangerBtn", slot=self.action_clear_dtc)
             for b in (btn_read_dtc, btn_clear_dtc):
                 b.setEnabled(not busy)
                 b.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -2117,8 +1776,6 @@ class ElvScreen(QWidget):
             self._build_page_dtc(lay)
 
         lay.addStretch(1)
-        outer.addWidget(column, 1)
-        outer.addStretch(0)
 
         self.page_area.setUpdatesEnabled(False)
         try:
@@ -2151,7 +1808,6 @@ class ElvScreen(QWidget):
         b02 = (parsed or {}).get("block02") or {}
         b31 = (parsed or {}).get("block31") or {}
 
-        b34_crc_ok = self._is_block34_crc_valid()
         b34_k5_ok = self._is_block34_k5_valid()
         b34_ram_ok = _is_ram_k5_confirmed(parsed, self._verify_02f9)
         b04_crc_ok = self._is_block04_valid()
@@ -2166,12 +1822,12 @@ class ElvScreen(QWidget):
         idac_val = str(b04.get("idac_hex") or "").upper() if b04_ok else ""
         idac_state = b04.get("idac_state") if b04_ok else None
         if idac_state == 0xAA or (idac_state is None and self._status.get("idac_locked")):
-            link_txt = tr(f"Привязана ({idac_val})", f"Linked ({idac_val})") if idac_val else tr("Привязана (0xAA)", "Linked (0xAA)")
+            link_txt = tr("ui.elv.linked_idac_val", idac_val=idac_val) if idac_val else tr("ui.elv.linked_0xaa")
             link_tone = "ok"
         elif idac_state == 0x55:
-            link_txt, link_tone = tr("Обучение (0x55)", "Learning (0x55)"), "warn"
+            link_txt, link_tone = tr("ui.elv.learning_0x55"), "warn"
         elif idac_state == 0x00 or (idac_state is None and "idac_locked" in self._status and not self._status["idac_locked"]):
-            link_txt, link_tone = tr("Автообучение", "Auto-learn"), "info"
+            link_txt, link_tone = tr("ui.elv.auto_learn"), "info"
         else:
             link_txt, link_tone = "—", "muted"
 
@@ -2182,11 +1838,11 @@ class ElvScreen(QWidget):
             else self._status.get("lock_cycles")
         )
         bolt_short = (
-            tr("Открыт", "Unlocked")
+            tr("ui.elv.unlocked")
             if bolt == 0xC3
-            else (tr("Закрыт", "Locked") if bolt == 0x5A else "")
+            else (tr("ui.elv.locked") if bolt == 0x5A else "")
         )
-        cyc_short = tr(f"{cycles} циклов", f"{cycles} cycles") if cycles is not None else ""
+        cyc_short = tr("ui.elv.cycles_cycles", cycles=cycles) if cycles is not None else ""
         bolt_parts = [p for p in (bolt_short, cyc_short) if p]
         bolt_kpi = " · ".join(bolt_parts) if bolt_parts else "—"
         bolt_tone = "ok" if bolt == 0xC3 else ("info" if bolt_parts else "muted")
@@ -2213,30 +1869,27 @@ class ElvScreen(QWidget):
                 else "err"
             )
         elif parsed:
-            df_kpi, df_tone = tr("Из отчёта", "From report"), "info"
+            df_kpi, df_tone = tr("ui.elv.report"), "info"
         elif self._spc_dflash_analysis:
             used_cnt = len(self._spc_dflash_analysis.get("used_blocks") or [])
             tot_cnt = len(self._spc_dflash_analysis.get("blocks") or []) or 4
-            df_kpi = tr(f"64 КБ SPC560D · блоков {used_cnt}/{tot_cnt}", f"64 KB SPC560D · {used_cnt}/{tot_cnt} blocks")
+            df_kpi = tr("ui.elv.64_kb_spc560d_used_cnt_tot_cnt", used_cnt=used_cnt, tot_cnt=tot_cnt)
             df_tone = "ok" if not self._spc_dflash_analysis.get("all_blank") else "warn"
         else:
-            df_kpi, df_tone = tr("Не считан", "Not read"), "muted"
+            df_kpi, df_tone = tr("common.not_read_4"), "muted"
 
         # ── Card 1: Status & Memory Read ──
         sec_read = self._compact_section(
-            tr("Состояние и чтение памяти", "Status & Memory Read"),
-            tr(
-                "Чтение 32 КБ Data Flash (~4 с) сохраняет бэкап, ключ K_5, IDp и проверяет подпись 02F9. Опрос UDS обновляет статус, VIN и ошибки.",
-                "32 KB Data Flash read (~4 s) saves a backup, K_5 key, IDp, and verifies live 02F9 MAC. UDS poll refreshes status, VIN, and DTCs.",
-            ),
+            tr("ui.elv.status_memory_read"),
+            tr("ui.elv.32_kb_data_flash_read_4_s"),
         )
         if self._verify_02f9 and self._verify_02f9.get("verified"):
             m_ok = bool(self._verify_02f9.get("match"))
             sec_read.head.addWidget(
                 status_readout(
-                    tr("Ключ K_5 подтверждён (02F9)", "K_5 verified (02F9)")
+                    tr("ui.elv.k_5_verified_02f9")
                     if m_ok
-                    else tr("Подпись 02F9 не совпала", "02F9 MAC mismatch"),
+                    else tr("ui.elv.02f9_mac_mismatch"),
                     "ok" if m_ok else "err",
                 ),
                 0,
@@ -2246,7 +1899,7 @@ class ElvScreen(QWidget):
             ok_all = bool(parsed.get("all_crc_ok")) and bool(parsed.get("triple_copy_ok", True))
             sec_read.head.addWidget(
                 status_readout(
-                    tr("Дамп целостен", "Dump intact") if ok_all else tr("Ошибка AES/CRC дампа", "Dump AES/CRC error"),
+                    tr("ui.elv.dump_intact") if ok_all else tr("ui.elv.dump_aes_crc_error"),
                     "ok" if ok_all else "err",
                 ),
                 0,
@@ -2255,7 +1908,7 @@ class ElvScreen(QWidget):
         elif self._spc_dflash_analysis:
             sec_read.head.addWidget(
                 status_readout(
-                    tr("Дамп SPC560D считан (64 КБ)", "SPC560D dump read (64 KB)"),
+                    tr("ui.elv.spc560d_dump_read_64_kb"),
                     "ok" if not self._spc_dflash_analysis.get("all_blank") else "warn",
                 ),
                 0,
@@ -2263,18 +1916,18 @@ class ElvScreen(QWidget):
             )
         elif self._status:
             sec_read.head.addWidget(
-                status_readout(tr("Статус UDS получен", "UDS status read"), "info"),
+                status_readout(tr("ui.elv.uds_status_read"), "info"),
                 0,
                 Qt.AlignmentFlag.AlignVCenter,
             )
 
         sec_read.body.addWidget(
-            self._metric_strip(
+            metric_strip(
                 [
-                    (tr("РЕЖИМ ELV", "ELV MODE"), mode_txt, mode_tone),
-                    (tr("ПРИВЯЗКА ПРИБОРКИ", "CLUSTER LINK"), link_txt, link_tone),
-                    (tr("РИГЕЛЬ И РЕСУРС", "BOLT & CYCLES"), bolt_kpi, bolt_tone),
-                    (tr("ПАМЯТЬ DFLASH", "DFLASH MEMORY"), df_kpi, df_tone),
+                    (tr("ui.elv.elv_mode"), mode_txt, mode_tone),
+                    (tr("ui.elv.cluster_link"), link_txt, link_tone),
+                    (tr("ui.elv.bolt_cycles"), bolt_kpi, bolt_tone),
+                    (tr("ui.elv.dflash_memory"), df_kpi, df_tone),
                 ]
             )
         )
@@ -2284,19 +1937,14 @@ class ElvScreen(QWidget):
         is_v850 = unit_variant == ELV_VARIANT_V850
 
         btn_read_df = button(
-            tr("Считать DFLASH (32 КБ)", "Read DFLASH (32 KB)"),
+            tr("ui.elv.read_dflash_32_kb"),
             "" if is_spc else "PrimaryBtn",
             slot=self.action_read_dflash,
         )
         btn_read_df.setEnabled(not busy and not bridge_blocked and not is_spc)
         if is_spc:
             btn_read_df.setToolTip(
-                tr(
-                    "Этот блок ELV построен на ST SPC560D (Marquardt EV_ELVMarqMQBA0): адрес V850 0xFCFF8000 "
-                    "не отображён и вызывает сброс блока. Используйте «Считать DFLASH SPC560D (64 КБ)».",
-                    "This ELV unit is ST SPC560D (Marquardt EV_ELVMarqMQBA0): V850 address 0xFCFF8000 "
-                    "is unmapped and resets the unit. Use “Read SPC560D DFLASH (64 KB)”.",
-                )
+                tr("ui.elv.elv_unit_st_spc560d_marquardt_ev_elvmarqmqba0")
             )
         elif bridge_blocked:
             btn_read_df.setToolTip(self._bridge_blocked_tip())
@@ -2305,35 +1953,27 @@ class ElvScreen(QWidget):
         btn_read_df.setCursor(Qt.CursorShape.PointingHandCursor)
 
         btn_read_df_spc = button(
-            tr("Считать DFLASH SPC560D (64 КБ)", "Read SPC560D DFLASH (64 KB)"),
+            tr("ui.elv.read_spc560d_dflash_64_kb"),
             "PrimaryBtn" if is_spc else "",
             slot=self.action_read_dflash_spc,
         )
         btn_read_df_spc.setEnabled(not busy and not bridge_blocked and not is_v850)
         if is_v850:
             btn_read_df_spc.setToolTip(
-                tr(
-                    "Этот блок ELV построен на Renesas V850 (Marquardt EV_ELVMarquMQBB): "
-                    "используйте «Считать DFLASH (32 КБ)».",
-                    "This ELV unit is Renesas V850 (Marquardt EV_ELVMarquMQBB): "
-                    "use “Read DFLASH (32 KB)”.",
-                )
+                tr("ui.elv.elv_unit_renesas_v850_marquardt_ev_elvmarqumqbb")
             )
         elif bridge_blocked:
             btn_read_df_spc.setToolTip(self._bridge_blocked_tip())
         else:
             btn_read_df_spc.setToolTip(
-                tr(
-                    "Чтение 64 КБ Data Flash блока ELV на ST SPC560D (Marquardt EV_ELVMarqMQBA0) с адреса 0x00800000",
-                    "Read 64 KB Data Flash of an ST SPC560D ELV (Marquardt EV_ELVMarqMQBA0) at 0x00800000",
-                )
+                tr("ui.elv.read_64_kb_data_flash_st_spc560d")
             )
         btn_read_df_spc.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self.btn_read_df = btn_read_df
         self.btn_read_df_spc = btn_read_df_spc
 
-        btn_status = button(tr("Обновить статус по UDS", "Refresh UDS status"), slot=self.action_read_status)
+        btn_status = button(tr("ui.elv.refresh_uds_status"), slot=self.action_read_status)
         btn_status.setEnabled(not busy)
         btn_status.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -2353,62 +1993,33 @@ class ElvScreen(QWidget):
         )
         if enc_crc_failed:
             is_64k = parsed.get("format") == "programmer_64k" or parsed.get("size") == ELV_DFLASH_RAW64K_SIZE
-            xfer_ru = "Чтение Data Flash (64 КБ)" if is_64k else "Чтение Data Flash по CAN (32 КБ)"
-            xfer_en = "The 64 KB Data Flash dump" if is_64k else "The 32 KB CAN Data Flash transfer"
+            transfer_label = (
+                tr("ui.elv.64_kb_data_flash_dump")
+                if is_64k
+                else tr("ui.elv.32_kb_can_data_flash_transfer")
+            )
             co_enc = Callout("warn" if b34_ram_ok else "err")
             if b34_ram_ok:
-                src_ru = (
-                    "в окне инициализации после штатного сброса <code>UDS 11 02</code>"
+                source_label = (
+                    tr("ui.elv.during_post_uds_11_02_startup_window")
                     if ram_is_1102
-                    else "из рабочего буфера RAM блока"
-                )
-                src_en = (
-                    "during the post-<code>UDS 11 02</code> startup window"
-                    if ram_is_1102
-                    else "from ECU RAM"
+                    else tr("ui.elv.ecu_ram")
                 )
                 if b04_wfs5_ok:
-                    idp_tail_ru = (
-                        " Партнёрский <code>IDp</code> (MAC ELV) также считан и подтверждён по WFS5 <code>0x01B/0x01A</code>."
-                    )
-                    idp_tail_en = (
-                        " Partner <code>IDp</code> (ELV MAC) was also recovered and verified via WFS5 <code>0x01B/0x01A</code>."
-                    )
+                    idp_tail = tr("ui.elv.partner_idp_elv_mac_was_also_recovered")
                 else:
-                    idp_tail_ru = (
-                        " Партнёрский <code>IDp</code> (MAC ELV) можно считать по CAN кнопкой «Считать IDp…» "
-                        "(read-only при известном <code>IDac</code> или со сбросом <code>2E 02E1</code> и автовозвратом в <code>0x00</code>)."
-                    )
-                    idp_tail_en = (
-                        " Partner <code>IDp</code> (ELV MAC) can be read over CAN via “Read IDp…” "
-                        "(read-only with known <code>IDac</code>, or via <code>2E 02E1</code> reset with auto-restore to <code>0x00</code>)."
-                    )
+                    idp_tail = tr("ui.elv.partner_idp_elv_mac_can_be_read")
                 co_enc.label.setText(
                     tr(
-                        f"<b>Зашифрованные блоки EEH (2, 4, 5, 34) не прошли CRC-32 (нестандартный <code>seed10</code> в PFLASH <code>0x0003FC00..0x0003FFFF</code>).</b> "
-                        f"{xfer_ru} выполнено без ошибок (открытые блоки дампа валидны). "
-                        f"Текущий ключ <code>K_5</code> восстановлен {src_ru} и подтверждён подписью <code>22 02F9</code>."
-                        f"{idp_tail_ru} "
-                        "Для полной расшифровки 47/47 загрузите PFLASH этого блока (256 КБ или сектор 0x3FC00).",
-                        f"<b>Encrypted EEH blocks (2, 4, 5, 34) failed CRC-32 (non-standard PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> on this unit).</b> "
-                        f"{xfer_en} completed cleanly (unencrypted blocks are valid). "
-                        f"<code>K_5</code> was recovered {src_en} and verified via <code>22 02F9</code>."
-                        f"{idp_tail_en} "
-                        "Load this unit's PFLASH (256 KB or 1 KB 0x3FC00 sector) for full 47/47 decryption.",
+                        "ui.elv.encrypted_eeh_blocks_2_4_5_34",
+                        xfer=transfer_label,
+                        src=source_label,
+                        idp_tail=idp_tail,
                     )
                 )
             else:
                 co_enc.label.setText(
-                    tr(
-                        f"<b>Зашифрованные блоки EEH (2, 4, 5, 34) не прошли CRC-32 (нестандартный <code>seed10</code> в PFLASH <code>0x0003FC00..0x0003FFFF</code>).</b> "
-                        f"{xfer_ru} выполнено без ошибок (открытые блоки дампа валидны), но расшифровка AES не сошлась по CRC-32. "
-                        "Ключ <code>K_5</code> и зашифрованные поля (IDp, IDac, счётчики) скрыты, чтобы не выводить искажённые байты. "
-                        "Загрузите PFLASH этого блока для расшифровки 47/47 либо введите известный ключ <code>K_5</code> из приборной панели (<code>17 FPK_E</code> / иммо) вручную на вкладке «Привязка и сброс».",
-                        f"<b>Encrypted EEH blocks (2, 4, 5, 34) failed CRC-32 (non-standard PFLASH <code>0x0003FC00..0x0003FFFF</code> <code>seed10</code> on this unit).</b> "
-                        f"{xfer_en} completed cleanly (unencrypted blocks are valid), but AES decryption failed CRC-32 verification. "
-                        "<code>K_5</code> and encrypted fields (IDp, IDac, counters) are withheld to prevent corrupted output. "
-                        "Load this unit's PFLASH for full 47/47 decryption, or enter a known <code>K_5</code> from the cluster (<code>17 FPK_E</code> / immo) manually on the “Adaptation & Reset” tab.",
-                    )
+                    tr("ui.elv.encrypted_eeh_blocks_2_4_5_34_2", xfer=transfer_label)
                 )
             co_enc_lay = co_enc.layout()
             if co_enc_lay is not None and (self._dflash_bytes is not None or (not self._offline_mode and not self.current_idp_hex)):
@@ -2417,7 +2028,7 @@ class ElvScreen(QWidget):
                 pf_row.setSpacing(8)
                 if not self._offline_mode and not self.current_idp_hex:
                     btn_co_idp = button(
-                        tr("Считать IDp по CAN (WFS5)…", "Read IDp over CAN (WFS5)…"),
+                        tr("ui.elv.read_idp_over_can_wfs5"),
                         "PrimaryBtn" if b34_ram_ok else "InlineBtn",
                         slot=self.action_read_idp,
                     )
@@ -2427,7 +2038,7 @@ class ElvScreen(QWidget):
                     pf_row.addWidget(btn_co_idp)
                 if self._dflash_bytes is not None:
                     btn_co_pflash = button(
-                        tr("Загрузить PFLASH (seed10)…", "Load PFLASH (seed10)…"),
+                        tr("ui.elv.load_pflash_seed10"),
                         "InlineBtn",
                         slot=self.action_load_pflash_file,
                     )
@@ -2440,11 +2051,8 @@ class ElvScreen(QWidget):
 
         # ── Card 2: WFS5 Immobilizer Data ──
         sec_wfs = self._compact_section(
-            tr("Данные иммобилайзера (WFS5)", "Immobilizer Data (WFS5)"),
-            tr(
-                "Основные криптоданные и идентификаторы защёлки (Блок 34 и Блок 4).",
-                "Core steering lock crypto data and partner IDs (Block 34 & Block 4).",
-            ),
+            tr("ui.elv.immobilizer_data_wfs5"),
+            tr("ui.elv.core_steering_lock_crypto_data_partner_ids"),
         )
 
         vin_val = str(self._passport.get("vin") or (b34.get("vin") if b34_k5_ok else "") or "")
@@ -2470,10 +2078,10 @@ class ElvScreen(QWidget):
 
         # Row 0: VIN | PowerClass / Config / Brand
         ed_vin = _ro_line(vin_val, "—")
-        btn_cp_vin = button(tr("Копировать", "Copy"), "InlineBtn", slot=lambda v=vin_val: self._copy_text(v, "VIN"))
+        btn_cp_vin = copy_button(slot=lambda v=vin_val: self._copy_text(v, "VIN"))
         btn_cp_vin.setEnabled(bool(vin_val))
-        c_vin, _ = self._field_box(
-            tr("VIN АВТОМОБИЛЯ", "VEHICLE VIN"),
+        c_vin, _ = field_box(
+            tr("common.vehicle_vin"),
             ed_vin,
             badge_text="F190",
             badge_tone="muted",
@@ -2483,12 +2091,12 @@ class ElvScreen(QWidget):
 
         pcb_disp = f"{pc_val} / {cfg_val} / {brand_val}"
         ed_pcb = _ro_line(pcb_disp if pcb_disp != "— / — / —" else "", "—")
-        c_pcb, _ = self._field_box(
+        c_pcb, _ = field_box(
             "POWERCLASS / CONFIG / BRAND",
             ed_pcb,
             badge_text="02ED",
             badge_tone="muted",
-            tip=tr("Класс мощности, байт конфигурации и бренд автомобиля", "Vehicle PowerClass, config byte, and brand byte"),
+            tip=tr("ui.elv.vehicle_powerclass_config_byte_brand_byte"),
         )
         wfs_grid.addWidget(c_pcb, 0, 1)
 
@@ -2499,30 +2107,27 @@ class ElvScreen(QWidget):
             k5_badge = ("16 B · RAM (11 02)" if ram_is_1102 else "16 B · RAM") if b34_ram_ok else "16 B"
             k5_btone = "ok"
         elif k5_crc_err:
-            k5_ph = tr(
-                "Не расшифрован (ошибка CRC / нестандартный seed10)",
-                "Not decrypted (CRC error / custom seed10)",
-            )
-            k5_badge = tr("ошибка CRC", "CRC ERR")
+            k5_ph = tr("ui.elv.not_decrypted_crc_error_custom_seed10")
+            k5_badge = tr("ui.elv.crc_err")
             k5_btone = "err"
         else:
-            k5_ph = tr("Считайте DFLASH (32 КБ) или откройте файл .bin…", "Read DFLASH (32 KB) or open a .bin dump…")
-            k5_badge = tr("нет дампа", "no dump")
+            k5_ph = tr("ui.elv.read_dflash_32_kb_open_bin_dump")
+            k5_badge = tr("ui.elv.no_dump")
             k5_btone = "muted"
 
         ed_k5 = _ro_line(slot_a, k5_ph, bold=True)
-        btn_cp_k5 = button(tr("Копировать", "Copy"), "InlineBtn", slot=lambda v=slot_a: self._copy_text(v, "K_5"))
+        btn_cp_k5 = copy_button(slot=lambda v=slot_a: self._copy_text(v, "K_5"))
         btn_cp_k5.setEnabled(bool(slot_a))
-        c_k5, _ = self._field_box(
-            tr("КЛЮЧ ИММОБИЛАЙЗЕРА (K_5 / SLOT A)", "IMMOBILIZER KEY (K_5 / SLOT A)"),
+        c_k5, _ = field_box(
+            tr("ui.elv.immobilizer_key_k_5_slot"),
             ed_k5,
             badge_text=k5_badge,
             badge_tone=k5_btone,
             trailing=(btn_cp_k5,),
             tip=(
-                tr("16-байтный ключ иммобилайзера из RAM блока (подтверждён 02F9)", "16-byte immobilizer key recovered from ECU RAM (verified via 02F9)")
+                tr("ui.elv.16_byte_immobilizer_key_recovered_ecu_ram")
                 if b34_ram_ok
-                else tr("16-байтный ключ иммобилайзера из Блока 34", "16-byte immobilizer key stored in Block 34")
+                else tr("ui.elv.16_byte_immobilizer_key_stored_block_34")
             ),
         )
         wfs_grid.addWidget(c_k5, 1, 0, 1, 2)
@@ -2535,42 +2140,33 @@ class ElvScreen(QWidget):
         elif idp_val:
             idp_badge, idp_btone = "2 B", "info"
         elif idp_crc_err:
-            idp_badge, idp_btone = tr("ошибка CRC", "CRC ERR"), "err"
+            idp_badge, idp_btone = tr("ui.elv.crc_err"), "err"
         else:
             idp_badge, idp_btone = "", "muted"
 
         ed_idp = _ro_line(idp_val, "—", bold=True)
-        btn_cp_idp = button(tr("Копировать", "Copy"), "InlineBtn", slot=lambda v=idp_val: self._copy_text(v, "IDp"))
+        btn_cp_idp = copy_button(slot=lambda v=idp_val: self._copy_text(v, "IDp"))
         btn_cp_idp.setEnabled(bool(idp_val))
         idp_trailing: list[QWidget] = [btn_cp_idp]
         if not self._offline_mode and not idp_val:
-            btn_rd_idp = button(tr("Считать IDp…", "Read IDp…"), "InlineBtn", slot=self.action_read_idp)
+            btn_rd_idp = button(tr("ui.elv.read_idp_2"), "InlineBtn", slot=self.action_read_idp)
             btn_rd_idp.setEnabled(not busy and not bridge_blocked)
             btn_rd_idp.setToolTip(
                 self._bridge_blocked_tip()
                 if bridge_blocked
-                else tr(
-                    "Считать IDp (MAC ELV) напрямую по WFS5 0x01B/0x01A",
-                    "Read IDp (ELV MAC) directly via WFS5 0x01B/0x01A",
-                )
+                else tr("ui.elv.read_idp_elv_mac_directly_via_wfs5")
             )
             idp_trailing.append(btn_rd_idp)
-        c_idp, _ = self._field_box(
-            tr("ID ПАРТНЁРА ELV (IDP ДЛЯ ПРИБОРКИ)", "ELV PARTNER ID (IDP FOR CLUSTER)"),
+        c_idp, _ = field_box(
+            tr("ui.elv.elv_partner_id_idp_cluster"),
             ed_idp,
             badge_text=idp_badge,
             badge_tone=idp_btone,
             trailing=tuple(idp_trailing),
             tip=(
-                tr(
-                    "2-байтный ID этой защёлки, подтверждённый по двум челленджам WFS5 0x01B/0x01A",
-                    "2-byte ID of this ELV verified across two WFS5 0x01B/0x01A challenges",
-                )
+                tr("ui.elv.2_byte_id_elv_verified_across_two")
                 if idp_via_wfs5
-                else tr(
-                    "Уникальный 2-байтный ID этой защёлки для прописки в приборной панели 17",
-                    "Unique 2-byte ID of this ELV to register in 17 instrument cluster",
-                )
+                else tr("ui.elv.unique_2_byte_id_elv_register_17")
             ),
         )
         wfs_grid.addWidget(c_idp, 2, 0)
@@ -2581,19 +2177,19 @@ class ElvScreen(QWidget):
             idac_btone = "ok" if idac_state == 0xAA else ("warn" if idac_state == 0x55 else "info")
         elif "idac_locked" in self._status:
             locked = bool(self._status["idac_locked"])
-            idac_disp = tr("Привязана к приборке (0xAA)", "Locked to cluster (0xAA)") if locked else tr("Автообучение (0x00)", "Auto-learn (0x00)")
+            idac_disp = tr("ui.elv.locked_cluster_0xaa") if locked else tr("ui.elv.auto_learn_0x00")
             idac_badge = "0xAA" if locked else "0x00"
             idac_btone = "ok" if locked else "info"
         elif parsed and parsed.get("crc_total_count") and not b04_ok:
-            idac_disp, idac_badge, idac_btone = "", tr("ошибка CRC", "CRC ERR"), "err"
+            idac_disp, idac_badge, idac_btone = "", tr("ui.elv.crc_err"), "err"
         else:
             idac_disp, idac_badge, idac_btone = "", "", "muted"
 
         ed_idac = _ro_line(idac_disp, "—")
-        btn_cp_idac = button(tr("Копировать", "Copy"), "InlineBtn", slot=lambda v=idac_val: self._copy_text(v, "IDac"))
+        btn_cp_idac = copy_button(slot=lambda v=idac_val: self._copy_text(v, "IDac"))
         btn_cp_idac.setEnabled(bool(idac_val))
-        c_idac, _ = self._field_box(
-            tr("ПРИВЯЗАННАЯ ПРИБОРКА (IDAC)", "LINKED CLUSTER (IDAC)"),
+        c_idac, _ = field_box(
+            tr("ui.elv.linked_cluster_idac"),
             ed_idac,
             badge_text=idac_badge,
             badge_tone=idac_btone,
@@ -2610,23 +2206,20 @@ class ElvScreen(QWidget):
             cl_idp = str(self._cluster_material.get("cluster_elv_idp") or "").upper()
             cl_pn = html.escape(str(self._cluster_material.get("part_number") or "17 FPK_E"))
             idp_esc = html.escape(idp_val)
-            cl_idp_esc = html.escape(cl_idp) if cl_idp else tr("пусто", "empty")
+            cl_idp_esc = html.escape(cl_idp) if cl_idp else tr("common.empty")
             if cl_idp and cl_idp == idp_val:
                 co = Callout("ok")
                 co.label.setText(
-                    tr(
-                        f"<b>IDp совпадает с панелью {cl_pn}:</b> защёлка <code>{idp_esc}</code> уже прописана в приборной панели.",
-                        f"<b>IDp matches cluster {cl_pn}:</b> this ELV (<code>{idp_esc}</code>) is already registered in the cluster.",
-                    )
+                    tr("ui.elv.idp_matches_cluster_cl_pn_elv_idp", cl_pn=cl_pn, idp_esc=idp_esc)
                 )
             else:
                 co = Callout("warn")
                 co.label.setText(
                     tr(
-                        f"<b>IDp не совпадает с панелью {cl_pn}:</b> у этой ELV <code>{idp_esc}</code>, "
-                        f"а в приборке записано <code>{cl_idp_esc}</code>. После привязки пропишите <code>{idp_esc}</code> в партнёре ELV приборной панели.",
-                        f"<b>IDp does not match cluster {cl_pn}:</b> this ELV has <code>{idp_esc}</code>, "
-                        f"while the cluster stores <code>{cl_idp_esc}</code>. After adaptation, write <code>{idp_esc}</code> as the ELV partner ID in the cluster.",
+                        "ui.elv.idp_does_not_match_cluster_cl_pn",
+                        cl_pn=cl_pn,
+                        idp_esc=idp_esc,
+                        cl_idp_esc=cl_idp_esc,
                     )
                 )
             sec_wfs.body.addWidget(co)
@@ -2649,11 +2242,11 @@ class ElvScreen(QWidget):
             sl.setSpacing(14)
             if parsed and parsed.get("crc_total_count"):
                 fmt_lbl = (
-                    tr("32 КБ CAN", "32 KB CAN")
+                    tr("ui.elv.32_kb_can")
                     if parsed.get("format") == "compact_32k"
-                    else tr("64 КБ программатор", "64 KB programmer")
+                    else tr("ui.elv.64_kb_programmer")
                 )
-                pool_s = f"{tr('Пул', 'Pool')} {parsed.get('active_pool')}" if parsed.get("active_pool") is not None else ""
+                pool_s = f"{tr("ui.elv.pool")} {parsed.get('active_pool')}" if parsed.get("active_pool") is not None else ""
                 tc_ok = bool(parsed.get("triple_copy_ok", True))
                 df_meta = QLabel(
                     " · ".join(
@@ -2662,7 +2255,7 @@ class ElvScreen(QWidget):
                             fmt_lbl,
                             pool_s,
                             f"CRC {parsed.get('crc_valid_count')}/{parsed.get('crc_total_count')}",
-                            tr("3× копии OK" if tc_ok else "3× копии ОШИБКА", "3× copies OK" if tc_ok else "3× copies DIFF"),
+                            (tr("ui.elv.3_copies_ok") if tc_ok else tr("ui.elv.3_copies_diff")),
                         )
                         if p
                     )
@@ -2680,8 +2273,10 @@ class ElvScreen(QWidget):
                 )
                 lbl_mac = QLabel(
                     tr(
-                        f"Подпись 02F9: {mac_hex} ({'совпала' if m_ok else 'НЕ совпала'}){ram_note}",
-                        f"02F9 MAC: {mac_hex} ({'match' if m_ok else 'MISMATCH'}){ram_note}",
+                        "ui.elv.02f9_mac_mac_hex_m_ok_ram",
+                        mac_hex=mac_hex,
+                        m_ok=(tr("ui.elv.match") if m_ok else tr("ui.elv.mismatch")),
+                        ram_note=ram_note,
                     )
                 )
                 lbl_mac.setFont(mono_font(10))
@@ -2689,10 +2284,7 @@ class ElvScreen(QWidget):
                 sl.addWidget(lbl_mac)
             elif show_02f9_skipped:
                 lbl_mac = QLabel(
-                    tr(
-                        "Подпись 02F9: пропущена (нет валидного K_5)",
-                        "02F9 MAC: skipped (no valid K_5)",
-                    )
+                    tr("ui.elv.02f9_mac_skipped_no_valid_k_5")
                 )
                 lbl_mac.setFont(mono_font(10))
                 set_tone(lbl_mac, "warn")
@@ -2721,7 +2313,7 @@ class ElvScreen(QWidget):
 
         # ── Card 3: Bolt Mechanics & Security Counters ──
         sec_mech = self._compact_section(
-            tr("Механика ригеля и защитные счётчики", "Bolt Mechanics & Security Counters"),
+            tr("ui.elv.bolt_mechanics_security_counters"),
         )
         mg = QGridLayout()
         mg.setHorizontalSpacing(22)
@@ -2737,7 +2329,7 @@ class ElvScreen(QWidget):
             lockout_tone = "err" if (t_e2 or t_e1) else "ok"
         elif b02_ok and b02.get("lockout_timers_hex"):
             lh = str(b02["lockout_timers_hex"])
-            lockout_txt = lh + (tr(" (нет блок.)", " (clear)") if lh == "000000" else "")
+            lockout_txt = lh + (tr("ui.elv.clear") if lh == "000000" else "")
             lockout_tone = "ok" if lh == "000000" else "warn"
         else:
             lockout_txt, lockout_tone = "—", "muted"
@@ -2752,25 +2344,26 @@ class ElvScreen(QWidget):
 
         if "unlock_time_ms" in self._status and "lock_time_ms" in self._status:
             bolt_time_txt = tr(
-                f"откр. {self._status['unlock_time_ms']} мс / закр. {self._status['lock_time_ms']} мс",
-                f"unlock {self._status['unlock_time_ms']} ms / lock {self._status['lock_time_ms']} ms",
+                "ui.elv.unlock_unlock_time_ms_ms_lock_lock",
+                unlock_time_ms=self._status['unlock_time_ms'],
+                lock_time_ms=self._status['lock_time_ms'],
             )
         else:
             bolt_time_txt = "—"
 
         mech_items = (
-            (tr("ПОЛОЖЕНИЕ РИГЕЛЯ", "BOLT POSITION"), elv_bolt_state_label(bolt), "ok" if bolt == 0xC3 else ""),
-            (tr("СЧЁТЧИК ЦИКЛОВ (2C8B)", "LOCK CYCLES (2C8B)"), str(cycles) if cycles is not None else "—", ""),
-            (tr("ОСТАТОК ПРОБНЫХ ОТКРЫТИЙ (1108)", "VIRGIN TEST UNLOCKS (1108)"), v_opens_txt, ""),
-            (tr("ТАЙМЕРЫ ЗАЩИТЫ (02EF)", "SECURITY TIMERS (02EF)"), lockout_txt, lockout_tone),
-            (tr("СЧЁТЧИКИ ОШИБОК (БЛОК 2)", "ERROR COUNTERS (BLOCK 2)"), err_cnt, ""),
-            (tr("ВРЕМЯ ХОДА РИГЕЛЯ (1109)", "BOLT TRAVEL TIME (1109)"), bolt_time_txt, ""),
+            (tr("ui.elv.bolt_position"), elv_bolt_state_label(bolt), "ok" if bolt == 0xC3 else ""),
+            (tr("ui.elv.lock_cycles_2c8b"), str(cycles) if cycles is not None else "—", ""),
+            (tr("ui.elv.virgin_test_unlocks_1108"), v_opens_txt, ""),
+            (tr("ui.elv.security_timers_02ef"), lockout_txt, lockout_tone),
+            (tr("ui.elv.error_counters_block_2"), err_cnt, ""),
+            (tr("ui.elv.bolt_travel_time_1109"), bolt_time_txt, ""),
         )
         for idx, (k_txt, v_txt, tone) in enumerate(mech_items):
             r, c = divmod(idx, 3)
             mg.addWidget(self._kv_cell(k_txt, v_txt, tone), r, c)
         sec_mech.body.addLayout(mg)
-        lay.addWidget(sec_mech)
+        self._secondary_section(lay, "mech", sec_mech)
 
     # ────────────────────────────── Page 2: Adaptation & Reset ──────────────────────────────
 
@@ -2792,22 +2385,17 @@ class ElvScreen(QWidget):
             co = Callout("err" if crc_invalid else "info")
             if crc_invalid:
                 co.label.setText(
-                    tr(
-                        f"<b>Ошибка CRC ключа Slot A (K_5) в дампе приборки {cl_pn}!</b> "
-                        "Автоподстановка ключа <code>K_5</code> заблокирована, чтобы не записать повреждённый ключ. "
-                        f"Доступны только VIN (<code>{cl_vin}</code>) и PowerClass (<code>{cl_pc}</code>).",
-                        f"<b>Invalid Slot A (K_5) CRC in cluster dump {cl_pn}!</b> "
-                        "Automatic <code>K_5</code> fill is blocked to prevent writing a corrupted key. "
-                        f"Only VIN (<code>{cl_vin}</code>) and PowerClass (<code>{cl_pc}</code>) can be filled.",
-                    )
+                    tr("ui.elv.invalid_slot_k_5_crc_cluster_dump", cl_pn=cl_pn, cl_vin=cl_vin, cl_pc=cl_pc)
                 )
             else:
                 co.label.setText(
                     tr(
-                        f"<b>Данные приборки 17 FPK_E ({cl_pn}):</b> VIN <code>{cl_vin}</code> · "
-                        f"PowerClass <code>{cl_pc}</code> · IDac <code>{cl_idac}</code> · ELV IDp <code>{cl_idp}</code>",
-                        f"<b>17 FPK_E cluster loaded ({cl_pn}):</b> VIN <code>{cl_vin}</code> · "
-                        f"PowerClass <code>{cl_pc}</code> · IDac <code>{cl_idac}</code> · ELV IDp <code>{cl_idp}</code>",
+                        "ui.elv.17_fpk_e_cluster_loaded_cl_pn",
+                        cl_pn=cl_pn,
+                        cl_vin=cl_vin,
+                        cl_pc=cl_pc,
+                        cl_idac=cl_idac,
+                        cl_idp=cl_idp,
                     )
                 )
 
@@ -2816,9 +2404,9 @@ class ElvScreen(QWidget):
                 act_row = QHBoxLayout()
                 act_row.setContentsMargins(0, 4, 0, 0)
                 btn_fill = button(
-                    tr("Подставить VIN и PowerClass", "Fill VIN & PowerClass")
+                    tr("ui.elv.fill_vin_powerclass")
                     if crc_invalid
-                    else tr("Подставить в форму", "Fill form"),
+                    else tr("ui.elv.fill_form"),
                     "InlineBtn",
                     slot=self._apply_cluster_material_to_form,
                 )
@@ -2831,11 +2419,8 @@ class ElvScreen(QWidget):
 
         # ── Card 1: Vehicle Adaptation ──
         sec_ad = self._compact_section(
-            tr("Привязка ELV к автомобилю", "Adapt ELV to Vehicle"),
-            tr(
-                "Запись VIN, ключа иммобилайзера K_5 и PowerClass по CAN (2E 02E2) или в файл DFLASH.",
-                "Write vehicle VIN, immobilizer key K_5, and PowerClass over CAN (2E 02E2) or into a DFLASH file.",
-            ),
+            tr("ui.elv.adapt_elv_vehicle"),
+            tr("ui.elv.write_vehicle_vin_immobilizer_key_k_5"),
         )
 
         fg = QGridLayout()
@@ -2854,30 +2439,30 @@ class ElvScreen(QWidget):
         # Row 0: VIN | PowerClass
         self._ed_vin = _make_edit(
             self._draft_vin,
-            tr("17 символов, например WVWZZZAUZJW000001", "17 characters, e.g. WVWZZZAUZJW000001"),
+            tr("ui.elv.17_characters_e_g_wvwzzzauzjw000001"),
             "_draft_vin",
         )
-        c_vin, b_vin = self._field_box(tr("VIN АВТОМОБИЛЯ (17 СИМВ.)", "VEHICLE VIN (17 CHARS)"), self._ed_vin)
+        c_vin, b_vin = field_box(tr("ui.elv.vehicle_vin_17_chars"), self._ed_vin)
         self._bind_vin_validator(self._ed_vin, b_vin)
         fg.addWidget(c_vin, 0, 0)
 
         self._ed_pc = _make_edit(
             self._draft_power_class,
-            tr("1 байт HEX, например 6F или 76", "1 hex byte, e.g. 6F or 76"),
+            tr("ui.elv.1_hex_byte_e_g_6f_76"),
             "_draft_power_class",
         )
-        c_pc, b_pc = self._field_box(tr("POWERCLASS (HEX)", "POWERCLASS (HEX)"), self._ed_pc)
+        c_pc, b_pc = field_box(tr("ui.elv.powerclass_hex"), self._ed_pc)
         self._bind_hex_validator(self._ed_pc, b_pc, 1, allow_empty=False)
         fg.addWidget(c_pc, 0, 1)
 
         # Row 1 (full width): New K_5
         self._ed_new_k5 = _make_edit(
             self._draft_new_k5,
-            tr("32 HEX-символа (16 байт ключа Slot A из приборной панели)", "32 hex chars (16-byte Slot A key from cluster)"),
+            tr("ui.elv.32_hex_chars_16_byte_slot_key"),
             "_draft_new_k5",
         )
-        c_nk5, b_nk5 = self._field_box(
-            tr("НОВЫЙ КЛЮЧ ИММОБИЛАЙЗЕРА (K_5 / SLOT A)", "NEW IMMOBILIZER KEY (K_5 / SLOT A)"),
+        c_nk5, b_nk5 = field_box(
+            tr("ui.elv.new_immobilizer_key_k_5_slot"),
             self._ed_new_k5,
         )
         self._bind_hex_validator(self._ed_new_k5, b_nk5, 16, allow_empty=False)
@@ -2887,54 +2472,54 @@ class ElvScreen(QWidget):
         cur_k5_init = self._draft_cur_k5 or self.current_k5_hex
         self._ed_cur_k5 = _make_edit(
             cur_k5_init,
-            tr("пусто = считается сам по CAN", "empty = auto-read over CAN"),
+            tr("ui.elv.empty_auto_read_over_can"),
             "_draft_cur_k5",
         )
-        c_ck5, b_ck5 = self._field_box(
-            tr("ТЕКУЩИЙ КЛЮЧ K_5 ЗАЩЁЛКИ", "CURRENT ELV KEY K_5"),
+        c_ck5, b_ck5 = field_box(
+            tr("ui.elv.current_elv_key_k_5"),
             self._ed_cur_k5,
-            tip=tr("Нужен для шифрования команды 2E 02E2; если пусто, программа сама считает его из Data Flash", "Required to encrypt 2E 02E2; if empty, ContiTool reads it automatically from Data Flash"),
+            tip=tr("ui.elv.required_encrypt_2e_02e2_if_empty_contitool"),
         )
         self._bind_hex_validator(
             self._ed_cur_k5,
             b_ck5,
             16,
             allow_empty=True,
-            empty_label=tr("авто", "auto"),
+            empty_label=tr("ui.elv.auto"),
         )
         fg.addWidget(c_ck5, 2, 0)
 
         self._ed_offline_idac = _make_edit(
             self._draft_offline_idac,
-            tr("пусто = автообучение", "empty = auto-learn"),
+            tr("ui.elv.empty_auto_learn"),
             "_draft_offline_idac",
         )
-        c_idac, b_idac = self._field_box(
-            tr("ID ПРИБОРКИ ДЛЯ ОФЛАЙН-ДАМПА (IDAC)", "CLUSTER ID FOR OFFLINE DUMP (IDAC)"),
+        c_idac, b_idac = field_box(
+            tr("ui.elv.cluster_id_offline_dump_idac"),
             self._ed_offline_idac,
-            tip=tr("Используется только при сохранении в .bin; если оставить пустым, защёлка выучит приборку сама", "Used only when saving offline .bin; leave empty for automatic cluster learning"),
+            tip=tr("ui.elv.used_only_when_saving_offline_bin_leave"),
         )
         self._bind_hex_validator(
             self._ed_offline_idac,
             b_idac,
             2,
             allow_empty=True,
-            empty_label=tr("авто", "auto"),
+            empty_label=tr("ui.elv.auto"),
         )
         fg.addWidget(c_idac, 2, 1)
 
         # Row 3: Config | Brand
         self._ed_cfg = _make_edit(self._draft_cfg, "80", "_draft_cfg")
-        c_cfg, b_cfg = self._field_box(
-            tr("БАЙТ CONFIG (ПО УМОЛЧАНИЮ 80)", "CONFIG BYTE (DEFAULT 80)"),
+        c_cfg, b_cfg = field_box(
+            tr("ui.elv.config_byte_default_80"),
             self._ed_cfg,
         )
         self._bind_hex_validator(self._ed_cfg, b_cfg, 1, allow_empty=True, empty_label="80")
         fg.addWidget(c_cfg, 3, 0)
 
         self._ed_brand = _make_edit(self._draft_brand, "01", "_draft_brand")
-        c_br, b_br = self._field_box(
-            tr("БАЙТ BRAND (ПО УМОЛЧАНИЮ 01)", "BRAND BYTE (DEFAULT 01)"),
+        c_br, b_br = field_box(
+            tr("ui.elv.brand_byte_default_01"),
             self._ed_brand,
         )
         self._bind_hex_validator(self._ed_brand, b_br, 1, allow_empty=True, empty_label="01")
@@ -2943,15 +2528,12 @@ class ElvScreen(QWidget):
         sec_ad.body.addLayout(fg)
         sec_ad.body.addWidget(
             hint(
-                tr(
-                    "Перед записью программа проверит текущий ключ K_5 через 22 02F9. Привязка приборки (IDac) сбросится в автообучение.",
-                    "Before writing, ContiTool verifies the current K_5 via 22 02F9. Cluster link (IDac) resets to auto-learn.",
-                )
+                tr("ui.elv.before_writing_contitool_verifies_current_k_5")
             )
         )
 
-        btn_can_adapt = button(tr("Привязать по CAN", "Adapt over CAN"), "PrimaryBtn", slot=self.action_can_adapt)
-        btn_off_adapt = button(tr("Сохранить в файл .bin…", "Save to .bin file…"), slot=self.action_offline_adapt)
+        btn_can_adapt = button(tr("ui.elv.adapt_over_can"), "PrimaryBtn", slot=self.action_can_adapt)
+        btn_off_adapt = button(tr("ui.elv.save_bin_file"), slot=self.action_offline_adapt)
         btn_can_adapt.setEnabled(not busy)
         btn_off_adapt.setEnabled(not busy and self._dflash_bytes is not None and self._dflash_parsed is not None)
         for b in (btn_can_adapt, btn_off_adapt):
@@ -2961,29 +2543,26 @@ class ElvScreen(QWidget):
 
         # ── Card 2: Reset Steering Lock (Virgin / Unlink Cluster) ──
         sec_rst = self._compact_section(
-            tr("Сброс защёлки (Virgin / отвязка от приборки)", "Reset Steering Lock (Virgin / Unlink Cluster)"),
+            tr("ui.elv.reset_steering_lock_virgin_unlink_cluster"),
         )
 
         # Sub-block A: Virgin reset
-        lbl_vir_hdr = QLabel(tr("Сброс в заводское состояние (Virgin, Mode 2 → Mode 1)", "Factory Virgin Reset (Mode 2 → Mode 1)"))
+        lbl_vir_hdr = QLabel(tr("ui.elv.factory_virgin_reset_mode_2_mode_1"))
         lbl_vir_hdr.setObjectName("FieldLabel")
         sec_rst.body.addWidget(lbl_vir_hdr)
         sec_rst.body.addWidget(
             hint(
-                tr(
-                    "Очищает VIN, PowerClass и привязку приборки, переводя защёлку в состояние новой детали.",
-                    "Clears VIN, PowerClass, and cluster link, returning the steering lock to brand-new Virgin state.",
-                )
+                tr("ui.elv.clears_vin_powerclass_cluster_link_returning")
             )
         )
 
         self._ed_virgin_k5 = _make_edit(
             self._draft_virgin_k5,
-            tr("пусто = оставить текущий ключ K_5", "empty = keep current K_5"),
+            tr("ui.elv.empty_keep_current_k_5"),
             "_draft_virgin_k5",
         )
-        c_vk5, b_vk5 = self._field_box(
-            tr("ТРАНСПОРТНЫЙ КЛЮЧ VIRGIN K_5 (ОПЦИОНАЛЬНО)", "VIRGIN TRANSPORT KEY K_5 (OPTIONAL)"),
+        c_vk5, b_vk5 = field_box(
+            tr("ui.elv.virgin_transport_key_k_5_optional"),
             self._ed_virgin_k5,
         )
         self._bind_hex_validator(
@@ -2991,14 +2570,14 @@ class ElvScreen(QWidget):
             b_vk5,
             16,
             allow_empty=True,
-            empty_label=tr("текущий", "keep"),
+            empty_label=tr("ui.elv.keep"),
         )
         sec_rst.body.addWidget(c_vk5)
 
         vrow = QHBoxLayout()
         vrow.setSpacing(8)
-        btn_can_vir = button(tr("Сбросить в Virgin по CAN", "Virginize over CAN"), "DangerBtn", slot=self.action_can_virginize)
-        btn_off_vir = button(tr("Сохранить Virgin .bin…", "Save Virgin .bin…"), slot=self.action_offline_virginize)
+        btn_can_vir = button(tr("ui.elv.virginize_over_can"), "DangerBtn", slot=self.action_can_virginize)
+        btn_off_vir = button(tr("ui.elv.save_virgin_bin"), slot=self.action_offline_virginize)
         btn_can_vir.setEnabled(not busy)
         btn_off_vir.setEnabled(not busy and self._dflash_bytes is not None and self._dflash_parsed is not None)
         for b in (btn_can_vir, btn_off_vir):
@@ -3010,22 +2589,17 @@ class ElvScreen(QWidget):
         sec_rst.body.addWidget(divider())
 
         # Sub-block B: Unlink from cluster (Reset IDac)
-        lbl_idac_hdr = QLabel(tr("Отвязать от приборной панели (сброс IDac)", "Unlink from Instrument Cluster (Reset IDac)"))
+        lbl_idac_hdr = QLabel(tr("ui.elv.unlink_instrument_cluster_reset_idac"))
         lbl_idac_hdr.setObjectName("FieldLabel")
         sec_rst.body.addWidget(lbl_idac_hdr)
         sec_rst.body.addWidget(
             hint(
-                tr(
-                    "Очищает только привязку к старой приборке (0xAA → 0x00), сохраняя VIN, K_5 и PowerClass — "
-                    "новая приборка с тем же ключом K_5 привяжется автоматически.",
-                    "Clears only the old cluster pairing (0xAA → 0x00) while keeping VIN, K_5, and PowerClass — "
-                    "a replacement cluster with the same K_5 will auto-learn.",
-                )
+                tr("ui.elv.clears_only_old_cluster_pairing_0xaa_0x00")
             )
         )
 
         irow = QHBoxLayout()
-        btn_reset_idac = button(tr("Сбросить привязку приборки", "Reset cluster link"), slot=self.action_can_reset_idac)
+        btn_reset_idac = button(tr("ui.elv.reset_cluster_link"), slot=self.action_can_reset_idac)
         btn_reset_idac.setEnabled(not busy)
         btn_reset_idac.setToolTip("UDS 2E 02E1 (cmd=04, arg=80)")
         btn_reset_idac.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -3033,7 +2607,7 @@ class ElvScreen(QWidget):
         irow.addStretch(1)
         sec_rst.body.addLayout(irow)
 
-        lay.addWidget(sec_rst)
+        self._secondary_section(lay, "rst", sec_rst)
 
     # ────────────────────────────── Page 3: Passport & Memory ──────────────────────────────
 
@@ -3045,8 +2619,8 @@ class ElvScreen(QWidget):
 
         # ── Card 1: Control Unit Passport ──
         sec_id = self._compact_section(
-            tr("Паспорт блока", "Control Unit Passport"),
-            tr("Идентификационные данные 2B ELV (Marquardt 3Q0 905 861).", "2B ELV identification data (Marquardt 3Q0 905 861)."),
+            tr("ui.elv.control_unit_passport"),
+            tr("ui.elv.2b_elv_identification_data_marquardt_3q0_905"),
         )
 
         g = QGridLayout()
@@ -3065,21 +2639,22 @@ class ElvScreen(QWidget):
 
         if "unlock_time_ms" in self._status and "lock_time_ms" in self._status:
             bolt_t = tr(
-                f"открытие {self._status['unlock_time_ms']} мс / закрытие {self._status['lock_time_ms']} мс",
-                f"unlock {self._status['unlock_time_ms']} ms / lock {self._status['lock_time_ms']} ms",
+                "ui.elv.unlock_unlock_time_ms_ms_lock_lock_2",
+                unlock_time_ms=self._status['unlock_time_ms'],
+                lock_time_ms=self._status['lock_time_ms'],
             )
         else:
             bolt_t = "—"
 
         pp_items = (
-            (tr("НОМЕР ДЕТАЛИ (F187)", "PART NUMBER (F187)"), p.get("part_number") or ident.get("part_number") or "—"),
-            (tr("ВЕРСИЯ ПО (F189)", "SW VERSION (F189)"), p.get("sw_version") or ident.get("sw_version") or "—"),
-            (tr("ОБОРУДОВАНИЕ (F191 / F1A3)", "HARDWARE (F191 / F1A3)"), hw_disp),
+            (tr("common.part_number_f187"), p.get("part_number") or ident.get("part_number") or "—"),
+            (tr("common.sw_version_f189"), p.get("sw_version") or ident.get("sw_version") or "—"),
+            (tr("common.hardware_f191_f1a3"), hw_disp),
             ("ASAM / ODX (F19E / F1A2)", asam_disp),
             ("FAZIT (F17C)", p.get("fazit") or ident.get("fazit") or "—"),
-            (tr("СЕРИЙНЫЙ НОМЕР (F18C)", "SERIAL NUMBER (F18C)"), p.get("serial") or ident.get("serial") or "—"),
-            (tr("КОДИРОВКА (0600)", "CODING (0600)"), p.get("coding_hex") or ident.get("coding_hex") or "—"),
-            (tr("ВРЕМЯ ХОДА РИГЕЛЯ (1109)", "BOLT TIMING (1109)"), bolt_t),
+            (tr("ui.elv.serial_number_f18c"), p.get("serial") or ident.get("serial") or "—"),
+            (tr("ui.elv.coding_0600"), p.get("coding_hex") or ident.get("coding_hex") or "—"),
+            (tr("ui.elv.bolt_timing_1109"), bolt_t),
         )
         for idx, (k_txt, v_txt) in enumerate(pp_items):
             r, c = divmod(idx, 2)
@@ -3089,11 +2664,8 @@ class ElvScreen(QWidget):
 
         # ── Card 2: Bootloader (FBL) Check ──
         sec_bl = self._compact_section(
-            tr("Проверка загрузчика (FBL)", "Bootloader Check (FBL)"),
-            tr(
-                "Проверяет условия для прошивки и (опционально) тестовый вход в загрузчик с автоматическим возвратом в рабочий режим.",
-                "Checks programming preconditions and optionally tests bootloader entry with automatic reset back to normal mode.",
-            ),
+            tr("ui.elv.bootloader_check_fbl"),
+            tr("ui.elv.checks_programming_preconditions_optionally_tests"),
         )
         if self._bootloader_check:
             bc = self._bootloader_check
@@ -3102,27 +2674,27 @@ class ElvScreen(QWidget):
 
             parts: list[str] = []
             if bc.get("preconditions_ok"):
-                parts.append(tr("<b>Условия прошивки (31 01 02 03):</b> соблюдены", "<b>Preconditions (31 01 02 03):</b> OK"))
+                parts.append(tr("ui.elv.preconditions_31_01_02_03_ok"))
             else:
                 err_s = html.escape(str(bc.get("preconditions_error") or bc.get("preconditions_raw_hex") or "—"))
                 parts.append(
-                    tr(f"<b>Условия прошивки (31 01 02 03):</b> {err_s}", f"<b>Preconditions (31 01 02 03):</b> {err_s}")
+                    tr("ui.elv.preconditions_31_01_02_03_err_s", err_s=err_s)
                 )
 
             if bc.get("wfs5_handshake_ok") is not None:
                 ok_w = bool(bc["wfs5_handshake_ok"])
                 parts.append(
                     tr(
-                        f"<b>Авторизация WFS5 (01A/01B):</b> {'успешно' if ok_w else 'ошибка'}",
-                        f"<b>WFS5 handshake (01A/01B):</b> {'OK' if ok_w else 'failed'}",
+                        "ui.elv.wfs5_handshake_01a_01b_ok_w",
+                        ok_w=(tr("common.ok_4") if ok_w else tr("ui.elv.failed")),
                     )
                 )
             if bc.get("programming_session_ok") is not None:
                 ok_p = bool(bc["programming_session_ok"])
                 parts.append(
                     tr(
-                        f"<b>Вход в загрузчик (10 02):</b> {'успешно' if ok_p else 'ошибка'}",
-                        f"<b>Programming session (10 02):</b> {'OK' if ok_p else 'failed'}",
+                        "ui.elv.programming_session_10_02_ok_p",
+                        ok_p=(tr("common.ok_4") if ok_p else tr("ui.elv.failed")),
                     )
                 )
             if bc.get("security_access_ok") is not None:
@@ -3131,15 +2703,16 @@ class ElvScreen(QWidget):
                 seed_s = f" (seed <code>{seed_h}</code>)" if seed_h else ""
                 parts.append(
                     tr(
-                        f"<b>Доступ SecurityAccess (27 11/12):</b> {'разблокирован' if ok_s else 'отклонен'}{seed_s}",
-                        f"<b>SecurityAccess (27 11/12):</b> {'unlocked' if ok_s else 'rejected'}{seed_s}",
+                        "ui.elv.securityaccess_27_11_12_ok_s_seed",
+                        ok_s=(tr("ui.elv.unlocked_2") if ok_s else tr("ui.elv.rejected")),
+                        seed_s=seed_s,
                     )
                 )
             co.label.setText("<br>".join(parts))
             sec_bl.body.addWidget(co)
 
         btn_pre = button(
-            tr("Проверить условия прошивки", "Check flashing preconditions"),
+            tr("ui.elv.check_flashing_preconditions"),
             slot=lambda: self.action_check_bootloader(False),
         )
         btn_pre.setEnabled(not busy)
@@ -3147,17 +2720,14 @@ class ElvScreen(QWidget):
         btn_pre.setCursor(Qt.CursorShape.PointingHandCursor)
 
         btn_bl = button(
-            tr("Проверить вход в загрузчик (FBL)", "Test bootloader entry (FBL)"),
+            tr("ui.elv.test_bootloader_entry_fbl"),
             slot=lambda: self.action_check_bootloader(True),
         )
         btn_bl.setEnabled(not busy and not bridge_blocked)
         btn_bl.setToolTip(
             self._bridge_blocked_tip()
             if bridge_blocked
-            else tr(
-                "Выполнит 10 02 + 27 11/12 и вернёт блок в рабочий режим через 11 02",
-                "Runs 10 02 + 27 11/12 and resets the ECU back to normal mode via 11 02",
-            )
+            else tr("ui.elv.runs_10_02_27_11_12_resets")
         )
         btn_bl.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -3172,11 +2742,8 @@ class ElvScreen(QWidget):
             crc_ok = bool(self._dflash_parsed.get("all_crc_ok"))
 
             sec_rec = self._compact_section(
-                tr(f"Записи памяти Data Flash ({len(recs)} блоков EEELib)", f"Data Flash Memory Records ({len(recs)} EEELib blocks)"),
-                tr(
-                    "Таблица расшифрованных записей активного пула EEELib с проверкой CRC-32.",
-                    "Decrypted records in the active EEELib pool with per-record CRC-32 check.",
-                ),
+                tr("ui.elv.data_flash_memory_records_recs_count_eeelib", recs_count=len(recs)),
+                tr("ui.elv.decrypted_records_active_eeelib_pool_per_record"),
             )
             sec_rec.head.addWidget(
                 status_readout(f"{v_cnt}/{t_cnt} CRC {'OK' if crc_ok else 'ERR'}", "ok" if crc_ok else "err"),
@@ -3202,8 +2769,8 @@ class ElvScreen(QWidget):
     def _eeelib_toggle_label(self) -> str:
         n = self._eeelib_count
         if self._show_eeelib_records:
-            return tr(f"Скрыть {n} записей", f"Hide {n} records")
-        return tr(f"Показать все {n} записей", f"Show all {n} records")
+            return tr("ui.elv.hide_n_records", n=n)
+        return tr("ui.elv.show_all_n_records", n=n)
 
     def _toggle_eeelib_records(self) -> None:
         self._show_eeelib_records = not self._show_eeelib_records
@@ -3227,11 +2794,11 @@ class ElvScreen(QWidget):
         hl.setSpacing(10)
         for text_h, stretch, fix_w in (
             ("ID", 0, 28),
-            (tr("АДРЕС", "VADDR"), 0, 62),
-            (tr("СМЕЩ.", "OFFSET"), 0, 62),
-            (tr("ФЛАГИ", "FLAGS"), 0, 108),
+            (tr("ui.elv.vaddr"), 0, 62),
+            (tr("ui.elv.offset"), 0, 62),
+            (tr("ui.elv.flags"), 0, 108),
             ("CRC-32", 0, 118),
-            (tr("ДАННЫЕ (HEX)", "DATA (HEX)"), 1, 0),
+            (tr("ui.elv.data_hex"), 1, 0),
         ):
             lbl = group_label(text_h)
             if fix_w:
@@ -3262,7 +2829,7 @@ class ElvScreen(QWidget):
             c_off.setFixedWidth(62)
             set_tone(c_off, "muted")
 
-            fl_txt = str(rec.get("flags_label") or tr("НЕТ", "MISSING"))
+            fl_txt = str(rec.get("flags_label") or tr("ui.elv.missing"))
             c_fl = QLabel(fl_txt)
             c_fl.setFont(mono_font(10))
             c_fl.setFixedWidth(108)
@@ -3270,7 +2837,7 @@ class ElvScreen(QWidget):
 
             crc_ok = bool(rec.get("crc_ok"))
             crc_hex = str(rec.get("crc_hex") or "")
-            c_crc = QLabel(f"{'OK' if crc_ok else tr('ОШБ', 'FAIL')} {crc_hex}".strip())
+            c_crc = QLabel(f"{'OK' if crc_ok else tr("ui.elv.fail")} {crc_hex}".strip())
             c_crc.setFont(mono_font(10))
             c_crc.setFixedWidth(118)
             set_tone(c_crc, "ok" if crc_ok else "err")
@@ -3298,39 +2865,32 @@ class ElvScreen(QWidget):
     def _build_page_dtc(self, lay: QVBoxLayout) -> None:
         # ── Card 1: Live UDS DTCs ──
         sec = self._compact_section(
-            tr("Память ошибок 2B ELV (UDS)", "2B ELV Fault Memory (UDS)"),
-            tr(
-                "Активные и сохранённые ошибки блока по диагностическому протоколу UDS (19 02 / 14 FF FF FF).",
-                "Active and stored control unit faults via UDS diagnostics (19 02 / 14 FF FF FF).",
-            ),
+            tr("ui.elv.2b_elv_fault_memory_uds"),
+            tr("ui.elv.active_stored_control_unit_faults_via_uds"),
         )
 
         if self._dtcs is None:
-            sec.head.addWidget(status_readout(tr("Не опрошено", "Not polled"), "muted"))
+            sec.head.addWidget(status_readout(tr("ui.elv.not_polled"), "muted"))
             sec.body.addWidget(
                 hint(
-                    tr(
-                        "Ошибки ещё не считывались. Нажмите «Считать ошибки» вверху справа.",
-                        "Fault codes have not been read yet. Click “Read fault codes” at the top right.",
-                    )
+                    tr("ui.elv.fault_codes_have_not_been_read_yet")
                 )
             )
         elif not self._dtcs:
-            sec.head.addWidget(status_readout(tr("Ошибок нет", "No faults"), "ok"))
+            sec.head.addWidget(status_readout(tr("common.no_faults"), "ok"))
             ok_box = Callout("ok")
             ok_box.label.setText(
-                tr(
-                    "<b>В памяти блока 2B ELV нет активных или сохранённых неисправностей.</b>",
-                    "<b>No active or stored fault codes in 2B ELV memory.</b>",
-                )
+                tr("ui.elv.no_active_stored_fault_codes_2b_elv")
             )
             sec.body.addWidget(ok_box)
         else:
             n_active = sum(1 for d in self._dtcs if _is_dtc_active(d))
             n_stored = len(self._dtcs) - n_active
             summary_txt = tr(
-                f"Найдено: {len(self._dtcs)} (активных: {n_active}, в памяти: {n_stored})",
-                f"Found: {len(self._dtcs)} ({n_active} active, {n_stored} stored)",
+                "ui.ars4b.diagnostics.found_dtcs_count_n_active_active_n",
+                dtcs_count=len(self._dtcs),
+                n_active=n_active,
+                n_stored=n_stored,
             )
             sec.head.addWidget(status_readout(summary_txt, "err" if n_active else "warn"))
 
@@ -3346,10 +2906,10 @@ class ElvScreen(QWidget):
             hl.setContentsMargins(14, 5, 14, 6)
             hl.setSpacing(12)
             for h_txt, stretch, fix_w in (
-                (tr("КОД ODIS", "ODIS CODE"), 0, 88),
+                (tr("common.odis_code"), 0, 88),
                 ("UDS", 0, 74),
-                (tr("СТАТУС", "STATUS"), 0, 142),
-                (tr("ОПИСАНИЕ", "DESCRIPTION"), 1, 0),
+                (tr("common.status"), 0, 142),
+                (tr("common.description"), 1, 0),
             ):
                 lbl_h = group_label(h_txt)
                 if fix_w:
@@ -3382,7 +2942,7 @@ class ElvScreen(QWidget):
                 set_tone(c1, "muted")
                 c1.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
-                st_txt = (tr("Активна", "Active") if active else tr("В памяти", "Stored")) + (f" · {st_hex}" if st_hex else "")
+                st_txt = (tr("common.active_2") if active else tr("common.stored_2")) + (f" · {st_hex}" if st_hex else "")
                 c2 = status_readout(st_txt, "err" if active else "warn")
                 c2.setFixedWidth(142)
                 c2.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -3416,14 +2976,11 @@ class ElvScreen(QWidget):
         stored = (self._dflash_parsed or {}).get("stored_dtcs") or []
         if stored:
             sec_st = self._compact_section(
-                tr("История ошибок в Data Flash (Блоки 9..28)", "Stored Fault History in Data Flash (Blocks 9..28)"),
-                tr(
-                    "Ошибки, сохранённые во внутренней энергонезависимой памяти дампа DFLASH.",
-                    "Fault entries stored inside the non-volatile DFLASH dump.",
-                ),
+                tr("ui.elv.stored_fault_history_data_flash_blocks_9"),
+                tr("ui.elv.fault_entries_stored_inside_non_volatile_dflash"),
             )
             sec_st.head.addWidget(
-                status_readout(tr(f"Записей: {len(stored)}", f"Entries: {len(stored)}"), "warn"),
+                status_readout(tr("ui.elv.entries_stored_count", stored_count=len(stored)), "warn"),
                 0,
                 Qt.AlignmentFlag.AlignVCenter,
             )
@@ -3440,10 +2997,10 @@ class ElvScreen(QWidget):
             shl.setContentsMargins(14, 5, 14, 6)
             shl.setSpacing(12)
             for h_txt, stretch, fix_w in (
-                (tr("СЛОТ / АДРЕС", "SLOT / VADDR"), 0, 108),
-                (tr("КОД ODIS", "ODIS CODE"), 0, 88),
+                (tr("ui.elv.slot_vaddr"), 0, 108),
+                (tr("common.odis_code"), 0, 88),
                 ("UDS · ST", 0, 114),
-                (tr("ОПИСАНИЕ", "DESCRIPTION"), 1, 0),
+                (tr("common.description"), 1, 0),
             ):
                 lbl_h = group_label(h_txt)
                 if fix_w:
@@ -3498,10 +3055,7 @@ class ElvScreen(QWidget):
             QMessageBox.information(
                 self,
                 "ContiTool",
-                tr(
-                    "Дамп приборной панели 17 FPK_E не открыт. Откройте его во вкладке приборной панели или нажмите «Загрузить Dflash.bin…».",
-                    "No 17 FPK_E cluster dump is currently open. Open one in the cluster tab or click “Load Dflash.bin…”.",
-                ),
+                tr("ui.elv.no_17_fpk_e_cluster_dump_currently"),
             )
             return
         self._apply_cluster_material_to_form()
@@ -3525,35 +3079,21 @@ class ElvScreen(QWidget):
         if slot_a_crc_bad:
             QMessageBox.warning(
                 self,
-                tr("Ошибка CRC ключа в дампе приборки", "Cluster Key CRC Error"),
-                tr(
-                    "В дампе 17 FPK_E не сошлась контрольная сумма (CRC) ключа Slot A (K_5).\n"
-                    "Подставлены только VIN и PowerClass — ключ K_5 не заполнен во избежание записи повреждённых данных.",
-                    "The 17 FPK_E dump has an invalid Slot A (K_5) CRC.\n"
-                    "Only VIN and PowerClass were filled — K_5 was skipped to avoid writing corrupted key data.",
-                ),
+                tr("ui.elv.cluster_key_crc_error"),
+                tr("ui.elv.17_fpk_e_dump_has_invalid_slot"),
             )
             self.note.emit(
-                tr(
-                    "Из 17 FPK_E подставлены VIN и PowerClass; ключ K_5 пропущен (ошибка CRC).",
-                    "Filled VIN and PowerClass from 17 FPK_E; K_5 skipped (invalid CRC).",
-                )
+                tr("ui.elv.filled_vin_powerclass_17_fpk_e_k")
             )
         else:
             self.note.emit(
-                tr(
-                    "Поля привязки заполнены из дампа приборной панели 17 FPK_E.",
-                    "Adaptation fields populated from 17 FPK_E cluster dump.",
-                )
+                tr("ui.elv.adaptation_fields_populated_17_fpk_e_cluster")
             )
 
     def action_load_cluster_dflash(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
-            tr(
-                "Выбрать DataFlash (Dflash.bin / EelLogical.bin) приборной панели 17 FPK_E / Kombi",
-                "Select 17 FPK_E / Kombi Instrument Cluster DataFlash (Dflash.bin / EelLogical.bin)",
-            ),
+            tr("ui.elv.select_17_fpk_e_kombi_instrument_cluster"),
             "",
             "Binary (*.bin *.raw);;All (*)",
         )
@@ -3564,23 +3104,20 @@ class ElvScreen(QWidget):
             if not (is_kombi_dflash(raw) or is_fpke_dflash(raw)):
                 QMessageBox.warning(
                     self,
-                    tr("Ошибка разбора 17 FPK_E / Kombi", "17 FPK_E / Kombi Parse Error"),
-                    tr(
-                        "Выбранный файл не распознан как DataFlash панели приборов 17 FPK_E (64 КиБ) или 17 Kombi VDD (64 / 32 КиБ / EEL 9 533 / 8 334 Б).",
-                        "The selected file is not a recognised 17 FPK_E (64 KiB) or 17 Kombi VDD (64 / 32 KiB / EEL 9,533 / 8,334 B) cluster DataFlash dump.",
-                    ),
+                    tr("ui.elv.17_fpk_e_kombi_parse_error"),
+                    tr("ui.bcm.selected_file_not_recognised_17_fpk_e"),
                 )
                 return
             mat = elv_extract_cluster_material(raw)
         except OSError as exc:
             QMessageBox.warning(
                 self,
-                tr("Ошибка чтения файла", "File Read Error"),
-                tr(f"Не удалось прочитать файл:\n{exc}", f"Failed to read file:\n{exc}"),
+                tr("ui.elv.file_read_error"),
+                tr("ui.elv.failed_read_file_exc", exc=exc),
             )
             return
         except Exception as exc:
-            QMessageBox.warning(self, tr("Ошибка разбора 17 FPK_E / Kombi", "17 FPK_E / Kombi Parse Error"), str(exc))
+            QMessageBox.warning(self, tr("ui.elv.17_fpk_e_kombi_parse_error"), str(exc))
             return
 
         self._cluster_material = mat
@@ -3632,10 +3169,7 @@ class ElvScreen(QWidget):
     def action_load_pflash_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
-            tr(
-                "Загрузить PFLASH ELV (256 КБ или сектор 0x3FC00..0x3FFFF 1 КБ) для расчёта seed10",
-                "Load ELV PFLASH (256 KB or 1 KB 0x3FC00..0x3FFFF sector) to derive seed10",
-            ),
+            tr("ui.elv.load_elv_pflash_256_kb_1_kb"),
             "",
             "Binary (*.bin *.raw);;All (*)",
         )
@@ -3647,39 +3181,31 @@ class ElvScreen(QWidget):
         except OSError as exc:
             QMessageBox.warning(
                 self,
-                tr("Ошибка чтения PFLASH", "PFLASH Read Error"),
-                tr(f"Не удалось открыть файл PFLASH:\n{exc}", f"Could not open PFLASH file:\n{exc}"),
+                tr("ui.elv.pflash_read_error"),
+                tr("ui.elv.could_not_open_pflash_file_exc", exc=exc),
             )
             return
         except Exception as exc:
-            QMessageBox.warning(self, tr("Ошибка разбора PFLASH ELV", "ELV PFLASH Parse Error"), str(exc))
+            QMessageBox.warning(self, tr("ui.elv.elv_pflash_parse_error"), str(exc))
             return
 
         if not matched:
             QMessageBox.warning(
                 self,
-                tr("PFLASH не подходит к DFLASH", "PFLASH Does Not Match DFLASH"),
-                tr(
-                    f"Ключ seed10 из файла {p.name} не прошёл проверку CRC-32 на зашифрованных блоках "
-                    "загруженного Data Flash — вероятно, этот PFLASH снят с другого блока ELV.",
-                    f"The seed10 derived from {p.name} failed CRC-32 verification on the loaded Data Flash — "
-                    "this PFLASH likely belongs to a different ELV control unit.",
-                ),
+                tr("ui.elv.pflash_does_not_match_dflash"),
+                tr("ui.elv.seed10_derived_p_name_failed_crc_32", p_name=p.name),
             )
             return
 
         s10_hex = self._active_seed10.hex().upper() if self._active_seed10 else ""
         self.note.emit(
-            tr(
-                f"Загружен PFLASH {p.name} (seed10: {s10_hex}) — расшифровка Data Flash обновлена.",
-                f"Loaded PFLASH {p.name} (seed10: {s10_hex}) — Data Flash decryption updated.",
-            )
+            tr("ui.elv.loaded_pflash_p_name_seed10_s10_hex", p_name=p.name, s10_hex=s10_hex)
         )
 
     def action_open_dflash_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
-            tr("Открыть дамп Data Flash ELV (32 КБ или 64 КБ)", "Open ELV Data Flash dump (32 KB or 64 KB)"),
+            tr("ui.elv.open_elv_data_flash_dump_32_kb"),
             "",
             "Binary (*.bin *.raw);;All (*)",
         )
@@ -3691,14 +3217,14 @@ class ElvScreen(QWidget):
         except OSError as exc:
             QMessageBox.warning(
                 self,
-                tr("Ошибка чтения файла", "File Read Error"),
-                tr(f"Не удалось открыть файл:\n{exc}", f"Could not open file:\n{exc}"),
+                tr("ui.elv.file_read_error"),
+                tr("ui.elv.could_not_open_file_exc", exc=exc),
             )
             return
         except Exception as exc:
-            QMessageBox.warning(self, tr("Ошибка разбора DFLASH ELV", "ELV DFLASH Parse Error"), str(exc))
+            QMessageBox.warning(self, tr("ui.elv.elv_dflash_parse_error"), str(exc))
             return
-        self.note.emit(tr(f"Открыт DFLASH ELV: {p.name}", f"Loaded ELV DFLASH: {p.name}"))
+        self.note.emit(tr("ui.elv.loaded_elv_dflash_p_name", p_name=p.name))
 
     def action_save_dflash(self) -> None:
         if self._dflash_bytes is None:
@@ -3710,7 +3236,7 @@ class ElvScreen(QWidget):
         )
         out, _ = QFileDialog.getSaveFileName(
             self,
-            tr("Сохранить Data Flash ELV", "Save ELV Data Flash"),
+            tr("ui.elv.save_elv_data_flash"),
             default_name,
             "Binary (*.bin)",
         )
@@ -3721,16 +3247,16 @@ class ElvScreen(QWidget):
         except OSError as exc:
             QMessageBox.warning(
                 self,
-                tr("Ошибка сохранения файла", "File Save Error"),
-                tr(f"Не удалось сохранить Data Flash:\n{exc}", f"Could not save Data Flash:\n{exc}"),
+                tr("ui.elv.file_save_error"),
+                tr("ui.elv.could_not_save_data_flash_exc", exc=exc),
             )
             return
-        self.note.emit(tr(f"Data Flash сохранён: {out}", f"Data Flash saved: {out}"))
+        self.note.emit(tr("ui.elv.data_flash_saved_out", out=out))
 
     def action_export_json(self) -> None:
         out, _ = QFileDialog.getSaveFileName(
             self,
-            tr("Экспорт отчёта ELV в JSON", "Export ELV Report JSON"),
+            tr("ui.elv.export_elv_report_json"),
             "elv_report.json",
             "JSON (*.json)",
         )
@@ -3756,11 +3282,11 @@ class ElvScreen(QWidget):
         except OSError as exc:
             QMessageBox.warning(
                 self,
-                tr("Ошибка сохранения отчёта", "Report Save Error"),
-                tr(f"Не удалось записать JSON-отчёт:\n{exc}", f"Could not write JSON report:\n{exc}"),
+                tr("ui.elv.report_save_error"),
+                tr("ui.elv.could_not_write_json_report_exc", exc=exc),
             )
             return
-        self.note.emit(tr(f"Отчёт ELV сохранён: {out}", f"ELV report saved: {out}"))
+        self.note.emit(tr("ui.elv.elv_report_saved_out", out=out))
 
     # ────────────────────────────── Form Validation & Session Creation ──────────────────────────────
 
@@ -3770,11 +3296,8 @@ class ElvScreen(QWidget):
         except OSError as exc:
             QMessageBox.warning(
                 self,
-                tr("Ошибка создания папки сессии", "Session Folder Error"),
-                tr(
-                    f"Не удалось создать папку для сохранения бэкапа и отчёта:\n{exc}",
-                    f"Could not create folder for backup and report:\n{exc}",
-                ),
+                tr("ui.elv.session_folder_error"),
+                tr("ui.elv.could_not_create_folder_backup_report_exc", exc=exc),
             )
             return None
 
@@ -3783,20 +3306,17 @@ class ElvScreen(QWidget):
         vin = self._draft_vin.strip().upper()
         if len(vin) != 17 or not all(0x20 <= ord(c) < 0x7F for c in vin):
             raise ValueError(
-                tr(
-                    "VIN должен содержать ровно 17 латинских букв/цифр (ASCII).",
-                    "VIN must be exactly 17 printable ASCII characters.",
-                )
+                tr("ui.elv.vin_must_be_exactly_17_printable_ascii")
             )
         new_k5 = _validate_hex_exact(
             self._draft_new_k5,
             16,
-            tr("Новый ключ K_5 / Slot A", "New K_5 / Slot A key"),
+            tr("ui.elv.new_k_5_slot_key"),
         )
         pc_txt = self._draft_power_class.strip()
         if not pc_txt:
             raise ValueError(
-                tr("Укажите PowerClass в HEX (например 6F или 76).", "Enter PowerClass in hex (e.g. 6F or 76).")
+                tr("ui.elv.enter_powerclass_hex_e_g_6f_76")
             )
         pc = _parse_hex_byte(pc_txt, "PowerClass")
         cfg = _parse_hex_byte(self._draft_cfg.strip() or "80", "Config")
@@ -3804,14 +3324,14 @@ class ElvScreen(QWidget):
 
         cur_k5_raw = _clean_hex(self._draft_cur_k5)
         cur_k5 = (
-            _validate_hex_exact(cur_k5_raw, 16, tr("Текущий ключ K_5 защёлки", "Current ELV K_5 key"))
+            _validate_hex_exact(cur_k5_raw, 16, tr("ui.elv.current_elv_k_5_key"))
             if cur_k5_raw
             else None
         )
 
         off_idac_raw = _clean_hex(self._draft_offline_idac)
         if off_idac_raw and require_idac_check:
-            off_idac = _validate_hex_exact(off_idac_raw, 2, tr("ID приборки (IDac)", "Cluster ID (IDac)"))
+            off_idac = _validate_hex_exact(off_idac_raw, 2, tr("ui.elv.cluster_id_idac"))
         else:
             off_idac = off_idac_raw.upper() or None
 
@@ -3821,14 +3341,8 @@ class ElvScreen(QWidget):
         if self._via_gateway and not self._gateway_bridge and cur_k5 is None:
             QMessageBox.warning(
                 self,
-                tr("Требуется текущий ключ K_5", "Current K_5 Key Required"),
-                tr(
-                    "При работе через шлюз J533 без RAM-моста программа не может автоматически считать "
-                    "текущий ключ K_5 из Data Flash.\n\n"
-                    "Введите текущий ключ K_5 защёлки (32 HEX) вручную или подключите ELV напрямую к шине Komfort CAN.",
-                    "Via a J533 gateway without RAM-Bridge, ContiTool cannot auto-read the current K_5 from Data Flash.\n\n"
-                    "Enter the current ELV K_5 key (32 hex) manually or connect ELV directly to Komfort CAN.",
-                ),
+                tr("ui.elv.current_k_5_key_required"),
+                tr("ui.elv.via_j533_gateway_without_ram_bridge_contitool"),
             )
             return False
         return True
@@ -3853,7 +3367,7 @@ class ElvScreen(QWidget):
             )
 
         self.runner.run_task(
-            tr("Опрос статуса ELV (2B)", "Poll ELV (2B) Status"),
+            tr("ui.elv.poll_elv_2b_status"),
             lambda rep: can_elv_status(
                 port,
                 interface=iface,
@@ -3871,7 +3385,7 @@ class ElvScreen(QWidget):
         if self._via_gateway and not self._gateway_bridge:
             QMessageBox.warning(
                 self,
-                tr("Чтение DFLASH недоступно", "DFLASH Read Unavailable"),
+                tr("ui.elv.dflash_read_unavailable"),
                 self._bridge_blocked_tip(),
             )
             return
@@ -3912,7 +3426,7 @@ class ElvScreen(QWidget):
             )
 
         self.runner.run_task(
-            tr("Чтение 32 КБ Data Flash ELV", "Read 32 KB ELV Data Flash"),
+            tr("ui.elv.read_32_kb_elv_data_flash"),
             _task,
             on_success=_done,
         )
@@ -3924,7 +3438,7 @@ class ElvScreen(QWidget):
         if self._via_gateway and not self._gateway_bridge:
             QMessageBox.warning(
                 self,
-                tr("Чтение DFLASH недоступно", "DFLASH Read Unavailable"),
+                tr("ui.elv.dflash_read_unavailable"),
                 self._bridge_blocked_tip(),
             )
             return
@@ -3961,36 +3475,33 @@ class ElvScreen(QWidget):
             blocks = an.get("blocks") or []
             used = an.get("used_blocks") or []
             saved = res.get("saved_files") or {}
-            used_txt = ", ".join(str(i) for i in used) or tr("нет", "none")
+            used_txt = ", ".join(str(i) for i in used) or tr("common.none")
             lines = [
                 tr(
-                    f"Считано {an.get('size', 0)} Б Data Flash блока ELV на ST SPC560D "
-                    f"(Marquardt {ELV_SPC_SYSTEM_NAME}) с адреса 0x{ELV_SPC_DFLASH_BASE_ADDR:08X}.",
-                    f"Read {an.get('size', 0)} B of Data Flash from an ST SPC560D ELV "
-                    f"(Marquardt {ELV_SPC_SYSTEM_NAME}) at 0x{ELV_SPC_DFLASH_BASE_ADDR:08X}.",
+                    "ui.elv.read_size_b_data_flash_st_spc560d",
+                    size=an.get('size', 0),
+                    elv_spc_system_name=ELV_SPC_SYSTEM_NAME,
+                    elv_spc_dflash_base_addr=f'{ELV_SPC_DFLASH_BASE_ADDR:08X}',
                 ),
                 f"SHA-256: {an.get('sha256', '')}",
-                tr(
-                    f"Занятые блоки: {used_txt} (из {len(blocks)}).",
-                    f"Used blocks: {used_txt} (of {len(blocks)}).",
-                ),
+                tr("ui.elv.used_blocks_used_txt_blocks_count", used_txt=used_txt, blocks_count=len(blocks)),
             ]
             if saved.get("dflash"):
-                lines.append(tr(f"Дамп: {saved['dflash']}", f"Dump: {saved['dflash']}"))
+                lines.append(tr("ui.elv.dump_dflash", dflash=saved['dflash']))
             if saved.get("report"):
-                lines.append(tr(f"Отчёт: {saved['report']}", f"Report: {saved['report']}"))
+                lines.append(tr("ui.elv.report_report", report=saved['report']))
             note_txt = str(an.get("note") or "")
             if note_txt:
                 lines.append(note_txt)
             QMessageBox.information(
                 self,
-                tr("Data Flash ELV SPC560D считан", "SPC560D ELV Data Flash Read"),
+                tr("ui.elv.spc560d_elv_data_flash_read"),
                 "\n\n".join(lines),
             )
-            self.note.emit(tr("Data Flash ELV SPC560D сохранён", "SPC560D ELV Data Flash saved"))
+            self.note.emit(tr("ui.elv.spc560d_elv_data_flash_saved"))
 
         self.runner.run_task(
-            tr("Чтение 64 КБ Data Flash ELV SPC560D", "Read 64 KB SPC560D ELV Data Flash"),
+            tr("ui.elv.read_64_kb_spc560d_elv_data_flash"),
             _task,
             on_success=_done,
         )
@@ -4002,7 +3513,7 @@ class ElvScreen(QWidget):
         if self._via_gateway and not self._gateway_bridge:
             QMessageBox.warning(
                 self,
-                tr("Чтение IDp недоступно", "IDp Read Unavailable"),
+                tr("ui.elv.idp_read_unavailable"),
                 self._bridge_blocked_tip(),
             )
             return
@@ -4012,9 +3523,9 @@ class ElvScreen(QWidget):
             cur_k5_raw = _clean_hex(self._draft_cur_k5)
             if cur_k5_raw:
                 try:
-                    cur_k5 = _validate_hex_exact(cur_k5_raw, 16, tr("Текущий ключ K_5 защёлки", "Current ELV K_5 key"))
+                    cur_k5 = _validate_hex_exact(cur_k5_raw, 16, tr("ui.elv.current_elv_k_5_key"))
                 except ValueError as exc:
-                    QMessageBox.warning(self, tr("Проверьте ключ K_5", "Check K_5 Key"), str(exc))
+                    QMessageBox.warning(self, tr("ui.elv.check_k_5_key"), str(exc))
                     return
 
         if not ensure_ready(self.conn, self):
@@ -4082,14 +3593,11 @@ class ElvScreen(QWidget):
             self.changed.emit()
             if idp_val:
                 self.note.emit(
-                    tr(
-                        f"IDp (MAC ELV) = {idp_val} успешно считан и подтверждён по WFS5 0x01B/0x01A.",
-                        f"IDp (ELV MAC) = {idp_val} read and verified via WFS5 0x01B/0x01A.",
-                    )
+                    tr("ui.elv.idp_elv_mac_idp_val_read_verified", idp_val=idp_val)
                 )
 
         self.runner.run_task(
-            tr("Чтение IDp (MAC ELV) по WFS5", "Read IDp (ELV MAC) via WFS5"),
+            tr("ui.elv.read_idp_elv_mac_via_wfs5"),
             lambda rep: can_elv_read_idp(
                 port,
                 current_k5=cur_k5,
@@ -4112,7 +3620,7 @@ class ElvScreen(QWidget):
         try:
             vin, new_k5, pc, cfg, brand, cur_k5, _ = self._parse_adapt_form(require_idac_check=False)
         except ValueError as exc:
-            QMessageBox.warning(self, tr("Проверьте поля привязки", "Check Adaptation Fields"), str(exc))
+            QMessageBox.warning(self, tr("ui.elv.check_adaptation_fields"), str(exc))
             return
         if not self._check_gateway_cur_k5_available(cur_k5):
             return
@@ -4121,17 +3629,14 @@ class ElvScreen(QWidget):
 
         uses_bridge = bool(self._via_gateway and self._gateway_bridge and cur_k5 is None)
         dlg = ElvConfirmWriteDialog(
-            title=tr("Привязка ELV к автомобилю (2E 02E2)", "Adapt ELV to Vehicle (2E 02E2)"),
-            subtitle=tr(
-                "Запись новых VIN, ключа K_5 и PowerClass по CAN (привязка приборки IDac сбросится в автообучение).",
-                "Write new VIN, K_5 key, and PowerClass over CAN (cluster IDac resets to auto-learn).",
-            ),
+            title=tr("ui.elv.adapt_elv_vehicle_2e_02e2"),
+            subtitle=tr("ui.elv.write_new_vin_k_5_key_powerclass"),
             summary_html=(
                 f"<b>VIN:</b> <code>{html.escape(vin)}</code><br>"
-                f"<b>{tr('Новый ключ K_5 / Slot A', 'New K_5 / Slot A')}:</b> <code>{html.escape(new_k5)}</code><br>"
+                f"<b>{tr("ui.elv.new_k_5_slot")}:</b> <code>{html.escape(new_k5)}</code><br>"
                 f"<b>PowerClass / Config / Brand:</b> <code>0x{pc:02X}</code> / <code>0x{cfg:02X}</code> / <code>0x{brand:02X}</code>"
             ),
-            action_label=tr("Привязать по CAN", "Adapt over CAN"),
+            action_label=tr("ui.elv.adapt_over_can"),
             via_gateway=self._via_gateway,
             uses_bridge=uses_bridge,
             is_02e2=True,
@@ -4192,10 +3697,7 @@ class ElvScreen(QWidget):
                 self.changed.emit()
                 idp_note = f" (IDp: {self._recovered_idp_hex})" if self._recovered_idp_hex else ""
                 self.note.emit(
-                    tr(
-                        f"ELV успешно привязана к автомобилю (2E 02E2){idp_note}.",
-                        f"ELV adapted to vehicle successfully (2E 02E2){idp_note}.",
-                    )
+                    tr("ui.elv.elv_adapted_vehicle_successfully_2e_02e2_idp", idp_note=idp_note)
                 )
             else:
                 if (self._verify_02f9 or {}).get("match"):
@@ -4203,17 +3705,12 @@ class ElvScreen(QWidget):
                 self._refresh_all()
                 self.changed.emit()
                 mode_after = elv_mode_label(self._status.get("mode"))
-                msg = tr(
-                    f"Запись 2E 02E2 выполнена, но проверка после записи не пройдена.\n"
-                    f"Текущий режим: {mode_after}. Проверьте статус и повторите чтение DFLASH.",
-                    f"2E 02E2 write finished, but post-write verification did not pass.\n"
-                    f"Current mode: {mode_after}. Check ECU status and re-read DFLASH.",
-                )
+                msg = tr("ui.elv.2e_02e2_write_finished_but_post_write", mode_after=mode_after)
                 self.note.emit(msg.replace("\n", " "))
-                QMessageBox.warning(self, tr("Проверка после привязки не пройдена", "Post-Adaptation Verification Failed"), msg)
+                QMessageBox.warning(self, tr("ui.elv.post_adaptation_verification_failed"), msg)
 
         self.runner.run_task(
-            tr("Привязка ELV (2E 02E2)", "Adapt ELV (2E 02E2)"),
+            tr("ui.elv.adapt_elv_2e_02e2"),
             _task,
             on_success=_done,
         )
@@ -4234,13 +3731,13 @@ class ElvScreen(QWidget):
                 seed10=self._active_seed10,
             )
         except Exception as exc:
-            QMessageBox.warning(self, tr("Ошибка сборки DFLASH", "DFLASH Rebuild Error"), str(exc))
+            QMessageBox.warning(self, tr("ui.elv.dflash_rebuild_error"), str(exc))
             return
 
         suffix = "64k" if len(rebuilt) == ELV_DFLASH_RAW64K_SIZE else "32k"
         out, _ = QFileDialog.getSaveFileName(
             self,
-            tr("Сохранить адаптированный DFLASH ELV", "Save Adapted ELV DFLASH"),
+            tr("ui.elv.save_adapted_elv_dflash"),
             f"elv_adapted_{vin}_{suffix}.bin",
             "Binary (*.bin)",
         )
@@ -4251,11 +3748,11 @@ class ElvScreen(QWidget):
         except OSError as exc:
             QMessageBox.warning(
                 self,
-                tr("Ошибка сохранения файла", "File Save Error"),
-                tr(f"Не удалось сохранить файл:\n{exc}", f"Could not save file:\n{exc}"),
+                tr("ui.elv.file_save_error"),
+                tr("ui.elv.could_not_save_file_exc", exc=exc),
             )
             return
-        self.note.emit(tr(f"Адаптированный DFLASH сохранён: {out}", f"Adapted DFLASH saved: {out}"))
+        self.note.emit(tr("ui.elv.adapted_dflash_saved_out", out=out))
 
     def action_can_virginize(self) -> None:
         if self.runner.is_busy:
@@ -4264,18 +3761,18 @@ class ElvScreen(QWidget):
         try:
             cur_k5_raw = _clean_hex(self._draft_cur_k5)
             cur_k5 = (
-                _validate_hex_exact(cur_k5_raw, 16, tr("Текущий ключ K_5 защёлки", "Current ELV K_5 key"))
+                _validate_hex_exact(cur_k5_raw, 16, tr("ui.elv.current_elv_k_5_key"))
                 if cur_k5_raw
                 else None
             )
             vir_k5_raw = _clean_hex(self._draft_virgin_k5)
             vir_k5 = (
-                _validate_hex_exact(vir_k5_raw, 16, tr("Транспортный ключ Virgin K_5", "Virgin transport K_5"))
+                _validate_hex_exact(vir_k5_raw, 16, tr("ui.elv.virgin_transport_k_5"))
                 if vir_k5_raw
                 else None
             )
         except ValueError as exc:
-            QMessageBox.warning(self, tr("Проверьте ключи", "Check Key Fields"), str(exc))
+            QMessageBox.warning(self, tr("ui.elv.check_key_fields"), str(exc))
             return
 
         if not self._check_gateway_cur_k5_available(cur_k5):
@@ -4284,18 +3781,12 @@ class ElvScreen(QWidget):
             return
 
         uses_bridge = bool(self._via_gateway and self._gateway_bridge and cur_k5 is None)
-        vir_disp = html.escape(vir_k5) if vir_k5 else tr("сохранить текущий K_5", "keep current K_5")
+        vir_disp = html.escape(vir_k5) if vir_k5 else tr("ui.elv.keep_current_k_5")
         dlg = ElvConfirmWriteDialog(
-            title=tr("Сброс ELV в Virgin (Mode 2 → Mode 1)", "Virginize ELV (Mode 2 → Mode 1)"),
-            subtitle=tr(
-                "Сброс по CAN (2E 02E2): VIN станет '---', PowerClass = 0x00, Mode = 1, IDac = 0x00.",
-                "Factory reset over CAN (2E 02E2): VIN becomes '---', PowerClass = 0x00, Mode = 1, IDac = 0x00.",
-            ),
-            summary_html=tr(
-                f"<b>Транспортный ключ Virgin K_5:</b> <code>{vir_disp}</code>",
-                f"<b>Virgin transport K_5:</b> <code>{vir_disp}</code>",
-            ),
-            action_label=tr("Сбросить в Virgin", "Virginize ELV"),
+            title=tr("ui.elv.virginize_elv_mode_2_mode_1"),
+            subtitle=tr("ui.elv.factory_reset_over_can_2e_02e2_vin"),
+            summary_html=tr("ui.elv.virgin_transport_k_5_vir_disp", vir_disp=vir_disp),
+            action_label=tr("ui.elv.virginize_elv"),
             via_gateway=self._via_gateway,
             uses_bridge=uses_bridge,
             is_02e2=True,
@@ -4349,24 +3840,19 @@ class ElvScreen(QWidget):
                     self._draft_cur_k5 = str(res["virgin_k5_hex"]).upper()
                 self._refresh_all()
                 self.changed.emit()
-                self.note.emit(tr("ELV сброшена в состояние новой (Virgin, Mode 1).", "ELV reset to Virgin state (Mode 1)."))
+                self.note.emit(tr("ui.elv.elv_reset_virgin_state_mode_1"))
             else:
                 if (self._verify_02f9 or {}).get("match") and res.get("virgin_k5_hex"):
                     self._draft_cur_k5 = str(res["virgin_k5_hex"]).upper()
                 self._refresh_all()
                 self.changed.emit()
                 mode_after = elv_mode_label(self._status.get("mode"))
-                msg = tr(
-                    f"Команда сброса Virgin выполнена, но проверка после записи не подтвердила Mode 1.\n"
-                    f"Текущий режим: {mode_after}.",
-                    f"Virgin reset command completed, but post-write verification did not confirm Mode 1.\n"
-                    f"Current mode: {mode_after}.",
-                )
+                msg = tr("ui.elv.virgin_reset_command_completed_but_post_write", mode_after=mode_after)
                 self.note.emit(msg.replace("\n", " "))
-                QMessageBox.warning(self, tr("Проверка Virgin не пройдена", "Virgin Verification Failed"), msg)
+                QMessageBox.warning(self, tr("ui.elv.virgin_verification_failed"), msg)
 
         self.runner.run_task(
-            tr("Сброс ELV в Virgin (2E 02E2)", "Virginize ELV (2E 02E2)"),
+            tr("ui.elv.virginize_elv_2e_02e2"),
             _task,
             on_success=_done,
         )
@@ -4378,19 +3864,19 @@ class ElvScreen(QWidget):
         try:
             vir_k5_raw = _clean_hex(self._draft_virgin_k5)
             vir_k5 = (
-                _validate_hex_exact(vir_k5_raw, 16, tr("Транспортный ключ Virgin K_5", "Virgin transport K_5"))
+                _validate_hex_exact(vir_k5_raw, 16, tr("ui.elv.virgin_transport_k_5"))
                 if vir_k5_raw
                 else None
             )
             rebuilt = elv_virginize_dflash(self._dflash_bytes, virgin_k5=vir_k5, seed10=self._active_seed10)
         except Exception as exc:
-            QMessageBox.warning(self, tr("Ошибка сборки Virgin DFLASH", "Virgin DFLASH Error"), str(exc))
+            QMessageBox.warning(self, tr("ui.elv.virgin_dflash_error"), str(exc))
             return
 
         suffix = "64k" if len(rebuilt) == ELV_DFLASH_RAW64K_SIZE else "32k"
         out, _ = QFileDialog.getSaveFileName(
             self,
-            tr("Сохранить Virgin DFLASH ELV", "Save Virgin ELV DFLASH"),
+            tr("ui.elv.save_virgin_elv_dflash"),
             f"elv_virgin_{suffix}.bin",
             "Binary (*.bin)",
         )
@@ -4401,11 +3887,11 @@ class ElvScreen(QWidget):
         except OSError as exc:
             QMessageBox.warning(
                 self,
-                tr("Ошибка сохранения файла", "File Save Error"),
-                tr(f"Не удалось сохранить файл:\n{exc}", f"Could not save file:\n{exc}"),
+                tr("ui.elv.file_save_error"),
+                tr("ui.elv.could_not_save_file_exc", exc=exc),
             )
             return
-        self.note.emit(tr(f"Virgin DFLASH сохранён: {out}", f"Virgin DFLASH saved: {out}"))
+        self.note.emit(tr("ui.elv.virgin_dflash_saved_out", out=out))
 
     def action_can_reset_idac(self) -> None:
         if self.runner.is_busy:
@@ -4414,12 +3900,12 @@ class ElvScreen(QWidget):
         try:
             cur_k5_raw = _clean_hex(self._draft_cur_k5)
             cur_k5 = (
-                _validate_hex_exact(cur_k5_raw, 16, tr("Текущий ключ K_5 защёлки", "Current ELV K_5 key"))
+                _validate_hex_exact(cur_k5_raw, 16, tr("ui.elv.current_elv_k_5_key"))
                 if cur_k5_raw
                 else None
             )
         except ValueError as exc:
-            QMessageBox.warning(self, tr("Проверьте ключ K_5", "Check K_5 Key"), str(exc))
+            QMessageBox.warning(self, tr("ui.elv.check_k_5_key"), str(exc))
             return
 
         if not self._check_gateway_cur_k5_available(cur_k5):
@@ -4429,16 +3915,10 @@ class ElvScreen(QWidget):
 
         uses_bridge = bool(self._via_gateway and self._gateway_bridge and cur_k5 is None)
         dlg = ElvConfirmWriteDialog(
-            title=tr("Отвязать ELV от приборной панели (2E 02E1)", "Unlink ELV from Cluster (2E 02E1)"),
-            subtitle=tr(
-                "Сбросит статус обучения приборки (0xAA → 0x00), не меняя VIN, ключ K_5 и PowerClass.",
-                "Resets cluster learning status (0xAA → 0x00) without modifying VIN, K_5, or PowerClass.",
-            ),
-            summary_html=tr(
-                "Отправляет <code>22 02E0</code> → <code>2E 02E1 [CRC16] 04 80</code> в режиме Adapted (Mode 2).",
-                "Sends <code>22 02E0</code> → <code>2E 02E1 [CRC16] 04 80</code> in Adapted mode (Mode 2).",
-            ),
-            action_label=tr("Сбросить привязку приборки", "Reset cluster link"),
+            title=tr("ui.elv.unlink_elv_cluster_2e_02e1"),
+            subtitle=tr("ui.elv.resets_cluster_learning_status_0xaa_0x00_without"),
+            summary_html=tr("ui.elv.sends_22_02e0_2e_02e1_crc16_04"),
+            action_label=tr("ui.elv.reset_cluster_link"),
             via_gateway=self._via_gateway,
             uses_bridge=uses_bridge,
             is_02e2=False,
@@ -4508,21 +3988,15 @@ class ElvScreen(QWidget):
             if res.get("ok"):
                 idp_note = f" (IDp: {idp_val})" if idp_val else ""
                 self.note.emit(
-                    tr(
-                        f"Привязка приборки (IDac) сброшена в автообучение{idp_note}.",
-                        f"Cluster link (IDac) reset to auto-learn{idp_note}.",
-                    )
+                    tr("ui.elv.cluster_link_idac_reset_auto_learn_idp", idp_note=idp_note)
                 )
             else:
-                msg = tr(
-                    "Команда 2E 02E1 выполнена, но флаг привязки приборки (DID 0x02EE) остался активным.",
-                    "2E 02E1 command completed, but the cluster-locked flag (DID 0x02EE) remained set.",
-                )
+                msg = tr("ui.elv.2e_02e1_command_completed_but_cluster_locked")
                 self.note.emit(msg)
-                QMessageBox.warning(self, tr("Проверка сброса IDac не пройдена", "IDac Reset Verification Failed"), msg)
+                QMessageBox.warning(self, tr("ui.elv.idac_reset_verification_failed"), msg)
 
         self.runner.run_task(
-            tr("Сброс привязки приборки ELV (2E 02E1)", "Reset ELV Cluster Link (2E 02E1)"),
+            tr("ui.elv.reset_elv_cluster_link_2e_02e1"),
             _task,
             on_success=_done,
         )
@@ -4535,7 +4009,7 @@ class ElvScreen(QWidget):
         if enter_programming and self._via_gateway and not self._gateway_bridge:
             QMessageBox.warning(
                 self,
-                tr("Тест загрузчика недоступен", "Bootloader Test Unavailable"),
+                tr("ui.elv.bootloader_test_unavailable"),
                 self._bridge_blocked_tip(),
             )
             return
@@ -4545,9 +4019,9 @@ class ElvScreen(QWidget):
             cur_k5_raw = _clean_hex(self._draft_cur_k5)
             if cur_k5_raw:
                 try:
-                    cur_k5 = _validate_hex_exact(cur_k5_raw, 16, tr("Текущий ключ K_5 защёлки", "Current ELV K_5 key"))
+                    cur_k5 = _validate_hex_exact(cur_k5_raw, 16, tr("ui.elv.current_elv_k_5_key"))
                 except ValueError as exc:
-                    QMessageBox.warning(self, tr("Проверьте ключ K_5", "Check K_5 Key"), str(exc))
+                    QMessageBox.warning(self, tr("ui.elv.check_k_5_key"), str(exc))
                     return
 
         if not ensure_ready(self.conn, self):
@@ -4556,15 +4030,8 @@ class ElvScreen(QWidget):
         if enter_programming:
             ans = QMessageBox.question(
                 self,
-                tr("Тест входа в загрузчик (FBL)", "Test Bootloader Entry (FBL)"),
-                tr(
-                    "Программа переведёт защёлку ELV в сессию программирования (10 02), "
-                    "проверит разблокировку SecurityAccess (27 11/12) и перезапустит блок обратно в рабочий режим (11 02).\n\n"
-                    "Продолжить?",
-                    "ContiTool will switch the ELV into Programming Session (10 02), "
-                    "verify bootloader SecurityAccess (27 11/12), and reset the ECU back to normal mode (11 02).\n\n"
-                    "Continue?",
-                ),
+                tr("ui.elv.test_bootloader_entry_fbl_2"),
+                tr("ui.elv.contitool_will_switch_elv_into_programming_session"),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel,
             )
@@ -4588,10 +4055,10 @@ class ElvScreen(QWidget):
                 return
             self._bootloader_check = dict(res)
             self._refresh_all()
-            self.note.emit(tr("Проверка загрузчика ELV завершена.", "ELV bootloader check completed."))
+            self.note.emit(tr("ui.elv.elv_bootloader_check_completed"))
 
         self.runner.run_task(
-            tr("Проверка загрузчика ELV", "ELV Bootloader Check"),
+            tr("ui.elv.elv_bootloader_check"),
             lambda rep: can_elv_check_bootloader(
                 port,
                 current_k5=cur_k5,
@@ -4619,10 +4086,10 @@ class ElvScreen(QWidget):
                 return
             self._dtcs = list(res.get("dtcs") or [])
             self._refresh_all()
-            self.note.emit(tr("Ошибки 2B ELV очищены.", "2B ELV fault codes cleared."))
+            self.note.emit(tr("ui.elv.2b_elv_fault_codes_cleared"))
 
         self.runner.run_task(
-            tr("Очистка ошибок ELV", "Clear ELV DTCs"),
+            tr("ui.elv.clear_elv_dtcs"),
             lambda rep: can_elv_clear_dtc(
                 port,
                 interface=iface,

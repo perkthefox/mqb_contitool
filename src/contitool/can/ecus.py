@@ -15,9 +15,13 @@ import dataclasses
 import time
 from typing import Any
 
-from contitool.can.bridge import BRIDGE_NATIVE_INTERFACES, bridge_bus_label, bridge_bus_ok
+from contitool.can.bridge import (
+    BRIDGE_NATIVE_INTERFACES,
+    bridge_bus_label,
+    bridge_bus_ok,
+)
 from contitool.can.transport import J533CanLink
-from contitool.i18n import tr
+from contitool.i18n import localized, source_text, tr
 from contitool.progress import NULL_REPORTER, OperationReporter
 
 
@@ -41,11 +45,11 @@ class EcuSpec:
 
     @property
     def name(self) -> str:
-        return tr(self.name_ru, self.name_en)
+        return localized(self.name_ru, self.name_en)
 
     @property
     def short_name(self) -> str:
-        return tr(self.short_ru, self.short_en)
+        return localized(self.short_ru, self.short_en)
 
 
 ECU_SPECS: tuple[EcuSpec, ...] = (
@@ -54,10 +58,10 @@ ECU_SPECS: tuple[EcuSpec, ...] = (
         diag_addr="19",
         uds_tx_id=0x710,
         uds_rx_id=0x77A,
-        name_ru="Шлюз J533 (19)",
-        name_en="J533 Gateway (19)",
-        short_ru="Шлюз J533",
-        short_en="J533 Gateway",
+        name_ru=source_text("labels.can.ecus.j533_gateway_19", "ru"),
+        name_en=source_text("labels.can.ecus.j533_gateway_19", "en"),
+        short_ru=source_text("labels.can.ecus.j533_gateway", "ru"),
+        short_en=source_text("labels.can.ecus.j533_gateway", "en"),
         is_gateway=True,
         gateway_channel=None,
         needs_bridge_for_memory=False,
@@ -69,10 +73,10 @@ ECU_SPECS: tuple[EcuSpec, ...] = (
         diag_addr="17",
         uds_tx_id=0x714,
         uds_rx_id=0x77E,
-        name_ru="Панель приборов Kombi / FPK_E (17)",
-        name_en="Kombi / FPK_E Instrument Cluster (17)",
-        short_ru="Панель приборов",
-        short_en="FPK_E Cluster",
+        name_ru=source_text("labels.can.ecus.kombi_fpk_e_instrument_cluster_17", "ru"),
+        name_en=source_text("labels.can.ecus.kombi_fpk_e_instrument_cluster_17", "en"),
+        short_ru=source_text("labels.can.ecus.fpk_e_cluster", "ru"),
+        short_en=source_text("labels.can.ecus.fpk_e_cluster", "en"),
         is_gateway=False,
         gateway_channel=0,  # Komfort CAN (RSCAN0 ch0, STB=P11_12)
         needs_bridge_for_memory=True,
@@ -84,8 +88,8 @@ ECU_SPECS: tuple[EcuSpec, ...] = (
         diag_addr="17",
         uds_tx_id=0x714,
         uds_rx_id=0x77E,
-        name_ru="Панель приборов Kombi VDD (17)",
-        name_en="Kombi VDD Instrument Cluster (17)",
+        name_ru=source_text("labels.can.ecus.kombi_vdd_instrument_cluster_17", "ru"),
+        name_en=source_text("labels.can.ecus.kombi_vdd_instrument_cluster_17", "en"),
         short_ru="Kombi VDD (17)",
         short_en="Kombi VDD (17)",
         is_gateway=False,
@@ -99,8 +103,8 @@ ECU_SPECS: tuple[EcuSpec, ...] = (
         diag_addr="09",
         uds_tx_id=0x70E,
         uds_rx_id=0x778,
-        name_ru="Блок бортовой сети BCM / J519 (09)",
-        name_en="Central Electrics BCM / J519 (09)",
+        name_ru=source_text("labels.can.ecus.central_electrics_bcm_j519_09", "ru"),
+        name_en=source_text("labels.can.ecus.central_electrics_bcm_j519_09", "en"),
         short_ru="BCM (09)",
         short_en="BCM (09)",
         is_gateway=False,
@@ -114,10 +118,10 @@ ECU_SPECS: tuple[EcuSpec, ...] = (
         diag_addr="13",
         uds_tx_id=0x757,
         uds_rx_id=0x7C1,
-        name_ru="Радар ACC / J428 (13)",
-        name_en="ACC Radar / J428 (13)",
-        short_ru="Радар ACC (13)",
-        short_en="ACC Radar (13)",
+        name_ru=source_text("labels.can.ecus.acc_radar_j428_13", "ru"),
+        name_en=source_text("labels.can.ecus.acc_radar_j428_13", "en"),
+        short_ru=source_text("labels.can.ecus.acc_radar_13", "ru"),
+        short_en=source_text("labels.can.ecus.acc_radar_13", "en"),
         is_gateway=False,
         gateway_channel=2,  # Extended CAN (RSCAN0 ch2, STB=P0_6)
         needs_bridge_for_memory=True,
@@ -129,10 +133,10 @@ ECU_SPECS: tuple[EcuSpec, ...] = (
         diag_addr="13",
         uds_tx_id=0x757,
         uds_rx_id=0x7C1,
-        name_ru="Радар ACC Continental ARS4B (13)",
-        name_en="Continental ARS4B ACC Radar (13)",
-        short_ru="Радар ARS4B (13)",
-        short_en="ARS4B Radar (13)",
+        name_ru=source_text("labels.can.ecus.continental_ars4b_acc_radar_13", "ru"),
+        name_en=source_text("labels.can.ecus.continental_ars4b_acc_radar_13", "en"),
+        short_ru=source_text("labels.can.ecus.ars4b_radar_13", "ru"),
+        short_en=source_text("labels.can.ecus.ars4b_radar_13", "en"),
         is_gateway=False,
         gateway_channel=2,  # Extended CAN (RSCAN0 ch2, STB=P0_6)
         needs_bridge_for_memory=True,
@@ -144,8 +148,8 @@ ECU_SPECS: tuple[EcuSpec, ...] = (
         diag_addr="2B",
         uds_tx_id=0x731,
         uds_rx_id=0x79B,
-        name_ru="Блокиратор руля ELV / J764 (2B)",
-        name_en="Steering Column Lock ELV / J764 (2B)",
+        name_ru=source_text("labels.can.ecus.steering_column_lock_elv_j764_2b", "ru"),
+        name_en=source_text("labels.can.ecus.steering_column_lock_elv_j764_2b", "en"),
         short_ru="ELV (2B)",
         short_en="ELV (2B)",
         is_gateway=False,
@@ -168,6 +172,46 @@ def get_ecu_spec(kind: str) -> EcuSpec:
     if key not in ECU_SPEC_BY_KIND:
         raise ValueError(f"Unknown ECU kind: {kind!r} (expected one of {tuple(ECU_SPEC_BY_KIND)})")
     return ECU_SPEC_BY_KIND[key]
+
+
+def cluster_support_info(
+    kind: str,
+    ident: list[dict[str, str]],
+    *,
+    f187: str | None = None,
+    f189: str | None = None,
+) -> dict[str, Any]:
+    """Keep the scan, confirmation and workspace consistent for either address 17 selection."""
+    from contitool.core.fpke import fpke_is_non_continental, fpke_support_info
+    from contitool.core.kombi import kombi_support_info
+
+    # A specific target selected before the scan is not evidence of the cluster's manufacturer.
+    if kind == "kombi" and not fpke_is_non_continental(ident):
+        return kombi_support_info(ident, f187=f187, f189=f189)
+    return fpke_support_info(ident, f187=f187, f189=f189)
+
+
+def slave_support_info(kind: str, ident: list[dict[str, str]]) -> dict[str, Any] | None:
+    """Derive a support verdict from an existing passport without starting another scan."""
+    if kind in ("fpke", "kombi"):
+        return cluster_support_info(kind, ident)
+    if kind == "bcm":
+        from contitool.core.bcm import bcm_support_info
+
+        return bcm_support_info(ident)
+    if kind == "mrr":
+        from contitool.core.mrr import mrr_support_info
+
+        return mrr_support_info(ident)
+    if kind == "ars4b":
+        from contitool.core.ars4b import ars4b_support_info
+
+        return ars4b_support_info(ident)
+    if kind == "elv":
+        from contitool.core.elv import elv_detect_profile
+
+        return elv_detect_profile(ident)
+    return None
 
 
 @dataclasses.dataclass
@@ -248,118 +292,103 @@ class DiscoveredEcu:
         return self.unsupported
 
     @property
+    def localized_support_warning(self) -> str | None:
+        """Render the current UI language without rewriting the recorded scan."""
+        if self.unsupported:
+            if self.kind == "j533":
+                from contitool.can.workflows import unsupported_ecu_reason
+
+                return unsupported_ecu_reason(self.ident) or self.unsupported
+            if self.kind == "fpke" and not self.via_gateway and self.unsupported == self.memory_unavailable_reason:
+                return tr("can.ecus.direct_fpk_e_memory_operations_without_j533")
+            return self.unsupported
+        if self.support_warning:
+            support = slave_support_info(self.kind, self.ident)
+            if support and support.get("warning"):
+                return str(support["warning"])
+        return self.support_warning
+
+    @property
+    def display_name(self) -> str:
+        """Use a neutral name when the detected manufacturer contradicts the selected target."""
+        if self.kind in ("fpke", "kombi") and not self.officially_supported:
+            from contitool.core.fpke import fpke_is_non_continental
+
+            if fpke_is_non_continental(self.ident):
+                return tr("labels.targets.instrument_cluster")
+        return self.spec.short_name
+
+    @property
     def bus_label(self) -> str:
         if self.gateway_channel is not None:
             return bridge_bus_label(self.gateway_channel)
-        return tr("Прямой CAN", "Direct CAN")
+        return tr("common.direct_can")
 
     @property
     def access_summary(self) -> str:
         if self.unsupported:
-            return tr("Не поддерживается", "Unsupported")
+            return tr("can.ecus.unsupported")
         if self.in_fbl:
-            return tr("Загрузчик FBL (приложение не запущено)", "FBL bootloader (application not running)")
+            return tr("can.ecus.fbl_bootloader_application_not_running")
         if self.kind == "j533":
-            return tr("Прямой CAN, RAM-Loader", "Direct CAN, RAM-Loader")
-        if self.kind == "fpke":
+            return tr("can.ecus.direct_can_ram_loader")
+        if self.kind in ("fpke", "kombi"):
+            if not self.can_read_memory:
+                return tr("can.ecus.via_gateway_uds_only") if self.via_gateway else tr("common.direct_can_uds_only")
+            if self.kind == "fpke" and self.via_gateway:
+                if not self.bridge_available:
+                    return tr("can.ecus.via_gateway_uds_only")
+                ch = 0 if self.gateway_channel is None else self.gateway_channel
+                route = tr("can.ecus.via_j533_gateway_ram_bridge_ch_ch", ch=ch)
+            else:
+                route = tr("common.via_j533_gateway_uds") if self.via_gateway else tr("common.direct_can")
+            if not self.officially_supported:
+                return tr("can.ecus.cluster_memory_unverified", route=route)
+            if self.kind == "fpke":
+                return route if self.via_gateway else tr("can.ecus.direct_can_full_access")
+            from contitool.core.kombi import kombi_eel_count
+
+            count = kombi_eel_count(self.sw_version, self.part_number)
             if self.via_gateway:
-                if self.bridge_available:
-                    ch = 0 if self.gateway_channel is None else self.gateway_channel
-                    return tr(
-                        f"Через шлюз J533 (RAM-мост ch{ch})",
-                        f"Via J533 gateway (RAM bridge ch{ch})",
-                    )
-                return tr("Через шлюз (только UDS)", "Via gateway (UDS only)")
-            if self.can_read_memory:
-                return tr("Прямой CAN, полный доступ", "Direct CAN, full access")
-            return tr("Прямой CAN (только UDS)", "Direct CAN (UDS only)")
-        if self.kind == "kombi":
-            if self.via_gateway:
-                if self.can_read_memory:
-                    return tr(
-                        "Через шлюз J533 (UDS SL 7, 132 бл. EEL)",
-                        "Via J533 gateway (UDS SL 7, 132 EEL blk)",
-                    )
-                return tr("Через шлюз (только UDS)", "Via gateway (UDS only)")
-            if self.can_read_memory:
-                return tr(
-                    "Прямой CAN, полный доступ (SL 7, 132 бл. EEL)",
-                    "Direct CAN, full access (SL 7, 132 EEL blk)",
-                )
-            return tr("Прямой CAN (только UDS)", "Direct CAN (UDS only)")
+                return tr("can.ecus.via_j533_gateway_uds_sl_7_132", count=count)
+            return tr("can.ecus.direct_can_full_access_sl_7_132", count=count)
         if self.kind == "bcm":
             if self.via_gateway:
                 if self.bridge_available:
                     ch = 0 if self.gateway_channel is None else self.gateway_channel
-                    return tr(
-                        f"Через шлюз J533 (RAM-мост ch{ch}: IKA/GFA/FFB)",
-                        f"Via J533 gateway (RAM bridge ch{ch}: IKA/GFA/FFB)",
-                    )
-                return tr(
-                    "Через шлюз (UDS: статус / запись IKA и GFA)",
-                    "Via gateway (UDS: status / write IKA & GFA)",
-                )
+                    return tr("can.ecus.via_j533_gateway_ram_bridge_ch_ch_2", ch=ch)
+                return tr("can.ecus.via_gateway_uds_status_write_ika_gfa")
             if self.can_read_memory:
-                return tr(
-                    "Прямой CAN Komfort, полный доступ (IKA/GFA/FFB)",
-                    "Direct Komfort CAN, full access (IKA/GFA/FFB)",
-                )
-            return tr("Прямой CAN (только UDS)", "Direct CAN (UDS only)")
+                return tr("can.ecus.direct_komfort_can_full_access_ika_gfa")
+            return tr("common.direct_can_uds_only")
         if self.kind == "mrr":
             if self.via_gateway:
                 if self.bridge_available:
                     ch = 2 if self.gateway_channel is None else self.gateway_channel
-                    return tr(
-                        f"Через шлюз J533 (RAM-мост ch{ch}: XCP / память / CP / IKA/GFA)",
-                        f"Via J533 gateway (RAM bridge ch{ch}: XCP / memory / CP / IKA/GFA)",
-                    )
-                return tr(
-                    "Через шлюз (UDS: статус / запись IKA и GFA)",
-                    "Via gateway (UDS: status / write IKA & GFA)",
-                )
+                    return tr("can.ecus.via_j533_gateway_ram_bridge_ch_ch_3", ch=ch)
+                return tr("can.ecus.via_gateway_uds_status_write_ika_gfa")
             if self.can_read_memory:
-                return tr(
-                    "Прямой Extended CAN, полный доступ (XCP / память / CP / IKA/GFA)",
-                    "Direct Extended CAN, full access (XCP / memory / CP / IKA/GFA)",
-                )
-            return tr("Прямой CAN (только UDS)", "Direct CAN (UDS only)")
+                return tr("can.ecus.direct_extended_can_full_access_xcp_memory")
+            return tr("common.direct_can_uds_only")
         if self.kind == "ars4b":
             if self.via_gateway:
                 if self.bridge_available:
                     ch = 2 if self.gateway_channel is None else self.gateway_channel
-                    return tr(
-                        f"Через шлюз J533 (RAM-мост ch{ch}: XCP / память / CP / SWaP / IKA-GFA)",
-                        f"Via J533 gateway (RAM bridge ch{ch}: XCP / memory / CP / SWaP / IKA-GFA)",
-                    )
-                return tr(
-                    "Через шлюз (UDS: паспорт / статус / DTC)",
-                    "Via gateway (UDS: passport / status / DTCs)",
-                )
+                    return tr("can.ecus.via_j533_gateway_ram_bridge_ch_ch_4", ch=ch)
+                return tr("can.ecus.via_gateway_uds_passport_status_dtcs")
             if self.can_read_memory:
-                return tr(
-                    "Прямой Extended CAN, полный доступ (XCP / память / CP / SWaP / IKA-GFA)",
-                    "Direct Extended CAN, full access (XCP / memory / CP / SWaP / IKA-GFA)",
-                )
-            return tr("Прямой CAN (только UDS)", "Direct CAN (UDS only)")
+                return tr("can.ecus.direct_extended_can_full_access_xcp_memory_2")
+            return tr("common.direct_can_uds_only")
         if self.kind == "elv":
             if self.via_gateway:
                 if self.bridge_available:
                     ch = 0 if self.gateway_channel is None else self.gateway_channel
-                    return tr(
-                        f"Через шлюз J533 (RAM-мост ch{ch}: DFLASH 32 КБ / WFS5 / Virgin)",
-                        f"Via J533 gateway (RAM bridge ch{ch}: 32 KB DFLASH / WFS5 / Virgin)",
-                    )
-                return tr(
-                    "Через шлюз (UDS: паспорт / статус / адаптация 02E2)",
-                    "Via gateway (UDS: passport / status / 02E2 adaptation)",
-                )
+                    return tr("can.ecus.via_j533_gateway_ram_bridge_ch_ch_5", ch=ch)
+                return tr("can.ecus.via_gateway_uds_passport_status_02e2_adaptation")
             if self.can_read_memory:
-                return tr(
-                    "Прямой Komfort CAN, полный доступ (DFLASH 32 КБ / WFS5 / Virgin)",
-                    "Direct Komfort CAN, full access (32 KB DFLASH / WFS5 / Virgin)",
-                )
-            return tr("Прямой CAN (только UDS)", "Direct CAN (UDS only)")
-        return tr("UDS", "UDS")
+                return tr("can.ecus.direct_komfort_can_full_access_32_kb")
+            return tr("common.direct_can_uds_only")
+        return tr("common.uds")
 
     def to_ident_dict(self) -> dict[str, Any]:
         """Backward-compatible `can_identify()` result dictionary enriched with topology metadata."""
@@ -453,7 +482,7 @@ def _read_ident_dids(
         text = raw.rstrip(b"\x00 ").decode("latin-1")
         value = text.strip() if text and all(32 <= ord(ch) < 127 for ch in text) else raw.hex().upper()
         ident.append({"did": f"{did:04X}", "label_ru": ru, "label_en": en, "value": value})
-        reporter.can_log(f"  {did:04X} {tr(ru, en)}: {value}")
+        reporter.can_log(f"  {did:04X} {localized(ru, en)}: {value}")
     return ident
 
 
@@ -497,7 +526,11 @@ def _probe_uds_1003(link: J533CanLink, tx_id: int, rx_id: int, *, timeout: float
 
 
 def _build_gateway_ecu(link: J533CanLink, in_fbl: bool, reporter: OperationReporter) -> DiscoveredEcu:
-    from contitool.can.workflows import APP_ONLY_DIDS, LINK_ERRORS, unsupported_ecu_reason
+    from contitool.can.workflows import (
+        APP_ONLY_DIDS,
+        LINK_ERRORS,
+        unsupported_ecu_reason,
+    )
 
     spec = ECU_SPEC_BY_KIND["j533"]
     ident = _read_ident_dids(link, reporter=reporter)
@@ -537,36 +570,16 @@ def _build_gateway_ecu(link: J533CanLink, in_fbl: bool, reporter: OperationRepor
 
 
 def _apply_slave_support(ecu: DiscoveredEcu) -> DiscoveredEcu:
-    """Populate `officially_supported` / `support_warning` on a discovered slave ECU without blocking reads."""
-    sup: dict[str, Any] | None = None
-    if ecu.kind == "fpke":
-        from contitool.core.fpke import fpke_support_info
-
-        sup = fpke_support_info(ecu.ident)
-    elif ecu.kind == "kombi":
-        from contitool.core.kombi import kombi_support_info
-
-        sup = kombi_support_info(ecu.ident)
-    elif ecu.kind == "bcm":
-        from contitool.core.bcm import bcm_support_info
-
-        sup = bcm_support_info(ecu.ident)
-    elif ecu.kind == "mrr":
-        from contitool.core.mrr import mrr_support_info
-
-        sup = mrr_support_info(ecu.ident)
-    elif ecu.kind == "ars4b":
-        from contitool.core.ars4b import ars4b_support_info
-
-        sup = ars4b_support_info(ecu.ident)
-    elif ecu.kind == "elv":
-        from contitool.core.elv import elv_detect_profile
-
-        sup = elv_detect_profile(ecu.ident)
+    """Report ECU capabilities and warn on unverified variants without disabling their reads."""
+    sup = slave_support_info(ecu.kind, ecu.ident)
     if sup is not None:
         ecu.officially_supported = bool(sup.get("verified", True)) and not ecu.unsupported
         ecu.support_warning = sup.get("warning")
         ecu.support_warning_tone = str(sup.get("tone") or "warn")
+        # A usable CAN route does not make the Continental memory protocol applicable to another vendor.
+        if ecu.kind in ("fpke", "kombi") and sup.get("non_continental"):
+            ecu.capabilities = tuple(cap for cap in ecu.capabilities if cap not in ("memory", "bridge_memory"))
+            ecu.memory_unavailable_reason = ecu.support_warning
     return ecu
 
 
@@ -632,26 +645,10 @@ def _build_slave_ecu_raw(
                 mem_err: str | None = None
             elif not bridge_adapter_ok:
                 caps = ("uds",)
-                mem_err = tr(
-                    "Чтение и запись памяти приборной панели FPK_E через шлюз требуют для прозрачного RAM-моста "
-                    "адаптер с произвольным raw CAN (CANable / SLCAN / candleLight или VNCI, принимающий в RawMode "
-                    "все идентификаторы). UDS-диагностика, DTC, опрос катушки и обучение ключей доступны через "
-                    "текущий адаптер.",
-                    "Reading/writing FPK_E memory through a gateway requires an adapter with arbitrary raw CAN for the "
-                    "transparent RAM bridge (CANable / SLCAN / candleLight, or a VNCI whose RawMode receives every "
-                    "identifier). UDS diagnostics, DTC, LF coil polling, and key learning work over the current adapter.",
-                )
+                mem_err = tr("can.ecus.reading_writing_fpk_e_memory_through_gateway")
             else:
                 caps = ("uds",)
-                mem_err = tr(
-                    "Шлюз на шине не поддерживает RAM-мост Continental 3Q0 907 530. Через него доступна "
-                    "UDS-диагностика панели приборов FPK_E (DTC, иммо, катушка, обучение ключей, чтение по FD11); "
-                    "для чтения и записи памяти подключитесь напрямую к CAN панели приборов (T18) "
-                    "или используйте шлюз Continental 3Q0 907 530.",
-                    "The gateway on the bus does not support the Continental 3Q0 907 530 RAM bridge. UDS operations "
-                    "on FPK_E (DTC, immo, coil, key learning, known-key FD11 read) are available; for memory "
-                    "read/write, connect directly to the cluster CAN (T18) or use a Continental 3Q0 907 530 gateway.",
-                )
+                mem_err = tr("can.ecus.gateway_bus_does_not_support_continental_3q0")
             return DiscoveredEcu(
                 kind="fpke",
                 diag_addr=spec.diag_addr,
@@ -680,14 +677,7 @@ def _build_slave_ecu_raw(
                 in_fbl=in_fbl,
                 capabilities=("uds", "memory"),
             )
-        fpke_unsupported = tr(
-            "Прямое чтение/запись FPK_E без шлюза J533 требует нативный CAN-адаптер (CANable / SLCAN / candleLight): "
-            "поток уровня 8 (0.35 мс/кадр) не укладывается в тайминги D-PDU / J2534. "
-            "С VAS 6154 / VNCI подключите панель через шлюз 19 J533 (RAM-мост BURST-GO).",
-            "Direct FPK_E memory operations without a J533 gateway require a native CAN adapter "
-            "(CANable / SLCAN / candleLight): the 0.35 ms/frame level-8 stream exceeds D-PDU / J2534 pacing. "
-            "With VAS 6154 / VNCI, connect through a 19 J533 gateway (RAM-bridge BURST-GO).",
-        )
+        fpke_unsupported = tr("can.ecus.direct_fpk_e_memory_operations_without_j533")
         return DiscoveredEcu(
             kind="fpke",
             diag_addr=spec.diag_addr,
@@ -719,12 +709,7 @@ def _build_slave_ecu_raw(
                 in_fbl=in_fbl,
                 capabilities=("uds", "memory"),
             )
-        kombi_mem_err = tr(
-            "Прямое подключение к Kombi VDD на столе требует адаптер с raw CAN (CANable / SLCAN / candleLight, "
-            "VAS 6154 / VNCI с RawMode или J2534) для удержания KL15; через шлюз J533 работает любой адаптер UDS.",
-            "Direct bench access to Kombi VDD requires a raw-CAN adapter (CANable / SLCAN / candleLight, "
-            "VAS 6154 / VNCI with RawMode, or J2534) for KL15 keepalive; behind a J533 gateway any UDS adapter works.",
-        )
+        kombi_mem_err = tr("can.ecus.direct_bench_access_kombi_vdd_requires_raw")
         return DiscoveredEcu(
             kind="kombi",
             diag_addr=spec.diag_addr,
@@ -746,16 +731,7 @@ def _build_slave_ecu_raw(
                 bcm_mem_err: str | None = None
             else:
                 bcm_caps = ("uds", "dtc", "terminal")
-                bcm_mem_err = tr(
-                    "Чтение IKA/GFA по XCP и адаптация FFB (29-бит XCP / WFS канал 3) через шлюз требуют "
-                    "шлюз Continental 3Q0 907 530 и адаптер с произвольным raw CAN (нативный или VNCI, принимающий "
-                    "в RawMode все идентификаторы) для прозрачного RAM-моста ch3 ↔ ch0. "
-                    "Статус KS/FFB и запись ключей (2E 00BE / 00BD) по UDS доступны.",
-                    "Reading IKA/GFA via XCP and FFB adaptation (29-bit XCP / WFS Channel 3) through a gateway require "
-                    "a Continental 3Q0 907 530 gateway and an adapter with arbitrary raw CAN (native, or a VNCI whose "
-                    "RawMode receives every identifier) for the ch3 ↔ ch0 RAM bridge. "
-                    "UDS KS/FFB status and key writing (2E 00BE / 00BD) are available.",
-                )
+                bcm_mem_err = tr("can.ecus.reading_ika_gfa_via_xcp_ffb_adaptation")
             return DiscoveredEcu(
                 kind="bcm",
                 diag_addr=spec.diag_addr,
@@ -792,12 +768,7 @@ def _build_slave_ecu_raw(
             gateway_channel=None,
             bridge_available=False,
             in_fbl=in_fbl,
-            memory_unavailable_reason=tr(
-                "Работа с 29-битными протоколами BCM (XCP / WFS канал 3) требует адаптер с произвольным raw CAN "
-                "(CANable / SLCAN / candleLight или VAS 6154 / VNCI с полным RawMode).",
-                "29-bit BCM protocols (XCP / WFS Channel 3) require an adapter with arbitrary raw CAN "
-                "(CANable / SLCAN / candleLight, or a VAS 6154 / VNCI with full RawMode).",
-            ),
+            memory_unavailable_reason=tr("can.ecus.29_bit_bcm_protocols_xcp_wfs_channel"),
             capabilities=("uds", "dtc", "terminal"),
         )
 
@@ -808,14 +779,7 @@ def _build_slave_ecu_raw(
                 mrr_mem_err: str | None = None
             else:
                 mrr_caps = ("uds", "dtc", "terminal")
-                mrr_mem_err = tr(
-                    "Чтение памяти, деактивация CP и чтение IKA/GFA по XCP (29-бит 0x1BFEBA00/01) через шлюз требуют "
-                    "шлюз Continental 3Q0 907 530 и адаптер с произвольным raw CAN для прозрачного RAM-моста ch3 ↔ ch2. "
-                    "Чтение статуса и запись IKA/GFA (2E 00BE / 00BD) по UDS доступны.",
-                    "Reading memory, CP deactivation, and reading IKA/GFA via XCP (29-bit 0x1BFEBA00/01) through a gateway require "
-                    "a Continental 3Q0 907 530 gateway and a raw-CAN adapter for the ch3 ↔ ch2 RAM bridge. "
-                    "UDS status and IKA/GFA writing (2E 00BE / 00BD) are available.",
-                )
+                mrr_mem_err = tr("can.ecus.reading_memory_cp_deactivation_reading_ika_gfa")
             return DiscoveredEcu(
                 kind="mrr",
                 diag_addr=spec.diag_addr,
@@ -852,12 +816,7 @@ def _build_slave_ecu_raw(
             gateway_channel=None,
             bridge_available=False,
             in_fbl=in_fbl,
-            memory_unavailable_reason=tr(
-                "Работа с 29-битным XCP радара MRRevo14F (0x1BFEBA00/01) требует адаптер с произвольным raw CAN "
-                "(CANable / SLCAN / candleLight или VAS 6154 / VNCI с полным RawMode).",
-                "29-bit MRRevo14F XCP operations (0x1BFEBA00/01) require an adapter with arbitrary raw CAN "
-                "(CANable / SLCAN / candleLight, or a VAS 6154 / VNCI with full RawMode).",
-            ),
+            memory_unavailable_reason=tr("can.ecus.29_bit_mrrevo14f_xcp_operations_0x1bfeba00_01"),
             capabilities=("uds", "dtc", "terminal"),
         )
     if spec.kind == "ars4b":
@@ -867,14 +826,7 @@ def _build_slave_ecu_raw(
                 ars_mem_err: str | None = None
             else:
                 ars_caps = ("uds", "dtc", "terminal")
-                ars_mem_err = tr(
-                    "Чтение памяти, состояния CP/SWaP и ключей IKA/GFA по XCP (29-бит 0x1BFEBA00/01) через шлюз "
-                    "требует шлюз Continental 3Q0 907 530 и адаптер с произвольным raw CAN для прозрачного "
-                    "RAM-моста ch3 ↔ ch2. Паспорт, статус и DTC по UDS доступны.",
-                    "Reading memory, CP/SWaP state, and IKA/GFA over XCP (29-bit 0x1BFEBA00/01) through a gateway "
-                    "requires a Continental 3Q0 907 530 gateway and a raw-CAN adapter for the ch3 ↔ ch2 RAM bridge. "
-                    "UDS passport, status, and DTCs are available.",
-                )
+                ars_mem_err = tr("can.ecus.reading_memory_cp_swap_state_ika_gfa")
             return DiscoveredEcu(
                 kind="ars4b",
                 diag_addr=spec.diag_addr,
@@ -911,12 +863,7 @@ def _build_slave_ecu_raw(
             gateway_channel=None,
             bridge_available=False,
             in_fbl=in_fbl,
-            memory_unavailable_reason=tr(
-                "Работа с 29-битным XCP радара Continental ARS4B (0x1BFEBA00/01) требует адаптер с произвольным "
-                "raw CAN (CANable / SLCAN / candleLight или VAS 6154 / VNCI с полным RawMode).",
-                "29-bit Continental ARS4B XCP operations (0x1BFEBA00/01) require an adapter with arbitrary raw CAN "
-                "(CANable / SLCAN / candleLight, or a VAS 6154 / VNCI with full RawMode).",
-            ),
+            memory_unavailable_reason=tr("can.ecus.29_bit_continental_ars4b_xcp_operations_0x1bfeba00"),
             capabilities=("uds", "dtc", "terminal"),
         )
 
@@ -927,14 +874,7 @@ def _build_slave_ecu_raw(
                 elv_mem_err: str | None = None
             else:
                 elv_caps = ("uds", "dtc", "terminal")
-                elv_mem_err = tr(
-                    "Чтение 32 КБ Data Flash ELV (29-бит 0x1BFD8A0B/0A) через шлюз требует шлюз "
-                    "Continental 3Q0 907 530 и адаптер с raw CAN для прозрачного RAM-моста ch3 ↔ ch0. "
-                    "Паспорт, статус, DTC и адаптация 2E 02E2 (при известном K_5) доступны по UDS.",
-                    "Reading 32 KB ELV Data Flash (29-bit 0x1BFD8A0B/0A) behind a gateway requires a "
-                    "Continental 3Q0 907 530 gateway and a raw-CAN adapter for the ch3 ↔ ch0 RAM bridge. "
-                    "Passport, status, DTCs, and 2E 02E2 adaptation (with known K_5) remain available over UDS.",
-                )
+                elv_mem_err = tr("can.ecus.reading_32_kb_elv_data_flash_29")
             return DiscoveredEcu(
                 kind="elv",
                 diag_addr=spec.diag_addr,
@@ -971,12 +911,7 @@ def _build_slave_ecu_raw(
             gateway_channel=None,
             bridge_available=False,
             in_fbl=in_fbl,
-            memory_unavailable_reason=tr(
-                "Чтение 32 КБ Data Flash ELV (29-бит 0x1BFD8A0B/0A) требует адаптер с произвольным raw CAN "
-                "(CANable / SLCAN / candleLight или VAS 6154 / VNCI с полным RawMode).",
-                "Reading 32 KB ELV Data Flash (29-bit 0x1BFD8A0B/0A) requires an adapter with arbitrary raw CAN "
-                "(CANable / SLCAN / candleLight, or a VAS 6154 / VNCI with full RawMode).",
-            ),
+            memory_unavailable_reason=tr("can.ecus.reading_32_kb_elv_data_flash_29_2"),
             capabilities=("uds", "dtc", "terminal"),
         )
 
@@ -991,10 +926,7 @@ def _build_slave_ecu_raw(
         gateway_channel=spec.gateway_channel if via_gateway else None,
         bridge_available=False,
         in_fbl=in_fbl,
-        memory_unavailable_reason=tr(
-            "Доступны идентификация UDS, чтение/сброс DTC и CAN-терминал.",
-            "UDS identification, DTC read/clear, and the CAN terminal are available.",
-        ),
+        memory_unavailable_reason=tr("can.ecus.uds_identification_dtc_read_clear_can_terminal"),
         capabilities=("uds", "dtc", "terminal"),
     )
 
@@ -1066,7 +998,7 @@ def can_scan_bus(
 
     with J533CanLink(port, interface=interface, bus=bus) as link:
         if link.interface == "dpdu" and callable(getattr(link.bus, "describe", None)):
-            reporter.info(tr("Модуль D-PDU: ", "D-PDU module: ") + link.bus.describe())
+            reporter.info(tr("common.d_pdu_module") + link.bus.describe())
             if (wrapped := _j2534_wrapper_bus(link)) is not None:
                 adapter_warning = _j2534_wrapper_problem(wrapped)
                 reporter.warning(adapter_warning)
@@ -1075,7 +1007,7 @@ def can_scan_bus(
         if probe_gateway:
             if not explicit_slave_only:
                 step += 1
-                reporter.step(step, total_steps, tr("Опрос шлюза J533 (19, 0x710 → 0x77A)", "Probing J533 gateway (19, 0x710 → 0x77A)"))
+                reporter.step(step, total_steps, tr("can.ecus.probing_j533_gateway_19_0x710_0x77a"))
             gw_timeout = (
                 (0.75 if interface == "dpdu" else 0.55)
                 if (explicit_slave_only and bus is None)
@@ -1094,12 +1026,13 @@ def can_scan_bus(
                 gw_bridge_capable = (gateway.unsupported is None) and (not gateway.in_fbl) and bridge_adapter_ok
                 reporter.info(
                     tr(
-                        f"Найден шлюз [19] {gateway.part_number}"
-                        + (f" (ПО {gateway.sw_version})" if gateway.sw_version else "")
-                        + (" — в загрузчике FBL" if gateway.in_fbl else ""),
-                        f"Found gateway [19] {gateway.part_number}"
-                        + (f" (SW {gateway.sw_version})" if gateway.sw_version else "")
-                        + (" — in FBL bootloader" if gateway.in_fbl else ""),
+                        "can.ecus.found_gateway_19_part_number_sw_version",
+                        part_number=gateway.part_number,
+                        sw_version=(tr(
+                            "can.ecus.sw_sw_version",
+                            sw_version=gateway.sw_version,
+                        ) if gateway.sw_version else ''),
+                        in_fbl=(tr("can.ecus.fbl_bootloader") if gateway.in_fbl else ''),
                     )
                 )
                 if gateway.unsupported:
@@ -1107,8 +1040,9 @@ def can_scan_bus(
                 elif gw_bridge_capable:
                     reporter.can_log(
                         tr(
-                            f"Доступен прозрачный CAN-мост RAM-Loader ({bridge_bus_label(0)}; {bridge_bus_label(2)})",
-                            f"Transparent RAM-Loader CAN bridge available ({bridge_bus_label(0)}; {bridge_bus_label(2)})",
+                            "can.ecus.transparent_ram_loader_can_bridge_available_bridge",
+                            bridge_bus_label=bridge_bus_label(0),
+                            bridge_bus_label_2=bridge_bus_label(2),
                         )
                     )
 
@@ -1122,24 +1056,15 @@ def can_scan_bus(
             if not slave_targets:
                 pass
             elif gateway.in_fbl:
-                note = tr(
-                    "Шлюз J533 находится в загрузчике FBL — опрос ведомых блоков за шлюзом пропущен.",
-                    "J533 gateway is in FBL bootloader — skipping slave ECU probes behind the gateway.",
-                )
+                note = tr("can.ecus.j533_gateway_fbl_bootloader_skipping_slave_ecu")
                 scan_notes.append(note)
                 reporter.warning(note)
             elif is_fixed_dpdu and not has_uds_session:
-                note = tr(
-                    "Адаптер D-PDU открыл фиксированный канал только для шлюза 0x710/0x77A — опрос ведомых блоков недоступен.",
-                    "This D-PDU adapter opened fixed links only for 0x710/0x77A — probing slave ECUs is unavailable.",
-                )
+                note = tr("can.ecus.d_pdu_adapter_opened_fixed_links_only")
                 scan_notes.append(note)
                 reporter.warning(note)
             elif is_primed_dpdu and not has_dynamic_prime:
-                note = tr(
-                    "Этот адаптер VNCI / VAS 6154 требует запуска CAN1 через ISO-TP и фильтрует приём только на 0x710/0x77A — опрос ведомых блоков недоступен.",
-                    "This VNCI / VAS 6154 needs CAN1 primed via ISO-TP and filters reception to 0x710/0x77A only — probing slave ECUs is unavailable.",
-                )
+                note = tr("can.ecus.vnci_vas_6154_needs_can1_primed_via")
                 scan_notes.append(note)
                 reporter.warning(note)
             else:
@@ -1155,8 +1080,11 @@ def can_scan_bus(
                         step,
                         total_steps,
                         tr(
-                            f"Опрос через шлюз: {spec.short_name} ({spec.diag_addr}, 0x{spec.uds_tx_id:03X} → 0x{spec.uds_rx_id:03X})",
-                            f"Probing via gateway: {spec.short_name} ({spec.diag_addr}, 0x{spec.uds_tx_id:03X} → 0x{spec.uds_rx_id:03X})",
+                            "can.ecus.probing_via_gateway_short_name_diag_addr",
+                            short_name=spec.short_name,
+                            diag_addr=spec.diag_addr,
+                            uds_tx_id=f'{spec.uds_tx_id:03X}',
+                            uds_rx_id=f'{spec.uds_rx_id:03X}',
                         ),
                     )
                     if is_fixed_dpdu:
@@ -1227,23 +1155,27 @@ def can_scan_bus(
                     ecus.append(ecu)
                     reporter.info(
                         tr(
-                            f"Найден блок [{ecu.diag_addr}] {ecu.part_number}"
-                            + (f" (ПО {ecu.sw_version})" if ecu.sw_version else "")
-                            + f" — {ecu.access_summary}",
-                            f"Found ECU [{ecu.diag_addr}] {ecu.part_number}"
-                            + (f" (SW {ecu.sw_version})" if ecu.sw_version else "")
-                            + f" — {ecu.access_summary}",
+                            "can.ecus.found_ecu_diag_addr_part_number_sw",
+                            diag_addr=ecu.diag_addr,
+                            part_number=ecu.part_number,
+                            sw_version=(tr(
+                                "can.ecus.sw_sw_version",
+                                sw_version=ecu.sw_version,
+                            ) if ecu.sw_version else ''),
+                            access_summary=ecu.access_summary,
                         )
                     )
                     if ecu.support_warning:
                         reporter.warning(ecu.support_warning)
-                    if explicit_slave_only and ecu.memory_unavailable_reason and not ecu.can_read_memory:
+                    if (
+                        explicit_slave_only
+                        and ecu.memory_unavailable_reason
+                        and ecu.memory_unavailable_reason != ecu.support_warning
+                        and not ecu.can_read_memory
+                    ):
                         reporter.warning(ecu.memory_unavailable_reason)
                 if is_fixed_dpdu and uds_driver_refused and not any(not e.spec.is_gateway for e in ecus):
-                    note = tr(
-                        "Адаптер D-PDU открыл фиксированный канал только для шлюза 0x710/0x77A — опрос ведомых блоков недоступен.",
-                        "This D-PDU adapter opened fixed links only for 0x710/0x77A — probing slave ECUs is unavailable.",
-                    )
+                    note = tr("can.ecus.d_pdu_adapter_opened_fixed_links_only")
                     scan_notes.append(note)
                     reporter.warning(note)
         else:
@@ -1260,8 +1192,11 @@ def can_scan_bus(
                     step,
                     total_steps,
                     tr(
-                        f"Прямой опрос: {spec.short_name} ({spec.diag_addr}, 0x{spec.uds_tx_id:03X} → 0x{spec.uds_rx_id:03X})",
-                        f"Direct probe: {spec.short_name} ({spec.diag_addr}, 0x{spec.uds_tx_id:03X} → 0x{spec.uds_rx_id:03X})",
+                        "can.ecus.direct_probe_short_name_diag_addr_0x",
+                        short_name=spec.short_name,
+                        diag_addr=spec.diag_addr,
+                        uds_tx_id=f'{spec.uds_tx_id:03X}',
+                        uds_rx_id=f'{spec.uds_rx_id:03X}',
                     ),
                 )
                 if spec.kind in ("fpke", "kombi"):
@@ -1306,12 +1241,14 @@ def can_scan_bus(
                     keep_direct_fpke_alive = True
                 reporter.info(
                     tr(
-                        f"Найден блок [{ecu.diag_addr}] {ecu.part_number}"
-                        + (f" (ПО {ecu.sw_version})" if ecu.sw_version else "")
-                        + f" — {ecu.access_summary}",
-                        f"Found ECU [{ecu.diag_addr}] {ecu.part_number}"
-                        + (f" (SW {ecu.sw_version})" if ecu.sw_version else "")
-                        + f" — {ecu.access_summary}",
+                        "can.ecus.found_ecu_diag_addr_part_number_sw",
+                        diag_addr=ecu.diag_addr,
+                        part_number=ecu.part_number,
+                        sw_version=(tr(
+                            "can.ecus.sw_sw_version",
+                            sw_version=ecu.sw_version,
+                        ) if ecu.sw_version else ''),
+                        access_summary=ecu.access_summary,
                     )
                 )
                 if ecu.support_warning:
@@ -1320,16 +1257,7 @@ def can_scan_bus(
         ext29_ecus = [e for e in ecus if e.kind in ("bcm", "mrr", "ars4b", "elv") and e.can_read_memory]
         if interface == "dpdu" and ext29_ecus:
             names = ", ".join(f"[{e.diag_addr}] {e.spec.short_name}" for e in ext29_ecus)
-            note = tr(
-                f"Внимание: отправка 29-битных расширенных кадров CAN через D-PDU RawMode (VAS 6154 / VNCI) "
-                f"для операций XCP / WFS с {names} не проверена на реальном оборудовании. "
-                "Операции по UDS (паспорт, статус, DTC, запись IKA/GFA) используют 11-бит и работают штатно; "
-                "при сбое 29-битных операций используйте нативный CAN-адаптер (CANable / SLCAN / candleLight).",
-                f"Warning: sending 29-bit extended CAN frames over D-PDU RawMode (VAS 6154 / VNCI) for XCP / WFS "
-                f"operations on {names} is untested on real hardware. 11-bit UDS operations (passport, status, "
-                "DTCs, IKA/GFA writes) work normally; if 29-bit operations fail, use a native CAN adapter "
-                "(CANable / SLCAN / candleLight).",
-            )
+            note = tr("can.ecus.warning_sending_29_bit_extended_can_frames", names=names)
             scan_notes.append(note)
             reporter.warning(note)
 
@@ -1347,10 +1275,9 @@ def can_scan_bus(
         if gateway is not None and gateway.in_fbl:
             raise RuntimeError(
                 tr(
-                    f"Шлюз J533 [19] ({gateway.part_number}) находится в загрузчике FBL и не маршрутизирует запросы к "
-                    f"{target_labels}. Сначала восстановите прошивку шлюза или подключитесь к ведомому блоку напрямую.",
-                    f"J533 gateway [19] ({gateway.part_number}) is in FBL bootloader and cannot route to "
-                    f"{target_labels}. Restore the gateway firmware first or connect directly to the target ECU.",
+                    "can.ecus.j533_gateway_19_part_number_fbl_bootloader",
+                    part_number=gateway.part_number,
+                    target_labels=target_labels,
                 )
             )
         if scan_notes:
@@ -1358,22 +1285,17 @@ def can_scan_bus(
         wants_ext = all(ECU_SPEC_BY_KIND[k].gateway_channel == 2 for k in wanted)
         wants_komfort = all(ECU_SPEC_BY_KIND[k].gateway_channel == 0 for k in wanted)
         if wants_ext:
-            bus_hint_ru = "к шине Extended CAN шлюза (T20 Pin 7 CAN-L / Pin 17 CAN-H, ch2)"
-            bus_hint_en = "to the gateway Extended CAN bus (T20 Pin 7 CAN-L / Pin 17 CAN-H, ch2)"
+            bus_hint = tr("can.ecus.gateway_extended_can_bus_t20_pin_7")
         elif wants_komfort:
-            bus_hint_ru = "к шине Komfort CAN шлюза (T20 Pin 5 CAN-L / Pin 15 CAN-H, ch0)"
-            bus_hint_en = "to the gateway Komfort CAN bus (T20 Pin 5 CAN-L / Pin 15 CAN-H, ch0)"
+            bus_hint = tr("can.ecus.gateway_komfort_can_bus_t20_pin_5")
         else:
-            bus_hint_ru = "к нужной шине шлюза (Komfort CAN ch0: T20 Pin 5/15 или Extended CAN ch2: T20 Pin 7/17)"
-            bus_hint_en = "to the gateway sub-bus (Komfort CAN ch0: T20 Pin 5/15 or Extended CAN ch2: T20 Pin 7/17)"
+            bus_hint = tr("can.ecus.gateway_sub_bus_komfort_can_ch0_t20")
         raise RuntimeError(
             tr(
-                f"Шлюз J533 [19] ({gateway.part_number if gateway else '0x710'}) на связи, но целевой блок "
-                f"{target_labels} за шлюзом не ответил. Проверьте питание +12 В / KL15 ведомого блока и подключение "
-                f"{bus_hint_ru}.",
-                f"J533 gateway [19] ({gateway.part_number if gateway else '0x710'}) answered, but target ECU "
-                f"{target_labels} did not respond behind it. Check the slave ECU's +12 V / KL15 power and wiring "
-                f"{bus_hint_en}.",
+                "can.ecus.j533_gateway_19_gateway_answered_but_target",
+                gateway=gateway.part_number if gateway else '0x710',
+                target_labels=target_labels,
+                bus_hint=bus_hint,
             )
         )
 
@@ -1383,12 +1305,7 @@ def can_scan_bus(
             for k in wanted
         )
         raise RuntimeError(
-            tr(
-                f"Блок не ответил по CAN (опрашивались: {probed_str}). Проверьте питание +12 В, массу, линии "
-                "CAN-H / CAN-L (шлюз T20: Pin 19 и Pin 9; панель приборов T18: Pin 18 и Pin 17) и терминатор 120 Ом (см. «Распиновка»).",
-                f"No ECU answered on CAN (probed: {probed_str}). Check +12 V power, ground, CAN-H / CAN-L "
-                "(gateway T20: Pin 19 and Pin 9; cluster T18: Pin 18 and Pin 17) and that 120 Ω CAN termination is on (see “Pinout”).",
-            )
+            tr("can.ecus.no_ecu_answered_can_probed_probed_str", probed_str=probed_str)
         )
 
     return BusScanResult(
@@ -1442,7 +1359,11 @@ def can_uds_read_dtc(
             link.UDS_FC_PAD = 0xAA
         elif tx_id in (0x731, 0x17FC0231) or rx_id in (0x79B, 0x17FE0231) or ecu_kind == "elv":
             link.UDS_FC_PAD = 0x55
-        reporter.step(1, 1, tr(f"Чтение ошибок DTC (0x{tx_id:03X} → 0x{rx_id:03X})", f"Reading DTCs (0x{tx_id:03X} → 0x{rx_id:03X})"))
+        reporter.step(1, 1, tr(
+            "can.ecus.reading_dtcs_0x_tx_id_0x_rx",
+            tx_id=f'{tx_id:03X}',
+            rx_id=f'{rx_id:03X}',
+        ))
         if ecu_kind in ("fpke", "kombi") and not via_gateway and bus is None and interface in BRIDGE_NATIVE_INTERFACES:
             _wake_direct_fpke_once(link)
         elif (
@@ -1459,10 +1380,7 @@ def can_uds_read_dtc(
         with (link.uds_session() if use_hw_session else contextlib.nullcontext(True)) as hw_active:
             if use_hw_session and not hw_active:
                 raise TimeoutError(
-                    tr(
-                        f"Блок (0x{tx_id:03X} → 0x{rx_id:03X}) не ответил по каналу UDS адаптера.",
-                        f"ECU (0x{tx_id:03X} → 0x{rx_id:03X}) did not respond on the adapter UDS channel.",
-                    )
+                    tr("can.ecus.ecu_0x_tx_id_0x_rx_id", tx_id=f'{tx_id:03X}', rx_id=f'{rx_id:03X}')
                 )
             with contextlib.suppress(Exception):
                 link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
@@ -1491,7 +1409,7 @@ def can_uds_read_dtc(
         elif ecu_kind == "elv":
             disp, desc = dtc_mod.describe_elv(code)
         else:
-            disp, desc = f"0x{code:06X}", tr("Код неисправности UDS", "UDS fault code")
+            disp, desc = f"0x{code:06X}", tr("can.ecus.uds_fault_code")
         entry = {
             "code": f"0x{code:06X}",
             "code_int": code,
@@ -1511,14 +1429,16 @@ def can_uds_read_dtc(
     if dtcs:
         reporter.info(
             tr(
-                f"Найдено ошибок: {len(dtcs)} (активных: {len(active_dtcs)}, в памяти: {len(stored_dtcs)})",
-                f"Found {len(dtcs)} fault(s) ({len(active_dtcs)} active, {len(stored_dtcs)} stored)",
+                "can.ecus.found_dtcs_count_fault_s_active_dtcs",
+                dtcs_count=len(dtcs),
+                active_dtcs_count=len(active_dtcs),
+                stored_dtcs_count=len(stored_dtcs),
             )
         )
         for d in dtcs:
-            reporter.info(f"  [{tr('активна', 'active') if d['active'] else tr('в памяти', 'stored')}] {d['display']} — {d['description']}")
+            reporter.info(f"  [{tr("common.active") if d['active'] else tr("common.stored")}] {d['display']} — {d['description']}")
     else:
-        reporter.info(tr("Ошибок в памяти блока нет.", "No trouble codes stored in the ECU."))
+        reporter.info(tr("can.ecus.no_trouble_codes_stored_ecu"))
     return {
         "tx_id": f"0x{tx_id:03X}",
         "rx_id": f"0x{rx_id:03X}",
@@ -1550,7 +1470,11 @@ def can_uds_clear_dtc(
             link.UDS_FC_PAD = 0xAA
         elif tx_id in (0x731, 0x17FC0231) or rx_id in (0x79B, 0x17FE0231) or ecu_kind == "elv":
             link.UDS_FC_PAD = 0x55
-        reporter.step(1, 1, tr(f"Сброс ошибок DTC (0x{tx_id:03X} → 0x{rx_id:03X})", f"Clearing DTCs (0x{tx_id:03X} → 0x{rx_id:03X})"))
+        reporter.step(1, 1, tr(
+            "can.ecus.clearing_dtcs_0x_tx_id_0x_rx",
+            tx_id=f'{tx_id:03X}',
+            rx_id=f'{rx_id:03X}',
+        ))
         if ecu_kind in ("fpke", "kombi") and not via_gateway and bus is None and interface in BRIDGE_NATIVE_INTERFACES:
             _wake_direct_fpke_once(link)
         elif (
@@ -1567,14 +1491,11 @@ def can_uds_clear_dtc(
         with (link.uds_session() if use_hw_session else contextlib.nullcontext(True)) as hw_active:
             if use_hw_session and not hw_active:
                 raise TimeoutError(
-                    tr(
-                        f"Блок (0x{tx_id:03X} → 0x{rx_id:03X}) не ответил по каналу UDS адаптера.",
-                        f"ECU (0x{tx_id:03X} → 0x{rx_id:03X}) did not respond on the adapter UDS channel.",
-                    )
+                    tr("can.ecus.ecu_0x_tx_id_0x_rx_id", tx_id=f'{tx_id:03X}', rx_id=f'{rx_id:03X}')
                 )
             with contextlib.suppress(Exception):
                 link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
             link.request_uds(b"\x14\xff\xff\xff", 0x54, timeout=3.0)
-    msg = tr("Ошибки блока сброшены.", "Fault codes cleared.")
+    msg = tr("common.fault_codes_cleared")
     reporter.success(msg)
     return {"ok": True, "tx_id": f"0x{tx_id:03X}", "rx_id": f"0x{rx_id:03X}", "summary": msg}

@@ -126,6 +126,27 @@ def make_synthetic_uflash() -> bytes:
 
 
 @pytest.fixture(autouse=True, scope="session")
+def _isolated_translations(tmp_path_factory: pytest.TempPathFactory):
+    """Test with bundled languages only, regardless of packs installed by the developer."""
+    from contitool.i18n import reload_languages
+    from contitool.localization.catalog import PACK_DIRECTORY_ENV
+
+    with pytest.MonkeyPatch.context() as environment:
+        environment.setenv(PACK_DIRECTORY_ENV, str(tmp_path_factory.mktemp("translations")))
+        environment.delenv("CONTI_CP_LANG", raising=False)
+        reload_languages()
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _initial_language() -> None:
+    """A test must not inherit the language selected by a previous test on this worker."""
+    from contitool.i18n import set_lang
+
+    set_lang("ru")
+
+
+@pytest.fixture(autouse=True, scope="session")
 def _isolated_qsettings(tmp_path_factory: pytest.TempPathFactory) -> None:
     """Keep GUI tests away from real ContiTool settings (recent folders, adapter, history)."""
     from PySide6.QtCore import QSettings

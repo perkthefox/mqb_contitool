@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QButtonGroup, QRadioButton, QVBoxLayout, QWidget
+from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QCheckBox,
+    QRadioButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from contitool import __version__
+from contitool.gui import motion
 from contitool.gui.update_check import get_update_channel, set_update_channel
 from contitool.gui.widgets.page import Callout, Dialog, Section, button, hint
 from contitool.i18n import tr
@@ -17,54 +25,50 @@ class SettingsDialog(Dialog):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(
             parent,
-            tr("Настройки", "Settings"),
-            tr(
-                f"ContiTool {__version__} · параметры программы и обновлений",
-                f"ContiTool {__version__} · application and update preferences",
-            ),
+            tr("common.settings_2"),
+            tr("ui.dialog.settings.installed_version_contitool_version", version=__version__),
             width=560,
         )
         self.initial_channel = get_update_channel()
         self.selected_channel = self.initial_channel
         self.check_now_requested = False
 
+        self.animations = QCheckBox(tr("ui.dialog.settings.smooth_transitions"))
+        self.animations.setChecked(bool(QSettings().value(motion.SETTING, True, type=bool)))
+        self.body.addWidget(self.animations)
+        if motion.reduced_motion():
+            self.animations.setChecked(False)
+            self.animations.setEnabled(False)
+            self.body.addWidget(hint(tr("ui.dialog.settings.reduced_motion_enabled_system_settings")))
+
         sec = Section()
         sec.set_text(
-            tr("Канал автообновлений", "Auto-update channel"),
-            tr(
-                "Выберите, какие релизы ContiTool будет предлагать при проверке обновлений на GitHub.",
-                "Choose which GitHub releases ContiTool offers when checking for updates.",
-            ),
+            tr("ui.dialog.settings.updates"),
+            tr("ui.dialog.settings.which_releases_should_contitool_look_github"),
         )
 
         self._group = QButtonGroup(self)
 
-        self.rb_stable = QRadioButton(tr("stable — Стабильные релизы", "stable — Stable releases"))
+        self.rb_stable = QRadioButton(tr("ui.dialog.settings.stable_releases"))
         self._group.addButton(self.rb_stable)
         lbl_stable = hint(
-            tr(
-                "Проверенные основные релизы из ветки main. Рекомендуется для ежедневной работы.",
-                "Verified main releases built from main. Recommended for everyday work.",
-            )
+            tr("ui.dialog.settings.tested_releases_everyday_use")
         )
         lbl_stable.setContentsMargins(24, 0, 0, 6)
 
-        self.rb_candidate = QRadioButton(tr("candidate — Кандидат-релизы (RC)", "candidate — Release candidates (RC)"))
+        self.rb_candidate = QRadioButton(tr("ui.dialog.settings.preview_stable_releases"))
         self._group.addButton(self.rb_candidate)
         lbl_cand = hint(
-            tr(
-                "Предварительные сборки новых версий (например, 2.3.0-rc1) до выхода в main, а также финальные релизы, "
-                "когда они выйдут.",
-                "Early release candidates ahead of main (such as 2.3.0-rc1), plus final stable releases once they ship.",
-            )
+            tr("ui.dialog.settings.get_early_access_new_features_stable_versions")
         )
         lbl_cand.setContentsMargins(24, 0, 0, 2)
 
         box_lay = QVBoxLayout()
         box_lay.setContentsMargins(0, 2, 0, 2)
-        box_lay.setSpacing(2)
+        box_lay.setSpacing(5)
         box_lay.addWidget(self.rb_stable)
         box_lay.addWidget(lbl_stable)
+        box_lay.addSpacing(6)
         box_lay.addWidget(self.rb_candidate)
         box_lay.addWidget(lbl_cand)
         sec.body.addLayout(box_lay)
@@ -72,13 +76,7 @@ class SettingsDialog(Dialog):
 
         self.warn_candidate = Callout("warn")
         self.warn_candidate.label.setText(
-            tr(
-                "<b>Канал candidate содержит ранние тестовые сборки.</b> Часть функций может не работать, "
-                "вести себя криво или быть сломана — работайте на столе и всегда сохраняйте полные бэкапы. "
-                "Вернуться на стабильный канал можно в любой момент.",
-                "<b>The candidate channel delivers early preview builds.</b> Features may fail, misbehave, or be "
-                "broken — work on a bench and always keep full backups. You can switch back to stable at any time.",
-            )
+            tr("ui.dialog.settings.preview_versions_may_contain_bugs_use_bench")
         )
         self.body.addWidget(self.warn_candidate)
 
@@ -91,11 +89,11 @@ class SettingsDialog(Dialog):
         self._sync_ui()
 
         self.btn_check = button(
-            tr("Проверить обновления сейчас", "Check for updates now"),
+            tr("ui.dialog.settings.save_check_updates"),
             "GhostBtn",
-            slot=self._save_and_check,
+            slot=self._save_and_check, symbol="refresh",
         )
-        self.btn_save = button(tr("Сохранить", "Save"), "PrimaryBtn", slot=self._save_only)
+        self.btn_save = button(tr("common.save"), "PrimaryBtn", slot=self._save_only)
         self.finish(self.btn_check, ok=self.btn_save)
 
     def _current_choice(self) -> str:
@@ -103,13 +101,18 @@ class SettingsDialog(Dialog):
 
     def _sync_ui(self) -> None:
         self.warn_candidate.setVisible(self.rb_candidate.isChecked())
+        if self._btn_cancel is not None:
+            self.fit_height()
 
     def _save_only(self) -> None:
-        self.selected_channel = set_update_channel(self._current_choice())
-        self.check_now_requested = False
-        self.accept()
+        self._save(check_now=False)
 
     def _save_and_check(self) -> None:
+        self._save(check_now=True)
+
+    def _save(self, *, check_now: bool) -> None:
+        if self.animations.isEnabled():
+            QSettings().setValue(motion.SETTING, self.animations.isChecked())
         self.selected_channel = set_update_channel(self._current_choice())
-        self.check_now_requested = True
+        self.check_now_requested = check_now
         self.accept()

@@ -65,7 +65,7 @@ from contitool.core.hw_extra import (
     is_plausible_opbt_bytes,
     normalize_idcode_bytes,
 )
-from contitool.i18n import get_lang, tr
+from contitool.i18n import localized, source_pair, tr
 
 
 def encode_jr_disp22(pc: int, target: int) -> bytes:
@@ -73,10 +73,7 @@ def encode_jr_disp22(pc: int, target: int) -> bytes:
     disp = target - pc
     if (disp & 1) != 0 or not (-0x200000 <= disp <= 0x1FFFFE):
         raise ValueError(
-            tr(
-                f"jr disp22 вне диапазона: pc=0x{pc:06X} -> target=0x{target:06X}",
-                f"jr disp22 out of range: pc=0x{pc:06X} -> target=0x{target:06X}",
-            )
+            tr("core.analyzer.jr_disp22_out_range_pc_0x_pc", pc=f'{pc:06X}', target=f'{target:06X}')
         )
     u22 = disp & 0x3FFFFF
     hw0 = 0x0780 | ((u22 >> 16) & 0x3F)
@@ -191,17 +188,11 @@ def split_cflash_or_app(raw: bytes) -> tuple[bytes, bytearray]:
     """Return (prefix_before_C200, mutable_app_bytes_from_C200)."""
     if len(raw) == UFLASH_SIZE:
         raise ValueError(
-            tr(
-                "Указан файл размером 32 768 байт — это Uflash.bin (загрузчик FBL), а не CodeFlash.bin (1.5 МБ)!",
-                "32,768-byte file provided — this is Uflash.bin (Extended User Area FBL), not CodeFlash.bin (1.5 MB)!",
-            )
+            tr("core.analyzer.32_768_byte_file_provided_uflash_bin")
         )
     if len(raw) == DFLASH_SIZE:
         raise ValueError(
-            tr(
-                "Указан файл размером 65 536 байт — это DataFlash.bin (ключи CP), а не CodeFlash.bin (1.5 МБ)!",
-                "65,536-byte file provided — this is DataFlash.bin (CP keys), not CodeFlash.bin (1.5 MB)!",
-            )
+            tr("core.analyzer.65_536_byte_file_provided_dataflash_bin")
         )
     if len(raw) == CFLASH_SIZE:
         return raw[:APP_BASE], bytearray(raw[APP_BASE:])
@@ -209,8 +200,10 @@ def split_cflash_or_app(raw: bytes) -> tuple[bytes, bytearray]:
         return b"", bytearray(raw)
     raise ValueError(
         tr(
-            f"Ожидался CodeFlash/Cflash.bin ({CFLASH_SIZE:,} Б) или FD_0DATA ({APP_SIZE:,} Б), получен файл {len(raw):,} Б",
-            f"Expected CodeFlash/Cflash.bin ({CFLASH_SIZE:,} B) or FD_0DATA ({APP_SIZE:,} B), got {len(raw):,} B",
+            "core.analyzer.expected_codeflash_cflash_bin_cflash_size_b",
+            cflash_size=f'{CFLASH_SIZE:,}',
+            app_size=f'{APP_SIZE:,}',
+            raw_count=f'{len(raw):,}',
         )
     )
 
@@ -245,27 +238,16 @@ def find_uflash_rsa_sites(uf: bytes, *, base_offset: int = 0) -> list[int]:
 def validate_uflash_bytes(uf: bytes) -> None:
     if len(uf) != UFLASH_SIZE:
         raise ValueError(
-            tr(
-                f"Ожидался Uflash.bin размером 32 768 байт (32 КБ), получен {len(uf):,} Б",
-                f"Expected Uflash.bin of 32,768 bytes (32 KB), got {len(uf):,} B",
-            )
+            tr("core.analyzer.expected_uflash_bin_32_768_bytes_32", uf_count=f'{len(uf):,}')
         )
     hits = find_uflash_rsa_sites(uf)
     if len(hits) != 1:
         if FBL_LIBRARY_ID in uf:
             raise UnrecognisedUflashError(
-                tr(
-                    "Сборка загрузчика J533 FBL в Uflash не распознана (сигнатура проверки RSA не найдена по известным смещениям +0x342A/+0x3444)!",
-                    "Unrecognised J533 FBL Uflash build (RSA check signature not found at known offsets +0x342A/+0x3444)!",
-                )
+                tr("core.analyzer.unrecognised_j533_fbl_uflash_build_rsa_check")
             )
         raise ValueError(
-            tr(
-                "Не найдена сигнатура проверки RSA @ Uflash+0x342A — этот файл не является Uflash загрузчика J533 "
-                "(возможно, это обрезанный 32 КБ D-Flash от профиля R7F7010343AFP)!",
-                "RSA check signature @ Uflash+0x342A not found — this file is not a J533 FBL Uflash "
-                "(it may be a truncated 32 KB D-Flash read using R7F7010343AFP)!",
-            )
+            tr("core.analyzer.rsa_check_signature_uflash_0x342a_not_found")
         )
 
 
@@ -281,34 +263,18 @@ def validate_dflash_bytes(df: bytes) -> None:
             is_uflash = False
         if is_uflash:
             raise ValueError(
-                tr(
-                    "Указан файл размером 32 768 байт — это Uflash.bin (загрузчик FBL), а не DataFlash.bin (65 536 Б)!",
-                    "32,768-byte file provided — this is Uflash.bin (FBL bootloader), not DataFlash.bin (65,536 B)!",
-                )
+                tr("core.analyzer.32_768_byte_file_provided_uflash_bin_2")
             )
         raise ValueError(
-            tr(
-                "Получен обрезанный файл 32 768 Б (32 КБ) вместо полных 65 536 Б (64 КБ)! "
-                "При чтении был выбран профиль R7F7010343AFP (32 КБ D-Flash), отрезавший область 0xC000..0xFFFF "
-                "со ВСЕМИ ключами CP и SWaP. Перечитайте полные 64 КБ профилем 3Q0907530 или чипа R7F7010543 / R7F7010563!",
-                "Got a truncated 32,768-byte (32 KB) file instead of the full 65,536-byte (64 KB) DataFlash! "
-                "R7F7010343AFP (32 KB D-Flash) was selected, cutting off 0xC000..0xFFFF where ALL CP keys and SWaP "
-                "reside. Re-read full 64 KB using the 3Q0907530 preset or R7F7010543 / R7F7010563!",
-            )
+            tr("core.analyzer.got_truncated_32_768_byte_32_kb")
         )
     if len(df) in (CFLASH_SIZE, APP_SIZE):
         raise ValueError(
-            tr(
-                f"Указан файл прошивки CodeFlash ({len(df):,} Б) вместо DataFlash.bin (65 536 Б)!",
-                f"CodeFlash firmware file ({len(df):,} B) provided instead of DataFlash.bin (65,536 B)!",
-            )
+            tr("core.analyzer.codeflash_firmware_file_df_count_b_provided", df_count=f'{len(df):,}')
         )
     if len(df) != DFLASH_SIZE:
         raise ValueError(
-            tr(
-                f"Ожидался DataFlash/Dflash.bin размером 65 536 байт (64 КБ), получен {len(df):,} Б",
-                f"Expected DataFlash/Dflash.bin of 65,536 bytes (64 KB), got {len(df):,} B",
-            )
+            tr("core.analyzer.expected_dataflash_dflash_bin_65_536_bytes", df_count=f'{len(df):,}')
         )
 
 
@@ -418,7 +384,7 @@ class ZdcBlockInfo:
 
     @property
     def name(self) -> str:
-        return self.name_en if get_lang() == "en" else self.name_ru
+        return localized(self.name_ru, self.name_en)
 
     @property
     def label(self) -> str:
@@ -438,7 +404,7 @@ class FecDatasetSupport:
 
     @property
     def reason(self) -> str:
-        return self.reason_en if get_lang() == "en" else self.reason_ru
+        return localized(self.reason_ru, self.reason_en)
 
 
 @dataclasses.dataclass
@@ -790,31 +756,23 @@ def check_fec_dataset_support(
             mke_non_zero = raw_df[zdc1.offset : zdc1.offset + 4] != b"\x00\x00\x00\x00"
         if zdc1 is not None and zdc1.crc_ok and mke_non_zero:
             return FecDatasetSupport(
-                fec_code=fec_u32,
-                supported=True,
-                reason_ru="Датасет MKE (ZDC #1 @ 0x0100) записан и корректен",
-                reason_en="MKE dataset (ZDC #1 @ 0x0100) is present and valid",
+                fec_u32, True,
+                *source_pair("labels.core.analyzer.mke_dataset_zdc_1_0x0100_present_valid"),
             )
         return FecDatasetSupport(
-            fec_code=fec_u32,
-            supported=False,
-            reason_ru="Датасет MKE (ZDC #1 @ 0x0100) пуст или имеет неверный CRC-32",
-            reason_en="MKE dataset (ZDC #1 @ 0x0100) is empty or has invalid CRC-32",
+            fec_u32, False,
+            *source_pair("labels.core.analyzer.mke_dataset_zdc_1_0x0100_empty_has"),
         )
 
     if fec_u32 == 0x10000100:
         if zdc4 is not None and zdc4.crc_ok:
             return FecDatasetSupport(
-                fec_code=fec_u32,
-                supported=True,
-                reason_ru=f"Основной датасет шлюза ({ds_label}) записан и корректен",
-                reason_en=f"Main Gateway dataset ({ds_label}) is present and valid",
+                fec_u32, True,
+                *source_pair("core.analyzer.main_gateway_dataset_ds_label_present_valid", ds_label=ds_label),
             )
         return FecDatasetSupport(
-            fec_code=fec_u32,
-            supported=False,
-            reason_ru="Основной датасет шлюза (ZDC #4 @ 0x1340) пуст или не записан",
-            reason_en="Main Gateway dataset (ZDC #4 @ 0x1340) is empty or missing",
+            fec_u32, False,
+            *source_pair("labels.core.analyzer.main_gateway_dataset_zdc_4_0x1340_empty"),
         )
 
     if (fec_u32 & 0xFFFFF0FF) == 0x10001000:
@@ -822,10 +780,8 @@ def check_fec_dataset_support(
         if 1 <= prof_idx <= 11:
             if zdc4 is None or not zdc4.crc_ok:
                 return FecDatasetSupport(
-                    fec_code=fec_u32,
-                    supported=False,
-                    reason_ru="Датасет MainGW / FPA (ZDC #4 @ 0x1340) пуст или не записан",
-                    reason_en="MainGW / FPA dataset (ZDC #4 @ 0x1340) is empty or missing",
+                    fec_u32, False,
+                    *source_pair("labels.core.analyzer.maingw_fpa_dataset_zdc_4_0x1340_empty"),
                 )
             mapped = summary.fpa_profile_map.get(prof_idx, 0)
             if prof_idx <= 9:
@@ -835,23 +791,31 @@ def check_fec_dataset_support(
                 slot_ok = 1 <= mapped <= 0x3F
             if slot_ok:
                 return FecDatasetSupport(
-                    fec_code=fec_u32,
-                    supported=True,
-                    reason_ru=f"Поддерживается датасетом {ds_label} (профиль FPA #{prof_idx} -> ID {mapped})",
-                    reason_en=f"Supported by dataset {ds_label} (FPA profile #{prof_idx} -> ID {mapped})",
+                    fec_u32, True,
+                    *source_pair(
+                        "core.analyzer.supported_dataset_ds_label_fpa_profile_prof",
+                        ds_label=ds_label,
+                        prof_idx=prof_idx,
+                        mapped=mapped,
+                    ),
                 )
             return FecDatasetSupport(
-                fec_code=fec_u32,
-                supported=False,
-                reason_ru=f"Профиль FPA #{prof_idx} отключён в текущем датасете {ds_label} (код 0x{mapped:02X})",
-                reason_en=f"FPA profile #{prof_idx} is disabled in current dataset {ds_label} (value 0x{mapped:02X})",
+                fec_u32, False,
+                *source_pair(
+                    "core.analyzer.fpa_profile_prof_idx_disabled_current_dataset",
+                    prof_idx=prof_idx,
+                    ds_label=ds_label,
+                    mapped=f'{mapped:02X}',
+                ),
             )
 
     return FecDatasetSupport(
-        fec_code=fec_u32,
-        supported=False,
-        reason_ru=f"Код FeC 0x{fec_u32:08X} отсутствует в таблице функций датасета {ds_label}",
-        reason_en=f"FeC 0x{fec_u32:08X} is not configured in dataset {ds_label}",
+        fec_u32, False,
+        *source_pair(
+            "core.analyzer.fec_0x_fec_u32_not_configured_dataset",
+            fec_u32=f'{fec_u32:08X}',
+            ds_label=ds_label,
+        ),
     )
 
 
@@ -921,10 +885,7 @@ def app_sw_identity(app: bytes, *, hw_variant: int | None = None, hw_pn: str = "
 def analyze_uflash(uf: bytes) -> UflashSummary:
     if len(uf) != UFLASH_SIZE:
         raise ValueError(
-            tr(
-                f"Ожидался Uflash.bin размером 32 768 байт, получен {len(uf):,} Б",
-                f"Expected 32,768-byte Uflash.bin, got {len(uf):,} B",
-            )
+            tr("core.analyzer.expected_32_768_byte_uflash_bin_got", uf_count=f'{len(uf):,}')
         )
     sha = hashlib.sha256(uf).hexdigest()
     hits = find_uflash_rsa_sites(uf)
@@ -1028,7 +989,7 @@ def detect_dump_file(path: Path) -> DetectedDumpFile:
             path=path,
             kind="unknown",
             valid=False,
-            summary_text=tr("Файл не найден", "File not found"),
+            summary_text=tr("core.analyzer.file_not_found"),
         )
     raw = path.read_bytes()
     sz = len(raw)
@@ -1058,8 +1019,10 @@ def detect_dump_file(path: Path) -> DetectedDumpFile:
             vin = f" • VIN: {swap.vin}" if swap.vin else ""
             vcrn = f" • VCRN: {swap.vcrn.hex().upper()}" if swap.vcrn else ""
             label = tr(
-                f"DataFlash 64 КБ • Активных банков CP: {active_cnt}/12{vin}{vcrn}",
-                f"DataFlash 64 KB • Active CP banks: {active_cnt}/12{vin}{vcrn}",
+                "core.analyzer.dataflash_64_kb_active_cp_banks_active",
+                active_cnt=active_cnt,
+                vin=vin,
+                vcrn=vcrn,
             )
             return DetectedDumpFile(
                 path=path,
@@ -1078,9 +1041,9 @@ def detect_dump_file(path: Path) -> DetectedDumpFile:
         # UFLASH_RSA_CMP_OFFSET. Another build (HW 518, say) is still a bootloader, not a cut DataFlash.
         if uinfo.signature_found or FBL_LIBRARY_ID in raw:
             state = (
-                tr("сборка не распознана", "unrecognised build") if not uinfo.signature_found
-                else tr("Инженерный RSA-Free", "Engineering RSA-Free") if uinfo.rsa_bypassed
-                else tr("Заводской RSA", "Stock RSA")
+                tr("core.analyzer.unrecognised_build") if not uinfo.signature_found
+                else tr("core.analyzer.engineering_rsa_free") if uinfo.rsa_bypassed
+                else tr("core.analyzer.stock_rsa")
             )
             return DetectedDumpFile(
                 path=path,
@@ -1093,10 +1056,7 @@ def detect_dump_file(path: Path) -> DetectedDumpFile:
             path=path,
             kind="truncated_dflash",
             valid=False,
-            summary_text=tr(
-                "ОШИБКА: Обрезанный 32 КБ дамп (вероятно R7F7010343AFP вместо 64 КБ R7F7010543)!",
-                "ERROR: Truncated 32 KB dump (likely R7F7010343AFP instead of 64 KB R7F7010543)!",
-            ),
+            summary_text=tr("core.analyzer.error_truncated_32_kb_dump_likely_r7f7010343afp"),
         )
     if sz == EEPROM_SIZE and is_plausible_eeprom_bytes(raw, filename=path.name):
         try:
@@ -1108,10 +1068,7 @@ def detect_dump_file(path: Path) -> DetectedDumpFile:
                 if einfo.learned_cp_mask is not None
                 else ""
             )
-            label = tr(
-                f"EEPROM M95640 8 КБ{pn}{sw}{cp_lbl}",
-                f"EEPROM M95640 8 KB{pn}{sw}{cp_lbl}",
-            )
+            label = tr("core.analyzer.eeprom_m95640_8_kb_pn_sw_cp", pn=pn, sw=sw, cp_lbl=cp_lbl)
             return DetectedDumpFile(
                 path=path,
                 kind="eeprom",
@@ -1145,14 +1102,11 @@ def detect_dump_file(path: Path) -> DetectedDumpFile:
             path=path,
             kind="rsa_key",
             valid=True,
-            summary_text=tr(f"Ключ RSA ({path.name}, {sz:,} Б)", f"RSA Key ({path.name}, {sz:,} B)"),
+            summary_text=tr("core.analyzer.rsa_key_path_name_sz_b", path_name=path.name, sz=f'{sz:,}'),
         )
     return DetectedDumpFile(
         path=path,
         kind="unknown",
         valid=False,
-        summary_text=tr(
-            f"Неизвестный размер файла ({sz:,} Б) — ожидался 1.5 МБ CodeFlash, 64 КБ DataFlash или 32 КБ Uflash",
-            f"Unrecognized file size ({sz:,} B) — expected 1.5 MB CodeFlash, 64 KB DataFlash, or 32 KB Uflash",
-        ),
+        summary_text=tr("core.analyzer.unrecognized_file_size_sz_b_expected_1", sz=f'{sz:,}'),
     )
