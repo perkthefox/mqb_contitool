@@ -299,6 +299,9 @@ KOMBI_VERIFIED_PART_NUMBERS: tuple[str, ...] = (
     "5G1920940A",
     "5G1920895B",
     "5G1920985B",
+    "5G1920791",
+    "5G1920791A",
+    "5G1920791B",
 )
 
 
