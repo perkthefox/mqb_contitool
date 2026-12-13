@@ -510,6 +510,7 @@ def test_a_module_without_the_raw_can_resource_says_so() -> None:
 
 def test_one_link_serves_every_operation_and_only_one_at_a_time(monkeypatch) -> None:
     """Reopening asks for the module list again, so the link is opened once and handed back, not closed."""
+    set_lang("en")
     api = FakePduApi()
     monkeypatch.setattr(dpdu, "DPduBus", lambda channel, bitrate: DPduBus(channel, bitrate, dll=api))
     first = dpdu.open_session("VW_D_PDU_API_OE")
@@ -1613,6 +1614,7 @@ def test_a_vci_whose_rawmode_already_reaches_the_bus_is_never_primed() -> None:
 
 def test_a_vci_proven_to_need_priming_starts_primed_on_every_later_link_of_the_process(monkeypatch) -> None:
     """A rebuilt link must not depend on the ECU confirming it again: it may be sitting in the RAM-Loader by then."""
+    set_lang("en")
     monkeypatch.setattr(dpdu, "NONRAW_VERIFY_WAIT", 0.5)
     first = DPduBus(dll=UnstartedCan1PduApi())
     can_identify("", bus=first)

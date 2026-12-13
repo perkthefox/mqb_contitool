@@ -1103,6 +1103,9 @@ def test_odis_ars4b_dtc_table_decodes_all_48_live_bench_radar_faults() -> None:
 
 
 def test_four_group_swap_patch_and_human_fec_decoding() -> None:
+    from contitool.i18n import set_lang
+
+    set_lang("en")
     img = bytearray(_stock_image())
     stub_off = ars4b.app_offset(ars4b.ARS4B_SWAP_STUB_VA)
     img[stub_off : stub_off + 28] = ars4b.ARS4B_SWAP_STUB_STOCK

@@ -138,6 +138,14 @@ def _isolated_translations(tmp_path_factory: pytest.TempPathFactory):
         yield
 
 
+@pytest.fixture(autouse=True)
+def _initial_language() -> None:
+    """A test must not inherit the language selected by a previous test on this worker."""
+    from contitool.i18n import set_lang
+
+    set_lang("ru")
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _isolated_qsettings(tmp_path_factory: pytest.TempPathFactory) -> None:
     """Keep GUI tests away from real ContiTool settings (recent folders, adapter, history)."""
