@@ -876,3 +876,11 @@ class FpkeScreen(UnitScreen):
     @property
     def _last_dtcs(self) -> list[dict[str, Any]] | None:
         return self.document.last_dtcs
+
+    @property
+    def _recovery_sw_profile(self) -> str | None:
+        return self.document.recovery_sw_profile
+
+    @_recovery_sw_profile.setter
+    def _recovery_sw_profile(self, value: str | None) -> None:
+        self.document.recovery_sw_profile = value
