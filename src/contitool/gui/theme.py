@@ -327,6 +327,19 @@ def build_app_icon() -> QIcon:
     return icon
 
 
+def dot_icon(color: str, size: int = 6) -> QIcon:
+    """Small antialiased indicator (used sparingly for active hardware connection state)."""
+    pix = QPixmap(size * 2, size * 2)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(color))
+    p.drawEllipse(QRectF(size * 0.5, size * 0.5, size, size))
+    p.end()
+    return QIcon(pix)
+
+
 def build_stylesheet() -> str:
     """Load rules by responsibility. Missing palette entries fail at startup."""
     colors = {k: v for k, v in globals().items() if k.isupper() and isinstance(v, str)}

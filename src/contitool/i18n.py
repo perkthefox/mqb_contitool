@@ -182,16 +182,20 @@ def localized(ru: str, en: str) -> str:
     if not isinstance(ru, str) or not isinstance(en, str):
         return en
     if isinstance(en, _FormattedLabel):
-        return tr(en.key, **en.fields)
+        return _lookup(en.key, language).format_map(en.fields)
     key = _pair_keys().get((ru, en))
     return _lookup(key, language) if key else en
 
 
-def tr(key: str, en: str | None = None, /, **fields: object) -> str:
-    """Translate a stable message identifier, or accept a legacy pair of literal strings."""
+def tr(ru: str, en: str | None = None, **fields: object) -> str:
+    """Translate a message key and its named values, or a legacy Russian/English pair.
+
+    Keep both original parameter names for callers using tr(ru=..., en=...).
+    Without the second argument, the first is a catalog key.
+    """
     if en is not None:
-        return localized(key, en)
-    text = _lookup(key, _LANG)
+        return localized(ru, en)
+    text = _lookup(ru, _LANG)
     return text.format_map(fields) if fields else text
 
 

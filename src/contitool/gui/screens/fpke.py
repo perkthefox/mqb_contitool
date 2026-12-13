@@ -7,7 +7,15 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 from shiboken6 import isValid as _qt_valid
 
 from contitool.can.fpke import (
@@ -33,6 +41,8 @@ from contitool.gui.cluster.actions import boot, files, memory, transfer
 from contitool.gui.cluster.can_panel import ClusterCanPanel
 from contitool.gui.cluster.navigation import (
     FPKE_GROUPS,
+    OPTIONAL_DUMPS,
+    REQUIRED_DUMPS,
     build_write_bar,
     update_identity,
     update_navigation,
@@ -43,7 +53,10 @@ from contitool.gui.cluster.pages.boot import build_boot_page
 from contitool.gui.cluster.pages.extra import build_extra_page
 from contitool.gui.cluster.pages.identity import build_identity_page
 from contitool.gui.cluster.pages.memory import add_write_section, build_read_page
-from contitool.gui.cluster.pages.protection import build_keys_page, build_protection_page
+from contitool.gui.cluster.pages.protection import (
+    build_keys_page,
+    build_protection_page,
+)
 from contitool.gui.cluster.pages.transfer import build_transfer_page
 from contitool.gui.cluster.services import ClusterServices
 from contitool.gui.cluster.state import ClusterDocument, ClusterOptions, TransferState
@@ -51,12 +64,20 @@ from contitool.gui.connection import CanConnection, ensure_ready
 from contitool.gui.dialogs.cluster import FpkeDtcDialog, _FpkeOdxSignDialog
 from contitool.gui.dialogs.cluster_learning import ClusterLearningDialog
 from contitool.gui.widgets.commands import CommandMenu
-from contitool.gui.widgets.page import Callout, Dialog, TextResultDialog, button, run_dialog
+from contitool.gui.widgets.page import (
+    Callout,
+    Dialog,
+    TextResultDialog,
+    button,
+    run_dialog,
+)
 from contitool.gui.widgets.unit_screen import UnitScreen
 from contitool.gui.worker import OperationRunner
 from contitool.i18n import subscribe_lang_change, tr
 
 __all__ = [
+    "OPTIONAL_DUMPS",
+    "REQUIRED_DUMPS",
     "FpkeCanDialog",
     "FpkeCoilKeyLearnDialog",
     "FpkeDtcDialog",
