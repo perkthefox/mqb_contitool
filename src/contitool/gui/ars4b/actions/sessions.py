@@ -64,7 +64,7 @@ def open_offline(screen: Ars4bScreen, path: Path | None = None) -> None:
                     target_tab = "cp_keys"
             _remember_recent(path.parent)
         except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
-            screen.note.emit(tr(f"Ошибка загрузки файла ARS4B: {exc}", f"Error loading ARS4B file: {exc}"))
+            screen.note.emit(tr("ui.ars4b.sessions.error_loading_ars4b_file_exc", exc=exc))
     screen._key = target_tab
     if target_tab == "cp_keys" and screen.session.patch_source_path is not None:
         screen._cp_view = "file"
@@ -193,7 +193,7 @@ def export_json(screen: Ars4bScreen) -> None:
     safe_pn = screen.part_number.replace(" ", "_").replace("/", "_")
     path_str, _ = QFileDialog.getSaveFileName(
         screen,
-        tr("Сохранить данные радара ARS4B в JSON", "Save the ARS4B radar data to JSON"),
+        tr("ui.ars4b.sessions.save_ars4b_radar_data_json"),
         str(screen.conn.out_dir / f"ars4b_{safe_pn}_report.json"),
         "JSON (*.json)",
     )
@@ -210,6 +210,6 @@ def export_json(screen: Ars4bScreen) -> None:
     try:
         Path(path_str).write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     except OSError as exc:
-        QMessageBox.warning(screen, tr("Ошибка сохранения", "Save error"), str(exc))
+        QMessageBox.warning(screen, tr("common.save_error"), str(exc))
         return
-    screen.note.emit(tr(f"Данные радара ARS4B сохранены: {path_str}", f"ARS4B radar data saved: {path_str}"))
+    screen.note.emit(tr("ui.ars4b.sessions.ars4b_radar_data_saved_path_str", path_str=path_str))

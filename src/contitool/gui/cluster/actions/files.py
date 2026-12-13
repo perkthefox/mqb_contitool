@@ -131,7 +131,7 @@ def open_from_files(
                 screen.document.working_dflash_bytes, screen.document.cflash_bytes
             )
         except Exception as exc:
-            screen.note.emit(tr(f"Ошибка разбора DataFlash: {exc}", f"DataFlash parse error: {exc}"))
+            screen.note.emit(tr("ui.cluster.files.dataflash_parse_error_exc", exc=exc))
 
     if "extra" in detected and detected["extra"].is_file():
         try:
@@ -139,7 +139,7 @@ def open_from_files(
             screen.document.extra_raw = ex_raw
             screen.document.extra_info = analyze_fpke_extra_area(ex_raw)
         except Exception as exc:
-            screen.note.emit(tr(f"Ошибка разбора Extra Area: {exc}", f"Extra Area parse error: {exc}"))
+            screen.note.emit(tr("ui.cluster.files.extra_area_parse_error_exc", exc=exc))
 
     if screen.document.dflash_info is not None:
         screen._key = "secrets"
@@ -171,7 +171,7 @@ def commit_dflash_bytes(screen: FpkeScreen, new_df: bytes, log_msg: str) -> None
         except OSError as exc:
             QMessageBox.warning(
                 screen,
-                tr("Ошибка сохранения Dflash.bin", "Failed to save Dflash.bin"),
+                tr("ui.cluster.files.failed_save_dflash_bin"),
                 str(exc),
             )
             return
@@ -207,7 +207,7 @@ def revert_dflash_edits(screen: FpkeScreen) -> None:
     screen.refresh()
     screen.changed.emit()
     screen.note.emit(
-        tr("Откат выполнен: возвращён исходный дамп DataFlash.", "Reverted to original DataFlash dump.")
+        tr("ui.cluster.files.reverted_original_dataflash_dump")
     )
 
 
@@ -219,7 +219,7 @@ def save_edited_dflash_as(screen: FpkeScreen) -> None:
     default_dir = screen.document.folder or Path.home()
     dest, _ = QFileDialog.getSaveFileName(
         screen,
-        tr("Сохранить дамп DataFlash (64 КБ)", "Save DataFlash dump (64 KB)"),
+        tr("ui.cluster.files.save_dataflash_dump_64_kb"),
         str(default_dir / f"{screen.part_number}_Dflash_edited.bin"),
         "DataFlash 64 KB (*.bin);;All files (*)",
     )
@@ -231,11 +231,11 @@ def save_edited_dflash_as(screen: FpkeScreen) -> None:
     except OSError as exc:
         QMessageBox.warning(
             screen,
-            tr("Ошибка сохранения Dflash.bin", "Failed to save Dflash.bin"),
+            tr("ui.cluster.files.failed_save_dflash_bin"),
             str(exc),
         )
         return
-    screen.note.emit(tr(f"Дамп DataFlash сохранён: {out_path}", f"DataFlash dump saved: {out_path}"))
+    screen.note.emit(tr("ui.cluster.files.dataflash_dump_saved_out_path", out_path=out_path))
 
 
 def export_backup(screen: FpkeScreen) -> None:
@@ -243,7 +243,7 @@ def export_backup(screen: FpkeScreen) -> None:
         return
     dest = QFileDialog.getExistingDirectory(
         screen,
-        tr("Куда сохранить резервную копию", "Save backup to folder"),
+        tr("ui.cluster.files.save_backup_folder"),
         str(screen.document.folder.parent if screen.document.folder else Path.home()),
     )
     if not dest:
@@ -262,11 +262,11 @@ def export_backup(screen: FpkeScreen) -> None:
                 shutil.copy2(src, target_dir / src.name)
                 copied += 1
     except OSError as exc:
-        QMessageBox.warning(screen, tr("Ошибка экспорта бэкапа", "Backup export error"), str(exc))
+        QMessageBox.warning(screen, tr("ui.cluster.files.backup_export_error"), str(exc))
         return
     if copied:
         screen.note.emit(
-            tr(f"Экспортировано файлов: {copied} → {target_dir}", f"Exported {copied} file(s) → {target_dir}")
+            tr("ui.cluster.files.exported_copied_file_s_target_dir", copied=copied, target_dir=target_dir)
         )
 
 
@@ -288,7 +288,7 @@ def export_immo_passport(screen: FpkeScreen) -> None:
     default_dir = screen.document.folder or Path.home()
     dest, _ = QFileDialog.getSaveFileName(
         screen,
-        tr("Экспорт Immo-паспорта (JSON)", "Export Immo passport (JSON)"),
+        tr("ui.cluster.files.export_immo_passport_json"),
         str(default_dir / f"{screen.part_number}_immo_passport.json"),
         "JSON (*.json)",
     )
@@ -299,9 +299,9 @@ def export_immo_passport(screen: FpkeScreen) -> None:
     try:
         out_path.write_text(json.dumps(passport, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     except OSError as exc:
-        QMessageBox.warning(screen, tr("Ошибка сохранения", "Save error"), str(exc))
+        QMessageBox.warning(screen, tr("common.save_error"), str(exc))
         return
-    screen.note.emit(tr(f"Immo-паспорт сохранён: {out_path}", f"Immo passport saved: {out_path}"))
+    screen.note.emit(tr("ui.cluster.files.immo_passport_saved_out_path", out_path=out_path))
 
 
 def compare_immo_with_file(screen: FpkeScreen, other_path: Path | None = None) -> None:
@@ -315,7 +315,7 @@ def compare_immo_with_file(screen: FpkeScreen, other_path: Path | None = None) -
         screen.show_dialog(
             TextResultDialog(
                 screen,
-                tr("Сверка паспорта иммобилайзера", "Immobilizer passport comparison"),
+                tr("ui.cluster.files.immobilizer_passport_comparison"),
                 txt,
                 screen.part_number,
             )
@@ -324,10 +324,7 @@ def compare_immo_with_file(screen: FpkeScreen, other_path: Path | None = None) -
     if other_path is None:
         picked, _ = QFileDialog.getOpenFileName(
             screen,
-            tr(
-                "Выберите второй дамп DataFlash или Immo-паспорт JSON для сверки",
-                "Select second DataFlash dump or Immo passport JSON",
-            ),
+            tr("ui.cluster.files.select_second_dataflash_dump_immo_passport_json"),
             str(screen.document.folder.parent if screen.document.folder else Path.home()),
             "DataFlash / Immo JSON (*.bin *.json);;All files (*)",
         )
@@ -351,12 +348,12 @@ def compare_immo_with_file(screen: FpkeScreen, other_path: Path | None = None) -
         cmp_res = compare_fpke_immo_passports(passport_a, passport_b)
         txt = format_fpke_immo_comparison(cmp_res, passport_a, passport_b)
     except Exception as exc:
-        QMessageBox.warning(screen, tr("Ошибка сверки", "Comparison error"), str(exc))
+        QMessageBox.warning(screen, tr("ui.cluster.files.comparison_error"), str(exc))
         return
     screen.show_dialog(
         TextResultDialog(
             screen,
-            tr("Сверка паспорта иммобилайзера", "Immobilizer passport comparison"),
+            tr("ui.cluster.files.immobilizer_passport_comparison"),
             txt,
             screen.part_number,
         )

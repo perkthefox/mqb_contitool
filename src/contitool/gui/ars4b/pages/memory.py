@@ -59,18 +59,20 @@ def _last_read_summary(screen: Ars4bScreen) -> QFrame:
         if isinstance(p_st, dict):
             if p_st.get("cp_patched") and p_st.get("swap_patched"):
                 rows_p = p_st.get("swap_rows") or ars4b_describe_patched_swap(p_st.get("swap_groups") or [])
-                fecs = ", ".join(str(r["code"]) for r in rows_p if r.get("active")) or tr("все выкл.", "all off")
+                fecs = ", ".join(str(r["code"]) for r in rows_p if r.get("active")) or tr("ui.ars4b.memory.all_off")
                 p_badge = f" · <b>CP OFF + SWaP ({fecs})</b>"
             elif p_st.get("cp_patched"):
-                p_badge = f" · <b>{tr('Патч: только CP OFF', 'Patched: CP OFF only')}</b>"
+                p_badge = f" · <b>{tr("ui.ars4b.memory.patched_cp_off_only")}</b>"
             elif int(p_st.get("patched_sites") or 0) == 0:
-                p_badge = f" · {tr('Заводской сток (без патчей)', 'Factory stock (unpatched)')}"
+                p_badge = f" · {tr("ui.ars4b.memory.factory_stock_unpatched")}"
         mode_tag = " · VFBL (FbL)" if screen.session.last_app_report.get("read_mode") == "vfbl" else ""
         txt = tr(
-            f"Последний дамп: <b>{target_file.name if target_file else 'app.bin'}</b>{mode_tag} · "
-            f"CRC-32 {screen.session.last_app_report.get('crc32_calculated', '—')} ({'OK' if crc_ok else 'ОШИБКА'}){p_badge}",
-            f"Last dump: <b>{target_file.name if target_file else 'app.bin'}</b>{mode_tag} · "
-            f"CRC-32 {screen.session.last_app_report.get('crc32_calculated', '—')} ({'OK' if crc_ok else 'MISMATCH'}){p_badge}",
+            "ui.ars4b.memory.last_dump_target_file_mode_tag_crc",
+            target_file=target_file.name if target_file else 'app.bin',
+            mode_tag=mode_tag,
+            crc32_calculated=screen.session.last_app_report.get('crc32_calculated', '—'),
+            crc_ok=('OK' if crc_ok else tr("ui.ars4b.memory.mismatch")),
+            p_badge=p_badge,
         )
     else:
         rep = screen.session.last_mem_report
@@ -79,10 +81,12 @@ def _last_read_summary(screen: Ars4bScreen) -> QFrame:
             target_file = Path(f_str)
         mode_tag = " · VFBL (FbL)" if rep.get("read_mode") == "vfbl" else ""
         txt = tr(
-            f"Последний дамп: <b>{rep.get('region', '—')}</b> ({format_size(int(rep.get('length') or 0))}){mode_tag} · "
-            f"{rep.get('elapsed_sec', 0)} с · {rep.get('bytes_per_sec', 0)} Б/с",
-            f"Last dump: <b>{rep.get('region', '—')}</b> ({format_size(int(rep.get('length') or 0))}){mode_tag} · "
-            f"{rep.get('elapsed_sec', 0)} s · {rep.get('bytes_per_sec', 0)} B/s",
+            "ui.ars4b.memory.last_dump_region_format_size_mode_tag",
+            region=rep.get('region', '—'),
+            format_size=format_size(int(rep.get('length') or 0)),
+            mode_tag=mode_tag,
+            elapsed_sec=rep.get('elapsed_sec', 0),
+            bytes_per_sec=rep.get('bytes_per_sec', 0),
         )
     lbl = QLabel(txt)
     lbl.setTextFormat(Qt.TextFormat.RichText)
@@ -90,7 +94,7 @@ def _last_read_summary(screen: Ars4bScreen) -> QFrame:
     lay.addWidget(lbl, 1)
     if target_file is not None:
         btn_open = button(
-            tr("Открыть папку", "Open folder"),
+            tr("common.open_folder"),
             "InlineBtn",
             slot=lambda p=target_file.parent: open_folder_on_disk(p),
         )
@@ -108,17 +112,17 @@ def _image_preview(screen: Ars4bScreen, path: Path) -> QWidget | None:
     tot = int(st.get("total_sites") or 8)
     sw_g = st.get("swap_groups")
     if p_cnt == 0 and not st.get("swap_legacy_caller"):
-        p_txt, p_tone = tr("Заводской сток", "Factory stock"), "info"
+        p_txt, p_tone = tr("common.factory_stock"), "info"
     elif st.get("swap_legacy_caller"):
-        p_txt, p_tone = tr("Устаревший патч SWaP (обновите)", "Legacy SWaP patch (update)"), "warn"
+        p_txt, p_tone = tr("ui.ars4b.memory.legacy_swap_patch_update"), "warn"
     elif st.get("cp_patched") and isinstance(sw_g, list):
         p_txt, p_tone = f"CP OFF + SWaP ({', '.join(str(x) for x in sw_g)})", "ok"
     elif st.get("cp_patched"):
-        p_txt, p_tone = tr("Только CP OFF", "CP OFF only"), "ok"
+        p_txt, p_tone = tr("common.cp_off_only"), "ok"
     elif isinstance(sw_g, list):
         p_txt, p_tone = f"SWaP ({', '.join(str(x) for x in sw_g)})", "ok"
     else:
-        p_txt, p_tone = tr(f"Патч ({p_cnt}/{tot})", f"Patched ({p_cnt}/{tot})"), "ok"
+        p_txt, p_tone = tr("ui.ars4b.memory.patched_p_cnt_tot", p_cnt=p_cnt, tot=tot), "ok"
 
     wrap = QWidget()
     wlay = QVBoxLayout(wrap)
@@ -127,10 +131,10 @@ def _image_preview(screen: Ars4bScreen, path: Path) -> QWidget | None:
     wlay.addWidget(
         metric_strip(
             [
-                (tr("ФОРМАТ", "FORMAT"), src_kind, "info"),
-                (tr("РАЗМЕР БЛОКА", "BLOCK SIZE"), format_size(desc_len), "muted"),
+                (tr("ui.ars4b.memory.format"), src_kind, "info"),
+                (tr("ui.ars4b.memory.block_size"), format_size(desc_len), "muted"),
                 ("CRC-32", str(st.get("crc32_calculated") or "—"), "ok" if st.get("crc32_ok") else "err"),
-                (tr("СОСТОЯНИЕ ОБРАЗА", "IMAGE STATE"), p_txt, p_tone),
+                (tr("ui.ars4b.memory.image_state"), p_txt, p_tone),
             ]
         )
     )
@@ -142,29 +146,16 @@ def _image_preview(screen: Ars4bScreen, path: Path) -> QWidget | None:
 
 def _add_read_sections(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
     sec_live = compact_section(
-        tr("Чтение памяти радара по CAN (XCP / VFBL FbL)", "Live Radar Memory Backup over CAN (XCP / VFBL FbL)"),
-        tr(
-            "Считывает флеш через блочный XCP UPLOAD 0xF5 (240 Б/запрос) из приложения либо напрямую через загрузчик "
-            "VFBL (FbL). Чтение Application сохраняет прогресс каждые 4 КиБ и автоматически продолжается после остановки.",
-            "Dumps flash via block XCP UPLOAD 0xF5 (240 B/req) from the application or directly via the VFBL (FbL) "
-            "bootloader. Application reading checkpoints every 4 KiB and resumes automatically if interrupted.",
-        ),
+        tr("ui.ars4b.memory.live_radar_memory_backup_over_can_xcp"),
+        tr("ui.ars4b.memory.dumps_flash_via_block_xcp_upload_0xf5"),
     )
     sec_live.head.addWidget(status_readout("NXP S32R274 · 2.0 MiB", "info"))
 
     screen.chk_read_via_vfbl = QCheckBox(
-        tr(
-            "Читать напрямую через загрузчик VFBL (FbL · блочный UPLOAD 240 Б)",
-            "Read directly via VFBL bootloader (FbL · 240 B block UPLOAD)",
-        )
+        tr("ui.ars4b.memory.read_directly_via_vfbl_bootloader_fbl_240")
     )
     screen.chk_read_via_vfbl.setToolTip(
-        tr(
-            "Переводит радар в загрузчик VFBL (10 02) для чтения флеши по 240 Б/запрос без запуска приложения, "
-            "после чего возвращает радар в штатный режим. На старых серийных ПО (0155..0262) включается автоматически.",
-            "Enters VFBL bootloader (10 02) for 240 B/req block reading without running the application, "
-            "then reboots back to normal mode. Auto-enabled on older series SW (0155..0262).",
-        )
+        tr("ui.ars4b.memory.enters_vfbl_bootloader_10_02_240_b")
     )
     screen.chk_read_via_vfbl.setChecked(screen.draft.read_via_vfbl)
     screen.chk_read_via_vfbl.toggled.connect(lambda v: setattr(screen.draft, "read_via_vfbl", bool(v)))
@@ -179,31 +170,31 @@ def _add_read_sections(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
     regions = (
         (
             "app",
-            tr("Application (прошивка)", "Application (firmware)"),
+            tr("ui.ars4b.memory.application_firmware"),
             f"0x{ARS4B_APP_BASE:08X}",
             "~1.75 MiB",
-            tr("По дескриптору блока + сверка CRC-32", "Exact descriptor range + CRC-32 check"),
+            tr("ui.ars4b.memory.exact_descriptor_range_crc_32_check"),
         ),
         (
             "dflash",
-            tr("Data Flash (NvM)", "Data Flash (NvM)"),
+            tr("ui.ars4b.memory.data_flash_nvm"),
             f"0x{ARS4B_DFLASH_ADDR:08X}",
             format_size(ARS4B_DFLASH_SIZE),
-            tr("Калибровки, ключи и параметры (~20 с)", "Calibrations, keys & NvM (~20 s)"),
+            tr("ui.ars4b.memory.calibrations_keys_nvm_20_s"),
         ),
         (
             "vfbl",
-            tr("Загрузчик VFBL", "VFBL Bootloader"),
+            tr("ui.ars4b.memory.vfbl_bootloader"),
             f"0x{ARS4B_VFBL_BASE:08X}",
             format_size(ARS4B_VFBL_SIZE),
-            tr("Flash Bootloader (SA2 + XCP PGM)", "Flash Bootloader (SA2 + XCP PGM)"),
+            tr("ui.ars4b.memory.flash_bootloader_sa2_xcp_pgm"),
         ),
         (
             "bres",
-            tr("BRES (Boot Manager)", "BRES (Boot Manager)"),
+            tr("ui.ars4b.memory.bres_boot_manager"),
             f"0x{ARS4B_BRES_BASE:08X}",
             format_size(ARS4B_BRES_SIZE),
-            tr("Стартовый загрузчик S32R274", "S32R274 startup boot manager"),
+            tr("ui.ars4b.memory.s32r274_startup_boot_manager"),
         ),
     )
 
@@ -246,14 +237,14 @@ def _add_read_sections(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
             else (lambda r=reg_code: screen.action_read_region(r))
         )
         btn_r = screen._register_can_btn(
-            button(tr("Считать", "Read"), "InlineBtn", slot=slot_fn),
+            button(tr("common.read_2"), "InlineBtn", slot=slot_fn),
             needs_xcp=True,
         )
         btn_r.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         tl.addWidget(btn_r, 0, Qt.AlignmentFlag.AlignVCenter)
         mem_grid.addWidget(tile, idx // 2, idx % 2)
     regions = Section()
-    regions.set_text(tr("Считать отдельную область памяти", "Read a single memory area"))
+    regions.set_text(tr("common.read_single_memory_area"))
     regions.body.addLayout(mem_grid)
 
     resume_app = screen._peek_resume_dir("ars4b_app", dumps=True, state_file="app_state.json")
@@ -261,22 +252,15 @@ def _add_read_sections(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
         r_box = Callout("info")
         r_box.label.setText(
             tr(
-                f"<b>Найдено прерванное чтение приложения:</b> нажатие «Считать Application + DataFlash» "
-                f"продолжит докачку в папку <code>{resume_app.name}</code>.",
-                f"<b>Interrupted application read found:</b> clicking 'Read Application + DataFlash' "
-                f"will resume in <code>{resume_app.name}</code>.",
+                "ui.ars4b.memory.interrupted_application_read_found_clicking_read",
+                resume_app_name=resume_app.name,
             )
         )
         sec_live.body.addWidget(r_box)
 
     hours_note = Callout("info")
     hours_note.label.setText(
-        tr(
-            "Чтение <b>Application (~1.75 МиБ)</b> через блочный <code>XCP UPLOAD (0xF5, 240 Б)</code> "
-            "занимает ~2.5–10 мин (~3–12 КиБ/с); при откате на <code>SHORT_UPLOAD (6 Б)</code> может занять часы.",
-            "Reading <b>Application (~1.75 MiB)</b> via block <code>XCP UPLOAD (0xF5, 240 B)</code> "
-            "takes ~2.5–10 min (~3–12 KiB/s); falling back to <code>SHORT_UPLOAD (6 B)</code> can take hours.",
-        )
+        tr("ui.ars4b.memory.reading_application_1_75_mib_via_block")
     )
     sec_live.body.addWidget(hours_note)
 
@@ -285,7 +269,7 @@ def _add_read_sections(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
 
     btn_full_app = screen._register_can_btn(
         button(
-            tr("Считать Application + DataFlash", "Read Application + DataFlash"),
+            tr("ui.ars4b.memory.read_application_dataflash"),
             "PrimaryBtn",
             slot=screen.action_read_app,
         ),
@@ -293,7 +277,7 @@ def _add_read_sections(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
     )
     btn_fast_df = screen._register_can_btn(
         button(
-            tr("Только Data Flash (64 КиБ)", "Data Flash only (64 KiB)"),
+            tr("ui.ars4b.memory.data_flash_only_64_kib"),
             slot=lambda: screen.action_read_region("dflash"),
         ),
         needs_xcp=True,
@@ -305,28 +289,23 @@ def _add_read_sections(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
 
 def _add_image_section(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
     sec_fl = compact_section(
-        tr("Прошивка приложения (.bin / .odx / .frf)", "Flash Application (.bin / .odx / .frf)"),
-        tr(
-            "Программирование сегмента 0x50 (0x00FC0000) через загрузчик VFBL. Подписанный драйвер флеши DB_30 "
-            "и CheckMemory уже встроены в ContiTool — достаточно выбрать образ .bin, .odx или .frf.",
-            "Programs segment 0x50 (0x00FC0000) via VFBL bootloader. The factory-signed DB_30 flash driver and "
-            "CheckMemory payload are built into ContiTool — just select a .bin, .odx, or .frf image.",
-        ),
+        tr("ui.ars4b.memory.flash_application_bin_odx_frf"),
+        tr("ui.ars4b.memory.programs_segment_0x50_0x00fc0000_via_vfbl"),
     )
-    sec_fl.head.addWidget(status_readout(tr("Встроенный DB_30 · VFBL 0x50", "Built-in DB_30 · VFBL 0x50"), "ok"))
+    sec_fl.head.addWidget(status_readout(tr("ui.ars4b.memory.built_db_30_vfbl_0x50"), "ok"))
 
     lbl_app = QLabel(
         screen.session.app_image_path.name
         if screen.session.app_image_path is not None
-        else tr("Файл не выбран (.bin / .odx / .frf)", "No file selected (.bin / .odx / .frf)")
+        else tr("ui.ars4b.memory.no_file_selected_bin_odx_frf")
     )
     lbl_app.setFont(mono_font(12))
     lbl_app.setWordWrap(True)
-    btn_app = button(tr("Выбрать образ…", "Select image…"), "InlineBtn", slot=screen.action_choose_app_image)
+    btn_app = button(tr("ui.ars4b.memory.select_image"), "InlineBtn", slot=screen.action_choose_app_image)
     c_app, _ = field_box(
-        tr("ФАЙЛ ПРОШИВКИ ПРИЛОЖЕНИЯ (0x00FC0000)", "APPLICATION FIRMWARE FILE (0x00FC0000)"),
+        tr("ui.ars4b.memory.application_firmware_file_0x00fc0000"),
         lbl_app,
-        badge_text=tr("Драйвер DB_30 встроен", "DB_30 built-in"),
+        badge_text=tr("ui.ars4b.memory.db_30_built"),
         badge_tone="ok",
         trailing=(btn_app,),
     )
@@ -348,11 +327,11 @@ def _add_image_section(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
             sec_fl.body.addWidget(
                 metric_strip(
                     [
-                        (tr("ЗАПИСАНО", "PROGRAMMED"), format_size(tot_u), "ok"),
-                        (tr("СТИРАНИЕ", "ERASE"), f"{tot_er} s", "muted"),
-                        (tr("СКОРОСТЬ", "SPEED"), f"{tot_c / 1024.0 / tot_wr:.1f} KiB/s", "muted"),
+                        (tr("ui.ars4b.memory.programmed"), format_size(tot_u), "ok"),
+                        (tr("ui.ars4b.memory.erase"), f"{tot_er} s", "muted"),
+                        (tr("common.speed"), f"{tot_c / 1024.0 / tot_wr:.1f} KiB/s", "muted"),
                         (
-                            tr("ЗАПУСК ПО", "BOOTED SW"),
+                            tr("ui.ars4b.memory.booted_sw"),
                             str(rep.get("booted_sw_version") or rep.get("sw_version") or "OK"),
                             "ok",
                         ),
@@ -365,12 +344,12 @@ def _add_image_section(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
                 metric_strip(
                     [
                         (
-                            tr("ЗАПИСАНО", "PROGRAMMED"),
+                            tr("ui.ars4b.memory.programmed"),
                             format_size(int(prog.get("bytes") or rep.get("image_bytes") or 0)),
                             "ok",
                         ),
-                        (tr("СТИРАНИЕ", "ERASE"), f"{rep.get('erase_seconds', 0)} s", "muted"),
-                        (tr("СКОРОСТЬ", "SPEED"), f"{prog.get('bytes_per_sec', 0)} B/s", "muted"),
+                        (tr("ui.ars4b.memory.erase"), f"{rep.get('erase_seconds', 0)} s", "muted"),
+                        (tr("common.speed"), f"{prog.get('bytes_per_sec', 0)} B/s", "muted"),
                         ("LAUNCH-GATE", str(rep.get("launch_gate") or "OK"), "ok"),
                     ]
                 )
@@ -382,12 +361,12 @@ def _add_image_section(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
         ".frf",
     )
     btn_flash = screen._register_can_btn(
-        button(tr("Прошить в радар…", "Flash to radar…"), "PrimaryBtn", slot=screen.action_flash_app),
+        button(tr("ui.ars4b.memory.flash_radar"), "PrimaryBtn", slot=screen.action_flash_app),
         needs_xcp=not odx_sel,
         needs_flash_write=not odx_sel,
     )
     btn_pf_sel = button(
-        tr("Патч CP/SWaP и прошивка…", "Patch CP/SWaP & flash…"),
+        tr("ui.ars4b.memory.patch_cp_swap_flash"),
         slot=screen.action_patch_and_flash_selected_flash_image,
     )
     if screen.session.app_image_path is None:
@@ -399,7 +378,7 @@ def _add_image_section(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
             needs_flash_write=True,
         )
     btn_patch_this = button(
-        tr("Патч CP / SWaP в .bin…", "Save CP / SWaP patch to .bin…"),
+        tr("ui.ars4b.memory.save_cp_swap_patch_bin"),
         slot=screen.action_patch_selected_flash_image,
     )
     btn_patch_this.setEnabled(screen.session.app_image_path is not None)

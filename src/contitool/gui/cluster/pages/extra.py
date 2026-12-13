@@ -24,10 +24,7 @@ def build_extra_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
     if not screen.document.extra_info and not has_fd11:
         empty = Callout("info")
         empty.label.setText(
-            tr(
-                "Область конфигурации <b>Extra Area</b> и ключи <b>FD11</b> ещё не загружены.",
-                "The <b>Extra Area</b> MCU configuration and <b>FD11</b> keys are not loaded yet.",
-            )
+            tr("ui.cluster.extra.extra_area_mcu_configuration_fd11_keys_not")
         )
         lay.addWidget(empty)
         return
@@ -36,7 +33,7 @@ def build_extra_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         ex = screen.document.extra_info
         sec_ex = compact_section(Section())
         sec_ex.set_text(
-            tr("Защита процессора RH850 (Extra Area)", "RH850 MCU security (Extra Area)"),
+            tr("ui.cluster.extra.rh850_mcu_security_extra_area"),
         )
         ex_box = QFrame()
         ex_box.setObjectName("MetaStrip")
@@ -52,23 +49,23 @@ def build_extra_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
             ok = screen.document.idauth_info["idst_after_idcode"] == "00000000"
             rows_data.append(
                 (
-                    tr("Проверка IDCODE", "IDCODE verification"),
-                    tr("подтверждён процессором", "verified by MCU") if ok else tr("отклонён", "rejected"),
+                    tr("ui.cluster.extra.idcode_verification"),
+                    tr("ui.cluster.extra.verified_mcu") if ok else tr("ui.cluster.extra.rejected"),
                     "ok" if ok else "err",
                 )
             )
         rows_data.extend(
             [
-                (tr("Режим защиты", "Protection mode"), protection_mode(ex.get("protection_mode", "")), ""),
+                (tr("ui.cluster.extra.protection_mode"), protection_mode(ex.get("protection_mode", "")), ""),
                 (
-                    tr("Последовательное прогр.", "Serial programming"),
-                    tr("разрешено", "enabled")
+                    tr("ui.cluster.extra.serial_programming"),
+                    tr("ui.cluster.extra.enabled")
                     if ex.get("serial_programming_enabled")
-                    else tr("запрещено", "disabled"),
+                    else tr("ui.cluster.extra.disabled"),
                     "ok" if ex.get("serial_programming_enabled") else "warn",
                 ),
                 (
-                    tr("Слово защиты и OPBT0", "Security word & OPBT0"),
+                    tr("ui.cluster.extra.security_word_opbt0"),
                     f"{ex.get('security_raw', '—')}  ·  OPBT0: {ex.get('opbt0', '—')}",
                     "",
                 ),
@@ -95,7 +92,7 @@ def build_extra_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
     if has_fd11 and screen.document.dflash_info:
         sec_fd = compact_section(Section())
         sec_fd.set_text(
-            tr("Доступ поставщика FD11 (EEL 0x63)", "Continental FD11 access (EEL 0x63)"),
+            tr("ui.cluster.extra.continental_fd11_access_eel_0x63"),
         )
         fd_box = QFrame()
         fd_box.setObjectName("MetaStrip")
@@ -107,16 +104,16 @@ def build_extra_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         if "fd11_l0_6" in by_id:
             im = by_id["fd11_l0_6"]
             fd_rows.append(
-                (tr("Ключ FD11 (уровни 0..6)", "FD11 key (levels 0..6)"), im["hex"].upper(), im.get("crc_valid"))
+                (tr("ui.cluster.extra.fd11_key_levels_0_6"), im["hex"].upper(), im.get("crc_valid"))
             )
         if "fd11_l7" in by_id:
             im = by_id["fd11_l7"]
             fd_rows.append(
-                (tr("Ключ FD11 (уровень 7)", "FD11 key (level 7)"), im["hex"].upper(), im.get("crc_valid"))
+                (tr("ui.cluster.extra.fd11_key_level_7"), im["hex"].upper(), im.get("crc_valid"))
             )
         fd11_id = screen.document.dflash_info.get("fd11_identifier")
         if fd11_id:
-            fd_rows.append((tr("Идентификатор FD11", "FD11 identifier"), fd11_id.upper(), None))
+            fd_rows.append((tr("ui.cluster.extra.fd11_identifier"), fd11_id.upper(), None))
 
         for r, (label, val_hex, crc_ok) in enumerate(fd_rows):
             lk = QLabel(label)
@@ -128,7 +125,7 @@ def build_extra_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
             fd_grid.addWidget(lv, r, 1)
             if crc_ok is not None:
                 lc = status_readout(
-                    tr("CRC OK", "CRC OK") if crc_ok else tr("ошибка CRC", "CRC error"), "ok" if crc_ok else "err"
+                    tr("ui.cluster.extra.crc_ok") if crc_ok else tr("common.crc_error"), "ok" if crc_ok else "err"
                 )
                 fd_grid.addWidget(lc, r, 2, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         fd_grid.setColumnStretch(2, 1)

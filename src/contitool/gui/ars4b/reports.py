@@ -6,12 +6,12 @@ from typing import Any
 
 from contitool.core import dtc as dtc_mod
 from contitool.core.ars4b import ars4b_describe_patched_swap
-from contitool.i18n import tr
+from contitool.i18n import localized, source_pair, source_text, tr
 
 _REGION_TITLES: dict[str, tuple[str, str]] = {
-    "app": ("Application (основная прошивка)", "Application (main firmware)"),
-    "dflash": ("Data Flash (NvM / калибровки)", "Data Flash (NvM / calibration)"),
-    "vfbl": ("Загрузчик VFBL", "VFBL Bootloader"),
+    "app": source_pair("labels.ars4b.reports.application_main_firmware"),
+    "dflash": source_pair("labels.ars4b.reports.data_flash_nvm_calibration"),
+    "vfbl": source_pair("ui.ars4b.memory.vfbl_bootloader"),
     "bres": ("BRES (Boot Manager)", "BRES (Boot Manager)"),
 }
 
@@ -19,13 +19,13 @@ _REGION_TITLES: dict[str, tuple[str, str]] = {
 def format_size(n_bytes: int) -> str:
     if n_bytes >= 1024 * 1024 and n_bytes % (512 * 1024) == 0:
         mb = n_bytes / (1024 * 1024)
-        return tr(f"{mb:.1f} МиБ", f"{mb:.1f} MiB")
+        return tr("ui.ars4b.reports.mb_mib", mb=f'{mb:.1f}')
     if n_bytes >= 1024 * 1024:
         mb = n_bytes / (1024 * 1024)
-        return tr(f"{mb:.2f} МиБ", f"{mb:.2f} MiB")
+        return tr("ui.ars4b.reports.mb_mib", mb=f'{mb:.2f}')
     if n_bytes >= 1024:
-        return tr(f"{n_bytes // 1024} КиБ", f"{n_bytes // 1024} KiB")
-    return tr(f"{n_bytes} Б", f"{n_bytes} B")
+        return tr("ui.ars4b.reports.n_bytes_kib", n_bytes=n_bytes // 1024)
+    return tr("ui.ars4b.reports.n_bytes_b", n_bytes=n_bytes)
 
 
 def protection_tone(active: bool) -> str:
@@ -79,41 +79,45 @@ def normalize_dtcs(raw_dtcs: list[dict[str, Any]] | None) -> list[dict[str, Any]
 
 
 def format_inspection(rep: dict[str, Any]) -> str:
-    state_ru = {"stock": "сток", "patched": "патч", "unexpected": "неожиданно"}
-    state_en = {"stock": "stock", "patched": "patched", "unexpected": "unexpected"}
+    state_ru = {"stock": source_text("labels.ars4b.reports.stock", "ru"), "patched": source_text("labels.ars4b.reports.patched", "ru"), "unexpected": source_text("labels.ars4b.reports.unexpected", "ru")}
+    state_en = {"stock": source_text("labels.ars4b.reports.stock", "en"), "patched": source_text("labels.ars4b.reports.patched", "en"), "unexpected": source_text("labels.ars4b.reports.unexpected", "en")}
     cp_txt = (
-        tr("ОТКЛЮЧЕНА (CP OFF)", "DISABLED (CP OFF)")
+        tr("ui.ars4b.reports.disabled_cp_off")
         if rep.get("cp_patched")
         else (
-            tr("Заводской сток (CP активна по штатной логике)", "Factory stock")
+            tr("ui.ars4b.reports.factory_stock")
             if rep.get("cp_state") == "stock"
-            else tr("Частичный / нестандартный патч", "Partial / non-standard")
+            else tr("ui.ars4b.reports.partial_non_standard")
         )
     )
     lines = [
         tr(
-            f"Точек патча: {rep.get('patched_sites', 0)} патченых, {rep.get('stock_sites', 0)} сток, "
-            f"всего {rep.get('total_sites', 0)}",
-            f"Patch sites: {rep.get('patched_sites', 0)} patched, {rep.get('stock_sites', 0)} stock, "
-            f"{rep.get('total_sites', 0)} total",
+            "ui.ars4b.reports.patch_sites_patched_sites_patched_stock_sites",
+            patched_sites=rep.get('patched_sites', 0),
+            stock_sites=rep.get('stock_sites', 0),
+            total_sites=rep.get('total_sites', 0),
         ),
-        tr(f"Защита компонентов (CP): {cp_txt}", f"Component Protection (CP): {cp_txt}"),
+        tr("ui.ars4b.reports.component_protection_cp_cp_txt", cp_txt=cp_txt),
         tr(
-            f"Ошибки автомата CP: {'ПОГАШЕНЫ' if rep.get('cp_errors_suppressed') else 'заводская логика'}",
-            f"CP fault codes: {'SUPPRESSED' if rep.get('cp_errors_suppressed') else 'factory behavior'}",
+            "ui.ars4b.reports.cp_fault_codes_state",
+            state=(tr("ui.ars4b.reports.suppressed") if rep.get('cp_errors_suppressed') else tr("ui.ars4b.reports.factory_behavior")),
         ),
     ]
     sw_g = rep.get("swap_groups")
     if isinstance(sw_g, list) and len(sw_g) == 4:
         mode_lbl = (
-            tr(f"единый уровень {sw_g[0]} для всех 4 групп", f"uniform level {sw_g[0]} across all 4 groups")
+            tr("ui.ars4b.reports.uniform_level_sw_g_across_all_4", sw_g=sw_g[0])
             if rep.get("swap_mode") == "uniform"
-            else tr("индивидуальная таблица 4 групп", "4-group table")
+            else tr("ui.ars4b.reports.4_group_table")
         )
         lines.append(
             tr(
-                f"Патч SWaP / FeC: АКТИВЕН ({sw_g[0]}, {sw_g[1]}, {sw_g[2]}, {sw_g[3]} — {mode_lbl})",
-                f"SWaP / FeC patch: ACTIVE ({sw_g[0]}, {sw_g[1]}, {sw_g[2]}, {sw_g[3]} — {mode_lbl})",
+                "ui.ars4b.reports.swap_fec_patch_active_sw_g_sw",
+                sw_g=sw_g[0],
+                sw_g_2=sw_g[1],
+                sw_g_3=sw_g[2],
+                sw_g_4=sw_g[3],
+                mode_lbl=mode_lbl,
             )
         )
         sw_rows = rep.get("swap_rows") or ars4b_describe_patched_swap(sw_g)
@@ -121,24 +125,21 @@ def format_inspection(rep: dict[str, Any]) -> str:
             lines.append(f"  • {row.get('code', '—')} — {row.get('label', '—')} ({row.get('status_text', '')})")
     else:
         lines.append(
-            tr(
-                "Патч SWaP / FeC: НЕТ (используются заводские лицензии из NvM)",
-                "SWaP / FeC patch: NONE (factory NvM licenses in effect)",
-            )
+            tr("ui.ars4b.reports.swap_fec_patch_none_factory_nvm_licenses")
         )
     lines.append("")
     for site in rep.get("sites") or []:
         state = str(site.get("state") or "")
-        label = tr(state_ru.get(state, state), state_en.get(state, state))
+        label = localized(state_ru.get(state, state), state_en.get(state, state))
         lines.append(f"{site.get('va', '')}  {label:<12} {site.get('current', '')}  {site.get('what', '')}")
     if "crc32_stored" in rep:
         lines.append("")
         lines.append(
             tr(
-                f"CRC-32 дескриптора: сохранён {rep.get('crc32_stored')} / рассчитан {rep.get('crc32_calculated')} "
-                f"({'совпал' if rep.get('crc32_ok') else 'НЕ совпал'})",
-                f"Descriptor CRC-32: stored {rep.get('crc32_stored')} / calculated {rep.get('crc32_calculated')} "
-                f"({'OK' if rep.get('crc32_ok') else 'MISMATCH'})",
+                "ui.ars4b.reports.descriptor_crc_32_stored_crc32_stored_calculated",
+                crc32_stored=rep.get('crc32_stored'),
+                crc32_calculated=rep.get('crc32_calculated'),
+                state=(tr("common.ok") if rep.get('crc32_ok') else tr("ui.ars4b.reports.mismatch")),
             )
         )
     return "\n".join(lines)
@@ -153,26 +154,27 @@ def format_changes(rep: dict[str, Any]) -> str:
         swap_txt = "—" if rep.get("swap_level") is None else str(rep.get("swap_level"))
     return "\n".join(
         [
-            tr(f"Применено: {applied}", f"Applied: {applied}"),
+            tr("ui.ars4b.reports.applied_applied", applied=applied),
             tr(
-                f"CP OFF: {'да' if rep.get('cp_off') else 'нет'}", f"CP OFF: {'yes' if rep.get('cp_off') else 'no'}"
+                "ui.ars4b.reports.cp_off_state",
+                state=(tr("ui.ars4b.reports.yes") if rep.get('cp_off') else tr("ui.ars4b.reports.no")),
             ),
             tr(
-                f"Подавление CP-ошибок: {'да' if rep.get('cp_errors_suppressed') else 'нет'}",
-                f"CP DTC suppression: {'yes' if rep.get('cp_errors_suppressed') else 'no'}",
+                "ui.ars4b.reports.cp_dtc_suppression_state",
+                state=(tr("ui.ars4b.reports.yes") if rep.get('cp_errors_suppressed') else tr("ui.ars4b.reports.no")),
             ),
-            tr(f"Группы SWaP / FeC: {swap_txt}", f"SWaP / FeC groups: {swap_txt}"),
-            tr(f"CRC-32 сохранён: {rep.get('crc32_stored')}", f"CRC-32 stored: {rep.get('crc32_stored')}"),
+            tr("ui.ars4b.reports.swap_fec_groups_swap_txt", swap_txt=swap_txt),
+            tr("ui.ars4b.reports.crc_32_stored_crc32_stored", crc32_stored=rep.get('crc32_stored')),
             tr(
-                f"CRC-32 рассчитан: {rep.get('crc32_calculated')}",
-                f"CRC-32 calculated: {rep.get('crc32_calculated')}",
+                "ui.ars4b.reports.crc_32_calculated_crc32_calculated",
+                crc32_calculated=rep.get('crc32_calculated'),
             ),
             tr(
-                f"CRC-32 совпал: {'да' if rep.get('crc32_ok') else 'нет'}",
-                f"CRC-32 OK: {'yes' if rep.get('crc32_ok') else 'no'}",
+                "ui.ars4b.reports.crc_32_ok_state",
+                state=(tr("ui.ars4b.reports.yes") if rep.get('crc32_ok') else tr("ui.ars4b.reports.no")),
             ),
-            tr(f"Исходный образ: {rep.get('source')}", f"Source image: {rep.get('source')}"),
-            tr(f"Результат: {rep.get('output')}", f"Result: {rep.get('output')}"),
+            tr("ui.ars4b.reports.source_image_source", source=rep.get('source')),
+            tr("ui.ars4b.reports.result_output", output=rep.get('output')),
         ]
     )
 
@@ -183,21 +185,22 @@ def format_read(res: dict[str, Any]) -> str:
     dflash = res.get("dflash") or {}
     lines = [
         tr(
-            f"Дескриптор блока: {desc.get('base', '—')} … {desc.get('end', '—')} · "
-            f"{desc.get('length', 0)} байт · CRC {desc.get('crc32', '—')}",
-            f"Block descriptor: {desc.get('base', '—')} … {desc.get('end', '—')} · "
-            f"{desc.get('length', 0)} bytes · CRC {desc.get('crc32', '—')}",
+            "ui.ars4b.reports.block_descriptor_base_end_length_bytes_crc",
+            base=desc.get('base', '—'),
+            end=desc.get('end', '—'),
+            length=desc.get('length', 0),
+            crc32=desc.get('crc32', '—'),
         ),
-        tr(f"Приложение: {app.get('file', '—')}", f"Application: {app.get('file', '—')}"),
+        tr("ui.ars4b.reports.application_file", file=app.get('file', '—')),
     ]
     if dflash:
-        lines.append(tr(f"DataFlash: {dflash.get('file', '—')}", f"DataFlash: {dflash.get('file', '—')}"))
+        lines.append(tr("ui.ars4b.reports.dataflash_file", file=dflash.get('file', '—')))
     lines.append(
         tr(
-            f"CRC-32 блока: сохранён {res.get('crc32_stored')} / рассчитан {res.get('crc32_calculated')} "
-            f"({'совпал' if res.get('crc32_ok') else 'НЕ совпал'})",
-            f"Block CRC-32: stored {res.get('crc32_stored')} / calculated {res.get('crc32_calculated')} "
-            f"({'OK' if res.get('crc32_ok') else 'MISMATCH'})",
+            "ui.ars4b.reports.block_crc_32_stored_crc32_stored_calculated",
+            crc32_stored=res.get('crc32_stored'),
+            crc32_calculated=res.get('crc32_calculated'),
+            state=(tr("common.ok") if res.get('crc32_ok') else tr("ui.ars4b.reports.mismatch")),
         )
     )
     patch_state = res.get("patch_state")
@@ -216,20 +219,17 @@ def format_result(res: dict[str, Any]) -> str:
         [
             format_read(read),
             "",
-            tr("Патч:", "Patch:"),
+            tr("ui.ars4b.reports.patch"),
             format_changes(patch),
             "",
+            tr("ui.ars4b.reports.patched_image_patched_file", patched_file=res.get('patched_file', '—')),
             tr(
-                f"Пропатченный образ: {res.get('patched_file', '—')}",
-                f"Patched image: {res.get('patched_file', '—')}",
-            ),
-            tr(
-                f"Запись: стёрто за {flash.get('erase_seconds', 0)} с, записано {prog.get('bytes', 0)} байт "
-                f"за {prog.get('elapsed_sec', 0)} с ({prog.get('bytes_per_sec', 0)} Б/с), launch-gate: "
-                f"{flash.get('launch_gate', '—')}",
-                f"Flash: erased in {flash.get('erase_seconds', 0)} s, programmed {prog.get('bytes', 0)} bytes "
-                f"in {prog.get('elapsed_sec', 0)} s ({prog.get('bytes_per_sec', 0)} B/s), launch gate: "
-                f"{flash.get('launch_gate', '—')}",
+                "ui.ars4b.reports.flash_erased_erase_seconds_s_programmed_bytes",
+                erase_seconds=flash.get('erase_seconds', 0),
+                bytes=prog.get('bytes', 0),
+                elapsed_sec=prog.get('elapsed_sec', 0),
+                bytes_per_sec=prog.get('bytes_per_sec', 0),
+                launch_gate=flash.get('launch_gate', '—'),
             ),
         ]
     )

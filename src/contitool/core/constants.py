@@ -8,7 +8,7 @@ import re
 import os
 import sys
 
-from contitool.i18n import get_lang
+from contitool.i18n import localized, source_pair, source_text
 
 AUTHOR_CREDIT = "Made by PerkTheFox"
 AUTHOR_SITE_URL = "https://vwhacking.antonperk.com"
@@ -97,20 +97,20 @@ PKCS1_DIGESTINFO_RIPEMD160 = bytes.fromhex("3021300906052b2403020105000414")
 PKCS1_DIGESTINFO_SHA1 = bytes.fromhex("3021300906052b0e03021a05000414")
 
 KNOWN_GATEWAY_FECS: dict[int, tuple[str, str]] = {
-    0x10000100: ("Круиз-контроль GRA (0x10000100)", "Cruise Control / Speed Regulation GRA (0x10000100)"),
-    0x10000200: ("Адаптивный круиз-контроль ACC — резерв VAG (0x10000200)", "Adaptive Cruise Control ACC — VAG reserved (0x10000200)"),
-    0x10000300: ("Ассистент распознавания усталости MKE (0x10000300)", "Driver Alert / Fatigue Detection MKE (0x10000300)"),
-    0x10001100: ("Профиль движения FPA 1 — Comfort (0x10001100)", "Driving Profile FPA 1 — Comfort (0x10001100)"),
-    0x10001200: ("Профиль движения FPA 2 — Normal (0x10001200)", "Driving Profile FPA 2 — Normal (0x10001200)"),
-    0x10001300: ("Профиль движения FPA 3 — Sport (0x10001300)", "Driving Profile FPA 3 — Sport (0x10001300)"),
-    0x10001400: ("Профиль движения FPA 4 — Offroad (0x10001400)", "Driving Profile FPA 4 — Offroad (0x10001400)"),
-    0x10001500: ("Профиль движения FPA 5 — Eco (0x10001500)", "Driving Profile FPA 5 — Eco (0x10001500)"),
-    0x10001600: ("Профиль движения FPA 6 — Race / Cupra (0x10001600)", "Driving Profile FPA 6 — Race / Cupra (0x10001600)"),
-    0x10001700: ("Профиль движения FPA 7 — Individual (0x10001700)", "Driving Profile FPA 7 — Individual (0x10001700)"),
-    0x10001800: ("Профиль движения FPA 8 — Offroad Individual / Snow (0x10001800)", "Driving Profile FPA 8 — Offroad Individual / Snow (0x10001800)"),
-    0x10001900: ("Профиль движения FPA 9 — Allroad / Доп. профиль (0x10001900)", "Driving Profile FPA 9 — Allroad / Extra Profile (0x10001900)"),
-    0x10001A00: ("Профиль движения FPA 10 — EV / E-Mode (0x10001A00)", "Driving Profile FPA 10 — EV / E-Mode (0x10001A00)"),
-    0x10001B00: ("Профиль движения FPA 11 — GTE / Hybrid (0x10001B00)", "Driving Profile FPA 11 — GTE / Hybrid (0x10001B00)"),
+    0x10000100: source_pair("labels.core.constants.cruise_control_speed_regulation_gra_0x10000100"),
+    0x10000200: source_pair("labels.core.constants.adaptive_cruise_control_acc_vag_reserved_0x10000200"),
+    0x10000300: source_pair("labels.core.constants.driver_alert_fatigue_detection_mke_0x10000300"),
+    0x10001100: source_pair("labels.core.constants.driving_profile_fpa_1_comfort_0x10001100"),
+    0x10001200: source_pair("labels.core.constants.driving_profile_fpa_2_normal_0x10001200"),
+    0x10001300: source_pair("labels.core.constants.driving_profile_fpa_3_sport_0x10001300"),
+    0x10001400: source_pair("labels.core.constants.driving_profile_fpa_4_offroad_0x10001400"),
+    0x10001500: source_pair("labels.core.constants.driving_profile_fpa_5_eco_0x10001500"),
+    0x10001600: source_pair("labels.core.constants.driving_profile_fpa_6_race_cupra_0x10001600"),
+    0x10001700: source_pair("labels.core.constants.driving_profile_fpa_7_individual_0x10001700"),
+    0x10001800: source_pair("labels.core.constants.driving_profile_fpa_8_offroad_individual_snow"),
+    0x10001900: source_pair("labels.core.constants.driving_profile_fpa_9_allroad_extra_profile"),
+    0x10001A00: source_pair("labels.core.constants.driving_profile_fpa_10_ev_e_mode"),
+    0x10001B00: source_pair("labels.core.constants.driving_profile_fpa_11_gte_hybrid_0x10001b00"),
 }
 
 # Canonical 13-slot SWaP registration order in Continental J533 firmware (slots 0..12 in NvM 0x7C & 0x7D..0x89)
@@ -139,13 +139,19 @@ ZDC_MAINGW_FPA_MASK_OFF = 0x0345       # 2-byte BE S030 in ZDC #4: slots kept as
 ZDC_MAINGW_FPA_INST1_MAP_OFF = 0x0D0B  # 7-byte Inst1 EV/Hybrid FPA profile map (S153: 1 -> FeC 0x10001A00, 2 -> FeC 0x10001B00)
 
 ZDC_DATASET_SPECS: tuple[tuple[int, str, int, int, str, str], ...] = (
-    (0, "RESERVE_0", 0x0080, 0x0080, "Резервный слот датасета #0 (не используется)", "Reserved Dataset Slot #0 (unused)"),
-    (1, "MKE", 0x0100, 0x0100, "Распознавание усталости водителя (MKE)", "Driver Alert / Fatigue Detection (MKE)"),
-    (2, "SSA_REASONS", 0x0200, 0x0800, "Индикация причин Старт-Стоп на ГУ (BAP 0x27)", "Start-Stop Inhibition Reasons HMI (BAP 0x27)"),
-    (3, "RESERVE_3", 0x0A00, 0x0400, "Резервный блок параметрии #3 (Byte 19 Bit 0)", "Reserved Parameter Block #3 (Byte 19 Bit 0)"),
-    (4, "MAIN_GW", 0x1340, 0x1100, "Профили вождения FPA и координатор MultiKo", "Driving Profile Selection (FPA / MultiKo)"),
-    (5, "RESERVE_5", 0x1200, 0x012E, "Резервный блок параметрии #5 (Byte 29 Bit 0)", "Reserved Parameter Block #5 (Byte 29 Bit 0)"),
-    (6, "BEM", 0x2440, 0x0C00, "Модели 14В LIN-генераторов (BEM)", "14V LIN Alternator Models (BEM)"),
+    (0, "RESERVE_0", 0x0080, 0x0080, *source_pair("labels.core.constants.reserved_dataset_slot_0_unused")),
+    (1, "MKE", 0x0100, 0x0100, *source_pair("labels.core.constants.driver_alert_fatigue_detection_mke")),
+    (2, "SSA_REASONS", 0x0200, 0x0800, *source_pair(
+        "labels.core.constants.start_stop_inhibition_reasons_hmi_bap_0x27",
+    )),
+    (3, "RESERVE_3", 0x0A00, 0x0400, *source_pair(
+        "labels.core.constants.reserved_parameter_block_3_byte_19_bit",
+    )),
+    (4, "MAIN_GW", 0x1340, 0x1100, *source_pair("labels.core.constants.driving_profile_selection_fpa_multiko")),
+    (5, "RESERVE_5", 0x1200, 0x012E, *source_pair(
+        "labels.core.constants.reserved_parameter_block_5_byte_29_bit",
+    )),
+    (6, "BEM", 0x2440, 0x0C00, *source_pair("labels.core.constants.14v_lin_alternator_models_bem")),
 )
 
 # UDS 0x34 RequestDownload virtual addresses & payload lengths for ZDC blocks 0..6
@@ -160,34 +166,40 @@ ZDC_UDS_UPLOAD_MAP: dict[int, tuple[int, int]] = {
 }
 
 # Fixed English marker (tests and logs search for it); every user-facing place adds the localized text next to it
-UNSUPPORTED_DATASET_WARNING = "Unsupported Dataset: Selected FEC not supported by current dataset"
-UNSUPPORTED_DATASET_RU = "Датасет не поддерживает выбранную функцию"
+UNSUPPORTED_DATASET_WARNING = source_text(
+    "labels.core.constants.unsupported_dataset_selected_fec_not_supported",
+    "en",
+)
+UNSUPPORTED_DATASET_RU = source_text(
+    "labels.core.constants.unsupported_dataset_selected_fec_not_supported",
+    "ru",
+)
 
 # T20 20-pin J533 bench connector wiring reference
 T20_BENCH_PINS: tuple[tuple[int, str, str, str], ...] = (
-    (1, "KL30 (+12V)", "Постоянное питание +12 В (аккумулятор / ЛБП)", "Permanent +12V battery / bench PSU"),
-    (14, "KL15 (+12V)", "Зажигание +12 В (соединить вместе с Pin 1)", "Ignition +12V (bridge with Pin 1 on bench)"),
-    (11, "KL31 (GND)", "Масса (минус блока питания и GND CAN-адаптера)", "Ground (PSU minus & CAN adapter GND)"),
-    (19, "Diag CAN-H", "Диагностическая шина CAN High (500 кбит/с)", "Diagnosis CAN High (500 kbit/s)"),
-    (9, "Diag CAN-L", "Диагностическая шина CAN Low (500 кбит/с): включён терминатор или резистор 120 Ом к Pin 19!", "Diagnosis CAN Low (500 kbit/s): terminator on or a 120 Ω resistor to Pin 19!"),
+    (1, "KL30 (+12V)", *source_pair("labels.core.constants.permanent_12v_battery_bench_psu")),
+    (14, "KL15 (+12V)", *source_pair("labels.core.constants.ignition_12v_bridge_pin_1_bench")),
+    (11, "KL31 (GND)", *source_pair("labels.core.constants.ground_psu_minus_can_adapter_gnd")),
+    (19, "Diag CAN-H", *source_pair("labels.core.constants.diagnosis_can_high_500_kbit_s")),
+    (9, "Diag CAN-L", *source_pair("labels.core.constants.diagnosis_can_low_500_kbit_s_terminator")),
 )
 
 # T18 18-pin MQB Kombi / FPK_E (J285) bench connector wiring reference
 T18_KOMBI_BENCH_PINS: tuple[tuple[int, str, str, str], ...] = (
-    (1, "KL30 (+12V)", "Постоянное питание +12 В (аккумулятор / ЛБП; пробуждение по CAN)", "Permanent +12V battery / bench PSU (wake-up over CAN)"),
-    (10, "KL31 (GND)", "Масса (минус блока питания и GND CAN-адаптера)", "Ground (PSU minus & CAN adapter GND)"),
-    (8, "D2 Coil 1", "Считывающая катушка иммобилайзера D2 (125 кГц, полярность не важна)", "Immobilizer reader coil D2 (125 kHz, non-polarized)"),
-    (9, "D2 Coil 2", "Считывающая катушка иммобилайзера D2 (125 кГц, второй вывод к Pin 8)", "Immobilizer reader coil D2 (125 kHz, second lead to Pin 8)"),
-    (18, "CAN-H", "Шина CAN приборной панели High (500 кбит/с)", "Instrument cluster CAN High (500 kbit/s)"),
-    (17, "CAN-L", "Шина CAN приборной панели Low (500 кбит/с): терминатор или резистор 120 Ом к Pin 18!", "Instrument cluster CAN Low (500 kbit/s): terminator on or a 120 Ω resistor to Pin 18!"),
+    (1, "KL30 (+12V)", *source_pair("labels.core.constants.permanent_12v_battery_bench_psu_wake_up")),
+    (10, "KL31 (GND)", *source_pair("labels.core.constants.ground_psu_minus_can_adapter_gnd")),
+    (8, "D2 Coil 1", *source_pair("labels.core.constants.immobilizer_reader_coil_d2_125_khz_non")),
+    (9, "D2 Coil 2", *source_pair("labels.core.constants.immobilizer_reader_coil_d2_125_khz_second")),
+    (18, "CAN-H", *source_pair("labels.core.constants.instrument_cluster_can_high_500_kbit_s")),
+    (17, "CAN-L", *source_pair("labels.core.constants.instrument_cluster_can_low_500_kbit_s")),
 )
 
 # Official VW MQB Passat B8 / Kodiaq J764 (T4dg / T4al) 4-pin ELV bench pinout
 T4_ELV_BENCH_PINS: tuple[tuple[int, str, str, str], ...] = (
-    (1, "CAN-H", "Шина CAN Komfort High (500 кбит/с, к шлюзу J533 T20 Pin 15)", "Komfort CAN High (500 kbit/s, to J533 gateway T20 Pin 15)"),
-    (2, "CAN-L", "Шина CAN Komfort Low (500 кбит/с, терминатор 120 Ом к Pin 1!)", "Komfort CAN Low (500 kbit/s, 120 Ω terminator to Pin 1!)"),
-    (3, "KL30 (+12V)", "Постоянное питание +12 В (аккумулятор / ЛБП; пробуждение по CAN 0x1B000010)", "Permanent +12V battery / bench PSU (wake-up via CAN 0x1B000010)"),
-    (4, "KL31 (GND)", "Масса (минус блока питания и GND CAN-адаптера)", "Ground (PSU minus & CAN adapter GND)"),
+    (1, "CAN-H", *source_pair("labels.core.constants.komfort_can_high_500_kbit_s_j533")),
+    (2, "CAN-L", *source_pair("labels.core.constants.komfort_can_low_500_kbit_s_120")),
+    (3, "KL30 (+12V)", *source_pair("labels.core.constants.permanent_12v_battery_bench_psu_wake_up_2")),
+    (4, "KL31 (GND)", *source_pair("labels.core.constants.ground_psu_minus_can_adapter_gnd")),
 )
 
 
@@ -213,15 +225,15 @@ class SlotSpec:
 
     @property
     def short(self) -> str:
-        return self.short_en if get_lang() == "en" else self.short_ru
+        return localized(self.short_ru, self.short_en)
 
     @property
     def details(self) -> str:
-        return self.details_en if get_lang() == "en" else self.details_ru
+        return localized(self.details_ru, self.details_en)
 
     @property
     def notes(self) -> str:
-        return self.notes_en if get_lang() == "en" else self.notes_ru
+        return localized(self.notes_ru, self.notes_en)
 
     @property
     def cp_tx(self) -> int:
@@ -252,17 +264,15 @@ SLAVE_SLOTS: tuple[SlotSpec, ...] = (
         off1=0xC000,
         off2=0xC080,
         rec_size=0x42,
-        short_ru="Приборная панель / Иммо (J285)",
-        short_en="Instrument Cluster / Immo (J285)",
-        details_ru="Kombiinstrument / Virtual Cockpit (IKA_WFS, LL_DashBoardUDS)",
-        details_en="Instrument Cluster / Virtual Cockpit (IKA_WFS, LL_DashBoardUDS)",
+        short_ru=source_text("labels.core.constants.instrument_cluster_immo_j285", "ru"),
+        short_en=source_text("labels.core.constants.instrument_cluster_immo_j285", "en"),
+        details_ru=source_text("labels.core.constants.instrument_cluster_virtual_cockpit_ika_wfs_ll", "ru"),
+        details_en=source_text("labels.core.constants.instrument_cluster_virtual_cockpit_ika_wfs_ll", "en"),
         notes_ru=(
-            "Помимо защиты компонентов (CP), панель приборов 17 на MQB хранит данные "
-            "иммобилайзера WFS5 (ключи/CS/MAC). Одной привязки CP для запуска двигателя недостаточно."
+            source_text("labels.core.constants.besides_component_protection_cp_mqb_cluster_17", "ru")
         ),
         notes_en=(
-            "Besides Component Protection (CP), MQB cluster 17 also stores WFS5 immobilizer data "
-            "(keys/CS/MAC). CP binding alone will not authorize engine start."
+            source_text("labels.core.constants.besides_component_protection_cp_mqb_cluster_17", "en")
         ),
         aliases=("kombi", "cluster", "dash", "ipc"),
     ),
@@ -277,17 +287,15 @@ SLAVE_SLOTS: tuple[SlotSpec, ...] = (
         off1=0xC100,
         off2=0xC180,
         rec_size=0x42,
-        short_ru="Блок бортовой сети BCM (J519)",
-        short_en="Central Electrics / BCM (J519)",
+        short_ru=source_text("labels.core.constants.central_electrics_bcm_j519", "ru"),
+        short_en=source_text("labels.core.constants.central_electrics_bcm_j519", "en"),
         details_ru="Central Electrics / Body Control Module (LL_CentrElectUDS, 5Q0/3Q0 937 08x)",
         details_en="Central Electrics / Body Control Module (LL_CentrElectUDS, 5Q0/3Q0 937 08x)",
         notes_ru=(
-            "На платформе MQB блок 09 (BCM) штатно участвует в защите компонентов CP. "
-            "Не забудьте также перенести кодировку и адаптации каналов освещения со старого BCM."
+            source_text("labels.core.constants.mqb_vehicles_module_09_bcm_participates_component", "ru")
         ),
         notes_en=(
-            "On MQB vehicles, module 09 (BCM) participates in Component Protection. "
-            "Remember to also transfer long coding and lighting adaptation channels from the old BCM."
+            source_text("labels.core.constants.mqb_vehicles_module_09_bcm_participates_component", "en")
         ),
         aliases=("bcm", "centr", "0x09"),
     ),
@@ -302,17 +310,15 @@ SLAVE_SLOTS: tuple[SlotSpec, ...] = (
         off1=0xC200,
         off2=0xC280,
         rec_size=0x42,
-        short_ru="Адаптивный круиз / радар ACC (J428)",
-        short_en="Adaptive Cruise / ACC Radar (J428)",
+        short_ru=source_text("labels.core.constants.adaptive_cruise_acc_radar_j428", "ru"),
+        short_en=source_text("labels.core.constants.adaptive_cruise_acc_radar_j428", "en"),
         details_ru="Adaptive Cruise Control / Front Assist (LL_AdaptCruisContrUDS, 5Q0/3Q0/2Q0 907 572)",
         details_en="Adaptive Cruise Control / Front Assist (LL_AdaptCruisContrUDS, 5Q0/3Q0/2Q0 907 572)",
         notes_ru=(
-            "Для работы дистанции/ACC в радаре 13 также должны быть активированы "
-            "соответствующие коды SWaP/FeC (в самом радаре) и залита параметрия под кузов."
+            source_text("labels.core.constants.full_acc_front_assist_operation_radar_13", "ru")
         ),
         notes_en=(
-            "For full ACC/Front Assist operation, radar 13 must also have matching SWaP/FeC codes "
-            "enabled inside the radar unit and a valid vehicle dataset loaded."
+            source_text("labels.core.constants.full_acc_front_assist_operation_radar_13", "en")
         ),
         aliases=("acc", "radar"),
     ),
@@ -327,17 +333,15 @@ SLAVE_SLOTS: tuple[SlotSpec, ...] = (
         off1=0xC300,
         off2=0xC380,
         rec_size=0x42,
-        short_ru="Подушки безопасности Airbag (J234)",
-        short_en="Airbag Control Unit (J234)",
+        short_ru=source_text("labels.core.constants.airbag_control_unit_j234", "ru"),
+        short_en=source_text("labels.core.constants.airbag_control_unit_j234", "en"),
         details_ru="Airbag Control Unit (LL_AirbaUDS, 5Q0/3Q0 959 655)",
         details_en="Airbag Control Unit (LL_AirbaUDS, 5Q0/3Q0 959 655)",
         notes_ru=(
-            "Внимание: блок 15 Airbag на MQB жёстко связан с конфигурацией безопасности и WFS/VIN. "
-            "Замена б/у блока 15 с другой комплектацией пиропатронов требует точной параметрии."
+            source_text("labels.core.constants.note_mqb_airbag_module_15_tightly_tied", "ru")
         ),
         notes_en=(
-            "Note: MQB Airbag module 15 is tightly tied to vehicle safety configuration and WFS/VIN. "
-            "Installing a used module 15 with different squib/crash config requires exact dataset matching."
+            source_text("labels.core.constants.note_mqb_airbag_module_15_tightly_tied", "en")
         ),
         aliases=("airbag", "srs"),
     ),
@@ -352,17 +356,15 @@ SLAVE_SLOTS: tuple[SlotSpec, ...] = (
         off1=0xC400,
         off2=0xC480,
         rec_size=0x42,
-        short_ru="Акустическая система / усилитель (J525)",
-        short_en="Sound System / DSP Amplifier (J525)",
+        short_ru=source_text("labels.core.constants.sound_system_dsp_amplifier_j525", "ru"),
+        short_en=source_text("labels.core.constants.sound_system_dsp_amplifier_j525", "en"),
         details_ru="Sound System / DSP Amplifier — Canton / Dynaudio / Fender / B&O (LL_SoundSysteUDS)",
         details_en="Sound System / DSP Amplifier — Canton / Dynaudio / Fender / B&O (LL_SoundSysteUDS)",
         notes_ru=(
-            "При дооснащении усилителем 47 (если с завода его не было, банк 5 пуст) "
-            "обязательно включайте обход маски 95640 (--bypass-eeprom-mask)."
+            source_text("labels.core.constants.when_retrofitting_amplifier_47_into_car_had", "ru")
         ),
         notes_en=(
-            "When retrofitting amplifier 47 into a car that had no factory amp (Bank 5 empty), "
-            "be sure to enable the 95640 EEPROM mask bypass (--bypass-eeprom-mask)."
+            source_text("labels.core.constants.when_retrofitting_amplifier_47_into_car_had", "en")
         ),
         aliases=("sound", "dsp", "amp", "canton", "dynaudio"),
     ),
@@ -377,12 +379,12 @@ SLAVE_SLOTS: tuple[SlotSpec, ...] = (
         off1=0xC500,
         off2=0xC580,
         rec_size=0x42,
-        short_ru="ТВ-тюнер (R78)",
-        short_en="TV Tuner (R78)",
+        short_ru=source_text("labels.core.constants.tv_tuner_r78", "ru"),
+        short_en=source_text("labels.core.constants.tv_tuner_r78", "en"),
         details_ru="TV Tuner Digital Multimedia (LL_TVTunerUDS)",
         details_en="TV Tuner Digital Multimedia (LL_TVTunerUDS)",
-        notes_ru="При дооснащении в ранее пустой банк 6 включайте обход маски 95640.",
-        notes_en="When retrofitting into previously empty Bank 6, enable the 95640 EEPROM mask bypass.",
+        notes_ru=source_text("labels.core.constants.when_retrofitting_into_previously_empty_bank_6", "ru"),
+        notes_en=source_text("labels.core.constants.when_retrofitting_into_previously_empty_bank_6", "en"),
         aliases=("tv", "tvtuner"),
     ),
     SlotSpec(
@@ -396,17 +398,15 @@ SLAVE_SLOTS: tuple[SlotSpec, ...] = (
         off1=0xC600,
         off2=0xC680,
         rec_size=0x42,
-        short_ru="Мультимедиа / ГУ MIB1/MIB2/MIB3 (J794)",
-        short_en="Infotainment MIB1/MIB2/MIB3 (J794)",
+        short_ru=source_text("labels.core.constants.infotainment_mib1_mib2_mib3_j794", "ru"),
+        short_en=source_text("labels.core.constants.infotainment_mib1_mib2_mib3_j794", "en"),
         details_ru="Information Electronics 1 — MIB STD / High (LL_InforElectUDS)",
         details_en="Information Electronics 1 — MIB STD / High (LL_InforElectUDS)",
         notes_ru=(
-            "На MIB2 STD TechniSat/Preh рабочий ключ IKA лежит в зашифрованной I2C EEPROM M30 "
-            "(запись 0x80000002/3); на Harman/Delphi читается программатором или из IFS/EEPROM."
+            source_text("labels.core.constants.technisat_preh_mib2_std_active_ika_key", "ru")
         ),
         notes_en=(
-            "On TechniSat/Preh MIB2 STD, the active IKA key is stored in encrypted M30 I2C EEPROM "
-            "(record 0x80000002/3); on Harman/Delphi it can be read via programmer or IFS/EEPROM."
+            source_text("labels.core.constants.technisat_preh_mib2_std_active_ika_key", "en")
         ),
         aliases=("mib", "mib2", "mib3", "infotainment", "mmi"),
     ),
@@ -421,17 +421,15 @@ SLAVE_SLOTS: tuple[SlotSpec, ...] = (
         off1=0xC700,
         off2=0xC780,
         rec_size=0x42,
-        short_ru="Ассистент смены полосы 1 Master (J769/J1086)",
-        short_en="Lane Change / Side Assist 1 Master (J769)",
-        details_ru="Lane Change Assist / Side Assist Master Radar (LL_LaneChangAssisUDS, напр. 2Q0 907 686)",
-        details_en="Lane Change Assist / Side Assist Master Radar (LL_LaneChangAssisUDS, e.g. 2Q0 907 686)",
+        short_ru=source_text("labels.core.constants.lane_change_side_assist_1_master_j769", "ru"),
+        short_en=source_text("labels.core.constants.lane_change_side_assist_1_master_j769", "en"),
+        details_ru=source_text("labels.core.constants.lane_change_assist_side_assist_master_radar", "ru"),
+        details_en=source_text("labels.core.constants.lane_change_assist_side_assist_master_radar", "en"),
         notes_ru=(
-            "Радары слепых зон поколения 2Q0 907 686 имеют защиту компонентов CP. "
-            "Второй (ведомый) радар CF при необходимости использует соседний Банк 9."
+            source_text("labels.core.constants.2q0_907_686_generation_side_assist_radars", "ru")
         ),
         notes_en=(
-            "2Q0 907 686 generation Side Assist radars use Component Protection. "
-            "If the slave radar CF also participates in CP, it uses adjacent Bank 9."
+            source_text("labels.core.constants.2q0_907_686_generation_side_assist_radars", "en")
         ),
         aliases=("swa", "swa1", "sideassist", "bsd"),
     ),
@@ -446,12 +444,12 @@ SLAVE_SLOTS: tuple[SlotSpec, ...] = (
         off1=0xC800,
         off2=0xC880,
         rec_size=0x42,
-        short_ru="Ассистент смены полосы 2 Slave (J770/J1087)",
-        short_en="Lane Change / Side Assist 2 Slave (J770)",
+        short_ru=source_text("labels.core.constants.lane_change_side_assist_2_slave_j770", "ru"),
+        short_en=source_text("labels.core.constants.lane_change_side_assist_2_slave_j770", "en"),
         details_ru="Lane Change Assist 2 Slave Radar (29-bit UDS 0x17FC008A / 0x17FE008A)",
         details_en="Lane Change Assist 2 Slave Radar (29-bit UDS 0x17FC008A / 0x17FE008A)",
-        notes_ru="Ведомый радар Side Assist 2 (диагностика только по 29-bit Extended CAN).",
-        notes_en="Slave Side Assist 2 radar (diagnosed exclusively over 29-bit Extended CAN).",
+        notes_ru=source_text("labels.core.constants.slave_side_assist_2_radar_diagnosed_exclusively", "ru"),
+        notes_en=source_text("labels.core.constants.slave_side_assist_2_radar_diagnosed_exclusively", "en"),
         aliases=("swa2", "bsd2"),
     ),
     SlotSpec(
@@ -465,12 +463,12 @@ SLAVE_SLOTS: tuple[SlotSpec, ...] = (
         off1=0xC900,
         off2=0xC980,
         rec_size=0x42,
-        short_ru="Спецфункции / спецтранспорт (J608)",
-        short_en="Special Function Module (J608)",
+        short_ru=source_text("labels.core.constants.special_function_module_j608", "ru"),
+        short_en=source_text("labels.core.constants.special_function_module_j608", "en"),
         details_ru="Special Function Module — Taxi / Police / Driving School (LL_SpeciFunctUDS, 5Q0 907 410)",
         details_en="Special Function Module — Taxi / Police / Driving School (LL_SpeciFunctUDS, 5Q0 907 410)",
-        notes_ru="Модуль специальных автомобилей J608 (редкая комплектация).",
-        notes_en="Special-purpose vehicle module J608 (rare fleet option).",
+        notes_ru=source_text("labels.core.constants.special_purpose_vehicle_module_j608_rare_fleet", "ru"),
+        notes_en=source_text("labels.core.constants.special_purpose_vehicle_module_j608_rare_fleet", "en"),
         aliases=("specfunc", "j608", "taxi"),
     ),
     SlotSpec(
@@ -484,17 +482,15 @@ SLAVE_SLOTS: tuple[SlotSpec, ...] = (
         off1=0xCA00,
         off2=0xCA80,
         rec_size=0x42,
-        short_ru="Передняя камера ассистентов MFK3 (R242)",
-        short_en="Front Assist Camera MFK3 (R242)",
-        details_ru="Front Sensors Driver Assistance Camera (LL_FrontSensoDriveAssisSysteUDS, напр. 2Q0 980 653)",
-        details_en="Front Sensors Driver Assistance Camera (LL_FrontSensoDriveAssisSysteUDS, e.g. 2Q0 980 653)",
+        short_ru=source_text("labels.core.constants.front_assist_camera_mfk3_r242", "ru"),
+        short_en=source_text("labels.core.constants.front_assist_camera_mfk3_r242", "en"),
+        details_ru=source_text("labels.core.constants.front_sensors_driver_assistance_camera_ll", "ru"),
+        details_en=source_text("labels.core.constants.front_sensors_driver_assistance_camera_ll", "en"),
         notes_ru=(
-            "Камеры 3Q0 980 654 (MFK2) не имели CP, а новые камеры 2Q0 980 653 (Valeo MFK3, ~2020+) "
-            "используют Банк 11 (активен с завода на свежих Kodiaq/Octavia/Tiguan)."
+            source_text("labels.core.constants.older_3q0_980_654_mfk2_cameras_had", "ru")
         ),
         notes_en=(
-            "Older 3Q0 980 654 (MFK2) cameras had no CP, whereas newer 2Q0 980 653 (Valeo MFK3, ~2020+) "
-            "cameras use Bank 11 (factory active on late MQB Kodiaq/Octavia/Tiguan)."
+            source_text("labels.core.constants.older_3q0_980_654_mfk2_cameras_had", "en")
         ),
         aliases=("camera", "mfk3", "frontcam", "adas"),
     ),
@@ -509,17 +505,15 @@ SLAVE_SLOTS: tuple[SlotSpec, ...] = (
         off1=0xCB00,
         off2=0xCB80,
         rec_size=0x40,
-        short_ru="Управление ВВ-батареей гибрида/EV (J840)",
-        short_en="Hybrid / EV HV Battery Mgmt BMS (J840)",
+        short_ru=source_text("labels.core.constants.hybrid_ev_hv_battery_mgmt_bms_j840", "ru"),
+        short_en=source_text("labels.core.constants.hybrid_ev_hv_battery_mgmt_bms_j840", "en"),
         details_ru="HV Battery Management BMS_MQB (KN_Hybrid_01 Hybrid_KompSchutz, 29-bit UDS, sz=0x40)",
         details_en="HV Battery Management BMS_MQB (KN_Hybrid_01 Hybrid_KompSchutz, 29-bit UDS, sz=0x40)",
         notes_ru=(
-            "Банк гибридных версий GTE / e-Golf / PHEV (размер записи NvM = 0x40 байт, CRC-32 на +0x44). "
-            "Утилита автоматически форматирует 0x40-байтную структуру для этого банка."
+            source_text("labels.core.constants.used_gte_e_golf_phev_vehicles_nvm", "ru")
         ),
         notes_en=(
-            "Used on GTE / e-Golf / PHEV vehicles (NvM record size = 0x40 bytes, CRC-32 at +0x44). "
-            "This tool automatically formats the 0x40-byte layout for Bank 12."
+            source_text("labels.core.constants.used_gte_e_golf_phev_vehicles_nvm", "en")
         ),
         aliases=("bms", "hybrid", "gte", "hvbattery"),
     ),
@@ -536,30 +530,15 @@ MASTER_SLOT = SlotSpec(
     off1=0xDA00,
     off2=0xDA80,
     rec_size=0x42,
-    short_ru="Прикладной мастер-ключ шлюза 19 (Master/GFA)",
-    short_en="Gateway 19 App Master Key (Master / GFA)",
-    details_ru="Gateway Application Master Key GFA (NvM 0x7B, key_type=3 — НЕ ТРОГАТЬ на рабочей машине!)",
-    details_en="Gateway Application Master Key GFA (NvM 0x7B, key_type=3 — DO NOT TOUCH on a live car!)",
+    short_ru=source_text("labels.core.constants.gateway_19_app_master_key_master_gfa", "ru"),
+    short_en=source_text("labels.core.constants.gateway_19_app_master_key_master_gfa", "en"),
+    details_ru=source_text("labels.core.constants.gateway_application_master_key_gfa_nvm_0x7b", "ru"),
+    details_en=source_text("labels.core.constants.gateway_application_master_key_gfa_nvm_0x7b", "en"),
     notes_ru=(
-        "1) Это прикладной мастер-ключ самого шлюза 19 (GFA, NvM 0x7B, key_type=3): в CAN-обмене CP с\n"
-        "ведомыми блоками 1..12 он НИКОГДА не участвует (0x0008C94E грузит только IKA key_type=6),\n"
-        "и вычислить из него ключи IKA блоков невозможно.\n"
-        "2) Зачем нужен: проверяет AES-CMAC онлайн-команд FAZIT/ODIS (UDS 0x2E 02C5, auth_mode=3 @\n"
-        "0x0008AE44) и взводит флаг «шлюз обучен как Master CP» (0xFEDFC988 bit 0 @ 0x0008E184).\n"
-        "3) ОПАСНО: если стереть или повредить 0xDA00 на рабочей машине, шлюз 19 упадёт в ошибку CP\n"
-        "и принудительно подставит key_type=8 (разовый случайный мусор @ 0x0008C968) во ВСЕ 12 банков —\n"
-        "все блоки в машине выпадут в Component Protection Active! Оставляйте 0xDA00 нетронутым\n"
-        "(запись через --force-master нужна ТОЛЬКО для офлайн-запуска нового пустого Virgin-шлюза FF..FF)."
+        source_text("labels.core.constants.1_gateway_19_own_application_master_key", "ru")
     ),
     notes_en=(
-        "1) Gateway 19 own Application Master Key (GFA, NvM 0x7B, key_type=3): NEVER used in CAN CP\n"
-        "handshakes with slave ECUs 1..12 (0x0008C94E only loads IKA key_type=6), and CANNOT derive IKA.\n"
-        "2) Actual roles: verifies AES-CMAC of online FAZIT/ODIS containers (UDS 0x2E 02C5, auth_mode=3 @\n"
-        "0x0008AE44) and sets Gateway Master CP status (0xFEDFC988 bit 0 @ 0x0008E184).\n"
-        "3) DANGER: erasing or corrupting 0xDA00 on a live car drops Gateway 19 out of Master status and\n"
-        "forces key_type=8 (random dummy keys @ 0x0008C968) onto ALL 12 slave banks — putting every ECU\n"
-        "in the car into Component Protection Active! Leave 0xDA00 untouched (--force-master is ONLY\n"
-        "for offline bench/swap initialization of a brand-new Virgin FF..FF gateway)."
+        source_text("labels.core.constants.1_gateway_19_own_application_master_key", "en")
     ),
     aliases=("master", "gw"),
 )

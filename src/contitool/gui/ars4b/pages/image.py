@@ -19,18 +19,15 @@ if TYPE_CHECKING:
 
 def build_local_image(screen: Ars4bScreen) -> Section:
     sec_off = compact_section(
-        tr("Файл прошивки", "Firmware file"),
-        tr(
-            "Проверка, патч CP / SWaP и быстрая прошивка готового образа (.bin / .odx / .frf) без чтения из радара.",
-            "Inspect, patch CP / SWaP, and flash a local image (.bin / .odx / .frf) without reading over CAN.",
-        ),
+        tr("ui.ars4b.image.firmware_file"),
+        tr("ui.ars4b.image.inspect_patch_cp_swap_flash_local_image"),
     )
     src_name = screen.session.patch_source_path.name if screen.session.patch_source_path else "—"
     lbl_src = QLabel(src_name)
     lbl_src.setFont(mono_font(12))
-    btn_chg = button(tr("Сменить файл…", "Change file…"), "InlineBtn", slot=screen.action_choose_patch_image)
+    btn_chg = button(tr("ui.ars4b.image.change_file"), "InlineBtn", slot=screen.action_choose_patch_image)
     c_src, _ = field_box(
-        tr("Выбранный файл", "Selected file"),
+        tr("ui.ars4b.image.selected_file"),
         lbl_src,
         trailing=(btn_chg,),
     )
@@ -43,12 +40,12 @@ def build_local_image(screen: Ars4bScreen) -> Section:
     )
     if src_insp is not None:
         cp_src_txt, cp_src_tone = (
-            (tr("Отключена (CP OFF)", "Disabled (CP OFF)"), "ok")
+            (tr("ui.ars4b.image.disabled_cp_off"), "ok")
             if src_insp.get("cp_patched")
             else (
-                (tr("Заводской сток", "Factory stock"), "info")
+                (tr("common.factory_stock"), "info")
                 if src_insp.get("cp_state") == "stock"
-                else (tr("Частичный патч", "Partial patch"), "warn")
+                else (tr("common.partial_patch"), "warn")
             )
         )
         if src_insp.get("swap_patched"):
@@ -56,31 +53,29 @@ def build_local_image(screen: Ars4bScreen) -> Section:
             mode_src = src_insp.get("swap_mode")
             if mode_src == "uniform":
                 sw_src_txt = tr(
-                    f"Патч: уровень {sw_g_src[0]} для всех 4 групп ({', '.join(str(x) for x in sw_g_src)})",
-                    f"Patched: uniform level {sw_g_src[0]} ({', '.join(str(x) for x in sw_g_src)})",
+                    "ui.ars4b.image.patched_uniform_level_sw_g_src_items",
+                    sw_g_src=sw_g_src[0],
+                    items=', '.join(str(x) for x in sw_g_src),
                 )
             else:
                 sw_src_txt = tr(
-                    f"Патч 4 групп ({', '.join(str(x) for x in sw_g_src)})",
-                    f"Patched 4-group ({', '.join(str(x) for x in sw_g_src)})",
+                    "ui.ars4b.image.patched_4_group_items",
+                    items=', '.join(str(x) for x in sw_g_src),
                 )
             sw_src_tone = "ok"
         elif src_insp.get("swap_legacy_caller"):
-            sw_src_txt = tr(
-                "Устаревший патч SWaP (пересохраните для активации в ОЗУ)",
-                "Legacy SWaP patch (re-save to activate RAM FeC)",
-            )
+            sw_src_txt = tr("ui.ars4b.image.legacy_swap_patch_re_save_activate_ram")
             sw_src_tone = "warn"
         elif src_insp.get("swap_state") == "stock":
-            sw_src_txt, sw_src_tone = tr("Заводской сток", "Factory stock"), "info"
+            sw_src_txt, sw_src_tone = tr("common.factory_stock"), "info"
         else:
-            sw_src_txt, sw_src_tone = tr("Частичный патч", "Partial patch"), "warn"
+            sw_src_txt, sw_src_tone = tr("common.partial_patch"), "warn"
 
         sec_off.body.addWidget(
             metric_strip(
                 [
-                    (tr("ЗАЩИТА CP В ФАЙЛЕ", "CP IN FILE"), cp_src_txt, cp_src_tone),
-                    (tr("ПАТЧ SWaP В ФАЙЛЕ", "SWaP IN FILE"), sw_src_txt, sw_src_tone),
+                    (tr("ui.ars4b.image.cp_file"), cp_src_txt, cp_src_tone),
+                    (tr("ui.ars4b.image.swap_file"), sw_src_txt, sw_src_tone),
                     (
                         "CRC-32",
                         str(src_insp.get("crc32_calculated") or "—"),
@@ -97,10 +92,7 @@ def build_local_image(screen: Ars4bScreen) -> Section:
         if src_sw_rows:
             sec_off.body.addWidget(
                 group_label(
-                    tr(
-                        "ПРОПАТЧЕННЫЕ ФУНКЦИИ SWaP / FeC В ВЫБРАННОЙ ПРОШИВКЕ",
-                        "PATCHED SWaP / FeC FEATURES IN SELECTED FIRMWARE",
-                    )
+                    tr("ui.ars4b.image.patched_swap_fec_features_selected_firmware")
                 )
             )
             sec_off.body.addWidget(build_swap_table(src_sw_rows))
@@ -109,21 +101,18 @@ def build_local_image(screen: Ars4bScreen) -> Section:
         rep = screen.session.patch_report
         out_box = Callout("ok")
         out_box.label.setText(
-            tr(
-                f"Сохранена новая пропатченная копия (выбрана для прошивки): <code>{rep['output']}</code>",
-                f"Saved new patched copy (selected for flashing): <code>{rep['output']}</code>",
-            )
+            tr("ui.ars4b.image.saved_new_patched_copy_selected_flashing_output", output=rep['output'])
         )
         sec_off.body.addWidget(out_box)
 
     screen.btn_apply_patch = button(
-        tr("Сохранить .bin…", "Save .bin…"),
+        tr("ui.ars4b.image.save_bin"),
         "PrimaryBtn",
         slot=screen.action_apply_patch,
     )
     screen.btn_apply_patch.setEnabled(screen.session.patch_source_path is not None)
     screen.btn_inspect_patch = button(
-        tr("Проверить патч", "Inspect patch"),
+        tr("ui.ars4b.image.inspect_patch"),
         slot=screen.action_inspect_patch,
     )
     screen.btn_inspect_patch.setEnabled(screen.session.patch_source_path is not None)
@@ -131,7 +120,7 @@ def build_local_image(screen: Ars4bScreen) -> Section:
     if screen.session.patch_source_path is not None:
         btn_pf_loaded = screen._register_can_btn(
             button(
-                tr("Патч и прошивка…", "Patch & flash…"),
+                tr("ui.ars4b.image.patch_flash"),
                 slot=screen.action_patch_and_flash_loaded_file,
             ),
             needs_xcp=True,
@@ -143,7 +132,7 @@ def build_local_image(screen: Ars4bScreen) -> Section:
         odx_sel_off = screen.session.app_image_path.suffix.lower() in (".odx", ".odx-f", ".frf")
         btn_fl_now = screen._register_can_btn(
             button(
-                tr("Прошить образ…", "Flash image…"),
+                tr("ui.ars4b.image.flash_image"),
                 slot=screen.action_flash_app,
             ),
             needs_xcp=not odx_sel_off,

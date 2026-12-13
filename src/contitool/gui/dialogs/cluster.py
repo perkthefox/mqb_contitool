@@ -25,7 +25,7 @@ from shiboken6 import isValid as _qt_valid
 from contitool.gui.dialogs.crypto import key_selector
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.page import Dialog, Section, button
-from contitool.i18n import tr
+from contitool.i18n import localized, source_pair, tr
 
 
 class _FpkeOdxSignDialog(Dialog):
@@ -34,7 +34,7 @@ class _FpkeOdxSignDialog(Dialog):
     _ADDR_PRESETS: tuple[tuple[str, str, int | None], ...] = (
         ("RH850 Application SW_2 (0x00070000)", "RH850 Application SW_2 (0x00070000)", 0x00070000),
         ("FD_01 Erase/Prog Routine (0x000000F0)", "FD_01 Erase/Prog Routine (0x000000F0)", 0x000000F0),
-        ("Произвольный адрес (ввести вручную)", "Custom address (manual input)", None),
+        (*source_pair("labels.dialog.cluster.custom_address_manual_input"), None),
     )
 
     def __init__(
@@ -45,11 +45,8 @@ class _FpkeOdxSignDialog(Dialog):
     ) -> None:
         super().__init__(
             parent,
-            tr("Подписать блок прошивки FPK_E для ODX", "Sign FPK_E firmware block for ODX"),
-            tr(
-                "Вычисляет <FW-SIGNATURE> (RSA-1024, e=3, SHA-1) для блока <FLASHDATA> процессора RH850 под ваш ключ .FBL_RSAKEY.",
-                "Computes <FW-SIGNATURE> (RSA-1024, e=3, SHA-1) for an RH850 <FLASHDATA> block under your .FBL_RSAKEY.",
-            ),
+            tr("ui.dialog.cluster.sign_fpk_e_firmware_block_odx"),
+            tr("ui.dialog.cluster.computes_rsa_1024_e_3_sha_1"),
             width=620,
         )
         self._default_dir = default_dir or Path.home()
@@ -62,22 +59,22 @@ class _FpkeOdxSignDialog(Dialog):
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(8)
 
-        lbl_data = QLabel(tr("Блок <FLASHDATA> (.bin)", "<FLASHDATA> block (.bin)"))
+        lbl_data = QLabel(tr("ui.dialog.cluster.block_bin"))
         lbl_data.setObjectName("FieldKey")
         self.ed_data = QLineEdit()
         self.ed_data.setReadOnly(True)
-        self.ed_data.setPlaceholderText(tr("Выберите бинарный файл блока данных…", "Select binary datablock file…"))
+        self.ed_data.setPlaceholderText(tr("ui.dialog.cluster.select_binary_datablock_file"))
         self.ed_data.setFont(mono_font(11))
-        btn_browse = button(tr("Выбрать…", "Browse…"), "InlineBtn", slot=self._pick_data)
+        btn_browse = button(tr("ui.dialog.cluster.browse"), "InlineBtn", slot=self._pick_data)
         grid.addWidget(lbl_data, 0, 0)
         grid.addWidget(self.ed_data, 0, 1)
         grid.addWidget(btn_browse, 0, 2)
 
-        lbl_preset = QLabel(tr("Пресет адреса", "Address preset"))
+        lbl_preset = QLabel(tr("ui.dialog.cluster.address_preset"))
         lbl_preset.setObjectName("FieldKey")
         self.cmb_preset = QComboBox()
         for ru_lbl, en_lbl, addr in self._ADDR_PRESETS:
-            self.cmb_preset.addItem(tr(ru_lbl, en_lbl), addr)
+            self.cmb_preset.addItem(localized(ru_lbl, en_lbl), addr)
         self.cmb_preset.currentIndexChanged.connect(self._on_preset)
         grid.addWidget(lbl_preset, 1, 0)
         grid.addWidget(self.cmb_preset, 1, 1, 1, 2)
@@ -95,7 +92,7 @@ class _FpkeOdxSignDialog(Dialog):
         self.ed_usize = QLineEdit()
         self.ed_usize.setFont(mono_font(11))
         self.ed_usize.setPlaceholderText(
-            tr("Автоматически из размера файла (dec или 0xHEX)", "Auto-filled from file size (dec or 0xHEX)")
+            tr("ui.dialog.cluster.auto_filled_file_size_dec_0xhex")
         )
         self.ed_usize.textChanged.connect(self._sync)
         grid.addWidget(lbl_usize, 3, 0)
@@ -104,7 +101,7 @@ class _FpkeOdxSignDialog(Dialog):
         grid.setColumnStretch(1, 1)
         self.body.addLayout(grid)
 
-        self.btn_ok = button(tr("Подписать", "Sign"), "PrimaryBtn", slot=self.accept)
+        self.btn_ok = button(tr("common.sign"), "PrimaryBtn", slot=self.accept)
         self.finish(ok=self.btn_ok)
         self.sel_key.file_changed.connect(lambda _d: self._sync())
         self._sync()
@@ -112,7 +109,7 @@ class _FpkeOdxSignDialog(Dialog):
     def _pick_data(self) -> None:
         picked, _ = QFileDialog.getOpenFileName(
             self,
-            tr("Выберите бинарный файл блока <FLASHDATA>", "Select <FLASHDATA> binary file"),
+            tr("ui.dialog.cluster.select_binary_file"),
             str(self._default_dir),
             "Binary (*.bin);;All files (*)",
         )
@@ -189,10 +186,12 @@ class FpkeDtcDialog(Dialog):
         active = [d for d in dtcs if d.get("active")]
         stored = [d for d in dtcs if not d.get("active")]
         subtitle = tr(
-            f"{part_number} • Активных: {len(active)}, в памяти: {len(stored)}",
-            f"{part_number} • Active: {len(active)}, stored: {len(stored)}",
+            "ui.dialog.cluster.part_number_active_active_count_stored_stored",
+            part_number=part_number,
+            active_count=len(active),
+            stored_count=len(stored),
         )
-        super().__init__(parent, tr("Ошибки блока", "Fault codes"), subtitle, width=720)
+        super().__init__(parent, tr("common.fault_codes"), subtitle, width=720)
         self._dtcs = list(dtcs)
         self._clear_callback = clear_callback
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -202,7 +201,7 @@ class FpkeDtcDialog(Dialog):
         if active:
             self.body.addWidget(
                 self._build_dtc_group(
-                    tr("Активные — неисправность присутствует сейчас", "Active — fault present now"),
+                    tr("ui.dialog.cluster.active_fault_present_now"),
                     active,
                     is_active=True,
                 )
@@ -210,18 +209,18 @@ class FpkeDtcDialog(Dialog):
         if stored:
             self.body.addWidget(
                 self._build_dtc_group(
-                    tr("Сохранённые — неисправность была ранее", "Stored — fault occurred earlier"),
+                    tr("ui.dialog.cluster.stored_fault_occurred_earlier"),
                     stored,
                     is_active=False,
                 )
             )
 
-        btn_copy = button(tr("Копировать", "Copy"), slot=self._copy_all)
+        btn_copy = button(tr("common.copy"), slot=self._copy_all)
         left_btns: list[QWidget] = [btn_copy]
         if clear_callback is not None:
-            self.btn_clear = button(tr("Стереть ошибки", "Clear fault codes"), "DangerBtn", slot=self._on_clear)
+            self.btn_clear = button(tr("common.clear_fault_codes"), "DangerBtn", slot=self._on_clear)
             left_btns.append(self.btn_clear)
-        self.finish(*left_btns, cancel_text=tr("Закрыть", "Close"))
+        self.finish(*left_btns, cancel_text=tr("common.close"))
         self.resize(740, min(580, max(340, self.height() + 8)))
         self._fit_screen()
 
@@ -269,7 +268,7 @@ class FpkeDtcDialog(Dialog):
     def format_plain_text(self) -> str:
         lines: list[str] = []
         for d in self._dtcs:
-            tag = tr("Активна", "Active") if d.get("active") else tr("В памяти", "Stored")
+            tag = tr("common.active_2") if d.get("active") else tr("common.stored_2")
             disp = d.get("display") or d.get("code") or "—"
             desc = d.get("description") or ""
             lines.append(f"[{tag}] {disp} ({d.get('code', '')}) — {desc}")

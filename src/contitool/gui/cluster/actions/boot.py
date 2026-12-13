@@ -49,7 +49,7 @@ def generate_and_embed_fbl_rsa_key(screen: FpkeScreen) -> None:
     def task(rep: Any) -> tuple[bytes, Path, str]:
         kp = generate_rsa1024_e3_keypair(reporter=rep)
         for p in save_rsa1024_keypair_bundle(bundle_path, kp):
-            rep.success(tr(f"Ключ сохранён: {p}", f"Key saved: {p}"))
+            rep.success(tr("ui.cluster.boot.key_saved_p", p=p))
         modulus = bytes.fromhex(kp["n_hex"])
         patched_df = apply_fpke_dflash_fbl_rsa_key(df_bytes, modulus, input_little_endian=False)
         return patched_df, bundle_path, modulus.hex().upper()
@@ -62,13 +62,14 @@ def generate_and_embed_fbl_rsa_key(screen: FpkeScreen) -> None:
         screen._commit_dflash_bytes(
             patched_df,
             tr(
-                f"Свой ключ FBL RSA-1024 вшит в DataFlash (0xFF20ED00, N={mod_be_hex[:12]}…). Пара ключей: {saved_path}",
-                f"Custom FBL RSA-1024 key embedded in DataFlash (0xFF20ED00, N={mod_be_hex[:12]}…). Keypair: {saved_path}",
+                "ui.cluster.boot.custom_fbl_rsa_1024_key_embedded_dataflash",
+                mod_be_hex=mod_be_hex[:12],
+                saved_path=saved_path,
             ),
         )
 
     screen.runner.run_task(
-        tr("Генерация и вшивание ключа FBL RSA-1024 (e=3)", "Generating & embedding FBL RSA-1024 (e=3) key"),
+        tr("ui.cluster.boot.generating_embedding_fbl_rsa_1024_e_3"),
         task,
         on_success=done,
     )
@@ -87,7 +88,7 @@ def embed_fbl_rsa_key_from_file(screen: FpkeScreen, path: Path | str | None = No
         )
         picked, _ = QFileDialog.getOpenFileName(
             screen,
-            tr("Выберите файл ключа RSA-1024 (e = 3)", "Select RSA-1024 (e = 3) key file"),
+            tr("ui.cluster.boot.select_rsa_1024_e_3_key_file"),
             str(default_dir),
             "RSA-1024 Key (*.json *.pem *.bin);;All files (*)",
         )
@@ -100,7 +101,7 @@ def embed_fbl_rsa_key_from_file(screen: FpkeScreen, path: Path | str | None = No
     except Exception as exc:
         QMessageBox.warning(
             screen,
-            tr("Ошибка загрузки ключа RSA-1024", "RSA-1024 key load error"),
+            tr("ui.cluster.boot.rsa_1024_key_load_error"),
             str(exc),
         )
         return
@@ -108,10 +109,7 @@ def embed_fbl_rsa_key_from_file(screen: FpkeScreen, path: Path | str | None = No
         screen.document.fbl_key_file = Path(path)
     screen._commit_dflash_bytes(
         patched_df,
-        tr(
-            f"Ключ FBL RSA-1024 вшит в DataFlash (0xFF20ED00, N={modulus.hex().upper()[:12]}…).",
-            f"FBL RSA-1024 key embedded into DataFlash (0xFF20ED00, N={modulus.hex().upper()[:12]}…).",
-        ),
+        tr("ui.cluster.boot.fbl_rsa_1024_key_embedded_into_dataflash", modulus=modulus.hex().upper()[:12]),
     )
 
 
@@ -138,10 +136,7 @@ def sign_odx_datablock(screen: FpkeScreen) -> None:
         modulus, d_int = load_rsa1024_key_material(key_path)
         if d_int is None:
             raise ValueError(
-                tr(
-                    "В выбранном файле нет приватной части ключа RSA-1024 — подписать блок невозможно.",
-                    "The selected key file has no private RSA-1024 component — cannot sign.",
-                )
+                tr("ui.cluster.boot.selected_key_file_has_no_private_rsa")
             )
         return sign_fpke_odx_datablock(
             data_path.read_bytes(),
@@ -158,18 +153,20 @@ def sign_odx_datablock(screen: FpkeScreen) -> None:
         screen.show_dialog(
             TextResultDialog(
                 screen,
-                tr("Подпись блока ODX FPK_E", "FPK_E ODX datablock signature"),
+                tr("ui.cluster.boot.fpk_e_odx_datablock_signature"),
                 f'<FW-SIGNATURE TYPE="A_BYTEFIELD">{sig.hex().upper()}</FW-SIGNATURE>',
                 tr(
-                    f"Блок {data_path.name} (addr=0x{start_addr:08X}, usize=0x{usize:X}) — вставьте строку в .odx.",
-                    f"Block {data_path.name} (addr=0x{start_addr:08X}, usize=0x{usize:X}) — paste into .odx.",
+                    "ui.cluster.boot.block_data_path_name_addr_0x_start",
+                    data_path_name=data_path.name,
+                    start_addr=f'{start_addr:08X}',
+                    usize=f'{usize:X}',
                 ),
             )
         )
 
     # runner is still busy inside on_success: defer modal dialog until idle
     screen.runner.run_task(
-        tr("Подпись блока ODX FPK_E (RSA-1024, e=3)", "Signing FPK_E ODX datablock (RSA-1024, e=3)"),
+        tr("ui.cluster.boot.signing_fpk_e_odx_datablock_rsa_1024"),
         task,
         on_success=lambda sig: QTimer.singleShot(0, lambda s=sig: done(s)),
     )
@@ -183,10 +180,7 @@ def restore_stock_fbl_rsa_key(screen: FpkeScreen) -> None:
     patched_df = apply_fpke_dflash_fbl_rsa_key(df_bytes, restore_stock=True)
     screen._commit_dflash_bytes(
         patched_df,
-        tr(
-            "Возвращён заводской ключ VAG FBL RSA-1024 в DataFlash (0xFF20ED00).",
-            "Restored factory VAG FBL RSA-1024 key in DataFlash (0xFF20ED00).",
-        ),
+        tr("ui.cluster.boot.restored_factory_vag_fbl_rsa_1024_key"),
     )
 
 
@@ -195,7 +189,7 @@ def load_cflash_from_file(screen: FpkeScreen, path: Path | None = None) -> None:
     if path is None:
         picked, _ = QFileDialog.getOpenFileName(
             screen,
-            tr("Выберите дамп CodeFlash (Cflash.bin, 2 МБ)", "Select CodeFlash dump (Cflash.bin, 2 MB)"),
+            tr("ui.cluster.boot.select_codeflash_dump_cflash_bin_2_mb"),
             str(screen.document.folder or Path.home()),
             "CodeFlash (*.bin);;All files (*)",
         )
@@ -208,7 +202,7 @@ def load_cflash_from_file(screen: FpkeScreen, path: Path | None = None) -> None:
     except Exception as exc:
         QMessageBox.warning(
             screen,
-            tr("Некорректный файл CodeFlash", "Invalid CodeFlash file"),
+            tr("ui.cluster.boot.invalid_codeflash_file"),
             str(exc),
         )
         return
@@ -226,8 +220,9 @@ def load_cflash_from_file(screen: FpkeScreen, path: Path | None = None) -> None:
     screen.changed.emit()
     screen.note.emit(
         tr(
-            f"Загружен CodeFlash: BOLO {b_info['bolo_version']} ({path.name})",
-            f"Loaded CodeFlash: BOLO {b_info['bolo_version']} ({path.name})",
+            "ui.cluster.boot.loaded_codeflash_bolo_bolo_version_path_name",
+            bolo_version=b_info['bolo_version'],
+            path_name=path.name,
         )
     )
 
@@ -243,7 +238,7 @@ def apply_cflash_engineering_bootloader(screen: FpkeScreen, *, restore_stock: bo
     except Exception as exc:
         QMessageBox.warning(
             screen,
-            tr("Ошибка патча загрузчика BOLO", "BOLO bootloader patch error"),
+            tr("ui.cluster.boot.bolo_bootloader_patch_error"),
             str(exc),
         )
         return
@@ -277,7 +272,7 @@ def apply_cflash_engineering_bootloader(screen: FpkeScreen, *, restore_stock: bo
         except OSError as exc:
             QMessageBox.warning(
                 screen,
-                tr("Ошибка сохранения Cflash.bin", "Failed to save Cflash.bin"),
+                tr("ui.cluster.boot.failed_save_cflash_bin"),
                 str(exc),
             )
             return
@@ -299,17 +294,19 @@ def apply_cflash_engineering_bootloader(screen: FpkeScreen, *, restore_stock: bo
     offs_str = ", ".join(after_info["patch_cflash_offsets"])
     if restore_stock:
         msg = tr(
-            f"Заводской загрузчик BOLO {after_info['bolo_version']} восстановлен ({offs_str}; CRC-32 @ 0x03138C = {crc_str})"
-            + (f": {out_path}" if out_path else ""),
-            f"Factory bootloader BOLO {after_info['bolo_version']} restored ({offs_str}; CRC-32 @ 0x03138C = {crc_str})"
-            + (f": {out_path}" if out_path else ""),
+            "ui.cluster.boot.factory_bootloader_bolo_bolo_version_restored_offs",
+            bolo_version=after_info['bolo_version'],
+            offs_str=offs_str,
+            crc_str=crc_str,
+            out_path=f': {out_path}' if out_path else '',
         )
     else:
         msg = tr(
-            f"Инженерный загрузчик BOLO {after_info['bolo_version']} (RSA-Free) пропатчен ({offs_str}; CRC-32 @ 0x03138C = {crc_str})"
-            + (f": {out_path}" if out_path else ""),
-            f"Engineering bootloader BOLO {after_info['bolo_version']} (RSA-Free) patched ({offs_str}; CRC-32 @ 0x03138C = {crc_str})"
-            + (f": {out_path}" if out_path else ""),
+            "ui.cluster.boot.engineering_bootloader_bolo_bolo_version_rsa_free",
+            bolo_version=after_info['bolo_version'],
+            offs_str=offs_str,
+            crc_str=crc_str,
+            out_path=f': {out_path}' if out_path else '',
         )
     screen.note.emit(msg)
 
@@ -330,7 +327,7 @@ def save_cflash_as(screen: FpkeScreen) -> Path | None:
         suffix = "Cflash_opened.bin"
     dest, _ = QFileDialog.getSaveFileName(
         screen,
-        tr("Сохранить дамп CodeFlash (2 МБ)", "Save CodeFlash dump (2 MB)"),
+        tr("ui.cluster.boot.save_codeflash_dump_2_mb"),
         str(default_dir / f"{screen.part_number}_{suffix}"),
         "CodeFlash 2 MB (*.bin);;All files (*)",
     )
@@ -342,7 +339,7 @@ def save_cflash_as(screen: FpkeScreen) -> Path | None:
     except OSError as exc:
         QMessageBox.warning(
             screen,
-            tr("Ошибка сохранения Cflash.bin", "Failed to save Cflash.bin"),
+            tr("ui.cluster.boot.failed_save_cflash_bin"),
             str(exc),
         )
         return None
@@ -350,5 +347,5 @@ def save_cflash_as(screen: FpkeScreen) -> Path | None:
     if screen.document.folder is None:
         screen.document.working_cflash_path = out_path
         screen.document.files["cflash"] = out_path
-    screen.note.emit(tr(f"Дамп CodeFlash сохранён: {out_path}", f"CodeFlash dump saved: {out_path}"))
+    screen.note.emit(tr("ui.cluster.boot.codeflash_dump_saved_out_path", out_path=out_path))
     return out_path

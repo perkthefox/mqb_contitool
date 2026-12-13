@@ -37,6 +37,7 @@ def kv_cell(label_txt: str, val_txt: str, *, mono: bool = True, tone: str = "") 
     lay.setContentsMargins(0, 0, 0, 0)
     lay.setSpacing(2)
     lk = group_label(label_txt)
+    lk.setWordWrap(True)
     lv = QLabel(val_txt or "—")
     if mono:
         lv.setFont(mono_font(12, bold=(tone in ("ok", "warn", "err"))))
@@ -54,7 +55,7 @@ def bind_hex_validator(ed: QLineEdit, badge: QLabel, expected_bytes: int, *, all
         raw = "".join(txt.split()).replace("0x", "").replace("0X", "")
         if not raw:
             set_tone(ed, "")
-            badge.setText(tr("авто / пусто", "auto / empty") if allow_empty else f"0/{expected_bytes * 2}")
+            badge.setText(tr("common.auto_empty") if allow_empty else f"0/{expected_bytes * 2}")
             set_tone(badge, "muted" if allow_empty else "err")
             if badge.parent() is not None:
                 badge.setVisible(True)
@@ -86,9 +87,9 @@ def build_swap_table(decoded_rows: list[dict[str, Any]]) -> QFrame:
     hl.setContentsMargins(14, 5, 14, 6)
     hl.setSpacing(12)
     for h_txt, stretch, fix_w in (
-        (tr("КОД FeC", "FeC CODE"), 0, 96),
-        (tr("СТАТУС", "STATUS"), 0, 108),
-        (tr("ФУНКЦИЯ РАДАРА (SWaP)", "RADAR FEATURE (SWaP)"), 1, 0),
+        (tr("ui.ars4b.fields.fec_code"), 0, 96),
+        (tr("common.status"), 0, 108),
+        (tr("ui.ars4b.fields.radar_feature_swap"), 1, 0),
     ):
         lbl_h = group_label(h_txt)
         if fix_w:
@@ -137,7 +138,7 @@ def copy_text(screen: Ars4bScreen, value: str, label: str) -> None:
     cb = QGuiApplication.clipboard()
     if cb is not None:
         cb.setText(cleaned)
-        screen.note.emit(tr(f"Скопировано в буфер обмена: {label}", f"Copied to clipboard: {label}"))
+        screen.note.emit(tr("ui.ars4b.fields.copied_clipboard_label", label=label))
 
 
 def open_folder_on_disk(folder: Path) -> None:

@@ -73,14 +73,8 @@ def pick_unlock_x_odx_path(screen: Ars4bScreen, *, start_hint: Path | None = Non
                 break
 
     picked = screen._pick_file(
-        tr(
-            "Выберите инженерную X-прошивку (.odx / .frf, например X390) для открытия XCP",
-            "Select engineering X-firmware (.odx / .frf, e.g. X390) to unlock XCP",
-        ),
-        tr(
-            "Инженерные контейнеры X-ПО (*X3*.odx *X3*.frf *.odx *.frf);;Все файлы (*)",
-            "Engineering X-SW containers (*X3*.odx *X3*.frf *.odx *.frf);;All Files (*)",
-        ),
+        tr("ui.ars4b.files.select_engineering_x_firmware_odx_frf_e"),
+        tr("ui.ars4b.files.engineering_x_sw_containers_x3_odx_x3"),
         start_dir,
     )
     if picked is None:
@@ -89,10 +83,7 @@ def pick_unlock_x_odx_path(screen: Ars4bScreen, *, start_hint: Path | None = Non
         raw = picked.read_bytes()
         if not is_ars4b_odx_or_frf_bytes(raw):
             raise ValueError(
-                tr(
-                    "Для открытия XCP по UDS нужен заводской подписанный контейнер .odx или .frf (не .bin).",
-                    "Unlocking XCP over UDS requires a factory-signed .odx or .frf container (not a raw .bin).",
-                )
+                tr("ui.ars4b.files.unlocking_xcp_over_uds_requires_factory_signed")
             )
         unpacked = extract_ars4b_odx_app_image(raw)
         db51 = extract_ars4b_odx_db51_block(raw)
@@ -100,17 +91,12 @@ def pick_unlock_x_odx_path(screen: Ars4bScreen, *, start_hint: Path | None = Non
         emem = str(unpacked.get("emem") or picked.stem).upper()
         if not (is_ars4b_engineering_x_sw(sw_cand) or "_X3" in emem or "_X3" in picked.stem.upper()):
             raise ValueError(
-                tr(
-                    f"Файл «{picked.name}» не является инженерной X-прошивкой (X371..X390). "
-                    "Выберите контейнер вида FL_2Q0907572*_X390___S.odx.",
-                    f"“{picked.name}” is not an engineering X-firmware (X371..X390). "
-                    "Select a container such as FL_2Q0907572*_X390___S.odx.",
-                )
+                tr("ui.ars4b.files.picked_name_not_engineering_x_firmware_x371", picked_name=picked.name)
             )
     except (OSError, ValueError) as exc:
         QMessageBox.warning(
             screen,
-            tr("Неподходящий контейнер X-ODX", "Invalid X-ODX container"),
+            tr("ui.ars4b.files.invalid_x_odx_container"),
             str(exc),
         )
         return None
@@ -134,18 +120,13 @@ def validate_raw_binary_file(screen: Ars4bScreen, path: Path) -> bool:
         with path.open("rb") as fh:
             head = fh.read(64)
     except OSError as exc:
-        QMessageBox.warning(screen, tr("Ошибка чтения файла", "File read error"), str(exc))
+        QMessageBox.warning(screen, tr("common.file_read_error"), str(exc))
         return False
     if _is_ascii_hex_or_srec(head):
         QMessageBox.warning(
             screen,
-            tr("Требуется бинарный образ .bin / .odx / .frf", "Binary .bin / .odx / .frf image required"),
-            tr(
-                f"Файл «{path.name}» является текстовым образом Intel HEX / Motorola S-record (.hex / .s19). "
-                "Для ARS4B требуется сырой бинарный образ приложения (.bin, база 0x00FC0000) или контейнер .odx / .frf.",
-                f"“{path.name}” is an ASCII Intel HEX / Motorola S-record (.hex / .s19) file. "
-                "ARS4B requires a raw binary application image (.bin, base 0x00FC0000) or an .odx / .frf container.",
-            ),
+            tr("ui.ars4b.files.binary_bin_odx_frf_image_required"),
+            tr("ui.ars4b.files.path_name_ascii_intel_hex_motorola_s", path_name=path.name),
         )
         return False
     return True
@@ -167,18 +148,15 @@ def load_app_bytes_from_file(path: Path) -> tuple[bytes, bytes | None, bytes | N
 
 def choose_patch_image(screen: Ars4bScreen) -> None:
     path = screen._pick_file(
-        tr("Выбрать образ приложения для патча", "Select the application image to patch"),
-        tr(
-            "Образы прошивки (*.bin *.odx *.frf);;Все файлы (*)",
-            "Firmware images (*.bin *.odx *.frf);;All Files (*)",
-        ),
+        tr("ui.ars4b.files.select_application_image_patch"),
+        tr("ui.ars4b.files.firmware_images_bin_odx_frf_all_files"),
         str(screen.session.patch_source_path.parent) if screen.session.patch_source_path else "",
     )
     if path is None or not screen._validate_raw_binary_file(path):
         return
     screen.session.patch_source_path = path
     screen._cp_view = "file"
-    screen.note.emit(tr(f"Выбран образ для патча: {path.name}", f"Image selected for patching: {path.name}"))
+    screen.note.emit(tr("ui.ars4b.files.image_selected_patching_path_name", path_name=path.name))
     screen._render_page()
 
 
@@ -202,11 +180,11 @@ def resolve_driver_and_check(
                 screen.session.driver_image_path.name,
             )
         except OSError as exc:
-            QMessageBox.warning(screen, tr("Ошибка чтения драйвера", "Driver read error"), str(exc))
+            QMessageBox.warning(screen, tr("ui.ars4b.files.driver_read_error"), str(exc))
             return None
     if odx_driver is not None and odx_check is not None:
         return odx_driver, odx_check, "ODX/FRF DB_30"
-    return ARS4B_DB30_STREAM, ARS4B_DB30_CHECK_PAYLOAD, tr("встроенный DB_30", "built-in DB_30")
+    return ARS4B_DB30_STREAM, ARS4B_DB30_CHECK_PAYLOAD, tr("ui.ars4b.files.built_db_30")
 
 
 def pick_file(screen: Ars4bScreen, title: str, filters: str, start: str = "") -> Path | None:
@@ -218,41 +196,38 @@ def pick_file(screen: Ars4bScreen, title: str, filters: str, start: str = "") ->
 
 def choose_app_image(screen: Ars4bScreen) -> None:
     path = screen._pick_file(
-        tr("Выбрать образ прошивки радара ARS4B", "Select ARS4B radar firmware image"),
-        tr(
-            "Образы прошивки (*.bin *.odx *.frf);;Все файлы (*)",
-            "Firmware images (*.bin *.odx *.frf);;All Files (*)",
-        ),
+        tr("ui.ars4b.files.select_ars4b_radar_firmware_image"),
+        tr("ui.ars4b.files.firmware_images_bin_odx_frf_all_files"),
         str(screen.session.app_image_path.parent) if screen.session.app_image_path else "",
     )
     if path is None or not screen._validate_raw_binary_file(path):
         return
     screen.session.app_image_path = path
-    screen.note.emit(tr(f"Выбран образ приложения: {path.name}", f"Application image selected: {path.name}"))
+    screen.note.emit(tr("ui.ars4b.files.application_image_selected_path_name", path_name=path.name))
     screen._render_page()
 
 
 def choose_driver_image(screen: Ars4bScreen) -> None:
     path = screen._pick_file(
-        tr("Выбрать A0-поток драйвера флеши DB_30", "Select the DB_30 A0 flash driver stream"),
-        tr("A0-поток драйвера (*.raw *.bin);;Все файлы (*)", "A0 driver stream (*.raw *.bin);;All Files (*)"),
+        tr("ui.ars4b.files.select_db_30_a0_flash_driver_stream"),
+        tr("ui.ars4b.files.a0_driver_stream_raw_bin_all_files"),
         str(screen.session.driver_image_path.parent) if screen.session.driver_image_path else "",
     )
     if path is None:
         return
     screen.session.driver_image_path = path
-    screen.note.emit(tr(f"Выбран драйвер флеши: {path.name}", f"Flash driver selected: {path.name}"))
+    screen.note.emit(tr("ui.ars4b.files.flash_driver_selected_path_name", path_name=path.name))
     screen._render_page()
 
 
 def choose_check_payload(screen: Ars4bScreen) -> None:
     path = screen._pick_file(
-        tr("Выбрать полезную нагрузку CheckMemory", "Select the CheckMemory payload"),
-        tr("Данные (*.bin);;Все файлы (*)", "Data (*.bin);;All Files (*)"),
+        tr("ui.ars4b.files.select_checkmemory_payload"),
+        tr("ui.ars4b.files.data_bin_all_files"),
         str(screen.session.check_payload_path.parent) if screen.session.check_payload_path else "",
     )
     if path is None:
         return
     screen.session.check_payload_path = path
-    screen.note.emit(tr(f"Выбрана нагрузка CheckMemory: {path.name}", f"CheckMemory payload selected: {path.name}"))
+    screen.note.emit(tr("ui.ars4b.files.checkmemory_payload_selected_path_name", path_name=path.name))
     screen._render_page()

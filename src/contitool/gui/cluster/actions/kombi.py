@@ -25,7 +25,7 @@ from contitool.core.kombi import (
 from contitool.gui.cluster.actions.files import read_session_report
 from contitool.gui.cluster.state import ClusterDocument
 from contitool.gui.workspace import _remember_recent
-from contitool.i18n import tr
+from contitool.i18n import grouped_number, tr
 from contitool.storage import new_session, unit_of_ident
 
 if TYPE_CHECKING:
@@ -87,7 +87,7 @@ def open_from_files(
                 screen.document.working_dflash_bytes, screen.document.cflash_bytes
             )
         except Exception as exc:
-            screen.note.emit(tr(f"Ошибка разбора DataFlash Kombi: {exc}", f"Kombi DataFlash parse error: {exc}"))
+            screen.note.emit(tr("ui.cluster.kombi.kombi_dataflash_parse_error_exc", exc=exc))
 
     if screen.document.dflash_info is not None:
         screen._key = "secrets"
@@ -114,7 +114,7 @@ def read_cluster(screen: KombiScreen, *, task_fn: Callable[..., Any]) -> None:
             dumps=True,
         )
     except OSError as exc:
-        QMessageBox.warning(screen, tr("Ошибка создания папки сессии", "Session directory error"), str(exc))
+        QMessageBox.warning(screen, tr("common.session_directory_error"), str(exc))
         return
     read_cf = screen.options.cflash
     via_gw = screen.document.via_gateway
@@ -146,7 +146,7 @@ def read_cluster(screen: KombiScreen, *, task_fn: Callable[..., Any]) -> None:
         )
 
     screen.runner.run_task(
-        tr("Чтение DataFlash Kombi (SL 7)", "Reading Kombi DataFlash (SL 7)"),
+        tr("ui.cluster.kombi.reading_kombi_dataflash_sl_7"),
         task,
         on_success=lambda res: QTimer.singleShot(0, lambda r=res: done(r)),
     )
@@ -161,11 +161,8 @@ def write_dflash_to_ecu(screen: KombiScreen, *, confirm: bool = True, task_fn: C
     if cand_bytes is None:
         QMessageBox.information(
             screen,
-            tr("Нет данных для записи", "No DataFlash loaded"),
-            tr(
-                "Сначала считайте приборную панель Kombi или откройте дамп DataFlash.",
-                "Read the Kombi cluster or open a DataFlash dump first.",
-            ),
+            tr("common.no_dataflash_loaded"),
+            tr("ui.cluster.kombi.read_kombi_cluster_open_dataflash_dump_first"),
         )
         return
 
@@ -181,23 +178,16 @@ def write_dflash_to_ecu(screen: KombiScreen, *, confirm: bool = True, task_fn: C
         tot_ids = int(((screen.document.dflash_info or {}).get("pool") or {}).get("total_ids", 132) or 132)
         bullets = "\n".join(f"  • {line}" for line in (chg.get("lines") or []))
         if not bullets:
-            bullets = tr(
-                "  • Перезапись изменённых блоков EEL DataFlash (SL 7)",
-                "  • Rewrite modified EEL DataFlash blocks (SL 7)",
-            )
+            bullets = tr("ui.cluster.kombi.rewrite_modified_eel_dataflash_blocks_sl_7")
         prompt_txt = tr(
-            f"Записать следующие изменения в приборную панель Kombi {screen.part_number} на уровне SL 7 (UDS 0x3D)?\n\n"
-            f"{bullets}\n\n"
-            f"Перед записью ContiTool автоматически сохранит резервную копию всех {tot_ids} блоков EEL "
-            "(Dflash_before.bin), выполнит контрольное чтение и перезапустит панель.",
-            f"Write the following changes to Kombi cluster {screen.part_number} at SL 7 (UDS 0x3D)?\n\n"
-            f"{bullets}\n\n"
-            f"ContiTool will automatically back up all {tot_ids} EEL blocks (Dflash_before.bin) before writing, "
-            "verify every written record, and reboot the cluster.",
+            "ui.cluster.kombi.write_following_changes_kombi_cluster_part_number",
+            part_number=screen.part_number,
+            bullets=bullets,
+            tot_ids=tot_ids,
         )
         ans = QMessageBox.question(
             screen,
-            tr("Запись в приборную панель Kombi (SL 7)", "Write to Kombi cluster (SL 7)"),
+            tr("ui.cluster.kombi.write_kombi_cluster_sl_7"),
             prompt_txt,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
@@ -216,7 +206,7 @@ def write_dflash_to_ecu(screen: KombiScreen, *, confirm: bool = True, task_fn: C
             dumps=True,
         )
     except OSError as exc:
-        QMessageBox.warning(screen, tr("Ошибка создания папки сессии", "Session directory error"), str(exc))
+        QMessageBox.warning(screen, tr("common.session_directory_error"), str(exc))
         return
 
     via_gw = screen.document.via_gateway
@@ -236,7 +226,7 @@ def write_dflash_to_ecu(screen: KombiScreen, *, confirm: bool = True, task_fn: C
         )
 
     screen.runner.run_task(
-        tr("Запись изменений в Kombi (SL 7)", "Writing changes to Kombi (SL 7)"),
+        tr("ui.cluster.kombi.writing_changes_kombi_sl_7"),
         task,
         on_success=lambda res: QTimer.singleShot(
             0, lambda r=res: screen._adopt_written_session(r, sdir, expected_gen=gen)
@@ -252,10 +242,7 @@ def restore_dflash_from_file(
     if path is None:
         picked, _ = QFileDialog.getOpenFileName(
             screen,
-            tr(
-                "Выберите бэкап DataFlash Kombi (Dflash.bin / EelLogical.bin)",
-                "Select Kombi DataFlash backup (Dflash.bin / EelLogical.bin)",
-            ),
+            tr("ui.cluster.kombi.select_kombi_dataflash_backup_dflash_bin_eellogical"),
             str(screen.document.folder.parent if screen.document.folder else screen.conn.out_dir),
             "Kombi DataFlash (*.bin);;All files (*)",
         )
@@ -266,18 +253,20 @@ def restore_dflash_from_file(
     try:
         raw = path.read_bytes()
     except OSError as exc:
-        QMessageBox.warning(screen, tr("Ошибка чтения файла", "File read error"), str(exc))
+        QMessageBox.warning(screen, tr("common.file_read_error"), str(exc))
         return
     if not is_kombi_dflash(raw):
         QMessageBox.warning(
             screen,
-            tr("Некорректный файл DataFlash Kombi", "Invalid Kombi DataFlash file"),
+            tr("ui.cluster.kombi.invalid_kombi_dataflash_file"),
             tr(
-                f"Файл «{path.name}» ({len(raw)} Б) не является валидным дампом DataFlash Kombi "
-                "(65 536 Б, 32 768 Б, 9 533 Б, 8 334 Б или 8 321 Б).",
-                f"File “{path.name}” ({len(raw)} B) is not a valid Kombi DataFlash dump "
-                f"(65,536 B, {KOMBI_DFLASH_POOL_SIZE:,} B, {KOMBI_EEL_LOGICAL_SIZE:,} B, "
-                f"{KOMBI_EEL_2220_LOGICAL_SIZE:,} B, or {KOMBI_EEL_2210_LOGICAL_SIZE:,} B).",
+                "ui.cluster.kombi.file_path_name_raw_count_b_not",
+                path_name=path.name,
+                raw_count=len(raw),
+                kombi_dflash_pool_size=grouped_number(KOMBI_DFLASH_POOL_SIZE),
+                kombi_eel_logical_size=grouped_number(KOMBI_EEL_LOGICAL_SIZE),
+                kombi_eel_2220_logical_size=grouped_number(KOMBI_EEL_2220_LOGICAL_SIZE),
+                kombi_eel_2210_logical_size=grouped_number(KOMBI_EEL_2210_LOGICAL_SIZE),
             ),
         )
         return
@@ -290,14 +279,13 @@ def restore_dflash_from_file(
 
     if confirm:
         prompt_txt = tr(
-            f"Записать бэкап DataFlash из файла «{path.name}» в приборную панель Kombi {screen.part_number} на уровне SL 7?\n\n"
-            "Перед записью текущий DataFlash панели будет автоматически сохранён в Dflash_before.bin.",
-            f"Write DataFlash backup from “{path.name}” to Kombi cluster {screen.part_number} at SL 7?\n\n"
-            "The cluster's current DataFlash will be backed up to Dflash_before.bin before writing.",
+            "ui.cluster.kombi.write_dataflash_backup_path_name_kombi_cluster",
+            path_name=path.name,
+            part_number=screen.part_number,
         )
         ans = QMessageBox.question(
             screen,
-            tr("Записать резервную копию DataFlash Kombi", "Write Kombi DataFlash backup"),
+            tr("ui.cluster.kombi.write_kombi_dataflash_backup"),
             prompt_txt,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
@@ -316,7 +304,7 @@ def restore_dflash_from_file(
             dumps=True,
         )
     except OSError as exc:
-        QMessageBox.warning(screen, tr("Ошибка создания папки сессии", "Session directory error"), str(exc))
+        QMessageBox.warning(screen, tr("common.session_directory_error"), str(exc))
         return
 
     via_gw = screen.document.via_gateway
@@ -336,7 +324,7 @@ def restore_dflash_from_file(
         )
 
     screen.runner.run_task(
-        tr("Запись бэкапа DataFlash в Kombi (SL 7)", "Writing DataFlash backup to Kombi (SL 7)"),
+        tr("ui.cluster.kombi.writing_dataflash_backup_kombi_sl_7"),
         task,
         on_success=lambda res: QTimer.singleShot(
             0, lambda r=res: screen._adopt_written_session(r, sdir, expected_gen=gen)

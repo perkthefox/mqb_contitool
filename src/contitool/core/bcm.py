@@ -443,24 +443,24 @@ def bcm_support_info(
     verified = bool(profile.get("matched", False)) and not non_conti
     warning: str | None = None
     if non_conti:
-        unit_id_ru = f"{pn} (ПО {sw})" if (pn and sw) else (pn or f"ПО {sw}" or "Bosch BCM")
-        unit_id_en = f"{pn} (SW {sw})" if (pn and sw) else (pn or f"SW {sw}" or "Bosch BCM")
+        unit_id = (
+            tr("common.part_with_version", pn=pn, sw=sw)
+            if pn and sw
+            else pn or tr("common.software_with_version", sw=sw) or 'Bosch BCM'
+        )
         warning = tr(
-            f"Блок 09 BCM {unit_id_ru} производства Bosch (EV_BCMBOSCHMQB), а не Continental. "
-            "Доступно чтение паспорта, статуса и ошибок DTC по UDS; чтение ключей через Continental XCP / Job 3 неприменимо.",
-            f"09 BCM unit {unit_id_en} is manufactured by Bosch (EV_BCMBOSCHMQB), not Continental. "
-            "Standard UDS passport, status, and DTC reads are available; Continental XCP / Job 3 key extraction is not applicable.",
+            "core.bcm.09_bcm_unit_unit_id_manufactured_bosch",
+            unit_id=unit_id,
         )
     elif not verified:
-        unit_id_ru = f"{pn} (ПО {sw})" if (pn and sw) else (pn or f"ПО {sw}")
-        unit_id_en = f"{pn} (SW {sw})" if (pn and sw) else (pn or f"SW {sw}")
+        unit_id = (
+            tr("common.part_with_version", pn=pn, sw=sw)
+            if pn and sw
+            else pn or tr("common.software_with_version", sw=sw)
+        )
         warning = tr(
-            f"Блок {unit_id_ru} официально не поддерживается. Можно попробовать чтение по UDS "
-            "(паспорт, статус, слоты FFB, ошибки DTC) и запись IKA/GFA; чтение ключей из ОЗУ (XCP / Job 3) "
-            "проверено только для ПО 0112, 0137, 0173, 0175, 0212, 0273, 0312 и 0511.",
-            f"Unit {unit_id_en} is not officially supported. You can still try UDS reads "
-            "(passport, status, FFB slots, DTCs) and IKA/GFA writes; SRAM key extraction (XCP / Job 3) "
-            "is verified only for SW 0112, 0137, 0173, 0175, 0212, 0273, 0312, and 0511.",
+            "core.bcm.unit_unit_id_not_officially_supported_you",
+            unit_id=unit_id,
         )
     return {
         "verified": verified,

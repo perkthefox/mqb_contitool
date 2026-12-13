@@ -49,14 +49,16 @@ def _add_status(dialog: ClusterLearningDialog, cur_learned: int) -> None:
     st_lay.setSpacing(10)
     dialog.lbl_live_status = QLabel(
         tr(
-            f"Дамп: обучено {cur_learned} кл. • CRC A/B: {dialog._expected_crc_a or '—'} / {dialog._expected_crc_b or '—'}",
-            f"Dump: {cur_learned} learned key(s) • CRC A/B: {dialog._expected_crc_a or '—'} / {dialog._expected_crc_b or '—'}",
+            "ui.cluster.learning_form.dump_cur_learned_learned_key_s_crc",
+            cur_learned=cur_learned,
+            expected_crc_a=dialog._expected_crc_a or '—',
+            expected_crc_b=dialog._expected_crc_b or '—',
         )
     )
     dialog.lbl_live_status.setWordWrap(True)
     set_tone(dialog.lbl_live_status, "info")
     dialog.btn_poll_coil = button(
-        tr("Опросить катушку (02E4)", "Poll LF coil (02E4)"),
+        tr("ui.cluster.learning_form.poll_lf_coil_02e4"),
         "InlineBtn",
         slot=dialog.run_poll_coil,
     )
@@ -75,16 +77,13 @@ def _add_fields(
 ) -> None:
     sec_s01 = _tight_card(Section())
     sec_s01.set_text(
-        tr("Шаг 1. Секрет слотов S0 / S1 (32 Б)", "Step 1. Slot secret S0 / S1 (32 B)"),
+        tr("ui.cluster.learning_form.step_1_slot_secret_s0_s1_32"),
     )
-    dialog.lbl_crc_state = status_readout(tr("Ожидание S0/S1", "Awaiting S0/S1"), "warn")
+    dialog.lbl_crc_state = status_readout(tr("ui.cluster.learning_form.awaiting_s0_s1"), "warn")
     sec_s01.head.addWidget(dialog.lbl_crc_state, 0, Qt.AlignmentFlag.AlignVCenter)
 
     lbl_s01_hint = QLabel(
-        tr(
-            "Приложите рабочий ключ к катушке (KL15 ВКЛ) и считайте S0 / S1 из ОЗУ, либо введите 32 байта вручную.",
-            "Hold a working key at the LF coil (KL15 ON) and extract S0 / S1 from RAM, or enter 32 bytes manually.",
-        )
+        tr("ui.cluster.learning_form.hold_working_key_lf_coil_kl15_extract")
     )
     lbl_s01_hint.setObjectName("Hint")
     lbl_s01_hint.setWordWrap(True)
@@ -135,7 +134,7 @@ def _add_fields(
     sec_s01.body.addWidget(dialog.lbl_slots_preview)
 
     dialog.btn_extract_s01 = button(
-        tr("Считать S0 / S1 с рабочего ключа в катушке (RAM)", "Extract S0 / S1 from working key in coil (RAM)"),
+        tr("ui.cluster.learning_form.extract_s0_s1_working_key_coil_ram"),
         "PrimaryBtn",
         slot=dialog.run_extract_s0_s1,
     )
@@ -146,16 +145,10 @@ def _add_fields(
 def _add_configuration(dialog: ClusterLearningDialog, cur_learned: int) -> None:
     sec_02f7 = _tight_card(Section())
     sec_02f7.set_text(
-        tr(
-            "Шаг 2. Режим обучения (добавление / перезапись)",
-            "Step 2. Enter learning mode (add / overwrite)",
-        ),
+        tr("ui.cluster.learning_form.step_2_enter_learning_mode_add_overwrite"),
     )
     lbl_02f7_warn = QLabel(
-        tr(
-            "1А (рекомендуется) — дописывает новый ключ в режиме 5 без удаления старых. 1Б (2E 02F7) — очищает 0x67, нужно приложить все ключи.",
-            "1A (recommended) — adds a new key in mode 5 keeping existing ones. 1B (2E 02F7) — clears 0x67, all keys must be presented.",
-        )
+        tr("ui.cluster.learning_form.1a_recommended_adds_new_key_mode_5")
     )
     lbl_02f7_warn.setObjectName("Hint")
     lbl_02f7_warn.setWordWrap(True)
@@ -163,7 +156,7 @@ def _add_configuration(dialog: ClusterLearningDialog, cur_learned: int) -> None:
 
     cfg_row = QHBoxLayout()
     cfg_row.setSpacing(12)
-    lbl_cnt = group_label(tr("ИТОГОВОЕ ЧИСЛО КЛЮЧЕЙ (1–8):", "TARGET TOTAL KEYS (1–8):"))
+    lbl_cnt = group_label(tr("ui.cluster.learning_form.target_total_keys_1_8"))
     dialog.spn_target_keys = QSpinBox()
     dialog.spn_target_keys.setRange(1, 8)
     dialog.spn_target_keys.setValue(min(8, max(1, cur_learned + 1)))
@@ -179,12 +172,12 @@ def _add_configuration(dialog: ClusterLearningDialog, cur_learned: int) -> None:
     sec_02f7.body.addLayout(cfg_row)
 
     dialog.btn_prepare_additive = button(
-        tr("1А. Дописать новый (сохранить старые — Режим 5)", "1A. Add new key (keep existing — Mode 5)"),
+        tr("ui.cluster.learning_form.1a_add_new_key_keep_existing_mode"),
         "PrimaryBtn",
         slot=dialog.run_prepare_additive_mode4,
     )
     dialog.btn_start_02f7 = button(
-        tr("1Б. Перезаписать все (2E 02F7)", "1B. Overwrite all (2E 02F7)"),
+        tr("ui.cluster.learning_form.1b_overwrite_all_2e_02f7"),
         "GhostBtn",
         slot=dialog.run_start_learning_02f7,
     )
@@ -195,37 +188,28 @@ def _add_configuration(dialog: ClusterLearningDialog, cur_learned: int) -> None:
 def _add_progress_controls(dialog: ClusterLearningDialog) -> None:
     sec_learn = _tight_card(Section())
     sec_learn.set_text(
-        tr(
-            "Шаг 3. Привязка ключей на катушке и завершение (2E 02E1)",
-            "Step 3. Bind keys on LF coil & finish (2E 02E1)",
-        ),
+        tr("ui.cluster.learning_form.step_3_bind_keys_lf_coil_finish"),
     )
     lbl_lrn_hint = QLabel(
-        tr(
-            "По очереди прикладывайте ключи к катушке и нажимайте «2. Обучить ключ». Для чистой болванки Megamos AES запись длится ~3–5 с.",
-            "Present each key to the coil and click “2. Learn key”. Programming a blank Megamos AES transponder takes ~3–5 s.",
-        )
+        tr("ui.cluster.learning_form.present_each_key_coil_click_2_learn")
     )
     lbl_lrn_hint.setObjectName("Hint")
     lbl_lrn_hint.setWordWrap(True)
     sec_learn.body.addWidget(lbl_lrn_hint)
 
     dialog.chk_sync_ch3 = WrapCheckBox(
-        tr(
-            "При завершении передать очередь 0x6A узлу 0x0E (BCM 09, радиоканал) по каналу 3 (80 01 — в автомобиле)",
-            "Send queue 0x6A to node 0x0E (BCM 09, remote key sync) on channel 3 upon finish (80 01 — in vehicle)",
-        )
+        tr("ui.cluster.learning_form.send_queue_0x6a_node_0x0e_bcm_09")
     )
     dialog.chk_sync_ch3.setChecked(False)
     sec_learn.body.addWidget(dialog.chk_sync_ch3)
 
     dialog.btn_learn_key = button(
-        tr("2. Обучить ключ в катушке (40 00)", "2. Learn key in coil (40 00)"),
+        tr("ui.cluster.learning_form.2_learn_key_coil_40_00"),
         "PrimaryBtn",
         slot=dialog.run_learn_next_key,
     )
     dialog.btn_finish_learn = button(
-        tr("3. Завершить обучение (80 00)", "3. Finish learning (80 00)"),
+        tr("ui.cluster.learning_form.3_finish_learning_80_00"),
         "GhostBtn",
         slot=dialog.run_finish_learning,
     )

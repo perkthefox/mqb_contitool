@@ -30,7 +30,7 @@ from contitool.core.constants import (
     STOCK_SWAP_MODULUS,
     T20_BENCH_PINS,
 )
-from contitool.i18n import get_lang, tr
+from contitool.i18n import localized, tr
 from contitool.progress import LogEntry, OperationReporter, ProgressSnapshot, StepSnapshot
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
@@ -223,34 +223,22 @@ def format_startup_banner(style: Style) -> str:
         style.cyan(sep),
         _row(
             style.yellow(
-                tr(
-                    "БЕСПЛАТНЫЙ ИНСТРУМЕНТ СООБЩЕСТВА — СТРОГО НЕ ДЛЯ ПРОДАЖИ! (FREE • NOT FOR SALE)",
-                    "FREE COMMUNITY RESEARCH TOOL — STRICTLY NOT FOR SALE!",
-                )
+                tr("cli.formatting.free_community_research_tool_strictly_not_sale")
             )
         ),
         _row(
             style.dim(
-                tr(
-                    "Предоставляется «КАК ЕСТЬ» (AS IS) без каких-либо гарантий. Всегда сохраняйте бэкап дампов!",
-                    "Provided 'AS IS' without warranty of any kind. Always keep a verified full backup!",
-                )
+                tr("cli.formatting.provided_as_without_warranty_any_kind_always")
             )
         ),
         _row(
             style.dim(
-                tr(
-                    "Не знаете, зачем это вам, или сомневаетесь в адаптере — не пользуйтесь. Лучше блок на столе.",
-                    "If you do not know why you need it or doubt your adapter, do not use it. Bench, not car.",
-                )
+                tr("cli.formatting.if_you_do_not_know_why_you")
             )
         ),
         _row(
             style.dim(
-                tr(
-                    "В машине — на свой риск, автор не отвечает. Проблемы — в GitHub Issues, не в личку.",
-                    "In a car it is at your own risk. Problems go to GitHub Issues, not to the author's DMs.",
-                )
+                tr("cli.formatting.car_it_own_risk_problems_go_github")
             )
         ),
         style.cyan(bot),
@@ -273,50 +261,49 @@ def format_cflash_report(summary: CflashSummary, style: Style | None = None, pat
         if summary.crc_ok
         else st.badge_err(f"0x{summary.crc_stored:04X} != 0x{summary.crc_calc:04X}")
         if summary.crc_range_count
-        else st.badge_err(tr("нет таблицы CRC — приложение стёрто (блок в загрузчике) или повреждено",
-                             "no CRC table — application erased (unit in its bootloader) or damaged"))
+        else st.badge_err(tr("cli.formatting.no_crc_table_application_erased_unit_its"))
     )
     cp_map = {
-        "STOCK": st.dim(tr("STOCK (штатный KSCHUTZ 0x40)", "STOCK (factory KSCHUTZ 0x40)")),
-        "HYBRID": st.badge_ok(tr("HYBRID (гибридный трамплин CP)", "HYBRID (selective CP trampoline)")),
-        "GLOBAL_PLAIN": st.badge_warn(tr("GLOBAL_PLAIN (стендовый 0x10)", "GLOBAL_PLAIN (bench 0x10)")),
+        "STOCK": st.dim(tr("cli.formatting.stock_factory_kschutz_0x40")),
+        "HYBRID": st.badge_ok(tr("cli.formatting.hybrid_selective_cp_trampoline")),
+        "GLOBAL_PLAIN": st.badge_warn(tr("cli.formatting.global_plain_bench_0x10")),
     }
     hook_loc = f" @ 0x{summary.hook_vaddr:06X}" if summary.hook_vaddr is not None else ""
     cp_str = cp_map.get(summary.hook_mode, st.yellow(summary.hook_mode)) + hook_loc
 
     mask_str = (
-        st.badge_ok(tr("ОТКЛЮЧЕНА (дооснащение в пустые банки разрешено)", "BYPASSED (empty-bank retrofit enabled)"))
+        st.badge_ok(tr("cli.formatting.bypassed_empty_bank_retrofit_enabled"))
         if summary.mask_bypassed
-        else st.dim(tr("ШТАТНАЯ (проверка маски 95640 активна)", "STOCK (95640 mask check active)"))
+        else st.dim(tr("cli.formatting.stock_95640_mask_check_active"))
     )
     eng_unlocked_all = (
         summary.eng_gate_unlocked and summary.ccp_blacklist_bypassed and summary.a167_branch_bypassed
     )
     eng_str = (
-        st.badge_ok(tr("АКТИВЕН (Feature 0x80/81/83 + CCP + RAM-Loader)", "UNLOCKED (Feature 0x80/81/83 + CCP + RAM-Loader)"))
+        st.badge_ok(tr("cli.formatting.unlocked_feature_0x80_81_83_ccp_ram"))
         if eng_unlocked_all
-        else st.dim(tr("ЗАКРЫТ (заводской серийный режим)", "STOCK (factory locked)"))
+        else st.dim(tr("cli.formatting.stock_factory_locked"))
     )
 
     lines = [
-        st.bold(tr("═══ CodeFlash / Прошивка приложения ═══", "═══ CodeFlash / Application Firmware ═══")),
+        st.bold(tr("cli.formatting.codeflash_application_firmware")),
     ]
     if path_label:
-        lines.append(f"  {tr('Файл', 'File')}:              {path_label}")
+        lines.append(f"  {tr("common.file")}:              {path_label}")
     if summary.sw_pn or summary.sw_ver:
         sw_meta = " • ".join(p for p in (summary.sw_ver, summary.system_name) if p)
         sw_tail = f"  ({sw_meta})" if sw_meta else ""
-        lines.append(f"  {tr('Номер ПО / SW', 'SW Part / Ver')}:     {st.bold(summary.sw_pn or '—')}{sw_tail}")
+        lines.append(f"  {tr("cli.formatting.sw_part_ver")}:     {st.bold(summary.sw_pn or '—')}{sw_tail}")
     lines.extend(
         [
-            f"  {tr('Номер блока / HW', 'Part Number / HW')}:  {st.bold(summary.hw_pn or '—')}  ({summary.hw_ver or '—'})",
+            f"  {tr("cli.formatting.part_number_hw")}:  {st.bold(summary.hw_pn or '—')}  ({summary.hw_ver or '—'})",
             f"  FAZIT:             {summary.fazit or '—'}",
             *([f"  IDCODE (0xAB00):   {format_idcode(summary.idcode)}"] if summary.idcode else []),
             f"  SHA-256:           {summary.sha256[:24]}…",
             f"  App CRC-16:        {crc_badge}",
-            f"  {tr('Режим CP (KSCHUTZ)', 'CP Mode (KSCHUTZ)')}: {cp_str}",
-            f"  {tr('Маска 95640 EEPROM', '95640 EEPROM Mask')}: {mask_str}",
-            f"  {tr('Инженерный режим', 'Engineering Mode')}:  {eng_str}",
+            f"  {tr("cli.formatting.cp_mode_kschutz")}: {cp_str}",
+            f"  {tr("cli.formatting.95640_eeprom_mask")}: {mask_str}",
+            f"  {tr("cli.formatting.engineering_mode")}:  {eng_str}",
             f"  SWaP RSA-1024:     {_rsa_label(summary.swap_rsa_mod, STOCK_SWAP_MODULUS)}",
             f"  FBL ODX RSA-1024:  {_rsa_label(summary.fbl_rsa_mod, STOCK_FBL_MODULUS)}",
         ]
@@ -328,19 +315,19 @@ def format_uflash_report(summary: UflashSummary, style: Style | None = None, pat
     st = style or Style(False)
     off_tag = f"+0x{summary.rsa_cmp_offset:04X}" if summary.rsa_cmp_offset is not None else "+0x342A"
     rsa_str = (
-        st.badge_ok(tr(f"ИНЖЕНЕРНЫЙ RSA-FREE FBL ({off_tag} пропатчен)", f"ENGINEERING RSA-FREE FBL ({off_tag} patched)"))
+        st.badge_ok(tr("cli.formatting.engineering_rsa_free_fbl_off_tag_patched", off_tag=off_tag))
         if summary.rsa_bypassed
-        else st.dim(tr("ЗАВОДСКАЯ ПРОВЕРКА RSA-1024 АКТИВНА", "STOCK RSA-1024 CHECK ACTIVE"))
+        else st.dim(tr("cli.formatting.stock_rsa_1024_check_active"))
     )
     lines = [
-        st.bold(tr("═══ Загрузчик Uflash (32 КБ @ 0x01000000) ═══", "═══ Uflash Bootloader (32 KB @ 0x01000000) ═══")),
+        st.bold(tr("cli.formatting.uflash_bootloader_32_kb_0x01000000")),
     ]
     if path_label:
-        lines.append(f"  {tr('Файл', 'File')}:          {path_label}")
+        lines.append(f"  {tr("common.file")}:          {path_label}")
     lines.extend(
         [
-            f"  {tr('Сигнатура FBL', 'FBL Signature')}: {st.badge_ok('OK') if summary.signature_found else st.badge_warn('CUSTOM')}",
-            f"  {tr('Статус RSA', 'RSA Status')}:    {rsa_str}",
+            f"  {tr("cli.formatting.fbl_signature")}: {st.badge_ok('OK') if summary.signature_found else st.badge_warn('CUSTOM')}",
+            f"  {tr("cli.formatting.rsa_status")}:    {rsa_str}",
             f"  SHA-256:       {summary.sha256}",
         ]
     )
@@ -357,17 +344,14 @@ def format_dflash_report(
     st = style or Style(False)
     lines = [
         st.bold(
-            tr(
-                "═══ DataFlash (64 КБ) — 12 банков Component Protection + Master #0 ═══",
-                "═══ DataFlash (64 KB) — 12 Component Protection Banks + Master #0 ═══",
-            )
+            tr("cli.formatting.dataflash_64_kb_12_component_protection_banks")
         ),
     ]
     if path_label:
-        lines.append(f"  {tr('Файл', 'File')}: {path_label}")
+        lines.append(f"  {tr("common.file")}: {path_label}")
     header = (
-        f"  {'#':>2}  {'VAG':<4}  {'Offset':<8}  {tr('Статус', 'State'):<14}  "
-        f"{'CRC-32':<10}  {tr('Ключ (16 Б) / Заголовок', 'Key (16 B) / Header'):<34}  {tr('Блок VAG', 'VAG ECU')}"
+        f"  {'#':>2}  {'VAG':<4}  {'Offset':<8}  {tr("cli.formatting.state"):<14}  "
+        f"{'CRC-32':<10}  {tr("cli.formatting.key_16_b_header"):<34}  {tr("cli.formatting.vag_ecu")}"
     )
     lines.append(st.dim(header))
     lines.append("  " + ("─" * 106))
@@ -379,7 +363,7 @@ def format_dflash_report(
         if s.kind == "PLAIN":
             st_col = st.green(pad_ansi("PLAIN (IKA)", 14))
         elif s.kind == "SHE":
-            st_col = st.cyan(pad_ansi(tr("SHE (Завод)", "SHE (Stock)"), 14))
+            st_col = st.cyan(pad_ansi(tr("cli.formatting.she_stock"), 14))
         elif s.kind == "EMPTY":
             st_col = st.dim(pad_ansi("EMPTY (FF)", 14))
         else:
@@ -400,22 +384,19 @@ def format_dflash_report(
         lines.append("")
         lines.append(
             st.bold(
-                tr(
-                    "═══ Параметризация ZDC (0x0000..0x303F) и совместимость FeC ═══",
-                    "═══ ZDC Parameterization (0x0000..0x303F) & FeC Compatibility ═══",
-                )
+                tr("cli.formatting.zdc_parameterization_0x0000_0x303f_fec")
             )
         )
         valid_cnt = sum(1 for b in dataset_summary.blocks if b.crc_ok)
         pn_str = dataset_summary.dataset_pn or "—"
         ver_str = f" ({dataset_summary.dataset_ver})" if dataset_summary.dataset_ver else ""
         tag_str = f" [{dataset_summary.maingw_tag}]" if dataset_summary.maingw_tag else ""
-        lines.append(f"  {tr('Датасет (F1A0/F1A1)', 'Dataset (F1A0/F1A1)')}: {pn_str}{ver_str}{tag_str}")
+        lines.append(f"  {tr("cli.formatting.dataset_f1a0_f1a1")}: {pn_str}{ver_str}{tag_str}")
         lines.append(
-            f"  {tr('Блоки ZDC CRC OK', 'Valid ZDC Blocks')}:   {valid_cnt} / {len(dataset_summary.blocks)}"
+            f"  {tr("cli.formatting.valid_zdc_blocks")}:   {valid_cnt} / {len(dataset_summary.blocks)}"
         )
         sup_hex = ", ".join(f"0x{c:08X}" for c in dataset_summary.supported_fecs) or "—"
-        lines.append(f"  {tr('Поддерживаемые FeC', 'Supported FeCs')}:   {sup_hex}")
+        lines.append(f"  {tr("cli.formatting.supported_fecs")}:   {sup_hex}")
         for blk in dataset_summary.blocks:
             bst = (
                 st.dim("EMPTY")
@@ -432,28 +413,25 @@ def format_dflash_report(
         lines.append("")
         lines.append(
             st.bold(
-                tr(
-                    "═══ SWaP / FeC и идентификаторы в DataFlash ═══",
-                    "═══ DataFlash SWaP / FeC & Vehicle Identity ═══",
-                )
+                tr("cli.formatting.dataflash_swap_fec_vehicle_identity")
             )
         )
         lines.append(f"  VIN:               {swap_summary.vin or '—'}")
         lines.append(f"  VCRN (DID 0x3C0A): {swap_summary.vcrn.hex().upper() if swap_summary.vcrn else '—'}")
         lines.append(f"  SWaP RSA NvM 0x7C: {_rsa_label(swap_summary.swap_rsa_mod, STOCK_SWAP_MODULUS)}")
         lines.append(
-            f"  {tr('Сертификаты FSC', 'Active FSCs')}:   "
-            f"{len(swap_summary.active_fscs)} ({tr('свободно слотов', 'free slots')}: {swap_summary.free_slots})"
+            f"  {tr("cli.formatting.active_fscs")}:   "
+            f"{len(swap_summary.active_fscs)} ({tr("cli.formatting.free_slots")}: {swap_summary.free_slots})"
         )
         for fsc in swap_summary.active_fscs:
             fec_names = KNOWN_GATEWAY_FECS.get(fsc.fec_code)
-            desc = (fec_names[1] if get_lang() == "en" else fec_names[0]) if fec_names else "Custom FeC"
+            desc = (localized(fec_names[0], fec_names[1])) if fec_names else "Custom FeC"
             kind_tag = "[Multi-FSC]" if fsc.factory_eol else "[RSA-FSC]"
             ds_badge = ""
             if dataset_summary is not None:
                 sup = check_fec_dataset_support(dataset_summary, fsc.fec_code)
                 ds_badge = (
-                    f"  {st.badge_ok(tr('Датасет ОК', 'Dataset OK'))}"
+                    f"  {st.badge_ok(tr("cli.formatting.dataset_ok"))}"
                     if sup.supported
                     else f"  {st.badge_warn('Unsupported Dataset')}"
                 )
@@ -462,12 +440,12 @@ def format_dflash_report(
             )
         if swap_summary.foreign_fscs:
             lines.append(
-                f"  {tr('Чужой VCRN (отклонённые FSC)', 'Foreign VCRN (rejected FSCs)')}: "
+                f"  {tr("cli.formatting.foreign_vcrn_rejected_fscs")}: "
                 f"{st.badge_warn(str(len(swap_summary.foreign_fscs)))}"
             )
             for fsc in swap_summary.foreign_fscs:
                 fec_names = KNOWN_GATEWAY_FECS.get(fsc.fec_code)
-                desc = (fec_names[1] if get_lang() == "en" else fec_names[0]) if fec_names else "Custom FeC"
+                desc = (localized(fec_names[0], fec_names[1])) if fec_names else "Custom FeC"
                 vin_tag = f", VIN={fsc.vin}" if fsc.vin else ""
                 lines.append(
                     f"    • #{fsc.slot_idx:02d} @ 0x{fsc.dflash_off:04X}: FeC 0x{fsc.fec_code:08X} "
@@ -481,48 +459,45 @@ def format_opbt_report(summary: OpbtSummary, style: Style | None = None, path_la
     st = style or Style(False)
     lines = [
         st.bold(
-            tr(
-                "═══ Опционные байты RH850/F1L (OPBT0..OPBT8 @ Extra Area 0xFF300070) ═══",
-                "═══ RH850/F1L Option Bytes (OPBT0..OPBT8 @ Extra Area 0xFF300070) ═══",
-            )
+            tr("cli.formatting.rh850_f1l_option_bytes_opbt0_opbt8_extra")
         ),
     ]
     if path_label:
-        lines.append(f"  {tr('Файл', 'File')}:           {path_label}")
+        lines.append(f"  {tr("common.file")}:           {path_label}")
     res_badge = (
         st.badge_ok("OK")
         if summary.reserved_bits_ok
-        else st.badge_warn(tr("НЕСТАНДАРТНЫЕ БИТЫ", "NON-STANDARD BITS"))
+        else st.badge_warn(tr("cli.formatting.non_standard_bits"))
     )
     jtag_badge = (
-        st.badge_ok(tr("ВКЛЮЧЁН", "ENABLED"))
+        st.badge_ok(tr("cli.formatting.enabled"))
         if summary.jtag_enabled
-        else st.dim(tr("ОТКЛЮЧЁН (JP0 GPIO)", "DISABLED (JP0 GPIO)"))
+        else st.dim(tr("cli.formatting.disabled_jp0_gpio"))
     )
     if summary.icus_activated is None:
-        icus_badge = st.dim(tr("Н/Д (32-байтный дамп без OPBT8)", "N/A (32-byte dump without OPBT8)"))
+        icus_badge = st.dim(tr("cli.formatting.n_32_byte_dump_without_opbt8"))
     elif summary.icus_activated:
-        icus_badge = st.badge_ok(tr("АКТИВЕН (ICU-S включён)", "ACTIVE (ICU-S enabled)"))
+        icus_badge = st.badge_ok(tr("cli.formatting.active_icu_s_enabled"))
     else:
-        icus_badge = st.badge_warn(tr("НЕ АКТИВИРОВАН (bit 31 = 1)", "NOT ACTIVATED (bit 31 = 1)"))
+        icus_badge = st.badge_warn(tr("cli.formatting.not_activated_bit_31_1"))
 
     lines.append(
-        f"  OPBT0:          0x{summary.opbt0:08X}  ({tr('резервные биты', 'reserved bits')}: {res_badge})"
+        f"  OPBT0:          0x{summary.opbt0:08X}  ({tr("cli.formatting.reserved_bits")}: {res_badge})"
     )
     if len(summary.words) >= 2:
         lines.append(
-            f"  OPBT1:          0x{summary.words[1]:08X}  ({tr('тактовый генератор / PLL', 'clock / PLL config')})"
+            f"  OPBT1:          0x{summary.words[1]:08X}  ({tr("cli.formatting.clock_pll_config")})"
         )
     lines.extend(
         [
             f"  OPBT8 (ICU-S):  {('0x' + format(summary.opbt8, '08X')) if summary.opbt8 is not None else '—'}  ({icus_badge})",
-            f"  {tr('Отладка JTAG/LPD', 'JTAG/LPD Debug')}: {jtag_badge}",
+            f"  {tr("cli.formatting.jtag_lpd_debug")}: {jtag_badge}",
             *([f"  IDCODE (0xFF300050): {format_idcode(summary.idcode)}"] if summary.idcode else []),
             *([f"  CHIP ID (0xFFCD00E0): {format_chip_id(summary.chip_id, include_lot=True)}"] if summary.chip_id else []),
         ]
     )
     words_line = "  ".join(f"OPBT{i}=0x{w:08X}" for i, w in enumerate(summary.words))
-    lines.append(f"  {tr('Слова OPBT', 'OPBT Words')}:     {st.dim(words_line)}")
+    lines.append(f"  {tr("cli.formatting.opbt_words")}:     {st.dim(words_line)}")
     lines.append("  " + ("─" * 92))
     for fld in summary.fields:
         lines.append(f"  [{fld.bits:>5}] {fld.name:<14} = 0x{fld.raw_value:X}  — {fld.value_text}")
@@ -533,16 +508,13 @@ def format_eeprom_report(summary: EepromSummary, style: Style | None = None, pat
     st = style or Style(False)
     lines = [
         st.bold(
-            tr(
-                "═══ Внешняя SPI EEPROM ST M95640 (8 КБ, CSIH1) — только чтение ═══",
-                "═══ External SPI EEPROM ST M95640 (8 KB, CSIH1) — Read-Only ═══",
-            )
+            tr("cli.formatting.external_spi_eeprom_st_m95640_8_kb")
         ),
     ]
     if path_label:
-        lines.append(f"  {tr('Файл', 'File')}:                {path_label}")
+        lines.append(f"  {tr("common.file")}:                {path_label}")
     if summary.blank:
-        lines.append(f"  {tr('Состояние', 'State')}:           {st.badge_warn(tr('ПУСТАЯ (все 0xFF)', 'BLANK (all 0xFF)'))}")
+        lines.append(f"  {tr("common.state")}:           {st.badge_warn(tr("cli.formatting.blank_all_0xff"))}")
         return "\n".join(lines)
 
     crc_badge = (
@@ -551,13 +523,13 @@ def format_eeprom_report(summary: EepromSummary, style: Style | None = None, pat
         else st.badge_warn(f"{summary.crc_ok_count} OK / {summary.crc_bad_count} ERR")
     )
     tbl_src = (
-        tr("таблица NvM из Cflash", "Cflash NvM table")
+        tr("common.cflash_nvm_table")
         if summary.from_cflash_table
-        else tr("автономный TLV-сканер", "standalone TLV scan")
+        else tr("cli.formatting.standalone_tlv_scan")
     )
     lines.append(
-        f"  {tr('Целостность записей', 'Record Integrity')}: {crc_badge} "
-        f"({tbl_src}, {tr('пустых', 'erased')}: {summary.erased_count})"
+        f"  {tr("cli.formatting.record_integrity")}: {crc_badge} "
+        f"({tbl_src}, {tr("common.erased")}: {summary.erased_count})"
     )
     if summary.rdsr is not None:
         lines.append(
@@ -567,60 +539,57 @@ def format_eeprom_report(summary: EepromSummary, style: Style | None = None, pat
     pn_sw = f"{summary.part_number or '—'}" + (f"  (SW {summary.sw_version})" if summary.sw_version else "")
     lines.extend(
         [
-            f"  {tr('Паспорт NvM 0x00', 'Passport NvM 0x00')}:    {st.bold(pn_sw)}",
+            f"  {tr("common.passport_nvm_0x00")}:    {st.bold(pn_sw)}",
             f"  ASAM / ODX:          {summary.asam_id or '—'}  •  {summary.odx_version or '—'}",
         ]
     )
     if summary.vin:
         lines.append(f"  VIN:                 {summary.vin}")
     if summary.prog_date or summary.prog_counter is not None:
-        cnt = f" ({tr('счётчик прошивок', 'flash counter')}: {summary.prog_counter})" if summary.prog_counter is not None else ""
-        lines.append(f"  {tr('Дата программирования', 'Programming Date')}: {summary.prog_date or '—'}{cnt}")
+        cnt = f" ({tr("cli.formatting.flash_counter")}: {summary.prog_counter})" if summary.prog_counter is not None else ""
+        lines.append(f"  {tr("cli.formatting.programming_date")}: {summary.prog_date or '—'}{cnt}")
     if summary.workshop_hex:
-        lines.append(f"  {tr('Код мастерской (F198)', 'Workshop Code (F198)')}: {summary.workshop_hex}")
+        lines.append(f"  {tr("cli.formatting.workshop_code_f198")}: {summary.workshop_hex}")
     if summary.long_coding:
-        lines.append(f"  {tr('Кодировка (DID 0600)', 'Coding (DID 0600)')}:   {summary.long_coding.hex().upper()}")
+        lines.append(f"  {tr("cli.formatting.coding_did_0600")}:   {summary.long_coding.hex().upper()}")
     if summary.verbauliste:
-        lines.append(f"  {tr('Список блоков (04A3)', 'Install List (04A3)')}:  {summary.verbauliste.hex().upper()}")
+        lines.append(f"  {tr("cli.formatting.install_list_04a3")}:  {summary.verbauliste.hex().upper()}")
     if summary.bem_capacity_ah is not None or summary.bem_vendor or summary.bem_serial:
         cap = f"{summary.bem_capacity_ah} Ah" if summary.bem_capacity_ah is not None else "—"
         lines.append(
-            f"  {tr('АКБ / BEM (NvM 0x27)', 'Battery / BEM (0x27)')}: {cap}  •  "
+            f"  {tr("cli.formatting.battery_bem_0x27")}: {cap}  •  "
             f"{summary.bem_vendor or '—'}  •  SN {summary.bem_serial or '—'}"
         )
     if summary.stored_dtcs:
         dtc_str = ", ".join(f"0x{code:06X} (0x{st_b:02X})" for code, st_b in summary.stored_dtcs[:8])
         if len(summary.stored_dtcs) > 8:
             dtc_str += f" (+{len(summary.stored_dtcs) - 8})"
-        lines.append(f"  {tr('Записи ошибок DTC', 'Stored DTC Entries')}:  {dtc_str}")
+        lines.append(f"  {tr("cli.formatting.stored_dtc_entries")}:  {dtc_str}")
 
     lines.append("")
     lines.append(
         st.bold(
-            tr(
-                "  ── Защита компонентов и инженерные флаги в M95640 (NvM 0x5E / 0x5F) ──",
-                "  ── Component Protection & Engineering Flags in M95640 (NvM 0x5E / 0x5F) ──",
-            )
+            tr("cli.formatting.component_protection_engineering_flags_m95640_nvm")
         )
     )
     if summary.nvm_5e_present and summary.learned_cp_mask is not None:
-        slot_labels = ", ".join(f"#{s.slot} {s.ecu_addr}" for s in summary.learned_cp_slots) or tr("нет", "none")
+        slot_labels = ", ".join(f"#{s.slot} {s.ecu_addr}" for s in summary.learned_cp_slots) or tr("common.none")
         m_lbl = (
-            st.badge_ok(tr("обучен", "learned"))
+            st.badge_ok(tr("common.learned"))
             if summary.master_cp_learned
-            else st.dim(tr("не обучен", "not learned"))
+            else st.dim(tr("cli.formatting.not_learned"))
         )
         sr_lbl = (
-            st.badge_warn(tr("АКТИВЕН", "ACTIVE"))
+            st.badge_warn(tr("cli.formatting.active"))
             if summary.showroom_mode_active
-            else st.dim(tr("выкл", "off"))
+            else st.dim(tr("cli.formatting.off"))
         )
         lines.append(
-            f"  {tr('Маска обученных CP', 'Learned CP Mask')}:   0x{summary.learned_cp_mask:03X} "
+            f"  {tr("cli.formatting.learned_cp_mask")}:   0x{summary.learned_cp_mask:03X} "
             f"({len(summary.learned_cp_slots)}/12: {slot_labels})"
         )
         lines.append(
-            f"  {tr('Мастер CP / Showroom', 'Master CP / Showroom')}: {m_lbl}  •  "
+            f"  {tr("cli.formatting.master_cp_showroom")}: {m_lbl}  •  "
             f"Showroom: {sr_lbl} (cnt={summary.showroom_counter})"
         )
         if summary.eng_disable_mask is not None:
@@ -630,10 +599,10 @@ def format_eeprom_report(summary: EepromSummary, style: Style | None = None, pat
                 f"0x83={'ON' if summary.feat_83_enabled else 'OFF'}"
             )
             lines.append(
-                f"  {tr('Инженерная маска', 'Engineering Mask')}:    0x{summary.eng_disable_mask:04X} ({f_str})"
+                f"  {tr("cli.formatting.engineering_mask")}:    0x{summary.eng_disable_mask:04X} ({f_str})"
             )
     else:
-        lines.append(f"  NvM 0x5E:            {st.dim(tr('не найдена или пуста', 'not found or erased'))}")
+        lines.append(f"  NvM 0x5E:            {st.dim(tr("cli.formatting.not_found_erased"))}")
     return "\n".join(lines)
 
 
@@ -641,13 +610,10 @@ def format_banks_table(style: Style | None = None) -> str:
     st = style or Style(False)
     lines = [
         st.bold(
-            tr(
-                "═══ Справочник всех 12 ведомых банков CP + Мастер-банк #0 (Continental J533) ═══",
-                "═══ Reference Table of All 12 Slave CP Banks + Master Bank #0 (Continental J533) ═══",
-            )
+            tr("cli.formatting.reference_table_all_12_slave_cp_banks")
         ),
         st.dim(
-            f"  {'#':>2}  {'VAG':<4}  {'NvM':<6}  {'Primary/Mirror':<15}  {'CP CAN TX / RX':<21}  {tr('Блок VAG', 'VAG ECU')}"
+            f"  {'#':>2}  {'VAG':<4}  {'NvM':<6}  {'Primary/Mirror':<15}  {'CP CAN TX / RX':<21}  {tr("cli.formatting.vag_ecu")}"
         ),
         "  " + ("─" * 102),
     ]
@@ -665,62 +631,31 @@ def format_guide_text(style: Style | None = None) -> str:
     st = style or Style(False)
     lines = [
         st.bold(
-            tr(
-                "═══ Краткое руководство ContiTool (для начинающих и опытных) ═══",
-                "═══ ContiTool Quick-Start Guide (Beginner & Bench Reference) ═══",
-            )
+            tr("cli.formatting.contitool_quick_start_guide_beginner_bench")
         ),
         "",
         st.cyan(
-            tr(
-                "1. ПОЛНАЯ ЗАМЕНА ПРОГРАММАТОРА ПО CAN (+ ПРАВИЛО 64 КБ ДЛЯ СТОРОННИХ ДАМПОВ):",
-                "1. FULL BENCH PROGRAMMER REPLACEMENT OVER CAN (+ 64 KB EXTERNAL DUMP RULE):",
-            )
+            tr("cli.formatting.1_full_bench_programmer_replacement_over_can")
         ),
-        tr(
-            "   ContiTool читает и записывает ВСЕ области памяти шлюза напрямую по Diagnosis CAN:\n"
-            "   CodeFlash 1.5 МБ (включая бут-сектор 0x0000..0xBFFF), DataFlash 64 КБ и Uflash 32 КБ!\n"
-            "   Если открываете сторонний дамп со стендового программатора: несмотря на маркировку R7F7010343AFP,\n"
-            "   внутри распаяно 64 КБ DataFlash (банки CP лежат в 0xC000..0xFFFF) — снимайте профиль R7F7010543 (64 КБ)!",
-            "   ContiTool reads and writes ALL gateway flash regions directly over Diagnosis CAN:\n"
-            "   CodeFlash 1.5 MB (including boot blocks 0x0000..0xBFFF), DataFlash 64 KB, and Uflash 32 KB!\n"
-            "   If importing an external dump: despite package marking R7F7010343AFP, silicon has 64 KB DataFlash\n"
-            "   (CP banks live in 0xC000..0xFFFF) — always use profile R7F7010543 (64 KB Dflash)!",
-        ),
+        tr("cli.formatting.contitool_reads_writes_all_gateway_flash_regions"),
         "",
         st.cyan(
-            tr(
-                "2. ПОДКЛЮЧЕНИЕ НА СТОЛЕ К РАЗЪЁМУ J533 T20 (Diagnosis CAN 500 кбит/с):",
-                "2. J533 T20 BENCH WIRING (Diagnosis CAN 500 kbit/s):",
-            )
+            tr("cli.formatting.2_j533_t20_bench_wiring_diagnosis_can")
         ),
     ]
     for pin, sig, desc_ru, desc_en in T20_BENCH_PINS:
-        desc = desc_ru if get_lang() == "ru" else desc_en
+        desc = localized(desc_ru, desc_en)
         lines.append(f"   • Pin {pin:>2} ({sig:<12}) — {desc}")
     lines.extend(
         [
             st.yellow(
-                tr(
-                    "   ⚠ ОБЯЗАТЕЛЬНО: включите терминатор в адаптере или установите резистор 120 Ом между Pin 19 (CAN-H) и Pin 9 (CAN-L)!",
-                    "   ⚠ MANDATORY: turn on the adapter's terminator or fit a 120 Ohm resistor between Pin 19 (CAN-H) and Pin 9 (CAN-L)!",
-                )
+                tr("cli.formatting.mandatory_turn_adapters_terminator_fit_120_ohm")
             ),
             "",
             st.cyan(
-                tr(
-                    "3. ГДЕ БРАТЬ 16-БАЙТНЫЙ ОТКРЫТЫЙ КЛЮЧ IKA ВЕДОМОГО БЛОКА:",
-                    "3. WHERE TO GET THE 16-BYTE PLAINTEXT IKA KEY OF A SLAVE ECU:",
-                )
+                tr("cli.formatting.3_where_get_16_byte_plaintext_ika")
             ),
-            tr(
-                "   • Способ А (родной ключ донора): вычитайте открытый 16Б ключ IKA из дампа ведомого блока (5F, 17, 47, 3C…).\n"
-                "   • Способ Б (свой парный ключ): сгенерируйте случайный 16Б ключ в ContiTool и пропишите его в оба блока.\n"
-                "   • НИКОГДА не пишите 00..00 (GFA) и не копируйте первые 16Б SHE M1 (00..00E5)!",
-                "   • Option A (donor's native key): extract the 16B plaintext IKA key from the slave ECU dump (5F, 17, 47, 3C…).\n"
-                "   • Option B (custom paired key): generate a random 16B key in ContiTool and write it to both ECUs.\n"
-                "   • NEVER write 00..00 (GFA) or copy the 16B SHE M1 header (00..00E5)!",
-            ),
+            tr("cli.formatting.option_donors_native_key_extract_16b_plaintext"),
             "",
             st.dim(f"{AUTHOR_CREDIT} • {AUTHOR_SITE_URL} • {AUTHOR_DRIVE2_URL} • {AUTHOR_TG_URL}"),
         ]

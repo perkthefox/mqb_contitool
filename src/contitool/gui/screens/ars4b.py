@@ -154,7 +154,7 @@ class Ars4bScreen(UnitScreen):
         pn = self.session.passport.get("part_number") or self.session.passport.get("hw_part_number")
         if pn:
             return str(pn)
-        return tr("Радар ARS4B", "ARS4B Radar")
+        return tr("ui.ars4b.ars4b_radar")
 
     @property
     def via_gateway(self) -> bool:
@@ -195,7 +195,7 @@ class Ars4bScreen(UnitScreen):
         except OSError as exc:
             QMessageBox.warning(
                 self,
-                tr("Ошибка создания папки сессии", "Session folder error"),
+                tr("common.session_folder_error"),
                 str(exc),
             )
             return None
@@ -386,28 +386,28 @@ class Ars4bScreen(UnitScreen):
         if self._key == "cp_keys":
             head_row.insertWidget(1, protection_badge(self.session.status))
             if not self._offline_mode and not self._xcp_available():
-                head_row.addWidget(status_readout(tr("Только UDS", "UDS only"), "warn"))
+                head_row.addWidget(status_readout(tr("ui.ars4b.uds_only"), "warn"))
         elif self._key == "memory":
             if not self._xcp_available():
                 head_row.addWidget(
-                    status_readout(tr("XCP недоступен (только UDS)", "XCP unavailable (UDS only)"), "warn")
+                    status_readout(tr("common.xcp_unavailable_uds_only"), "warn")
                 )
             elif bool(self.session.status.get("xcp_gate_locked")):
                 head_row.addWidget(
                     status_readout(
-                        tr("Серийное не-X ПО · XCP закрыт (0x2345)", "Series non-X SW · XCP locked (0x2345)"),
+                        tr("ui.ars4b.series_non_x_sw_xcp_locked_0x2345"),
                         "warn",
                     )
                 )
             elif bool(self.session.passport.get("in_vfbl") or self.session.status.get("in_vfbl")):
                 head_row.addWidget(
                     status_readout(
-                        tr("Загрузчик VFBL (FbL) · XCP 240 Б", "VFBL Bootloader (FbL) · XCP 240 B"),
+                        tr("ui.ars4b.vfbl_bootloader_fbl_xcp_240_b"),
                         "info",
                     )
                 )
             else:
-                head_row.addWidget(status_readout(tr("XCP UPLOAD 0xF5 (240 Б)", "XCP UPLOAD 0xF5 (240 B)"), "ok"))
+                head_row.addWidget(status_readout(tr("common.xcp_upload_0xf5_240_b"), "ok"))
         lay.addLayout(head_row)
 
         if self._via_gateway and self._gateway_bridge:
@@ -415,10 +415,8 @@ class Ars4bScreen(UnitScreen):
                 gw_box = Callout("info")
                 gw_box.label.setText(
                     tr(
-                        f"Блок подключён через шлюз J533: операции XCP (чтение ключей, чтение памяти, прошивка) "
-                        f"выполняются через прозрачный RAM-мост J533 ch3 ↔ ch{self._gateway_channel}.",
-                        f"Connected via J533 gateway: XCP operations (key read, memory read, flashing) "
-                        f"run through the J533 ch3 ↔ ch{self._gateway_channel} RAM bridge.",
+                        "ui.ars4b.connected_via_j533_gateway_xcp_operations_key",
+                        gateway_channel=self._gateway_channel,
                     )
                 )
                 lay.addWidget(gw_box)
@@ -426,26 +424,16 @@ class Ars4bScreen(UnitScreen):
                 gw_box = Callout("warn")
                 gw_box.label.setText(
                     tr(
-                        f"Шлюз J533 поддерживает RAM-мост ch3 ↔ ch{self._gateway_channel}, но выбранный адаптер "
-                        f"(«{self.conn.interface}») не поддерживает мост XCP — нужен нативный raw-CAN адаптер "
-                        "или VAS 6154 / VNCI с полным RawMode.",
-                        f"The J533 gateway supports the ch3 ↔ ch{self._gateway_channel} RAM bridge, but the selected "
-                        f"adapter (“{self.conn.interface}”) cannot carry XCP bridge traffic — a native raw-CAN adapter "
-                        "or VAS 6154 / VNCI with full RawMode is required.",
+                        "ui.ars4b.j533_gateway_supports_ch3_ch_gateway_channel",
+                        gateway_channel=self._gateway_channel,
+                        interface=self.conn.interface,
                     )
                 )
                 lay.addWidget(gw_box)
         elif self._via_gateway:
             gw_box = Callout("warn")
             gw_box.label.setText(
-                tr(
-                    "Блок найден за шлюзом J533 без поддержки RAM-моста: XCP за шлюзом недоступен. "
-                    "Операции XCP (чтение ключей, чтение памяти, прошивка) требуют шлюз Continental 3Q0 907 530 "
-                    "с RAM-мостом ch3 ↔ ch2 или прямое подключение к радару.",
-                    "The ECU was found behind a J533 gateway without RAM-bridge support: XCP is unavailable behind the gateway. "
-                    "XCP operations (key read, memory read, flashing) require a Continental 3Q0 907 530 gateway "
-                    "with the ch3 ↔ ch2 RAM bridge or a direct connection to the radar.",
-                )
+                tr("ui.ars4b.ecu_was_found_behind_j533_gateway_without")
             )
             lay.addWidget(gw_box)
 

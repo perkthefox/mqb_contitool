@@ -29,7 +29,7 @@ import re
 import struct
 from typing import Any
 
-from contitool.i18n import tr
+from contitool.i18n import localized, tr
 
 # ────────────────────────────── Variant identifiers ──────────────────────────────
 
@@ -234,8 +234,9 @@ def elv_spc_require_variant(
         if explicit != expected:
             raise ValueError(
                 tr(
-                    f"Запрошен вариант {explicit!r}, но чтение памяти поддерживается только для {expected!r}.",
-                    f"Requested variant {explicit!r}, but memory readout is only implemented for {expected!r}.",
+                    "core.elv_spc.requested_variant_explicit_but_memory_readout_only",
+                    explicit=f'{explicit!r}',
+                    expected=f'{expected!r}',
                 )
             )
         return {
@@ -247,16 +248,9 @@ def elv_spc_require_variant(
             "explicit": True,
         }
 
-    known = detected["variant"] or tr("не определён", "undetermined")
+    known = detected["variant"] or tr("core.elv_spc.undetermined")
     raise RuntimeError(
-        tr(
-            f"Вариант блока ELV не подтверждён как {expected} (определён: {known}). "
-            "Чтение памяти отменено: неверный базовый адрес Data Flash приведёт к обращению "
-            "к неотображённому адресу и сбросу блока. Укажите вариант явно, если уверены в железе.",
-            f"ELV variant is not confirmed as {expected} (detected: {known}). "
-            "Memory readout aborted: a wrong Data Flash base address makes the ECU dereference an "
-            "unmapped address and reset. Pass the variant explicitly if you are sure about the hardware.",
-        )
+        tr("core.elv_spc.elv_variant_not_confirmed_as_expected_detected", expected=expected, known=known)
     )
 
 
@@ -269,17 +263,14 @@ def elv_spc_refuse_foreign_variant(
     """Abort a V850-only workflow when the connected unit is SPC560D or an unconfirmed 2Q0905861* / conflicting ELV."""
     detected = elv_spc_detect_variant(ident_or_passport)
     if detected["variant"] == ELV_VARIANT_SPC560D:
-        evidence = ", ".join(detected["evidence"]) or tr("идентификатор", "identifier")
+        evidence = ", ".join(detected["evidence"]) or tr("core.elv_spc.identifier")
         raise RuntimeError(
             tr(
-                f"Подключён блок ELV на ST SPC560D (Marquardt {ELV_SPC_SYSTEM_NAME}, "
-                f"{evidence}), а не на Renesas V850: {action_ru} "
-                f"Его Data Flash расположен по адресу 0x{ELV_SPC_DFLASH_BASE_ADDR:08X} (64 КБ), "
-                "а не 0xFCFF8000 — чтение по адресу V850 здесь недопустимо.",
-                f"A Marquardt {ELV_SPC_SYSTEM_NAME} ELV on ST SPC560D is connected "
-                f"({evidence}), not a Renesas V850 one: {action_en} "
-                f"Its Data Flash lives at 0x{ELV_SPC_DFLASH_BASE_ADDR:08X} (64 KB), "
-                "not 0xFCFF8000 — reading the V850 address here is not allowed.",
+                "core.elv_spc.marquardt_elv_spc_system_name_elv_st",
+                elv_spc_system_name=ELV_SPC_SYSTEM_NAME,
+                evidence=evidence,
+                action=localized(action_ru, action_en),
+                elv_spc_dflash_base_addr=f'{ELV_SPC_DFLASH_BASE_ADDR:08X}',
             )
         )
     if detected["variant"] is None:
@@ -287,22 +278,16 @@ def elv_spc_refuse_foreign_variant(
         mqb_a0_pns = [pn for pn in detected["part_numbers"] if pn.startswith("2Q0905861")]
         if conflict or mqb_a0_pns:
             if conflict:
-                detail_ru = f"противоречивые идентификаторы: {', '.join(conflict)}"
-                detail_en = f"conflicting identifiers: {', '.join(conflict)}"
+                detail = tr("core.elv_spc.conflicting_identifiers_items", items=', '.join(conflict))
             else:
                 pns_s = ", ".join(dict.fromkeys(mqb_a0_pns))
-                detail_ru = f"номер детали {pns_s} без подтверждения ASAM/ODX (F19E)"
-                detail_en = f"part number {pns_s} without ASAM/ODX (F19E) confirmation"
+                detail = tr("core.elv_spc.part_number_pns_s_without_asam_odx", pns_s=pns_s)
             raise RuntimeError(
                 tr(
-                    f"Вариант блока ELV не подтверждён как Renesas V850 ({detail_ru}): {action_ru} "
-                    f"Блоки серии 2Q0905861* могут быть построены на ST SPC560D "
-                    f"(Data Flash 0x{ELV_SPC_DFLASH_BASE_ADDR:08X}, 64 КБ), где обращение к адресу "
-                    "V850 0xFCFF8000 вызывает аппаратное исключение (machine check) и сброс блока.",
-                    f"ELV variant is not confirmed as Renesas V850 ({detail_en}): {action_en} "
-                    f"2Q0905861* units can be built on ST SPC560D "
-                    f"(Data Flash 0x{ELV_SPC_DFLASH_BASE_ADDR:08X}, 64 KB), where dereferencing "
-                    "V850 address 0xFCFF8000 triggers a machine check and resets the unit.",
+                    "core.elv_spc.elv_variant_not_confirmed_as_renesas_v850",
+                    detail=detail,
+                    action=localized(action_ru, action_en),
+                    elv_spc_dflash_base_addr=f'{ELV_SPC_DFLASH_BASE_ADDR:08X}',
                 )
             )
 
@@ -487,10 +472,9 @@ def elv_spc_analyze_dflash(raw: bytes | bytearray | memoryview) -> dict[str, Any
     if len(buf) != ELV_SPC_DFLASH_SIZE:
         raise ValueError(
             tr(
-                f"Неподдерживаемый размер Data Flash SPC560D: {len(buf)} Б "
-                f"(ожидается {ELV_SPC_DFLASH_SIZE} Б)",
-                f"Unsupported SPC560D Data Flash size: {len(buf)} bytes "
-                f"(expected {ELV_SPC_DFLASH_SIZE} bytes)",
+                "core.elv_spc.unsupported_spc560d_data_flash_size_buf_count",
+                buf_count=len(buf),
+                elv_spc_dflash_size=ELV_SPC_DFLASH_SIZE,
             )
         )
 
@@ -558,10 +542,5 @@ def elv_spc_analyze_dflash(raw: bytes | bytearray | memoryview) -> dict[str, Any
         "eee_records": eee_records,
         "ascii_strings": strings,
         "record_format_decoded": False,
-        "note": tr(
-            "Криптография и полезная нагрузка записей Data Flash этого варианта ELV ещё не декодированы: "
-            "отчёт содержит структурные сведения, проверка CRC/AES не выполнялась.",
-            "The Data Flash record payload cryptography of this ELV variant is not decoded yet: "
-            "the report holds structural facts only, no CRC or AES validation was performed.",
-        ),
+        "note": tr("core.elv_spc.data_flash_record_payload_cryptography_elv_variant"),
     }

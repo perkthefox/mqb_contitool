@@ -278,21 +278,11 @@ def check_driver(version: str) -> None:
         return
     shown = version or "?"
     if driver_unstable(version):
-        raise can.CanInitializationError(tr(
-            f"На драйверах D-PDU 30 и новее (у вас {shown}) работа сейчас нестабильна: адаптер зависает посреди прошивки "
-            "по UDS. Выберите в окне «Подключение» драйвер 27.2 — он идёт вместе с ContiTool — или подтвердите там же "
-            "этот драйвер.",
-            f"Work on D-PDU drivers 30 and newer (yours is {shown}) is unstable at the moment: the adapter hangs partway "
-            "through a UDS flash. Pick driver 27.2 in the Connection dialog — it comes with ContiTool — or confirm this "
-            "driver there.",
-        ))
+        raise can.CanInitializationError(tr("can.dpdu.work_d_pdu_drivers_30_newer_yours", shown=shown))
     raise can.CanInitializationError(tr(
-        f"Драйвер D-PDU {shown} не проверен с ContiTool (проверены {', '.join(SUPPORTED_DRIVERS)}). При подключении он "
-        "перепрошьёт VCI под свою версию. Выберите в окне «Подключение» драйвер 27.2 из комплекта ContiTool или "
-        "подтвердите там же этот драйвер.",
-        f"D-PDU driver {shown} is not verified with ContiTool (verified: {', '.join(SUPPORTED_DRIVERS)}). On connect it "
-        "reflashes the VCI to its own version. Pick the driver 27.2 that comes with ContiTool in the Connection dialog, "
-        "or confirm this driver there.",
+        "can.dpdu.d_pdu_driver_shown_not_verified_contitool",
+        shown=shown,
+        items=', '.join(SUPPORTED_DRIVERS),
     ))
 
 
@@ -327,10 +317,8 @@ def check_vci_free() -> None:
     busy = vci_programs_running()
     if busy:
         raise can.CanInitializationError(tr(
-            f"Закройте ODIS и VCTool (запущено: {', '.join(busy)}). Пока они работают, адаптер занят ими, а их драйвер "
-            "перепрошивает его под свою версию.",
-            f"Close ODIS and VCTool (running: {', '.join(busy)}). While they run they hold the adapter, and their "
-            "driver reflashes it to its own version.",
+            "can.dpdu.close_odis_vctool_running_items_while_they",
+            items=', '.join(busy),
         ))
 
 
@@ -394,12 +382,7 @@ class DPduBus(can.BusABC):
             # The driver the user picked wins over one whose name merely contains it (…_OE vs …_OE_2).
             apis = [a for a in apis if a["name"].upper() == channel.upper()] or apis
             if not apis:
-                raise RuntimeError(tr(
-                    "D-PDU API (VAS 6154 / VNCI) не найден. Поставьте драйвер «VW D-PDU API» (отдельный пакет, "
-                    "ODIS для него не нужен) или положите свою копию его папки в dpdu/ рядом с ContiTool.",
-                    "No D-PDU API (VAS 6154 / VNCI) found. Install the \"VW D-PDU API\" driver (a standalone package, "
-                    "it does not need ODIS) or copy your own copy of its folder into dpdu/ next to ContiTool.",
-                ))
+                raise RuntimeError(tr("can.dpdu.no_d_pdu_api_vas_6154_vnci"))
             channel = apis[0]["name"]
             check_driver(apis[0]["version"])
             check_vci_free()
@@ -408,10 +391,9 @@ class DPduBus(can.BusABC):
                 dll = C.WinDLL(apis[0]["dll"])  # type: ignore[attr-defined]
             except OSError as exc:  # a 32-bit driver gives a bare "[WinError 193] not a valid Win32 application"
                 raise can.CanInitializationError(tr(
-                    f"Драйвер D-PDU не загрузился: {apis[0]['dll']} ({exc}). Нужна 64-разрядная версия "
-                    "(VW_D-PDU_API_Win_x64), 32-разрядная не подходит.",
-                    f"The D-PDU driver did not load: {apis[0]['dll']} ({exc}). It must be the 64-bit build "
-                    "(VW_D-PDU_API_Win_x64); a 32-bit one cannot be used.",
+                    "can.dpdu.d_pdu_driver_did_not_load_dll",
+                    dll=apis[0]['dll'],
+                    exc=exc,
                 )) from exc
         self._dll = dll
         self._pending: collections.deque[can.Message] = collections.deque(maxlen=RX_QUEUE_MAX)
@@ -520,13 +502,7 @@ class DPduBus(can.BusABC):
         if len(tried) == 1 and last is not None:
             raise last  # with one candidate its own reason says more than any summary of it
         raise can.CanInitializationError(
-            tr(
-                f"Ни один модуль D-PDU не дал канал к блоку (пробовали: {', '.join(tried)}). Включите VCI и "
-                f"закройте ODIS; если в списке адаптеров есть другой драйвер D-PDU, выберите его. Последняя "
-                f"ошибка: {last}",
-                f"No D-PDU module provided a link to the ECU (tried: {', '.join(tried)}). Switch the VCI on and "
-                f"close ODIS; if the adapter list offers another D-PDU driver, pick that one. Last error: {last}",
-            ),
+            tr("can.dpdu.no_d_pdu_module_provided_link_ecu", items=', '.join(tried), last=last),
             error_code=failure,  # a VCI that dropped the link (0x11) still gets the one retry __init__ does
         )
 
@@ -539,15 +515,13 @@ class DPduBus(can.BusABC):
         self.spent = False
         if self.uds_only:
             if not self._probe_uds_only_fallback(verify=False):
-                raise can.CanOperationError(tr("D-PDU: не удалось переоткрыть канал UDS ISO-TP",
-                                               "D-PDU: could not reopen the UDS ISO-TP link"))
+                raise can.CanOperationError(tr("can.dpdu.d_pdu_could_not_reopen_uds_iso"))
             return
         if self._raw_monitor_deaf:
             if not self._open_nonraw(bitrate, verify=verify):
                 self._close_links()
                 if not verify or not self._probe_uds_only_fallback(verify=True):
-                    raise can.CanOperationError(tr("D-PDU: не удалось переоткрыть резервный канал",
-                                                   "D-PDU: could not reopen the fallback link"))
+                    raise can.CanOperationError(tr("can.dpdu.d_pdu_could_not_reopen_fallback_link"))
             self.spent = False
             return
         try:
@@ -562,10 +536,7 @@ class DPduBus(can.BusABC):
                 # Without a check: after `11 01` the ECU may still be booting, and the start alone unlocks CAN1.
                 if not self._prime_raw() and not self._prime_raw():
                     # Unprimed links would echo every frame and look healthy: better no link than a mute one.
-                    raise can.CanOperationError(tr(
-                        "D-PDU: не удалось запустить CAN1 каналом ISO-TP, raw CAN остался бы без связи с блоком",
-                        "D-PDU: could not start CAN1 with an ISO-TP link, raw CAN would not reach the ECU",
-                    ))
+                    raise can.CanOperationError(tr("can.dpdu.d_pdu_could_not_start_can1_iso"))
             elif self._raw_prime_unproven:
                 self._prime_raw()
         except RawModeUnavailable as refused:
@@ -982,10 +953,7 @@ class DPduBus(can.BusABC):
             return
         self.spent = True  # a monitor filtering out the answers would only look like a silent ECU
         self._check_rx()
-        raise can.CanOperationError(tr(
-            f"D-PDU: не удалось переключить приём CAN1 на 0x{want[1]:03X} (запуск канала ISO-TP не удался)",
-            f"D-PDU: could not switch CAN1 reception to 0x{want[1]:03X} (starting the ISO-TP link failed)",
-        ))
+        raise can.CanOperationError(tr("can.dpdu.d_pdu_could_not_switch_can1_reception", want=f'{want[1]:03X}'))
 
     def _prime_key(self) -> tuple[str, str]:
         return self.channel_key, self.module_label
@@ -1198,7 +1166,7 @@ class DPduBus(can.BusABC):
                 ev = item.contents
                 if ev.ItemType == IT_STATUS and ev.pData and C.cast(ev.pData, C.POINTER(U32)).contents.value == CLLST_OFFLINE:
                     self.spent = True
-                    raise can.CanOperationError(tr("VCI закрыл канал D-PDU", "The VCI closed the D-PDU link"))
+                    raise can.CanOperationError(tr("can.dpdu.vci_closed_d_pdu_link"))
             finally:
                 self._try("PDUDestroyItem", item)
 
@@ -1253,7 +1221,7 @@ class DPduBus(can.BusABC):
                         st = C.cast(ev.pData, C.POINTER(U32)).contents.value
                         if st == CLLST_OFFLINE:
                             self.spent = True
-                            raise can.CanOperationError(tr("VCI закрыл канал D-PDU", "The VCI closed the D-PDU link"))
+                            raise can.CanOperationError(tr("can.dpdu.vci_closed_d_pdu_link"))
                         if ev.hCop == hcop and st in COPST_DONE:
                             cop_done = True
                     elif ev.ItemType == IT_RESULT and ev.pData and (ev.hCop == hcop or hcop == 0):
@@ -1273,13 +1241,10 @@ class DPduBus(can.BusABC):
                             raise TimeoutError(f"UDS response timeout ({timeout:.1f}s) for {payload[:8].hex()}")
                         if err_code in (ERR_EVT_LOST_COMM_TO_VCI, ERR_EVT_VCI_HARDWARE_FAULT, 0):
                             self.spent = True
-                            raise can.CanOperationError(tr(
-                                "Потеряна связь с VCI по каналу D-PDU",
-                                "Lost communication with VCI on D-PDU link",
-                            ))
+                            raise can.CanOperationError(tr("can.dpdu.lost_communication_vci_d_pdu_link"))
                         raise can.CanOperationError(tr(
-                            f"Ошибка протокола UDS D-PDU (0x{err_code:X})",
-                            f"D-PDU UDS protocol error (0x{err_code:X})",
+                            "can.dpdu.d_pdu_uds_protocol_error_0x_err",
+                            err_code=f'{err_code:X}',
                         ))
                 finally:
                     self._dll.PDUDestroyItem(item)
@@ -1381,13 +1346,13 @@ class DPduBus(can.BusABC):
 
     def describe(self) -> str:
         """The module actually connected, for the log and the problem report."""
-        kind = tr("VCI VW", "VW VCI") if self.module_is_vci else tr("J2534 через драйвер VW", "J2534 through the VW driver")
+        kind = tr("can.dpdu.vw_vci") if self.module_is_vci else tr("can.dpdu.j2534_through_vw_driver")
         if self.uds_only:
-            raw = tr("только UDS ISO-TP", "UDS ISO-TP only")
+            raw = tr("can.dpdu.uds_iso_tp_only")
         elif self.nonraw:
-            raw = tr("без raw CAN", "no raw CAN")
+            raw = tr("can.dpdu.no_raw_can")
         elif self._raw_needs_prime:
-            raw = tr("raw CAN после запуска канала ISO-TP", "raw CAN after starting an ISO-TP link")
+            raw = tr("can.dpdu.raw_can_after_starting_iso_tp_link")
         else:
             raw = "raw CAN"
         return f"{self.module_label} ({self.module_vendor or '?'}), {kind}, {raw}"
@@ -1419,8 +1384,7 @@ class DPduBus(can.BusABC):
             if vw or other:
                 return vw or other
             if time.monotonic() > end:
-                raise can.CanInitializationError(tr("VAS 6154 / VNCI не найден: подключён ли он и закрыт ли ODIS?",
-                                                    "VAS 6154 / VNCI not found: is it plugged in and ODIS closed?"))
+                raise can.CanInitializationError(tr("can.dpdu.vas_6154_vnci_not_found_it_plugged"))
             time.sleep(0.5)
 
     def _rawcan_resource_id(self) -> int:
@@ -1451,14 +1415,9 @@ class DPduBus(can.BusABC):
         if rc != 0 or not h.value:
             raise RawModeUnavailable(
                 tr(
-                    f"Адаптер «{self.module_label}» не даёт сырой канал CAN (ошибка 0x{rc:02X}). ContiTool "
-                    "работает только через RawMode на контактах 6/14; его не дают ни чужие драйверы J2534, ни "
-                    "часть клонов VNCI — отказ приходит от самого адаптера. Попробуйте другой драйвер D-PDU в "
-                    "окне «Подключение»; если и там отказ, этот адаптер не подойдёт.",
-                    f"Adapter “{self.module_label}” provides no raw CAN channel (error 0x{rc:02X}). ContiTool "
-                    "works only through RawMode on pins 6/14, which neither other vendors' J2534 drivers nor some "
-                    "VNCI clones provide — the refusal comes from the adapter itself. Try another D-PDU driver in "
-                    "the Connection window; if that is refused too, this adapter cannot be used.",
+                    "can.dpdu.adapter_module_label_provides_no_raw_can",
+                    module_label=self.module_label,
+                    rc=f'{rc:02X}',
                 ),
                 error_code=rc or ERR_FCT_FAILED,
             )
@@ -1570,7 +1529,7 @@ class DPduBus(can.BusABC):
                 ev = item.contents
                 if ev.ItemType == IT_STATUS and ev.pData and C.cast(ev.pData, C.POINTER(U32)).contents.value == CLLST_OFFLINE:
                     self.spent = True
-                    raise can.CanOperationError(tr("VCI закрыл канал D-PDU", "The VCI closed the D-PDU link"))
+                    raise can.CanOperationError(tr("can.dpdu.vci_closed_d_pdu_link"))
                 if ev.ItemType == IT_RESULT and ev.pData and (hcll == self.h_rx or hcll in self._rx_id):
                     self._take_result(C.cast(ev.pData, C.POINTER(ResultData)).contents, self._rx_id.get(hcll))
                 elif ev.ItemType == IT_STATUS and ev.pData and hcll != self.h_rx:
@@ -1596,7 +1555,7 @@ class DPduBus(can.BusABC):
                     self._tx_started_at.pop(ev.hCop, None)
                     self._cop_keep.pop(ev.hCop, None)
                     self.spent = True
-                    raise can.CanOperationError(tr("VCI не смог отправить кадр", "The VCI could not send a frame"))
+                    raise can.CanOperationError(tr("can.dpdu.vci_could_not_send_frame"))
             finally:
                 self._dll.PDUDestroyItem(item)
 
@@ -1621,8 +1580,7 @@ class DPduBus(can.BusABC):
             return
         if len(raw) > 12:
             raise FrameError(
-                tr(f"D-PDU: неожиданный результат {len(raw)} Б (больше одного кадра CAN)",
-                   f"D-PDU: unexpected {len(raw)}-byte result (more than one CAN frame)")
+                tr("can.dpdu.d_pdu_unexpected_raw_count_byte_result", raw_count=len(raw))
             )
         self._raw_rx_verified = True
         self._pending.append(can.Message(
@@ -1688,22 +1646,17 @@ class DPduBus(can.BusABC):
             # A dead link costs the full timeout on every frame otherwise, and a retry loop around a reset
             # turns that into minutes of waiting for an answer that can no longer come.
             self._check_rx()
-            raise can.CanOperationError(tr("D-PDU: канал больше не работает",
-                                           "D-PDU: this link no longer works"))
+            raise can.CanOperationError(tr("can.dpdu.d_pdu_link_no_longer_works"))
         if self.uds_only:
-            raise can.CanOperationError(tr(
-                "Этот адаптер D-PDU дал только канал UDS ISO-TP (0x710/0x77A); отправка сырых кадров CAN через него недоступна.",
-                "This D-PDU adapter provided only a UDS ISO-TP link (0x710/0x77A); raw CAN frames cannot be sent through it.",
-            ))
+            raise can.CanOperationError(tr("can.dpdu.d_pdu_adapter_provided_only_uds_iso"))
         if self.nonraw:  # fixed-id links: the id is the link's, the payload goes on its own
             link = self.nonraw.get(msg.arbitration_id)
             if link is None:
                 ids = ", ".join(f"0x{i:03X}" for i in sorted(self.nonraw))
                 raise can.CanOperationError(tr(
-                    f"Этот адаптер не даёт сырой CAN и работает только на идентификаторах {ids}; "
-                    f"отправить кадр 0x{msg.arbitration_id:03X} через него нельзя.",
-                    f"This adapter has no raw CAN and works only on identifiers {ids}; "
-                    f"a frame to 0x{msg.arbitration_id:03X} cannot be sent through it.",
+                    "can.dpdu.adapter_has_no_raw_can_works_only",
+                    ids=ids,
+                    arbitration_id=f'{msg.arbitration_id:03X}',
                 ))
             payload, tx_link, flag = bytes(msg.data), link, (0, 0, 0, 0)
         else:
@@ -1746,19 +1699,11 @@ class DPduBus(can.BusABC):
                     self._drain(link)
                 self._check_rx()
                 if saw_queue_full:
-                    raise can.CanOperationError(tr(
-                        "D-PDU: очередь отправки VCI переполнена",
-                        "D-PDU: the VCI send queue is full",
-                    ))
+                    raise can.CanOperationError(tr("can.dpdu.d_pdu_vci_send_queue_full"))
                 # The previous frame never finished. From the PC side two causes look the same: nothing on the bus
                 # acknowledges it (no ECU power, wiring, termination), or the VCI's own service hung (#113.log). The
                 # empty event queue the driver keeps returning is answered by the DLL locally, so it proves neither.
-                raise can.CanOperationError(tr(
-                    "D-PDU: кадр так и не ушёл. Либо его никто не подтверждает на шине (питание блока, "
-                    "провода CAN-H/CAN-L, терминатор 120 Ом), либо завис сам VCI (переподключите адаптер).",
-                    "D-PDU: the frame never went out. Either nothing on the bus acknowledges it (ECU power, "
-                    "CAN-H/CAN-L wiring, 120 Ohm terminator) or the VCI itself hung (reconnect the adapter).",
-                ))
+                raise can.CanOperationError(tr("can.dpdu.d_pdu_frame_never_went_out_either"))
             time.sleep(0.0005)
 
     def _stopcomm(self, link: int) -> None:
@@ -1827,8 +1772,7 @@ class DPduBus(can.BusABC):
     def claim(self) -> None:
         """Take the kept-open link for one operation: two at once would interleave their frames."""
         if self.claimed:
-            raise can.CanOperationError(tr("Адаптер D-PDU занят другой операцией",
-                                           "The D-PDU adapter is busy with another operation"))
+            raise can.CanOperationError(tr("can.dpdu.d_pdu_adapter_busy_another_operation"))
         self.claimed = True
         try:
             self._check_rx()  # the link may have died while no operation was using it

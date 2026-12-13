@@ -106,7 +106,7 @@ class Section(QFrame):
         self.head.addWidget(self.toggle, 0, Qt.AlignmentFlag.AlignVCenter)
 
         def label(opened: bool) -> None:
-            action = tr("Свернуть", "Collapse") if opened else tr("Развернуть", "Expand")
+            action = tr("common.collapse") if opened else tr("common.expand")
             self.toggle.setText(action)
             self.toggle.setAccessibleName(f"{action} — {self.lbl_title.text()}")
             icons.decorate(self.toggle, "down" if opened else "next", size=15)
@@ -243,7 +243,7 @@ def button(text: str, kind: str = "", slot=None, *, symbol: str = "") -> QPushBu
 def copy_button(slot) -> QPushButton:  # noqa: ANN001
     """Compact copy command for a single field, with a keyboard and screen-reader label."""
     control = button("", "IconBtn", slot=slot, symbol="copy")
-    label = tr("Скопировать значение", "Copy value")
+    label = tr("common.copy_value")
     control.setAccessibleName(label)
     control.setToolTip(label)
     return control
@@ -320,7 +320,7 @@ class Dialog(QDialog):
         for w in left:
             self.buttons.addWidget(w)
         self.buttons.addStretch(1)
-        self._btn_cancel = button(cancel_text or tr("Отмена", "Cancel"), slot=self.reject)
+        self._btn_cancel = button(cancel_text or tr("common.cancel"), slot=self.reject)
         self.buttons.addWidget(self._btn_cancel)
         if ok is not None:
             ok.setDefault(True)
@@ -405,6 +405,6 @@ class TextResultDialog(Dialog):
         self.txt.setFont(mono_font(12))
         self.txt.setMinimumHeight(320)
         self.body.addWidget(self.txt, 1)
-        copy = button(tr("Копировать", "Copy"), slot=lambda: QGuiApplication.clipboard().setText(text), symbol="copy")
-        self.finish(copy, *actions, cancel_text=tr("Закрыть", "Close"))
+        copy = button(tr("common.copy"), slot=lambda: QGuiApplication.clipboard().setText(text), symbol="copy")
+        self.finish(copy, *actions, cancel_text=tr("common.close"))
         self.resize(width, 560)

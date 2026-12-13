@@ -130,6 +130,8 @@ def build() -> None:
     for pattern in ("*.qss", "*.svg", "*.webp"):
         source = SRC_DIR / "contitool/gui/assets" / pattern
         pyi_args.append(f"--add-data={source}{os.pathsep}contitool/gui/assets")
+    catalogs = SRC_DIR / "contitool/locales/*.json"
+    pyi_args.append(f"--add-data={catalogs}{os.pathsep}contitool/locales")
     # inside the bundle, so they are part of what PyInstaller signs on macOS
     pyi_args += [f"--add-data={ROOT_DIR / name}{os.pathsep}{name if name == 'LICENSES' else '.'}" for name in LEGAL_FILES]
     if sys_name == "Darwin":

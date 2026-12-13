@@ -44,7 +44,7 @@ def run_full_read(screen: FpkeScreen) -> None:
             dumps=True,
         )
     except OSError as exc:
-        QMessageBox.warning(screen, tr("Ошибка создания папки сессии", "Session directory error"), str(exc))
+        QMessageBox.warning(screen, tr("common.session_directory_error"), str(exc))
         return
     use_stream = screen.options.stream
     read_uf = screen.options.uflash
@@ -90,7 +90,7 @@ def run_full_read(screen: FpkeScreen) -> None:
         )
 
     screen.runner.run_task(
-        tr("Чтение памяти блока", "Reading the ECU memory"),
+        tr("common.reading_ecu_memory"),
         task,
         on_success=lambda res: QTimer.singleShot(0, lambda r=res: done(r)),
     )
@@ -109,7 +109,7 @@ def run_region_read(screen: FpkeScreen, mode: str, *, use_stream: bool = False) 
             dumps=True,
         )
     except OSError as exc:
-        QMessageBox.warning(screen, tr("Ошибка создания папки сессии", "Session directory error"), str(exc))
+        QMessageBox.warning(screen, tr("common.session_directory_error"), str(exc))
         return
     via_gw = screen.document.via_gateway
     gw_bridge = screen.document.gateway_bridge
@@ -149,7 +149,7 @@ def run_region_read(screen: FpkeScreen, mode: str, *, use_stream: bool = False) 
         )
 
     screen.runner.run_task(
-        tr(f"Чтение области {mode.upper()}", f"Reading {mode.upper()} area"),
+        tr("ui.cluster.memory.reading_mode_area", mode=mode.upper()),
         task,
         on_success=lambda res: QTimer.singleShot(0, lambda r=res: done(r)),
     )
@@ -226,8 +226,10 @@ def adopt_written_session(
     short_s = res.get("short_summary") or "DataFlash"
     screen.note.emit(
         tr(
-            f"Запись в приборную панель завершена и проверена: {short_s} ({blks} бл., стёрто {erased}).",
-            f"Cluster write completed & verified: {short_s} ({blks} blocks, erased {erased}).",
+            "ui.cluster.memory.cluster_write_completed_verified_short_s_blks",
+            short_s=short_s,
+            blks=blks,
+            erased=erased,
         )
     )
 
@@ -242,11 +244,8 @@ def write_dflash_to_ecu(screen: FpkeScreen, *, confirm: bool = True) -> None:
     if cand_bytes is None:
         QMessageBox.information(
             screen,
-            tr("Нет данных для записи", "No DataFlash loaded"),
-            tr(
-                "Сначала считайте приборную панель или откройте дамп DataFlash.",
-                "Read the cluster or open a DataFlash dump first.",
-            ),
+            tr("common.no_dataflash_loaded"),
+            tr("ui.cluster.memory.read_cluster_open_dataflash_dump_first"),
         )
         return
 
@@ -263,24 +262,15 @@ def write_dflash_to_ecu(screen: FpkeScreen, *, confirm: bool = True) -> None:
     if confirm:
         bullets = "\n".join(f"  • {line}" for line in (chg.get("lines") or []))
         if not bullets:
-            bullets = tr(
-                "  • Полная перезапись текущего образа DataFlash (64 КБ)",
-                "  • Full rewrite of current DataFlash image (64 KB)",
-            )
+            bullets = tr("ui.cluster.memory.full_rewrite_current_dataflash_image_64_kb")
         prompt_txt = tr(
-            f"Записать следующие изменения в приборную панель {screen.part_number} по CAN?\n\n"
-            f"{bullets}\n\n"
-            "Перед записью ContiTool автоматически сохранит резервную копию текущего DataFlash "
-            "(Dflash_before.bin), выполнит побайтовую проверку и перезапустит панель. "
-            "Не отключайте питание +12 В до завершения.",
-            f"Write the following changes to instrument cluster {screen.part_number} over CAN?\n\n"
-            f"{bullets}\n\n"
-            "ContiTool will automatically save a live DataFlash backup (Dflash_before.bin) before writing, "
-            "verify every written block, and reboot the cluster. Keep +12 V power connected.",
+            "ui.cluster.memory.write_following_changes_instrument_cluster_part",
+            part_number=screen.part_number,
+            bullets=bullets,
         )
         ans = QMessageBox.question(
             screen,
-            tr("Запись в приборную панель", "Write to instrument cluster"),
+            tr("ui.cluster.memory.write_instrument_cluster"),
             prompt_txt,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
@@ -299,7 +289,7 @@ def write_dflash_to_ecu(screen: FpkeScreen, *, confirm: bool = True) -> None:
             dumps=True,
         )
     except OSError as exc:
-        QMessageBox.warning(screen, tr("Ошибка создания папки сессии", "Session directory error"), str(exc))
+        QMessageBox.warning(screen, tr("common.session_directory_error"), str(exc))
         return
 
     via_gw = screen.document.via_gateway
@@ -327,7 +317,7 @@ def write_dflash_to_ecu(screen: FpkeScreen, *, confirm: bool = True) -> None:
         )
 
     screen.runner.run_task(
-        tr("Запись изменений в приборную панель", "Writing changes to instrument cluster"),
+        tr("ui.cluster.memory.writing_changes_instrument_cluster"),
         task,
         on_success=lambda res: QTimer.singleShot(
             0, lambda r=res: screen._adopt_written_session(r, sdir, expected_gen=gen)
@@ -342,10 +332,7 @@ def restore_dflash_from_file(screen: FpkeScreen, path: Path | None = None, *, co
     if path is None:
         picked, _ = QFileDialog.getOpenFileName(
             screen,
-            tr(
-                "Выберите бэкап DataFlash (64 КБ) для записи в приборную панель",
-                "Select DataFlash backup (64 KB) to write to cluster",
-            ),
+            tr("ui.cluster.memory.select_dataflash_backup_64_kb_write_cluster"),
             str(screen.document.folder.parent if screen.document.folder else screen.conn.out_dir),
             "DataFlash 64 KB (*.bin);;All files (*)",
         )
@@ -356,23 +343,17 @@ def restore_dflash_from_file(screen: FpkeScreen, path: Path | None = None, *, co
     try:
         raw = path.read_bytes()
     except OSError as exc:
-        QMessageBox.warning(screen, tr("Ошибка чтения файла", "File read error"), str(exc))
+        QMessageBox.warning(screen, tr("common.file_read_error"), str(exc))
         return
     from contitool.core.kombi import is_kombi_dflash
 
     if is_kombi_dflash(raw) or not is_fpke_dflash(raw):
         QMessageBox.warning(
             screen,
-            tr("Некорректный файл DataFlash", "Invalid DataFlash file"),
-            tr(
-                f"Файл «{path.name}» ({len(raw)} Б) является дампом Kombi VDD (V850E2) и несовместим с FPK_E (RH850).",
-                f"File “{path.name}” ({len(raw)} B) is a Kombi VDD (V850E2) dump and cannot be written to FPK_E (RH850).",
-            )
+            tr("ui.cluster.memory.invalid_dataflash_file"),
+            tr("ui.cluster.memory.file_path_name_raw_count_b_kombi", path_name=path.name, raw_count=len(raw))
             if is_kombi_dflash(raw)
-            else tr(
-                f"Файл «{path.name}» ({len(raw)} Б) не является валидным 64 КБ дампом DataFlash FPK_E.",
-                f"File “{path.name}” ({len(raw)} B) is not a valid 64 KB FPK_E DataFlash dump.",
-            ),
+            else tr("ui.cluster.memory.file_path_name_raw_count_b_not", path_name=path.name, raw_count=len(raw)),
         )
         return
 
@@ -394,26 +375,27 @@ def restore_dflash_from_file(screen: FpkeScreen, path: Path | None = None, *, co
     bak_pn = df_ident.get("f187") or df_ident.get("f191") or ""
     bak_sw = df_ident.get("f189") or ""
     if confirm:
-        bak_summary_parts = [p for p in (bak_pn, (tr(f"ПО {bak_sw}", f"SW {bak_sw}") if bak_sw else "")) if p]
+        bak_summary_parts = [p for p in (bak_pn, (tr(
+            "ui.cluster.memory.sw_bak_sw",
+            bak_sw=bak_sw,
+        ) if bak_sw else "")) if p]
         if inferred_prof:
-            bak_summary_parts.append(tr(f"профиль {inferred_prof}", f"profile {inferred_prof}"))
+            bak_summary_parts.append(tr("ui.cluster.memory.profile_inferred_prof", inferred_prof=inferred_prof))
         bak_line = (
-            tr(
-                f"\nРаспознан бэкап: {' · '.join(bak_summary_parts)}.",
-                f"\nRecognized backup: {' · '.join(bak_summary_parts)}.",
-            )
+            tr("ui.cluster.memory.recognized_backup_items", items=' · '.join(bak_summary_parts))
             if bak_summary_parts
             else ""
         )
         prompt_txt = tr(
-            f"Записать бэкап DataFlash из файла «{path.name}» ({path.parent.name}) в приборную панель {bak_pn or screen.part_number}?{bak_line}\n\n"
-            "Перед записью текущий DataFlash панели будет автоматически сохранён в Dflash_before.bin.",
-            f"Write DataFlash backup from “{path.name}” ({path.parent.name}) to cluster {bak_pn or screen.part_number}?{bak_line}\n\n"
-            "The cluster's current DataFlash will be backed up to Dflash_before.bin before writing.",
+            "ui.cluster.memory.write_dataflash_backup_path_name_path_parent",
+            path_name=path.name,
+            path_parent_name=path.parent.name,
+            bak_pn=bak_pn or screen.part_number,
+            bak_line=bak_line,
         )
         ans = QMessageBox.question(
             screen,
-            tr("Записать резервную копию DataFlash", "Write DataFlash backup"),
+            tr("ui.cluster.memory.write_dataflash_backup"),
             prompt_txt,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
@@ -432,7 +414,7 @@ def restore_dflash_from_file(screen: FpkeScreen, path: Path | None = None, *, co
             dumps=True,
         )
     except OSError as exc:
-        QMessageBox.warning(screen, tr("Ошибка создания папки сессии", "Session directory error"), str(exc))
+        QMessageBox.warning(screen, tr("common.session_directory_error"), str(exc))
         return
 
     via_gw = screen.document.via_gateway
@@ -461,7 +443,7 @@ def restore_dflash_from_file(screen: FpkeScreen, path: Path | None = None, *, co
         )
 
     screen.runner.run_task(
-        tr("Запись бэкапа DataFlash в приборную панель", "Writing DataFlash backup to cluster"),
+        tr("ui.cluster.memory.writing_dataflash_backup_cluster"),
         task,
         on_success=lambda res: QTimer.singleShot(
             0, lambda r=res: screen._adopt_written_session(r, sdir, expected_gen=gen)

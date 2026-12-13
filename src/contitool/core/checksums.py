@@ -36,20 +36,14 @@ def app_crc(app: bytes | bytearray) -> tuple[int, int]:
     crc = (app[0x13] << 8) | app[0x14]
     if not 1 <= count <= 8:
         raise ValueError(
-            tr(
-                f"Неожиданное число диапазонов CRC ({count}) в заголовке @ 0xC21E",
-                f"Unexpected CRC range count ({count}) in block header @ 0xC21E",
-            )
+            tr("core.checksums.unexpected_crc_range_count_count_block_header", count=count)
         )
     mv = memoryview(app)
     for i in range(count):
         start, end = struct.unpack_from("<II", app, 0x20 + 8 * i)
         if not (APP_BASE + 0x40 <= start <= end < CFLASH_SIZE):
             raise ValueError(
-                tr(
-                    f"Диапазон CRC #{i} 0x{start:06X}..0x{end:06X} выходит за пределы приложения",
-                    f"CRC range #{i} 0x{start:06X}..0x{end:06X} is out of application bounds",
-                )
+                tr("core.checksums.crc_range_i_0x_start_0x_end", i=i, start=f'{start:06X}', end=f'{end:06X}')
             )
         crc = crc16_reflected(mv[start - APP_BASE : end - APP_BASE + 1], crc)
     return stored, crc

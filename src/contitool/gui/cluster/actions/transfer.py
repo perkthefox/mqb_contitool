@@ -27,10 +27,7 @@ def set_donor_source(screen: FpkeScreen, path: Path) -> None:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or "immo" not in data:
             raise ValueError(
-                tr(
-                    f"Файл «{path.name}» не является паспортом иммобилайзера ContiTool JSON.",
-                    f"File “{path.name}” is not a ContiTool Immo passport JSON.",
-                )
+                tr("ui.cluster.transfer.file_path_name_not_contitool_immo_passport", path_name=path.name)
             )
         screen.transfer.donor_path = path
         screen.transfer.donor_dflash = None
@@ -70,10 +67,7 @@ def set_donor_source(screen: FpkeScreen, path: Path) -> None:
             screen.transfer.recipient_cflash = cf_bytes
         else:
             raise ValueError(
-                tr(
-                    f"Файл «{path.name}» ({len(raw)} Б) не является корректным дампом DataFlash FPK_E (64 КБ) или Kombi VDD.",
-                    f"File “{path.name}” ({len(raw)} B) is not a valid FPK_E (64 KB) or Kombi VDD DataFlash dump.",
-                )
+                tr("ui.cluster.transfer.file_path_name_raw_count_b_not", path_name=path.name, raw_count=len(raw))
             )
     screen.transfer.swap_ab = False
     screen._refresh_nav()
@@ -88,10 +82,7 @@ def set_recipient_dflash(screen: FpkeScreen, path: Path) -> None:
 def pick_donor_source(screen: FpkeScreen) -> None:
     picked, _ = QFileDialog.getOpenFileName(
         screen,
-        tr(
-            "Выберите дамп DataFlash (64 КБ) или Immo-паспорт (.json) старой панели приборов (Донора)",
-            "Select 64 KB DataFlash dump or Immo passport (.json) of the old donor cluster",
-        ),
+        tr("ui.cluster.transfer.select_64_kb_dataflash_dump_immo_passport"),
         str(screen.document.folder.parent if screen.document.folder else Path.home()),
         "DataFlash / Immo JSON (*.bin *.json);;All files (*)",
     )
@@ -99,9 +90,9 @@ def pick_donor_source(screen: FpkeScreen) -> None:
         return
     try:
         screen.set_donor_source(Path(picked))
-        screen.note.emit(tr(f"Загружен донор: {picked}", f"Loaded donor source: {picked}"))
+        screen.note.emit(tr("ui.cluster.transfer.loaded_donor_source_picked", picked=picked))
     except Exception as exc:
-        QMessageBox.warning(screen, tr("Неверный файл", "Invalid file"), str(exc))
+        QMessageBox.warning(screen, tr("ui.cluster.transfer.invalid_file"), str(exc))
 
 
 def pick_recipient_dflash(screen: FpkeScreen) -> None:
@@ -156,8 +147,8 @@ def apply_donor_transfer_to_current(screen: FpkeScreen) -> bool:
     ):
         QMessageBox.information(
             screen,
-            tr("Ничего не выбрано", "Nothing selected"),
-            tr("Отметьте хотя бы один блок данных для переноса.", "Select at least one data group to transfer."),
+            tr("ui.cluster.transfer.nothing_selected"),
+            tr("ui.cluster.transfer.select_least_one_data_group_transfer"),
         )
         return False
     try:
@@ -171,22 +162,19 @@ def apply_donor_transfer_to_current(screen: FpkeScreen) -> bool:
             target_cflash=cf_open,
         )
     except Exception as exc:
-        QMessageBox.warning(screen, tr("Ошибка переноса", "Transfer error"), str(exc))
+        QMessageBox.warning(screen, tr("ui.cluster.transfer.transfer_error"), str(exc))
         return False
 
     parts: list[str] = []
     if summary["copied_sections"]["immo"]:
         parts.append(f"Immo (VIN {summary.get('vin') or '—'}, PC {summary.get('power_class_hex') or '—'})")
     if summary["copied_sections"]["keys"]:
-        parts.append(tr(f"ключи ({summary.get('learned_keys', 0)})", f"keys ({summary.get('learned_keys', 0)})"))
+        parts.append(tr("ui.cluster.transfer.keys_learned_keys", learned_keys=summary.get('learned_keys', 0)))
     if summary["copied_sections"]["odometer"]:
-        parts.append(tr(f"пробег ({summary.get('odometer_km')} км)", f"odometer ({summary.get('odometer_km')} km)"))
+        parts.append(tr("ui.cluster.transfer.odometer_odometer_km_km", odometer_km=summary.get('odometer_km')))
     if summary["copied_sections"]["cp"]:
         parts.append("CP (IKA/GFA)")
-    msg = tr(
-        f"Перенос из донора выполнен: {', '.join(parts)}",
-        f"Donor transfer applied: {', '.join(parts)}",
-    )
+    msg = tr("ui.cluster.transfer.donor_transfer_applied_items", items=', '.join(parts))
     screen._commit_dflash_bytes(new_df, msg)
     return True
 
@@ -204,7 +192,7 @@ def show_transfer_plan_dialog(screen: FpkeScreen) -> None:
     screen.show_dialog(
         TextResultDialog(
             screen,
-            tr("План переноса данных", "Transfer plan report"),
+            tr("ui.cluster.transfer.transfer_plan_report"),
             screen._format_transfer_plan(plan),
             screen.part_number,
         )
@@ -220,7 +208,7 @@ def export_transfer_plan(screen: FpkeScreen) -> None:
     default_dir = screen.document.folder or Path.home()
     dest, _ = QFileDialog.getSaveFileName(
         screen,
-        tr("Сохранить план переноса (JSON)", "Save transfer plan (JSON)"),
+        tr("ui.cluster.transfer.save_transfer_plan_json"),
         str(default_dir / f"{da_pn}_to_{rb_pn}_transfer_plan.json"),
         "JSON (*.json)",
     )
@@ -230,6 +218,6 @@ def export_transfer_plan(screen: FpkeScreen) -> None:
     try:
         out_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     except OSError as exc:
-        QMessageBox.warning(screen, tr("Ошибка сохранения", "Save error"), str(exc))
+        QMessageBox.warning(screen, tr("common.save_error"), str(exc))
         return
-    screen.note.emit(tr(f"План переноса сохранён: {out_path}", f"Transfer plan saved: {out_path}"))
+    screen.note.emit(tr("ui.cluster.transfer.transfer_plan_saved_out_path", out_path=out_path))

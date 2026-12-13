@@ -37,7 +37,7 @@ def build_protection_page(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
         else:
             lay.addWidget(access)
     if not screen._offline_mode and screen._xcp_available() and mode not in ("series_locked", "in_vfbl"):
-        overview.details.body.addWidget(hint(tr("XCP UPLOAD 0xF5 (240 Б)", "XCP UPLOAD 0xF5 (240 B)")))
+        overview.details.body.addWidget(hint(tr("common.xcp_upload_0xf5_240_b")))
     screen._fold_section("technical", overview.details)
 
     # Keep restrictions, unsupported states and outstanding work outside any hidden view.
@@ -45,12 +45,7 @@ def build_protection_page(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
     if isinstance(live_cf_patch, dict) and live_cf_patch.get("swap_legacy_caller"):
         leg_warn = Callout("warn")
         leg_warn.label.setText(
-            tr(
-                "<b>Устаревший патч SWaP (до rc27).</b> В памяти радара (0x3C00) остались заводские "
-                "коды FeC. Они могут отличаться от прошивки и вызывать ошибку U101400.",
-                "<b>Legacy SWaP patch (before rc27).</b> The factory FeC codes in radar memory (0x3C00) "
-                "can differ from the firmware and cause fault U101400.",
-            )
+            tr("ui.ars4b.protection.legacy_swap_patch_before_rc27_factory_fec")
         )
         lay.addWidget(leg_warn)
     resume_auto = screen._peek_resume_dir("ars4b_auto", dumps=True, state_file="app_state.json")
@@ -58,25 +53,23 @@ def build_protection_page(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
         res_callout = Callout("info")
         res_callout.label.setText(
             tr(
-                f"<b>Чтение было прервано.</b> При следующем запуске оно продолжится с сохранённой позиции "
-                f"в папке <code>{resume_auto.name}</code>.",
-                f"<b>Reading was interrupted.</b> The next read will resume from the position saved "
-                f"in <code>{resume_auto.name}</code>.",
+                "ui.ars4b.protection.reading_was_interrupted_next_read_will_resume",
+                resume_auto_name=resume_auto.name,
             )
         )
         lay.addWidget(res_callout)
 
     views: list[tuple[str, str, QWidget]] = [
-        ("overview", tr("Обзор", "Overview"), overview),
-        ("settings", tr("Параметры", "Settings"), build_settings(screen)),
+        ("overview", tr("ui.ars4b.protection.overview"), overview),
+        ("settings", tr("common.settings"), build_settings(screen)),
     ]
     if screen.session.patch_source_path is not None or screen.session.patch_report is not None:
-        views.append(("file", tr("Файл", "File"), build_local_image(screen)))
-    views.append(("keys", tr("Ключи", "Keys"), build_radar_keys(screen)))
+        views.append(("file", tr("common.file"), build_local_image(screen)))
+    views.append(("keys", tr("common.keys"), build_radar_keys(screen)))
 
     screen.cp_tabs = QTabBar()
     screen.cp_tabs.setObjectName("RadarTabs")
-    screen.cp_tabs.setAccessibleName(tr("Разделы защиты компонентов", "Component protection views"))
+    screen.cp_tabs.setAccessibleName(tr("ui.ars4b.protection.component_protection_views"))
     screen.cp_tabs.setExpanding(False)
     screen.cp_tabs.setDrawBase(False)
     screen.cp_tabs.setFocusPolicy(Qt.FocusPolicy.StrongFocus)

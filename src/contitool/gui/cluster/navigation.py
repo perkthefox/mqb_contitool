@@ -36,22 +36,22 @@ OPTIONAL_DUMPS = (
 
 def nav_title(key: str) -> str:
     return {
-        "secrets": tr("Иммобилайзер", "Immobilizer"),
-        "cp": tr("Защита компонентов", "Component protection"),
-        "keys": tr("Ключи и пробег", "Keys & odometer"),
-        "transfer": tr("Перенос из донора", "Donor transfer"),
-        "read": tr("Чтение памяти", "Memory read"),
-        "can_ctrl": tr("Управление по CAN", "CAN control"),
-        "boot": tr("Инженерный загрузчик", "Engineering bootloader"),
-        "extra": tr("Процессор и FD11", "MCU & FD11 access"),
+        "secrets": tr("common.immobilizer"),
+        "cp": tr("common.component_protection"),
+        "keys": tr("ui.cluster.navigation.keys_odometer"),
+        "transfer": tr("ui.cluster.navigation.donor_transfer"),
+        "read": tr("ui.cluster.navigation.memory_read"),
+        "can_ctrl": tr("common.can_control"),
+        "boot": tr("common.engineering_bootloader"),
+        "extra": tr("ui.cluster.navigation.mcu_fd11_access"),
     }[key]
 
 
 def protection_mode(raw_mode: str) -> str:
     if raw_mode == "Command Protection":
-        return tr("Защита команд", "Command protection")
+        return tr("ui.cluster.navigation.command_protection")
     if raw_mode == "ID Code Protection":
-        return tr("Защита по ID-коду", "ID code protection")
+        return tr("ui.cluster.navigation.id_code_protection")
     return raw_mode or "—"
 
 
@@ -94,17 +94,14 @@ def update_write_bar(screen: FpkeScreen) -> None:
                 short_desc = str(chg["short_summary"])
             tip_lines = list(chg.get("lines") or [])
     screen.lbl_write_bar.setText(
-        tr(
-            f"Не записано в блок: {short_desc}",
-            f"Pending write to ECU: {short_desc}",
-        )
+        tr("ui.cluster.navigation.pending_write_ecu_short_desc", short_desc=short_desc)
     )
     screen.lbl_write_bar.setToolTip("\n".join(tip_lines))
-    screen.btn_revert_df.setText(tr("Отменить правки", "Discard edits"))
+    screen.btn_revert_df.setText(tr("ui.cluster.navigation.discard_edits"))
     screen.btn_revert_df.setEnabled(not busy)
-    screen.btn_save_df.setText(tr("Сохранить как…", "Save as…"))
+    screen.btn_save_df.setText(tr("ui.cluster.navigation.save_as"))
     screen.btn_save_df.setEnabled(not busy)
-    screen.btn_write_ecu.setText(tr("Записать в блок", "Write to ECU"))
+    screen.btn_write_ecu.setText(tr("common.write_ecu"))
     screen.btn_write_ecu.setEnabled(not busy)
 
 
@@ -120,16 +117,16 @@ def update_identity(screen: FpkeScreen) -> None:
     if screen.document.via_gateway:
         screen.pill_source.setText(
             tr(
-                f"Через шлюз J533 (RAM-мост ch{screen.document.gateway_channel})",
-                f"Via J533 gateway (RAM-Bridge ch{screen.document.gateway_channel})",
+                "ui.cluster.navigation.via_j533_gateway_ram_bridge_ch_gateway",
+                gateway_channel=screen.document.gateway_channel,
             )
             if screen.document.gateway_bridge
-            else tr("Через шлюз J533 (UDS)", "Via J533 gateway (UDS)")
+            else tr("common.via_j533_gateway_uds")
         )
         set_tone(screen.pill_source, "ok" if screen.document.gateway_bridge else "info")
     else:
         screen.pill_source.setText(
-            tr("Считан по CAN", "Read over CAN") if is_can else tr("Из файлов", "From files")
+            tr("common.read_over_can") if is_can else tr("ui.cluster.navigation.files")
         )
         set_tone(screen.pill_source, "info" if is_can else "muted")
     screen.lbl_folder.setVisible(bool(screen.document.folder))
@@ -139,24 +136,21 @@ def update_identity(screen: FpkeScreen) -> None:
     else:
         screen.lbl_folder.set_path("")
 
-    screen.btn_can_ctrl.setText(tr("Открыть пульт CAN в новом окне", "Open CAN controls in a new window"))
+    screen.btn_can_ctrl.setText(tr("ui.cluster.navigation.open_can_controls_new_window"))
     screen.btn_can_ctrl.setToolTip(
-        tr("Открыть отдельное окно управления по CAN", "Open standalone CAN control window")
+        tr("ui.cluster.navigation.open_standalone_can_control_window")
     )
-    screen.btn_restore.setText(tr("Восстановить блок из копии…", "Restore ECU from backup…"))
+    screen.btn_restore.setText(tr("common.restore_ecu_backup"))
     screen.btn_restore.setToolTip(
-        tr(
-            "Записать сохранённый 64 КБ дамп DataFlash в приборную панель по CAN",
-            "Write a saved 64 KB DataFlash backup dump to the cluster over CAN",
-        )
+        tr("ui.cluster.navigation.write_saved_64_kb_dataflash_backup_dump")
     )
     screen.btn_restore.setEnabled(not screen.runner.is_busy)
-    screen.btn_export.setText(tr("Сохранить копию дампов…", "Save a copy of the dumps…"))
+    screen.btn_export.setText(tr("ui.cluster.navigation.save_copy_dumps"))
     screen.btn_export.setToolTip(
-        tr("Копирует считанные дампы в выбранную папку", "Copies the dumps to a folder you pick")
+        tr("ui.cluster.navigation.copies_dumps_folder_you_pick")
     )
     screen.btn_export.setEnabled(bool(screen.document.files))
-    screen.btn_report.setText(tr("Подробный отчёт", "Full report"))
+    screen.btn_report.setText(tr("common.full_report"))
     screen.btn_report.setEnabled(
         bool(
             screen.document.dflash_info
@@ -175,27 +169,30 @@ def update_identity(screen: FpkeScreen) -> None:
     fazit = vals.get("F17C") or ""
 
     if sw_ver:
-        top_fields.append((tr("ВЕРСИЯ ПО", "SOFTWARE"), str(sw_ver)))
+        top_fields.append((tr("common.software"), str(sw_ver)))
     if hw_pn:
-        top_fields.append((tr("ОБОРУДОВАНИЕ", "HARDWARE"), f"{hw_pn} / {hw_ver}" if hw_ver else hw_pn))
+        top_fields.append((tr("common.hardware"), f"{hw_pn} / {hw_ver}" if hw_ver else hw_pn))
     if vin:
         top_fields.append(("VIN", str(vin)))
     if meta.get("power_class"):
         top_fields.append(("POWER CLASS", str(meta["power_class"])))
     if meta.get("odometer_km") is not None:
         km_str = f"{int(meta['odometer_km']):,}".replace(",", " ")
-        top_fields.append((tr("ПРОБЕГ", "ODOMETER"), tr(f"{km_str} км", f"{km_str} km")))
+        top_fields.append((tr("ui.cluster.navigation.odometer"), tr(
+            "ui.cluster.navigation.km_str_km",
+            km_str=km_str,
+        )))
     if fazit:
         top_fields.append(("FAZIT", fazit))
     if not top_fields:
-        top_fields.append((tr("ВАРИАНТ ODX", "ODX VARIANT"), vals.get("F19E") or "EV_DashBoard"))
+        top_fields.append((tr("ui.cluster.navigation.odx_variant"), vals.get("F19E") or "EV_DashBoard"))
 
     mcu_fields: list[tuple[str, str]] = []
     if screen.document.extra_info:
         mcu_fields.append(("IDCODE", screen.document.extra_info.get("idcode_spaced", "—")))
         mcu_fields.append(
             (
-                tr("ЗАЩИТА ПРОЦЕССОРА", "MCU PROTECTION"),
+                tr("ui.cluster.navigation.mcu_protection"),
                 protection_mode(screen.document.extra_info.get("protection_mode", "")),
             )
         )
@@ -203,8 +200,8 @@ def update_identity(screen: FpkeScreen) -> None:
 
 
 def update_navigation(screen: FpkeScreen, *, active_link: Any) -> None:
-    screen._group_labels["analysis"].setText(tr("Основное", "Main"))
-    screen._group_labels["can"].setText(tr("Сервис", "Service"))
+    screen._group_labels["analysis"].setText(tr("common.main"))
+    screen._group_labels["can"].setText(tr("common.service"))
 
     for key, nav_row in screen.nav_rows.items():
         nav_row.lbl_name.setText(nav_title(key))
@@ -214,11 +211,11 @@ def update_navigation(screen: FpkeScreen, *, active_link: Any) -> None:
         immo_cfg = screen.document.dflash_info.get("immo_config") or {}
         pc_hex = immo_cfg.get("power_class_hex")
         if immo_cfg.get("personalized"):
-            set_pill(screen.nav_rows["secrets"].pill, pc_hex or tr("ок", "ok"), "ok")
+            set_pill(screen.nav_rows["secrets"].pill, pc_hex or tr("ui.cluster.navigation.ok"), "ok")
         elif immo_cfg.get("external_immo_5c"):
             set_pill(screen.nav_rows["secrets"].pill, "05 KESSY", "info")
         else:
-            set_pill(screen.nav_rows["secrets"].pill, tr("чистый", "blank"), "warn")
+            set_pill(screen.nav_rows["secrets"].pill, tr("ui.cluster.navigation.blank"), "warn")
 
         cp_st = screen.document.dflash_info.get("component_protection_state") or {}
         if cp_st.get("active"):
@@ -226,7 +223,7 @@ def update_navigation(screen: FpkeScreen, *, active_link: Any) -> None:
         elif cp_st.get("adapted") or any(
             it["key_id"] == "ika_cp3" for it in screen.document.dflash_info.get("items", [])
         ):
-            set_pill(screen.nav_rows["cp"].pill, tr("адаптир.", "adapted"), "ok")
+            set_pill(screen.nav_rows["cp"].pill, tr("ui.cluster.navigation.adapted"), "ok")
         else:
             set_pill(screen.nav_rows["cp"].pill, "—", "muted")
 
@@ -234,12 +231,12 @@ def update_navigation(screen: FpkeScreen, *, active_link: Any) -> None:
         learned = tp.get("learned_keys", 0)
         set_pill(
             screen.nav_rows["keys"].pill,
-            tr(f"ключей: {learned}", f"{learned} keys"),
+            tr("ui.cluster.navigation.learned_keys", learned=learned),
             "ok" if learned else "muted",
         )
         set_pill(
             screen.nav_rows["transfer"].pill,
-            tr("донор", "donor") if screen.transfer.donor_passport is not None else "",
+            tr("ui.cluster.navigation.donor") if screen.transfer.donor_passport is not None else "",
             "info" if screen.transfer.donor_passport is not None else "muted",
         )
     else:
@@ -258,7 +255,7 @@ def update_navigation(screen: FpkeScreen, *, active_link: Any) -> None:
         )
         set_pill(
             screen.nav_rows["extra"].pill,
-            tr("проверен", "verified") if idauth_ok else tr("загружено", "loaded"),
+            tr("ui.cluster.navigation.verified") if idauth_ok else tr("ui.cluster.navigation.loaded"),
             "ok",
         )
     elif has_fd11:
@@ -269,7 +266,7 @@ def update_navigation(screen: FpkeScreen, *, active_link: Any) -> None:
     blocker = screen._memory_blocker() if screen.conn.interface else None
     set_pill(
         screen.nav_rows["read"].pill,
-        {"adapter": tr("нужен SLCAN", "SLCAN needed"), "gateway": tr("нет RAM-моста", "no RAM bridge")}.get(
+        {"adapter": tr("ui.cluster.navigation.slcan_needed"), "gateway": tr("ui.cluster.navigation.no_ram_bridge")}.get(
             blocker or "", ""
         ),
         "warn" if blocker else "muted",
@@ -277,42 +274,42 @@ def update_navigation(screen: FpkeScreen, *, active_link: Any) -> None:
     kl15_on = bool(active_link and active_link.is_keepalive_running())
     set_pill(
         screen.nav_rows["can_ctrl"].pill,
-        tr("KL15 ВКЛ", "KL15 ON") if kl15_on else (tr("связь", "linked") if active_link else ""),
+        tr("ui.cluster.navigation.kl15") if kl15_on else (tr("ui.cluster.navigation.linked") if active_link else ""),
         "ok" if kl15_on else ("info" if active_link else "muted"),
     )
 
     boot_state = str((screen.document.cflash_boot_info or {}).get("state") or "")
     fbl_key_state = str(((screen.document.dflash_info or {}).get("fbl_rsa_key") or {}).get("state") or "")
     if boot_state == "engineering":
-        set_pill(screen.nav_rows["boot"].pill, tr("RSA ОТКЛ", "RSA OFF"), "ok")
+        set_pill(screen.nav_rows["boot"].pill, tr("ui.cluster.navigation.rsa_off"), "ok")
     elif fbl_key_state == "custom":
-        set_pill(screen.nav_rows["boot"].pill, tr("свой RSA", "custom RSA"), "ok")
+        set_pill(screen.nav_rows["boot"].pill, tr("ui.cluster.navigation.custom_rsa"), "ok")
     elif boot_state == "stock" or fbl_key_state == "stock":
-        set_pill(screen.nav_rows["boot"].pill, tr("заводской", "factory"), "muted")
+        set_pill(screen.nav_rows["boot"].pill, tr("common.factory"), "muted")
     else:
         set_pill(screen.nav_rows["boot"].pill, "—", "muted")
 
-    screen.ledger_title.setText(tr("Файлы памяти", "Memory files"))
+    screen.ledger_title.setText(tr("common.memory_files"))
     clear_layout(screen.ledger)
     for kind, label in REQUIRED_DUMPS:
         p = screen.document.files.get(kind)
         if p is not None and p.is_file():
             sz_txt = dump_size(p)
             if kind == "dflash" and screen.is_dflash_modified:
-                sz_txt = f"{sz_txt} • {tr('изм.', 'mod.')}"
+                sz_txt = f"{sz_txt} • {tr("ui.cluster.navigation.mod")}"
                 screen.ledger.addWidget(ledger_row(label, sz_txt, "info", str(p)))
             else:
                 screen.ledger.addWidget(ledger_row(label, sz_txt, "muted", str(p)))
         else:
             screen.ledger.addWidget(
-                ledger_row(label, tr("нет", "missing"), "warn", tr("Файл не загружен", "File not loaded"))
+                ledger_row(label, tr("common.missing"), "warn", tr("ui.cluster.navigation.file_not_loaded"))
             )
     for kind, label in OPTIONAL_DUMPS:
         p = screen.document.files.get(kind)
         if p is not None and p.is_file():
             sz_txt = dump_size(p)
             if kind == "cflash" and screen.is_cflash_modified:
-                sz_txt = f"{sz_txt} • {tr('изм.', 'mod.')}"
+                sz_txt = f"{sz_txt} • {tr("ui.cluster.navigation.mod")}"
                 screen.ledger.addWidget(ledger_row(label, sz_txt, "info", str(p)))
             else:
                 screen.ledger.addWidget(ledger_row(label, sz_txt, "muted", str(p)))

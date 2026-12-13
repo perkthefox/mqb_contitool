@@ -27,17 +27,8 @@ def read_patch_flash(screen: Ars4bScreen, *, read_patch_flash_task: Callable[...
         )
         ans = QMessageBox.question(
             screen,
-            tr("Стоковое не-X ПО: используйте патч из ODX / FRF", "Stock non-X SW: use ODX / FRF patch & flash"),
-            tr(
-                f"На стоковой серийной (не-X) прошивке {sw_now} XCP закрыт заводом (0x2345), поэтому считать "
-                "текущий Application из радара по CAN нельзя.\n\n"
-                "Выбрать заводской файл .odx / .frf нужной серийной прошивки, чтобы программа автоматически "
-                "открыла XCP через инженерный X-ODX и сразу прошила пропатченное серийное ПО (~2.5 мин)?",
-                f"On stock series (non-X) firmware {sw_now}, XCP is factory-locked (0x2345), so the live "
-                "Application cannot be dumped over CAN.\n\n"
-                "Select a signed .odx / .frf container for the target series firmware so ContiTool can "
-                "automatically unlock XCP via X-ODX and flash the patched series SW (~2.5 min)?",
-            ),
+            tr("ui.ars4b.firmware.stock_non_x_sw_use_odx_frf"),
+            tr("ui.ars4b.firmware.stock_series_non_x_firmware_sw_now", sw_now=sw_now),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Yes,
         )
@@ -50,11 +41,8 @@ def read_patch_flash(screen: Ars4bScreen, *, read_patch_flash_task: Callable[...
     if not cp_off and not suppress_cp_errors and swap_groups is None:
         QMessageBox.warning(
             screen,
-            tr("Опции патча выключены", "No patch options selected"),
-            tr(
-                "Включите отключение защиты компонентов (CP OFF) и/или активацию SWaP.",
-                "Enable Component Protection deactivation (CP OFF) and/or SWaP activation.",
-            ),
+            tr("common.no_patch_options_selected"),
+            tr("common.enable_component_protection_deactivation_cp_off"),
         )
         return
     resolved = screen._resolve_driver_and_check()
@@ -104,10 +92,7 @@ def read_patch_flash(screen: Ars4bScreen, *, read_patch_flash_task: Callable[...
         )
 
     screen.runner.run_task(
-        tr(
-            "Чтение, патч CP/SWaP и прошивка радара ARS4B",
-            "Reading, patching CP/SWaP, and flashing the ARS4B radar",
-        ),
+        tr("ui.ars4b.firmware.reading_patching_cp_swap_flashing_ars4b_radar"),
         task,
         on_success=lambda res, g=gen: _on_auto_patched(screen, res, expected_gen=g),
     )
@@ -128,13 +113,10 @@ def _on_auto_patched(screen: Ars4bScreen, res: dict[str, Any], *, expected_gen: 
     if patched:
         screen.session.patched_image_path = Path(str(patched))
     screen.note.emit(
-        tr(
-            "Приложение радара считано, пропатчено и записано.",
-            "The radar application was read, patched, and flashed back.",
-        )
+        tr("ui.ars4b.firmware.radar_application_was_read_patched_flashed_back")
     )
     screen._show_text_dialog(
-        tr("Отчёт: деактивация CP и активация SWaP", "Report: CP deactivation & SWaP activation"),
+        tr("ui.ars4b.firmware.report_cp_deactivation_swap_activation"),
         format_result(res),
     )
     screen.refresh()
@@ -147,11 +129,8 @@ def flash_app(screen: Ars4bScreen, *, flash_app_task: Callable[..., Any]) -> Non
     if screen.session.app_image_path is None:
         QMessageBox.warning(
             screen,
-            tr("Образ не выбран", "Image not selected"),
-            tr(
-                "Выберите файл прошивки приложения (.bin, .odx или .frf) перед прошивкой.",
-                "Select an application firmware file (.bin, .odx, or .frf) before flashing.",
-            ),
+            tr("ui.ars4b.firmware.image_not_selected"),
+            tr("ui.ars4b.firmware.select_application_firmware_file_bin_odx_frf"),
         )
         return
     try:
@@ -164,13 +143,13 @@ def flash_app(screen: Ars4bScreen, *, flash_app_task: Callable[..., Any]) -> Non
             else None
         )
     except (OSError, ValueError) as exc:
-        QMessageBox.warning(screen, tr("Ошибка чтения файла", "File read error"), str(exc))
+        QMessageBox.warning(screen, tr("common.file_read_error"), str(exc))
         return
     if not image:
         QMessageBox.warning(
             screen,
-            tr("Пустой образ", "Empty image"),
-            tr("Файл образа приложения пуст.", "The application image file is empty."),
+            tr("ui.ars4b.firmware.empty_image"),
+            tr("ui.ars4b.firmware.application_image_file_empty"),
         )
         return
     resolved = screen._resolve_driver_and_check(odx_driver=odx_drv, odx_check=odx_chk)
@@ -216,7 +195,7 @@ def flash_app(screen: Ars4bScreen, *, flash_app_task: Callable[..., Any]) -> Non
         return call_ars4b(flash_app_task, port, **kw)
 
     screen.runner.run_task(
-        tr("Прошивка приложения радара ARS4B", "Flashing the ARS4B radar application"),
+        tr("ui.ars4b.firmware.flashing_ars4b_radar_application"),
         task,
         on_success=lambda res, g=gen: _on_flashed(screen, res, expected_gen=g),
     )
@@ -226,7 +205,7 @@ def _on_flashed(screen: Ars4bScreen, res: dict[str, Any], *, expected_gen: int |
     if not screen._callback_valid(expected_gen):
         return
     screen.session.last_flash_report = dict(res)
-    screen.note.emit(tr("Приложение радара ARS4B прошито.", "The ARS4B radar application was flashed."))
+    screen.note.emit(tr("ui.ars4b.firmware.ars4b_radar_application_was_flashed"))
     screen.refresh()
     screen.changed.emit()
 
@@ -235,6 +214,6 @@ def show_flash_result(screen: Ars4bScreen) -> None:
     if not screen.session.last_flash_report:
         return
     screen._show_json_dialog(
-        tr("Отчёт: прошивка приложения", "Report: application flashing"),
+        tr("ui.ars4b.firmware.report_application_flashing"),
         screen.session.last_flash_report,
     )

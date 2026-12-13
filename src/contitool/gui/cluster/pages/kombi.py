@@ -23,12 +23,7 @@ def build_read_page(screen: KombiScreen, lay: QVBoxLayout) -> None:
     if not native_ok:
         warn = Callout("warn")
         warn.label.setText(
-            tr(
-                f"<b>Выбран адаптер «{iface}».</b> Для чтения приборной панели Kombi VDD требуется CAN-адаптер "
-                "(CANable / SLCAN / candleLight, VAS 6154 / VNCI или J2534).",
-                f"<b>Adapter “{iface}” is selected.</b> Reading this Kombi VDD instrument cluster requires a CAN adapter "
-                "(CANable / SLCAN / candleLight, VAS 6154 / VNCI, or J2534).",
-            )
+            tr("ui.cluster.kombi.adapter_iface_selected_reading_kombi_vdd_instrument", iface=iface)
         )
         lay.addWidget(warn)
 
@@ -36,21 +31,16 @@ def build_read_page(screen: KombiScreen, lay: QVBoxLayout) -> None:
     max_id_hex = f"0x{tot_ids:04X}"
     sec_full = Section()
     sec_full.set_text(
-        tr("Чтение памяти Kombi VDD (Supplier Level 7)", "Read Kombi VDD memory (Supplier Level 7)"),
+        tr("ui.cluster.kombi.read_kombi_vdd_memory_supplier_level_7"),
         tr(
-            "Извлекает индивидуальный 16-байтовый ключ FD11 Supplier Level 7 через буфер подгрузки NVM, "
-            f"авторизуется на уровень SL 7 (6E FD 11 07) и считывает все {tot_ids} блоков "
-            f"EEL DataFlash (0x0001..{max_id_hex}, включая закрытые блоки WFS5 / иммо / SHE / CP 0x0063..0x006F). "
-            "Работает как напрямую по Komfort CAN, так и через любой шлюз J533 по штатному 11-битному UDS.",
-            "Extracts the personalized 16-byte FD11 Supplier Level 7 key via the NVM staging buffer, "
-            f"authenticates to SL 7 (6E FD 11 07), and reads all {tot_ids} EEL DataFlash "
-            f"blocks (0x0001..{max_id_hex}, including WFS5 / immo / SHE / CP blocks 0x0063..0x006F). "
-            "Works both directly on Komfort CAN and behind any J533 gateway over standard 11-bit UDS.",
+            "ui.cluster.kombi.extracts_personalized_16_byte_fd11_supplier_level",
+            tot_ids=tot_ids,
+            max_id_hex=max_id_hex,
         ),
     )
     if screen.document.via_gateway and native_ok:
         gw_badge = status_readout(
-            tr("Через шлюз J533 (штатный 11-бит UDS SL 7)", "Via J533 gateway (standard 11-bit UDS SL 7)"),
+            tr("ui.cluster.kombi.via_j533_gateway_standard_11_bit_uds"),
             "ok",
         )
         sec_full.head.addWidget(gw_badge, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -58,7 +48,7 @@ def build_read_page(screen: KombiScreen, lay: QVBoxLayout) -> None:
     opts = QGridLayout()
     opts.setHorizontalSpacing(24)
     opts.setVerticalSpacing(6)
-    chk_cf = QCheckBox(tr("CodeFlash (3 МБ, 0x00000000..0x002FFFFF)", "CodeFlash (3 MB, 0x00000000..0x002FFFFF)"))
+    chk_cf = QCheckBox(tr("ui.cluster.kombi.codeflash_3_mb_0x00000000_0x002fffff"))
     chk_cf.setChecked(screen.options.cflash)
     chk_cf.toggled.connect(lambda v: setattr(screen.options, "cflash", bool(v)))
     opts.addWidget(chk_cf, 0, 0)
@@ -66,7 +56,7 @@ def build_read_page(screen: KombiScreen, lay: QVBoxLayout) -> None:
     sec_full.body.addLayout(opts)
 
     btn_full = button(
-        tr("Считать блок (SL 7)", "Read ECU (SL 7)"),
+        tr("common.read_ecu_sl_7"),
         "PrimaryBtn",
         slot=screen._run_full_read,
     )
@@ -81,13 +71,8 @@ def build_extra_page(screen: KombiScreen, lay: QVBoxLayout) -> None:
     fd11_id = (screen.document.dflash_info or {}).get("fd11_identifier") or "—"
     sec = Section()
     sec.set_text(
-        tr("Ключи поставщика FD11 (EEL 0x0063 / 0x0064)", "FD11 Supplier Keys (EEL 0x0063 / 0x0064)"),
-        tr(
-            "Индивидуальные AES-128 ключи панели приборов Kombi VDD, извлечённые через буфер подгрузки NVM "
-            "0xFEDD5508..0xFEDD5543 (NVM Block 0x5C, flg_e = 0x24) на уровне Supplier Level 7.",
-            "Personalized AES-128 supplier keys of the Kombi VDD cluster extracted via the NVM staging buffer "
-            "0xFEDD5508..0xFEDD5543 (NVM Block 0x5C, flg_e = 0x24) at Supplier Level 7.",
-        ),
+        tr("ui.cluster.kombi.fd11_supplier_keys_eel_0x0063_0x0064"),
+        tr("ui.cluster.kombi.personalized_aes_128_supplier_keys_kombi_vdd"),
     )
     grid = QGridLayout()
     grid.setHorizontalSpacing(18)
@@ -95,7 +80,7 @@ def build_extra_page(screen: KombiScreen, lay: QVBoxLayout) -> None:
 
     rows: list[tuple[str, str, bool | None]] = [
         (
-            tr("Идентификатор FD11 (0x0063+0x02, 15 Б)", "FD11 Identifier (0x0063+0x02, 15 B)"),
+            tr("ui.cluster.kombi.fd11_identifier_0x0063_0x02_15_b"),
             fd11_id.upper(),
             True,
         ),

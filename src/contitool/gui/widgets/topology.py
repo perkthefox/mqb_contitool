@@ -75,7 +75,7 @@ class ScanTree(QFrame):
         self.plug.setPixmap(icons.pixmap("plug", theme.TEXT_SECONDARY, 22))
         host.addWidget(self.plug)
         iface = result.interface.upper() if result.interface else "CAN"
-        host.addWidget(hint(f"{iface}   ·   " + tr("500 кбит/с", "500 kbit/s")), 1)
+        host.addWidget(hint(f"{iface}   ·   " + tr("common.500_kbit_s")), 1)
         rows.addLayout(host)
         group = QButtonGroup(self)
         for i, ecu in enumerate(result.ecus):

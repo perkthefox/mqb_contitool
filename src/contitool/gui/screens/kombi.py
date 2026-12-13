@@ -36,7 +36,7 @@ from contitool.gui.screens.fpke import FpkeScreen, _fpke_nav_title
 from contitool.gui.widgets.fields import dump_size, ledger_row
 from contitool.gui.widgets.page import clear_layout, set_pill
 from contitool.gui.worker import OperationRunner
-from contitool.i18n import tr
+from contitool.i18n import grouped_number, tr
 
 KOMBI_REQUIRED_DUMPS = (
     ("dflash", "DataFlash (EEL)"),
@@ -48,7 +48,7 @@ KOMBI_OPTIONAL_DUMPS = (("cflash", "CodeFlash (3 MB)"),)
 
 def _kombi_nav_title(key: str) -> str:
     if key == "extra":
-        return tr("Ключи FD11 (SL 7)", "FD11 keys (SL 7)")
+        return tr("ui.kombi.fd11_keys_sl_7")
     return _fpke_nav_title(key)
 
 
@@ -132,10 +132,7 @@ class KombiScreen(FpkeScreen):
             data = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(data, dict) or "immo" not in data:
                 raise ValueError(
-                    tr(
-                        f"Файл «{path.name}» не является паспортом иммобилайзера ContiTool JSON.",
-                        f"File “{path.name}” is not a ContiTool Immo passport JSON.",
-                    )
+                    tr("ui.cluster.transfer.file_path_name_not_contitool_immo_passport", path_name=path.name)
                 )
             self.transfer.donor_path = path
             self.transfer.donor_dflash = None
@@ -163,10 +160,11 @@ class KombiScreen(FpkeScreen):
             else:
                 raise ValueError(
                     tr(
-                        f"Файл «{path.name}» ({len(raw)} Б) не является валидным дампом DataFlash Kombi "
-                        f"(65 536 Б / 32 768 Б / 9 533 Б / 8 334 Б) или FPK_E.",
-                        f"File “{path.name}” ({len(raw)} B) is not a valid Kombi "
-                        f"(65,536 B / 32,768 B / {KOMBI_EEL_LOGICAL_SIZE:,} B / {KOMBI_EEL_2220_LOGICAL_SIZE:,} B) or FPK_E DataFlash dump.",
+                        "ui.kombi.file_path_name_raw_count_b_not",
+                        path_name=path.name,
+                        raw_count=len(raw),
+                        kombi_eel_logical_size=grouped_number(KOMBI_EEL_LOGICAL_SIZE),
+                        kombi_eel_2220_logical_size=grouped_number(KOMBI_EEL_2220_LOGICAL_SIZE),
                     )
                 )
             self.transfer.recipient_path = path
@@ -212,7 +210,7 @@ class KombiScreen(FpkeScreen):
             sys_txt = f"{sys_txt} • {odx_txt}"
         self.lbl_sys.set_path(sys_txt)
         if self.document.via_gateway:
-            self.pill_source.setText(tr("Через шлюз J533 (UDS SL 7)", "Via J533 gateway (UDS SL 7)"))
+            self.pill_source.setText(tr("ui.kombi.via_j533_gateway_uds_sl_7"))
 
     def _refresh_nav(self) -> None:
         super()._refresh_nav()
@@ -243,14 +241,14 @@ class KombiScreen(FpkeScreen):
                 )
                 sz_lbl = dump_size(p)
                 if is_edited:
-                    val = tr(f"{sz_lbl} • изменён", f"{sz_lbl} • edited")
+                    val = tr("ui.kombi.sz_lbl_edited", sz_lbl=sz_lbl)
                     tone = "warn"
                 else:
                     val = f"{sz_lbl} ✓"
                     tone = "ok"
                 self.ledger.addWidget(ledger_row(disp_label, val, tone, str(p)))
             else:
-                self.ledger.addWidget(ledger_row(disp_label, tr("не считан", "not read"), "muted"))
+                self.ledger.addWidget(ledger_row(disp_label, tr("common.not_read"), "muted"))
         for kind, label in KOMBI_OPTIONAL_DUMPS:
             p = self.document.files.get(kind)
             if p is not None and p.is_file():

@@ -82,7 +82,7 @@ from contitool.core.elv_spc import (
     elv_spc_refuse_foreign_variant,
     elv_spc_require_variant,
 )
-from contitool.i18n import tr
+from contitool.i18n import localized, source_pair, source_text, tr
 from contitool.progress import NULL_REPORTER, OperationReporter
 
 # Exact RX IDs from 2B ELV on Komfort CAN (ch0) for J533 gateway bridge GAFL filter
@@ -222,10 +222,10 @@ class ElvCanLink(J533CanLink):
                     detail = f" ({refusal})" if refusal else ""
                     raise TimeoutError(
                         tr(
-                            f"Адаптер D-PDU не смог открыть аппаратный канал UDS ISO-TP для 2B ELV "
-                            f"(0x{self.UDS_TX_ID:03X} → 0x{self.UDS_RX_ID:03X}){detail}.",
-                            f"D-PDU adapter could not open a hardware UDS ISO-TP link for 2B ELV "
-                            f"(0x{self.UDS_TX_ID:03X} → 0x{self.UDS_RX_ID:03X}){detail}.",
+                            "can.elv.d_pdu_adapter_could_not_open_hardware",
+                            uds_tx_id=f'{self.UDS_TX_ID:03X}',
+                            uds_rx_id=f'{self.UDS_RX_ID:03X}',
+                            detail=detail,
                         )
                     )
                 return super().request_uds(
@@ -466,8 +466,10 @@ class ElvCanLink(J533CanLink):
                 if len(data) < length:
                     raise TimeoutError(
                         tr(
-                            f"Короткий ответ чтения памяти ELV по адресу 0x{addr:08X}: получено {len(data)} из {length} Б",
-                            f"Short ELV memory read reply at 0x{addr:08X}: got {len(data)} of {length} bytes",
+                            "can.elv.short_elv_memory_read_reply_0x_addr",
+                            addr=f'{addr:08X}',
+                            data_count=len(data),
+                            length=length,
                         )
                     )
                 return data[:length]
@@ -476,10 +478,7 @@ class ElvCanLink(J533CanLink):
                 if not _is_in_memory_bus(self):
                     time.sleep(0.01)
         raise TimeoutError(
-            tr(
-                f"Нет ответа от ELV на чтение памяти 0x{addr:08X} (0x1BFD8A0B → 0x1BFD8A0A): {last_exc}",
-                f"No reply from ELV for memory read at 0x{addr:08X} (0x1BFD8A0B → 0x1BFD8A0A): {last_exc}",
-            )
+            tr("can.elv.no_reply_elv_memory_read_0x_addr", addr=f'{addr:08X}', last_exc=last_exc)
         )
 
     def read_dflash_32k(
@@ -493,8 +492,8 @@ class ElvCanLink(J533CanLink):
         if passport is not None:
             elv_spc_refuse_foreign_variant(
                 passport,
-                action_ru="чтение 32 КБ Data Flash по адресу 0xFCFF8000 отменено.",
-                action_en="the 32 KB Data Flash read at 0xFCFF8000 was cancelled.",
+                action_ru=source_text("labels.can.elv.32_kb_data_flash_read_0xfcff8000_was", "ru"),
+                action_en=source_text("labels.can.elv.32_kb_data_flash_read_0xfcff8000_was", "en"),
             )
         out = bytearray(ELV_DFLASH_COMPACT_SIZE)
         total_chunks = ELV_DFLASH_COMPACT_SIZE // 8
@@ -523,30 +522,19 @@ class ElvCanLink(J533CanLink):
                 pn = str((passport or {}).get("part_number") or "").strip()
                 sw = str((passport or {}).get("sw_version") or "").strip()
                 if pn and sw:
-                    unit_ru = f" {pn} (ПО {sw})"
-                    unit_en = f" {pn} (SW {sw})"
+                    unit = tr("can.elv.pn_sw_sw", pn=pn, sw=sw)
                 elif pn:
-                    unit_ru = f" {pn}"
-                    unit_en = f" {pn}"
+                    unit = f' {pn}'
                 elif sw:
-                    unit_ru = f" (ПО {sw})"
-                    unit_en = f" (SW {sw})"
+                    unit = tr("can.elv.sw_sw", sw=sw)
                 else:
-                    unit_ru = ""
-                    unit_en = ""
+                    unit = ''
                 raise RuntimeError(
                     tr(
-                        f"Блок 2B ELV{unit_ru} вернул одни нули (0x00) на чтение памяти 0x1BFD8A0B → 0x1BFD8A0A "
-                        f"(магия «42B», адреса Pool 0 0x{ELV_DFLASH_BASE_ADDR:08X} и Pool 1 "
-                        f"0x{ELV_DFLASH_BASE_ADDR + pool1_base_off:08X}) — чтение прервано досрочно. "
-                        "Прошивка этого блока либо блокирует чтение памяти по CAN, либо использует другую "
-                        "магию/адрес чтения, либо построена на другом MCU, отличном от проверенного "
-                        "Marquardt 3Q0 905 861 (ПО 0032).",
-                        f"2B ELV unit{unit_en} returned all zeros (0x00) on memory read 0x1BFD8A0B → 0x1BFD8A0A "
-                        f"(magic “42B”, Pool 0 0x{ELV_DFLASH_BASE_ADDR:08X} and Pool 1 "
-                        f"0x{ELV_DFLASH_BASE_ADDR + pool1_base_off:08X}) — read aborted early. "
-                        "This unit's firmware either blocks memory readout over CAN, uses a different dev-read "
-                        "magic/address, or uses a different MCU than the verified Marquardt 3Q0 905 861 (SW 0032).",
+                        "can.elv.2b_elv_unit_unit_returned_all_zeros",
+                        unit=unit,
+                        elv_dflash_base_addr=f'{ELV_DFLASH_BASE_ADDR:08X}',
+                        elv_dflash_base_addr_2=f'{ELV_DFLASH_BASE_ADDR + pool1_base_off:08X}',
                     )
                 )
 
@@ -565,7 +553,7 @@ class ElvCanLink(J533CanLink):
                     (idx + 1) * 8,
                     ELV_DFLASH_COMPACT_SIZE,
                     unit="B",
-                    detail=tr("Чтение Data Flash ELV", "Reading ELV Data Flash"),
+                    detail=tr("can.elv.reading_elv_data_flash"),
                 )
         if not in_mem:
             with contextlib.suppress(*TRANSPORT_ERRORS):
@@ -600,14 +588,8 @@ class ElvCanLink(J533CanLink):
         if not any(probe):
             raise RuntimeError(
                 tr(
-                    f"Блок ELV вернул одни нули (0x00) на чтение памяти 0x1BFD8A0B → 0x1BFD8A0A "
-                    f"по адресу 0x{ELV_SPC_DFLASH_BASE_ADDR:08X} — чтение прервано досрочно. "
-                    "Стёртая Data Flash читается как 0xFF, поэтому нули означают либо блокировку "
-                    "чтения памяти прошивкой, либо неверный вариант блока.",
-                    f"ELV returned all zeros (0x00) for memory read 0x1BFD8A0B → 0x1BFD8A0A at "
-                    f"0x{ELV_SPC_DFLASH_BASE_ADDR:08X} — read aborted early. An erased Data Flash "
-                    "reads back as 0xFF, so zeros mean either firmware blocks memory readout or the "
-                    "unit variant is wrong.",
+                    "can.elv.elv_returned_all_zeros_0x00_memory_read",
+                    elv_spc_dflash_base_addr=f'{ELV_SPC_DFLASH_BASE_ADDR:08X}',
                 )
             )
 
@@ -625,7 +607,7 @@ class ElvCanLink(J533CanLink):
                     (idx + 1) * 8,
                     ELV_SPC_DFLASH_SIZE,
                     unit="B",
-                    detail=tr("Чтение Data Flash ELV (SPC560D)", "Reading ELV Data Flash (SPC560D)"),
+                    detail=tr("can.elv.reading_elv_data_flash_spc560d"),
                 )
         if not in_mem:
             with contextlib.suppress(*TRANSPORT_ERRORS):
@@ -635,12 +617,7 @@ class ElvCanLink(J533CanLink):
 
 def _warn_dpdu_29bit_elv(reporter: OperationReporter) -> None:
     reporter.warning(
-        tr(
-            "29-битный режим D-PDU RawMode для чтения Data Flash / WFS5 блока 2B ELV не проверен на реальном "
-            "оборудовании; рекомендуется нативный CAN-адаптер (CANable / gs_usb / PCAN / SocketCAN).",
-            "29-bit D-PDU RawMode for 2B ELV Data Flash / WFS5 operations is unverified on hardware; "
-            "a native CAN adapter (CANable / gs_usb / PCAN / SocketCAN) is recommended.",
-        )
+        tr("can.elv.29_bit_d_pdu_rawmode_2b_elv")
     )
 
 
@@ -673,14 +650,7 @@ def _managed_elv_session(
                 bool(getattr(link.bus, "uds_only", False)) or bool(getattr(link.bus, "nonraw", None))
             ):
                 raise RuntimeError(
-                    tr(
-                        "Для прямого подключения к 2B ELV на столе (кадр 0x3DC Gateway_71 / 29-битное чтение Data Flash / "
-                        "WFS5 0x01A/0x01B) требуется адаптер с raw CAN — текущий адаптер D-PDU работает только в режиме "
-                        "UDS ISO-TP / фиксированных ID.",
-                        "Direct bench operations on 2B ELV (raw 0x3DC Gateway_71 / 29-bit Data Flash read / "
-                        "WFS5 0x01A/0x01B) require a raw-CAN adapter — the current D-PDU adapter only supports "
-                        "UDS ISO-TP / fixed-ID mode.",
-                    )
+                    tr("can.elv.direct_bench_operations_2b_elv_raw_0x3dc")
                 )
             if not needs_raw_komfort and link._should_use_hw_uds():
                 with link.uds_session() as active:
@@ -689,12 +659,10 @@ def _managed_elv_session(
                         detail = f" ({refusal})" if refusal else ""
                         raise RuntimeError(
                             tr(
-                                f"Адаптер D-PDU не смог открыть аппаратный канал UDS ISO-TP для 2B ELV "
-                                f"(0x{link.UDS_TX_ID:03X} → 0x{link.UDS_RX_ID:03X}){detail}. "
-                                "Проверьте питание ELV и шлюза или используйте адаптер с raw CAN.",
-                                f"D-PDU adapter could not open a hardware UDS ISO-TP link for 2B ELV "
-                                f"(0x{link.UDS_TX_ID:03X} → 0x{link.UDS_RX_ID:03X}){detail}. "
-                                "Check ELV and gateway power or use a raw-CAN adapter.",
+                                "can.elv.d_pdu_adapter_could_not_open_hardware_2",
+                                uds_tx_id=f'{link.UDS_TX_ID:03X}',
+                                uds_rx_id=f'{link.UDS_RX_ID:03X}',
+                                detail=detail,
                             )
                         )
                     yield link, False
@@ -707,14 +675,7 @@ def _managed_elv_session(
     if not gateway_bridge:
         raise RuntimeError(
             bridge_error_msg
-            or tr(
-                "Чтение 32 КБ Data Flash ELV (29-бит 0x1BFD8A0B → 0x1BFD8A0A) через шлюз требует шлюз "
-                "Continental 3Q0 907 530 и адаптер с raw CAN для прозрачного RAM-моста ch3 ↔ ch0 — "
-                "либо прямое подключение к шине CAN Komfort ELV (T4: Pin 1 CAN-H / Pin 2 CAN-L).",
-                "Reading 32 KB ELV Data Flash (29-bit 0x1BFD8A0B → 0x1BFD8A0A) behind a gateway requires a "
-                "Continental 3Q0 907 530 gateway and a raw-CAN adapter for the transparent ch3 ↔ ch0 bridge — "
-                "or direct connection to ELV Komfort CAN (T4: Pin 1 CAN-H / Pin 2 CAN-L).",
-            )
+            or tr("can.elv.reading_32_kb_elv_data_flash_29")
         )
 
     if interface == "dpdu":
@@ -754,12 +715,7 @@ def _read_elv_passport_and_status(
             ok, in_bl = link.probe_uds_channel(timeout=1.1)
         if not ok:
             raise RuntimeError(
-                tr(
-                    "Блокиратор руля ELV (2B, 0x731 → 0x79B) не отвечает по CAN. Проверьте питание +12 В (Pin 3), "
-                    "массу (Pin 4), CAN-H / CAN-L (Pin 1 / Pin 2) и терминатор 120 Ом.",
-                    "Steering column lock ELV (2B, 0x731 → 0x79B) did not answer on CAN. Check +12 V (Pin 3), "
-                    "GND (Pin 4), CAN-H / CAN-L (Pin 1 / Pin 2), and 120 Ω termination.",
-                )
+                tr("can.elv.steering_column_lock_elv_2b_0x731_0x79b")
             )
 
     passport: dict[str, Any] = {
@@ -884,10 +840,7 @@ def _verify_live_02f9(
         return {
             "verified": False,
             "match": False,
-            "reason": tr(
-                "Отсутствуют данные FAZIT / 02ED / 02EE для проверки 02F9",
-                "Missing FAZIT / 02ED / 02EE for 02F9 check",
-            ),
+            "reason": tr("can.elv.missing_fazit_02ed_02ee_02f9_check"),
         }
 
     try:
@@ -901,8 +854,9 @@ def _verify_live_02f9(
             "verified": False,
             "match": False,
             "reason": tr(
-                f"Короткий ответ 02E0 ({len(c_diag)} Б) или 02F9 ({len(resp_02f9)} Б)",
-                f"Short 02E0 ({len(c_diag)}B) or 02F9 ({len(resp_02f9)}B) response",
+                "can.elv.short_02e0_c_diag_count_b_02f9",
+                c_diag_count=len(c_diag),
+                resp_02f9_count=len(resp_02f9),
             ),
         }
 
@@ -999,10 +953,7 @@ def _send_02e1_reset_idac(link: ElvCanLink, k5: bytes) -> tuple[bytes, bytes]:
     c_diag = link.request_uds(b"\x22\x02\xe0", 0x62, timeout=1.5)[3:7]
     if len(c_diag) != 4 or c_diag == b"\x00\x00\x00\x00":
         raise RuntimeError(
-            tr(
-                f"Некорректный челлендж DID 0x02E0: {c_diag.hex().upper()}",
-                f"Invalid DID 0x02E0 challenge: {c_diag.hex().upper()}",
-            )
+            tr("can.elv.invalid_did_0x02e0_challenge_c_diag", c_diag=c_diag.hex().upper())
         )
     cmd, arg = ELV_CMD_RESET_IDAC
     payload_4 = elv_build_02e1_payload(k5, c_diag, cmd=cmd, arg=arg)
@@ -1114,10 +1065,7 @@ def _recover_idp_via_wfs5_casc(
         return {
             "ok": False,
             "reason": "no_raw_komfort",
-            "message": tr(
-                "Чтение IDp (MAC ELV) по 0x01B/0x01A требует прямого подключения к Komfort CAN или RAM-моста J533.",
-                "Reading IDp (ELV MAC) via 0x01B/0x01A requires direct Komfort CAN or a J533 RAM bridge.",
-            ),
+            "message": tr("can.elv.reading_idp_elv_mac_via_0x01b_0x01a"),
         }
 
     if mode != 2:
@@ -1125,8 +1073,8 @@ def _recover_idp_via_wfs5_casc(
             "ok": False,
             "reason": "not_adapted_mode",
             "message": tr(
-                f"Протокол WFS5 0x01B/0x01A активен только в режиме Adapted (Mode 2), текущий режим: {elv_mode_label(mode)}.",
-                f"WFS5 0x01B/0x01A handshake requires Adapted mode (Mode 2); current mode: {elv_mode_label(mode)}.",
+                "can.elv.wfs5_0x01b_0x01a_handshake_requires_adapted_mode",
+                elv_mode_label=elv_mode_label(mode),
             ),
         }
 
@@ -1134,10 +1082,7 @@ def _recover_idp_via_wfs5_casc(
         return {
             "ok": False,
             "reason": "bolt_unlocked",
-            "message": tr(
-                "Ригель ELV открыт (0xC3): в ПО 0032 обмен 0x01B 'casc' → 0x01A Type 3 (возврат IDp) работает только при закрытом ригеле (0x5A).",
-                "ELV steering bolt is unlocked (0xC3): in SW 0032, 0x01B 'casc' → 0x01A Type 3 (IDp reply) only runs when the bolt is locked (0x5A).",
-            ),
+            "message": tr("can.elv.elv_steering_bolt_unlocked_0xc3_sw_0032"),
         }
 
     cand_idac_b: bytes | None = (
@@ -1173,28 +1118,23 @@ def _recover_idp_via_wfs5_casc(
                 return {
                     "ok": False,
                     "reason": "no_01a_reply",
-                    "message": tr(
-                        "ELV не ответила кадром 0x01A Type 3 на запрос 0x01B (проверьте Komfort CAN / RAM-мост и состояние ригеля 0x5A).",
-                        "ELV did not reply with 0x01A Type 3 to 0x01B probe (check Komfort CAN / RAM bridge and locked bolt 0x5A).",
-                    ),
+                    "message": tr("can.elv.elv_did_not_reply_0x01a_type_3_3"),
                 }
             if p1["state_byte"] == 0x00:
                 return {
                     "ok": False,
                     "reason": "bolt_unlocked_or_key_rejected",
                     "state_byte": p1["state_byte"],
-                    "message": tr(
-                        "ELV вернула 0x01A Type 3 со статусом 0x00 — вероятно, ригель открыт (0xC3) либо не совпали K_5 / PowerClass.",
-                        "ELV replied 0x01A Type 3 with status 0x00 — steering bolt is likely unlocked (0xC3) or K_5 / PowerClass did not match.",
-                    ),
+                    "message": tr("can.elv.elv_replied_0x01a_type_3_status_0x00_3"),
                 }
             return {
                 "ok": False,
                 "reason": "idac_mismatch",
                 "state_byte": p1["state_byte"],
                 "message": tr(
-                    f"Указанный IDac ({cand_idac_b.hex().upper()}) не совпал с привязанной к этой ELV приборной панелью (статус 0x01A: 0x{p1['state_byte']:02X}).",
-                    f"Supplied IDac ({cand_idac_b.hex().upper()}) did not match the cluster paired to this ELV (0x01A status: 0x{p1['state_byte']:02X}).",
+                    "can.elv.supplied_idac_cand_idac_b_did_not",
+                    cand_idac_b=cand_idac_b.hex().upper(),
+                    state_byte=f"{p1['state_byte']:02X}",
                 ),
             }
 
@@ -1203,10 +1143,7 @@ def _recover_idp_via_wfs5_casc(
         return {
             "ok": False,
             "reason": "idac_locked_need_idac_or_reset",
-            "message": tr(
-                "ELV привязана к приборной панели (IDac = 0xAA). Укажите известный IDac (4 HEX) для read-only чтения IDp либо разрешите сброс IDac (2E 02E1).",
-                "ELV is locked to a cluster (IDac = 0xAA). Supply the known cluster IDac (4 hex) for read-only IDp read, or allow IDac reset (2E 02E1).",
-            ),
+            "message": tr("can.elv.elv_locked_cluster_idac_0xaa_supply_known"),
         }
 
     # Read-only preflight before any 2E 02E1 reset: never clear a locked IDac if the 0x01B/0x01A
@@ -1238,10 +1175,7 @@ def _recover_idp_via_wfs5_casc(
                 "ok": False,
                 "reason": "no_01a_reply",
                 "mutated": False,
-                "message": tr(
-                    "ELV не ответила кадром 0x01A Type 3 на предварительный запрос 0x01B — сброс IDac (2E 02E1) отменён.",
-                    "ELV did not reply with 0x01A Type 3 to preflight 0x01B probe — IDac reset (2E 02E1) aborted.",
-                ),
+                "message": tr("can.elv.elv_did_not_reply_0x01a_type_3_2"),
             }
         if preflight["state_byte"] == 0x00:
             return {
@@ -1249,19 +1183,13 @@ def _recover_idp_via_wfs5_casc(
                 "reason": "bolt_unlocked_or_key_rejected",
                 "state_byte": preflight["state_byte"],
                 "mutated": False,
-                "message": tr(
-                    "ELV вернула 0x01A Type 3 со статусом 0x00 (ригель открыт 0xC3 либо неверный K_5/PowerClass) — сброс IDac (2E 02E1) отменён.",
-                    "ELV replied 0x01A Type 3 with status 0x00 (steering bolt unlocked 0xC3 or wrong K_5/PowerClass) — IDac reset (2E 02E1) aborted.",
-                ),
+                "message": tr("can.elv.elv_replied_0x01a_type_3_status_0x00_2"),
             }
 
     did_reset_before = False
     if idac_locked is not False:
         reporter.info(
-            tr(
-                "Сброс старой привязки приборки (2E 02E1: 0xAA → 0x00) перед чтением IDp…",
-                "Resetting old cluster pairing (2E 02E1: 0xAA → 0x00) before reading IDp…",
-            )
+            tr("can.elv.resetting_old_cluster_pairing_2e_02e1_0xaa")
         )
         _send_02e1_reset_idac(link, k5)
         did_reset_before = True
@@ -1308,10 +1236,7 @@ def _recover_idp_via_wfs5_casc(
             except Exception as exc:  # noqa: BLE001
                 restore_ok = False
                 reporter.warning(
-                    tr(
-                        f"Не удалось вернуть IDac в состояние автообучения (0x00) после чтения IDp: {exc}",
-                        f"Failed to restore IDac back to auto-learn (0x00) after reading IDp: {exc}",
-                    )
+                    tr("can.elv.failed_restore_idac_back_auto_learn_0x00", exc=exc)
                 )
 
     if idp_found:
@@ -1330,21 +1255,15 @@ def _recover_idp_via_wfs5_casc(
 
     st_b = last_probe.get("state_byte")
     if not last_probe.get("replied"):
-        msg = tr(
-            "ELV не ответила кадром 0x01A Type 3 при чтении IDp (проверьте Komfort CAN / RAM-мост и состояние ригеля 0x5A).",
-            "ELV did not reply with 0x01A Type 3 during IDp read (check Komfort CAN / RAM bridge and locked bolt 0x5A).",
-        )
+        msg = tr("can.elv.elv_did_not_reply_0x01a_type_3")
         reason = "no_01a_reply"
     elif st_b == 0x00:
-        msg = tr(
-            "ELV вернула 0x01A Type 3 со статусом 0x00 — чтение IDp по 0x01B/0x01A работает только при закрытом ригеле (0x5A).",
-            "ELV replied 0x01A Type 3 with status 0x00 — IDp readout via 0x01B/0x01A requires a locked steering bolt (0x5A).",
-        )
+        msg = tr("can.elv.elv_replied_0x01a_type_3_status_0x00")
         reason = "bolt_unlocked_or_key_rejected"
     else:
         msg = tr(
-            f"Не удалось подтвердить IDp по обмену 0x01B/0x01A (статус 0x01A: {f'0x{st_b:02X}' if st_b is not None else 'нет'}).",
-            f"Could not verify IDp via 0x01B/0x01A handshake (0x01A status: {f'0x{st_b:02X}' if st_b is not None else 'none'}).",
+            "can.elv.could_not_verify_idp_via_0x01b_0x01a",
+            state=(f'0x{st_b:02X}' if st_b is not None else tr("common.none")),
         )
         reason = "wfs5_probe_failed"
     return {
@@ -1458,12 +1377,7 @@ def _try_recover_block34_from_ram(
     diag["stage2_tried"] = True
     in_mem = _is_in_memory_bus(link)
     reporter.info(
-        tr(
-            "Пассивный буфер EEH в RAM уже перезаписан Блоком 33 — выполняем штатный сброс UDS 11 02 "
-            "для чтения Block 34 в окне инициализации (с проверкой 22 02F9)…",
-            "Resting EEH RAM scratch buffer was overwritten by Block 33 — performing standard UDS 11 02 "
-            "KeyOffOnReset to read Block 34 during startup initialization (verified via 22 02F9)…",
-        )
+        tr("can.elv.resting_eeh_ram_scratch_buffer_was_overwritten")
     )
 
     # Ensure live UDS reference DIDs (F190 / 02ED / 02EE) are available for cross-checks
@@ -1574,12 +1488,7 @@ def _try_recover_block34_from_ram(
             except UdsNegativeResponse as exc:
                 diag["reset_nrc"] = f"0x{exc.nrc:02X}"
                 reporter.warning(
-                    tr(
-                        f"Сброс UDS 11 02 отклонён блоком ELV (NRC 0x{exc.nrc:02X}) — "
-                        "чтение Block 34 в окне инициализации пропущено (проверьте: двигатель заглушен, скорость = 0).",
-                        f"ELV rejected UDS 11 02 KeyOffOnReset (NRC 0x{exc.nrc:02X}) — "
-                        "post-reset Block 34 read skipped (check: engine stopped, vehicle speed = 0).",
-                    )
+                    tr("can.elv.elv_rejected_uds_11_02_keyoffonreset_nrc", nrc=f'{exc.nrc:02X}')
                 )
                 return None, None, diag
             except (*TRANSPORT_ERRORS, UnexpectedUdsResponse) as exc:
@@ -1752,15 +1661,14 @@ def _try_recover_block34_from_ram(
 def _dflash_integrity_error(parsed: dict[str, Any], *, action_ru: str, action_en: str) -> RuntimeError:
     """Build a fail-closed DFLASH CRC error with a bilingual `seed10` hint if encrypted blocks failed."""
     msg = tr(
-        f"Ошибка целостности считанного Data Flash ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRC) — {action_ru}",
-        f"DFLASH integrity check failed ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRCs) — {action_en}",
+        "can.elv.dflash_integrity_check_failed_crc_valid_count",
+        crc_valid_count=parsed['crc_valid_count'],
+        crc_total_count=parsed['crc_total_count'],
+        action=localized(action_ru, action_en),
     )
     if not parsed.get("encrypted_crc_ok", True):
         sep = "" if msg.endswith(".") else "."
-        msg += tr(
-            f"{sep} AES-блоки не расшифрованы из-за нестандартного seed10 — укажите известный ключ K_5 из приборной панели (или --current-k5).",
-            f"{sep} AES-encrypted blocks could not be decrypted due to a custom seed10 — supply the known cluster K_5 (or --current-k5).",
-        )
+        msg += tr("can.elv.sep_aes_encrypted_blocks_could_not_be", sep=sep)
     return RuntimeError(msg)
 
 
@@ -1780,7 +1688,7 @@ def can_elv_status(
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
     """Read live UDS passport, WFS5/actuator status DIDs, and optionally DTCs from `2B ELV`."""
-    reporter.step(1, 1, tr("Чтение паспорта и статуса ELV (2B)", "Reading ELV (2B) passport & status"))
+    reporter.step(1, 1, tr("can.elv.reading_elv_2b_passport_status"))
     with _managed_elv_session(
         port,
         interface=interface,
@@ -1822,7 +1730,7 @@ def can_elv_clear_dtc(
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
     """Clear all fault codes (`UDS 14 FF FF FF`) on `2B ELV` and re-read active DTCs."""
-    reporter.step(1, 2, tr("Очистка ошибок ELV (14 FF FF FF)", "Clearing ELV fault codes (14 FF FF FF)"))
+    reporter.step(1, 2, tr("can.elv.clearing_elv_fault_codes_14_ff_ff"))
     with _managed_elv_session(
         port,
         interface=interface,
@@ -1839,9 +1747,9 @@ def can_elv_clear_dtc(
             link.send_elv_wake_burst(count=4)
             ok, _ = link.probe_uds_channel(timeout=1.1)
         if not ok:
-            raise RuntimeError(tr("ELV (2B) не отвечает по UDS", "ELV (2B) is not responding to UDS"))
+            raise RuntimeError(tr("can.elv.elv_2b_not_responding_uds"))
         link.request_uds(b"\x14\xff\xff\xff", 0x54, timeout=2.0)
-        reporter.step(2, 2, tr("Проверка оставшихся ошибок", "Checking remaining DTCs"))
+        reporter.step(2, 2, tr("can.elv.checking_remaining_dtcs"))
         remaining = _read_elv_dtcs_in_session(link)
     return {
         "cleared": True,
@@ -1892,13 +1800,13 @@ def can_elv_read_dflash(
         needs_raw_komfort=True,
         reporter=reporter,
     ) as (link, used_bridge):
-        reporter.step(1, 3, tr("Чтение паспорта и статуса ELV", "Reading ELV passport & status"))
+        reporter.step(1, 3, tr("can.elv.reading_elv_passport_status"))
         passport, status, raw_dids, dtcs = _read_elv_passport_and_status(link, read_dtcs=read_dtcs)
         prof = elv_detect_profile(passport)
         if prof["warning"]:
             reporter.warning(prof["warning"])
 
-        reporter.step(2, 3, tr("Чтение Data Flash ELV (32 КБ по CAN)", "Reading ELV Data Flash (32 KB over CAN)"))
+        reporter.step(2, 3, tr("can.elv.reading_elv_data_flash_32_kb_over"))
         dflash_bytes = link.read_dflash_32k(reporter=reporter, passport=passport)
         parsed = elv_parse_dflash(dflash_bytes, seed10=eff_seed10)
         if parsed.get("seed10_detected"):
@@ -1906,19 +1814,23 @@ def can_elv_read_dflash(
             if eff_seed10 is not None:
                 reporter.info(
                     tr(
-                        f"Применён ключ seed10 ({seed10_hex}) — расшифровка и CRC проверены ({parsed['crc_valid_count']}/{parsed['crc_total_count']})",
-                        f"Applied PFLASH/explicit seed10 ({seed10_hex}) — decryption and CRCs verified ({parsed['crc_valid_count']}/{parsed['crc_total_count']})",
+                        "can.elv.applied_pflash_explicit_seed10_seed10_hex",
+                        seed10_hex=seed10_hex,
+                        crc_valid_count=parsed['crc_valid_count'],
+                        crc_total_count=parsed['crc_total_count'],
                     )
                 )
             else:
                 reporter.info(
                     tr(
-                        f"Автоматически определён нестандартный seed10 ({seed10_hex}) — расшифровка и CRC проверены ({parsed['crc_valid_count']}/{parsed['crc_total_count']})",
-                        f"Non-default uniform seed10 ({seed10_hex}) auto-detected and verified ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRCs)",
+                        "can.elv.non_default_uniform_seed10_seed10_hex_auto",
+                        seed10_hex=seed10_hex,
+                        crc_valid_count=parsed['crc_valid_count'],
+                        crc_total_count=parsed['crc_total_count'],
                     )
                 )
 
-        reporter.step(3, 3, tr("Проверка CRC-32 (47/47) и криптоподписи 02F9", "Verifying CRC-32 (47/47) and live 02F9 MAC"))
+        reporter.step(3, 3, tr("can.elv.verifying_crc_32_47_47_live_02f9"))
         check_02f9: dict[str, Any] = {"verified": False, "match": False}
         b34 = parsed["block34"]
         slot_a_hex = str(b34.get("slot_a_hex") or "")
@@ -1929,15 +1841,16 @@ def can_elv_read_dflash(
                 if check_02f9.get("match"):
                     reporter.info(
                         tr(
-                            f"Криптоподпись 22 02F9 подтверждена ({check_02f9['actual_mac_hex']}) — ключ Slot A / K_5 верен",
-                            f"Live 22 02F9 MAC verified ({check_02f9['actual_mac_hex']}) — Slot A / K_5 key confirmed",
+                            "can.elv.live_22_02f9_mac_verified_actual_mac",
+                            actual_mac_hex=check_02f9['actual_mac_hex'],
                         )
                     )
                 elif check_02f9.get("verified"):
                     reporter.warning(
                         tr(
-                            f"Несовпадение 22 02F9 MAC: ожидалось {check_02f9['expected_mac_hex']}, получено {check_02f9['actual_mac_hex']}",
-                            f"22 02F9 MAC mismatch: expected {check_02f9['expected_mac_hex']}, got {check_02f9['actual_mac_hex']}",
+                            "can.elv.22_02f9_mac_mismatch_expected_expected_mac",
+                            expected_mac_hex=check_02f9['expected_mac_hex'],
+                            actual_mac_hex=check_02f9['actual_mac_hex'],
                         )
                     )
         else:
@@ -1960,29 +1873,27 @@ def can_elv_read_dflash(
                 check_02f9["ram_recovered"] = True
                 reporter.warning(
                     tr(
-                        f"Зашифрованные блоки Data Flash не прошли CRC-32 ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRC) "
-                        "из-за нестандартного ключа seed10 в PFLASH.",
-                        f"Encrypted Data Flash blocks failed CRC-32 ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRCs) "
-                        "due to a custom PFLASH seed10 key.",
+                        "can.elv.encrypted_data_flash_blocks_failed_crc_32",
+                        crc_valid_count=parsed['crc_valid_count'],
+                        crc_total_count=parsed['crc_total_count'],
                     )
                 )
                 if ram_rec.get("source") == "ram_boot_window_1102":
                     n_rst = int(ram_rec.get("resets_used") or 1)
                     reporter.info(
                         tr(
-                            f"Ключ K_5 (Block 34) считан из RAM в окне инициализации после UDS 11 02 "
-                            f"(сбросов: {n_rst}, адрес {ram_rec['addr_hex']}) и подтверждён криптоподписью 22 02F9 ({check_02f9['actual_mac_hex']}).",
-                            f"K_5 (Block 34) recovered from RAM during post-UDS 11 02 startup window "
-                            f"(resets: {n_rst}, {ram_rec['addr_hex']}) and confirmed via 22 02F9 MAC ({check_02f9['actual_mac_hex']}).",
+                            "can.elv.k_5_block_34_recovered_ram_during",
+                            n_rst=n_rst,
+                            addr_hex=ram_rec['addr_hex'],
+                            actual_mac_hex=check_02f9['actual_mac_hex'],
                         )
                     )
                 else:
                     reporter.info(
                         tr(
-                            f"Ключ K_5 (Block 34) восстановлен из рабочего буфера EEH в RAM ({ram_rec['addr_hex']}) "
-                            f"и подтверждён криптоподписью 22 02F9 ({check_02f9['actual_mac_hex']}).",
-                            f"K_5 (Block 34) recovered from live EEH RAM buffer ({ram_rec['addr_hex']}) "
-                            f"and confirmed via 22 02F9 MAC ({check_02f9['actual_mac_hex']}).",
+                            "can.elv.k_5_block_34_recovered_live_eeh",
+                            addr_hex=ram_rec['addr_hex'],
+                            actual_mac_hex=check_02f9['actual_mac_hex'],
                         )
                     )
                 mode_wfs5 = status.get("mode") if status.get("mode") is not None else ram_rec.get("mode")
@@ -2011,10 +1922,9 @@ def can_elv_read_dflash(
                             _apply_wfs5_idp_recovery_to_parsed(parsed, idp_rec)
                             reporter.info(
                                 tr(
-                                    f"IDp (MAC ELV) = {idp_rec['idp_hex']} и IDac = {idp_rec['idac_hex']} считаны read-only "
-                                    "по WFS5 0x01B/0x01A (подтверждено двумя независимыми челленджами).",
-                                    f"IDp (ELV MAC) = {idp_rec['idp_hex']} and IDac = {idp_rec['idac_hex']} recovered read-only "
-                                    "via WFS5 0x01B/0x01A (confirmed across two independent challenges).",
+                                    "can.elv.idp_elv_mac_idp_hex_idac_idac",
+                                    idp_hex=idp_rec['idp_hex'],
+                                    idac_hex=idp_rec['idac_hex'],
                                 )
                             )
                         else:
@@ -2023,34 +1933,19 @@ def can_elv_read_dflash(
                                 reporter.info(str(idp_rec["message"]))
                     elif status.get("idac_locked") is True and eff_cluster_idac is None:
                         reporter.info(
-                            tr(
-                                "Для read-only чтения IDp (MAC ELV) откройте дамп приборной панели 17 FPK_E (или передайте --cluster-idac), "
-                                "либо воспользуйтесь кнопкой «Считать IDp…».",
-                                "To read IDp (ELV MAC) read-only, open a 17 FPK_E cluster dump (or pass --cluster-idac), "
-                                "or use the 'Read IDp…' action.",
-                            )
+                            tr("can.elv.read_idp_elv_mac_read_only_open")
                         )
                     elif status.get("idac_locked") is False:
                         reporter.info(
-                            tr(
-                                "Привязка IDac сброшена (0x00) — используйте «Считать IDp…» (или elv read-idp) для чтения IDp "
-                                "с автоматическим возвратом IDac в автообучение (0x00).",
-                                "Cluster IDac is unlearned (0x00) — use 'Read IDp…' (or elv read-idp) to recover IDp "
-                                "and automatically restore IDac back to auto-learn (0x00).",
-                            )
+                            tr("can.elv.cluster_idac_unlearned_0x00_use_read_idp")
                         )
             else:
                 check_02f9 = {"verified": False, "match": False, "skipped_reason": "block34_crc_failed"}
                 reporter.warning(
                     tr(
-                        f"Чтение 32 КБ Data Flash выполнено ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRC): "
-                        "незашифрованные блоки целостны, но AES-блоки (2, 4, 5, 34) не расшифрованы — в PFLASH "
-                        "0x0003FC00..0x0003FFFF этого ELV используется нестандартный неоднородный seed10 "
-                        "(ключи K_5, IDp, IDac и счётчики блока 2 скрыты, проверка 22 02F9 пропущена).",
-                        f"32 KB Data Flash read succeeded ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRCs): "
-                        "unencrypted blocks are valid, while AES-encrypted blocks (2, 4, 5, 34) could not be decrypted "
-                        "because PFLASH 0x0003FC00..0x0003FFFF on this ELV uses a custom non-uniform seed10 "
-                        "(K_5, IDp, IDac, and Block 2 counters are withheld and 22 02F9 verification was skipped).",
+                        "can.elv.32_kb_data_flash_read_succeeded_crc",
+                        crc_valid_count=parsed['crc_valid_count'],
+                        crc_total_count=parsed['crc_total_count'],
                     )
                 )
 
@@ -2150,10 +2045,7 @@ def can_elv_read_dflash_spc(
     if variant not in ELV_VARIANTS:
         allowed = ", ".join(ELV_VARIANTS)
         raise ValueError(
-            tr(
-                f"Неизвестный вариант ELV: {variant!r} (допустимо: {allowed}).",
-                f"Unknown ELV variant: {variant!r} (allowed: {allowed}).",
-            )
+            tr("can.elv.unknown_elv_variant_variant_allowed_allowed", variant=f'{variant!r}', allowed=allowed)
         )
     explicit = None if variant == ELV_VARIANT_AUTO else variant
 
@@ -2169,43 +2061,34 @@ def can_elv_read_dflash_spc(
         needs_raw_komfort=True,
         reporter=reporter,
     ) as (link, used_bridge):
-        reporter.step(1, 3, tr("Чтение паспорта ELV и определение варианта", "Reading ELV passport & detecting variant"))
+        reporter.step(1, 3, tr("can.elv.reading_elv_passport_detecting_variant"))
         passport, status, _raw_dids, dtcs = _read_elv_passport_and_status(link, read_dtcs=read_dtcs)
         verdict = elv_spc_require_variant(passport, expected=ELV_VARIANT_SPC560D, explicit=explicit)
         if verdict.get("explicit"):
             reporter.warning(
-                tr(
-                    "Вариант SPC560D выбран принудительно, идентификация блока его не подтверждает. "
-                    "При ошибке чтение памяти может привести к сбросу блока.",
-                    "The SPC560D variant was forced; the unit identification does not confirm it. "
-                    "On a mismatch the memory readout may reset the unit.",
-                )
+                tr("can.elv.spc560d_variant_was_forced_unit_identification_does")
             )
         else:
             reporter.info(
                 tr(
-                    f"Вариант ELV подтверждён: ST SPC560D (Marquardt {ELV_SPC_SYSTEM_NAME}; "
-                    f"{', '.join(verdict['evidence'])}). Data Flash 64 КБ по адресу "
-                    f"0x{ELV_SPC_DFLASH_BASE_ADDR:08X}..0x{ELV_SPC_DFLASH_END_ADDR:08X}.",
-                    f"ELV variant confirmed: ST SPC560D (Marquardt {ELV_SPC_SYSTEM_NAME}; "
-                    f"{', '.join(verdict['evidence'])}). 64 KB Data Flash at "
-                    f"0x{ELV_SPC_DFLASH_BASE_ADDR:08X}..0x{ELV_SPC_DFLASH_END_ADDR:08X}.",
+                    "can.elv.elv_variant_confirmed_st_spc560d_marquardt_elv",
+                    elv_spc_system_name=ELV_SPC_SYSTEM_NAME,
+                    items=', '.join(verdict['evidence']),
+                    elv_spc_dflash_base_addr=f'{ELV_SPC_DFLASH_BASE_ADDR:08X}',
+                    elv_spc_dflash_end_addr=f'{ELV_SPC_DFLASH_END_ADDR:08X}',
                 )
             )
 
-        reporter.step(2, 3, tr("Чтение Data Flash ELV SPC560D (64 КБ по CAN)", "Reading SPC560D ELV Data Flash (64 KB over CAN)"))
+        reporter.step(2, 3, tr("can.elv.reading_spc560d_elv_data_flash_64_kb"))
         dflash_bytes = link.read_dflash_spc64k(reporter=reporter)
         analysis = elv_spc_analyze_dflash(dflash_bytes)
         reporter.warning(str(analysis.get("note") or ""))
         if analysis["all_erased"]:
             reporter.warning(
-                tr(
-                    "Все четыре блока Data Flash стёрты (0xFF) — блок, вероятно, не адаптирован.",
-                    "All four Data Flash blocks read back erased (0xFF) — the unit is probably not adapted.",
-                )
+                tr("can.elv.all_four_data_flash_blocks_read_back")
             )
 
-        reporter.step(3, 3, tr("Сохранение дампа и отчёта", "Saving dump and report"))
+        reporter.step(3, 3, tr("can.elv.saving_dump_report"))
 
     elapsed = round(time.monotonic() - t0, 2)
     saved_files: dict[str, str] = {}
@@ -2296,15 +2179,10 @@ def can_elv_read_idp(
         gateway_bridge=gateway_bridge,
         gateway_channel=gateway_channel,
         needs_raw_komfort=True,
-        bridge_error_msg=tr(
-            "Чтение IDp (MAC ELV) по WFS5 0x01B/0x01A через шлюз требует RAM-мост Continental 3Q0 907 530 "
-            "или прямое подключение к шине Komfort CAN.",
-            "Reading IDp (ELV MAC) via WFS5 0x01B/0x01A behind a gateway requires a Continental 3Q0 907 530 "
-            "RAM bridge or direct Komfort CAN connection.",
-        ),
+        bridge_error_msg=tr("can.elv.reading_idp_elv_mac_via_wfs5_0x01b_2"),
         reporter=reporter,
     ) as (link, used_bridge):
-        reporter.step(1, 2, tr("Чтение статуса и проверка ключа K_5 (22 02F9)", "Reading status & verifying K_5 (22 02F9)"))
+        reporter.step(1, 2, tr("can.elv.reading_status_verifying_k_5_22_02f9"))
         passport, status, raw_dids, _ = _read_elv_passport_and_status(link, read_dtcs=False)
         prof = elv_detect_profile(passport)
         if prof["warning"]:
@@ -2317,10 +2195,7 @@ def can_elv_read_idp(
             pre_check = _verify_live_02f9(link, cur_k5, passport, raw_dids)
             if not (pre_check.get("verified") is True and pre_check.get("match") is True):
                 raise RuntimeError(
-                    tr(
-                        "Текущий ключ K_5 не прошёл проверку 22 02F9 — чтение IDp отменено.",
-                        "Current K_5 failed live 22 02F9 verification — IDp read aborted.",
-                    )
+                    tr("can.elv.current_k_5_failed_live_22_02f9_2")
                 )
         else:
             cur_k5, pre_parsed, _ = _backup_and_resolve_current_k5(
@@ -2354,10 +2229,10 @@ def can_elv_read_idp(
         pc_val = power_class if power_class is not None else status.get("power_class")
         if pc_val is None:
             raise RuntimeError(
-                tr("Не удалось определить PowerClass (DID 0x02ED) для обмена WFS5.", "Could not determine PowerClass (DID 0x02ED) for WFS5 handshake.")
+                tr("can.elv.could_not_determine_powerclass_did_0x02ed_wfs5")
             )
 
-        reporter.step(2, 2, tr("Чтение IDp (MAC ELV) по WFS5 0x01B → 0x01A", "Reading IDp (ELV MAC) via WFS5 0x01B → 0x01A"))
+        reporter.step(2, 2, tr("can.elv.reading_idp_elv_mac_via_wfs5_0x01b"))
         rec = _recover_idp_via_wfs5_casc(
             link,
             k5=cur_k5,
@@ -2371,14 +2246,11 @@ def can_elv_read_idp(
             reporter=reporter,
         )
         if not rec.get("ok"):
-            raise RuntimeError(str(rec.get("message") or tr("Не удалось считать IDp по WFS5.", "Failed to read IDp via WFS5.")))
+            raise RuntimeError(str(rec.get("message") or tr("can.elv.failed_read_idp_via_wfs5")))
 
         post_passport, post_status, _, _ = _read_elv_passport_and_status(link, read_dtcs=False)
         reporter.info(
-            tr(
-                f"IDp (MAC ELV) = {rec['idp_hex']} подтверждён по двум независимым челленджам WFS5 0x01B/0x01A.",
-                f"IDp (ELV MAC) = {rec['idp_hex']} confirmed across two independent WFS5 0x01B/0x01A challenges.",
-            )
+            tr("can.elv.idp_elv_mac_idp_hex_confirmed_across", idp_hex=rec['idp_hex'])
         )
 
     rec["used_bridge"] = used_bridge
@@ -2410,12 +2282,9 @@ def _backup_and_resolve_current_k5(
             evidence = ", ".join(det_variant["evidence"]) or ELV_SPC_SYSTEM_NAME
             raise RuntimeError(
                 tr(
-                    f"Подключён блок ELV на ST SPC560D (Marquardt {ELV_SPC_SYSTEM_NAME}, {evidence}): "
-                    "автоматическое извлечение текущего ключа K_5 из его 64 КБ Data Flash пока не декодировано. "
-                    "Укажите известный текущий ключ K_5 явно (--current-k5) — перед записью ключ будет проверен через UDS 22 02F9.",
-                    f"Connected ELV is an ST SPC560D unit (Marquardt {ELV_SPC_SYSTEM_NAME}, {evidence}): "
-                    "automatic extraction of current K_5 from its 64 KB Data Flash is not decoded yet. "
-                    "Supply the known current K_5 explicitly (--current-k5) — it will be verified live via UDS 22 02F9 before writing.",
+                    "can.elv.connected_elv_st_spc560d_unit_marquardt_elv",
+                    elv_spc_system_name=ELV_SPC_SYSTEM_NAME,
+                    evidence=evidence,
                 )
             )
         if backup_dir is not None and not link.via_gateway and not link._hw_uds:
@@ -2423,12 +2292,7 @@ def _backup_and_resolve_current_k5(
                 spc_bytes = link.read_dflash_spc64k(reporter=reporter)
             except (*TRANSPORT_ERRORS, RuntimeError) as exc:
                 reporter.warning(
-                    tr(
-                        f"Не удалось выполнить 64 КБ бэкап Data Flash SPC560D перед записью ({exc}) — "
-                        "продолжаем с явно указанным ключом K_5 (подтверждается через 22 02F9).",
-                        f"Could not complete 64 KB SPC560D Data Flash backup before write ({exc}) — "
-                        "continuing with explicitly supplied K_5 (verified live via 22 02F9).",
-                    )
+                    tr("can.elv.could_not_complete_64_kb_spc560d_data", exc=exc)
                 )
             else:
                 spc_an = elv_spc_analyze_dflash(spc_bytes)
@@ -2459,10 +2323,7 @@ def _backup_and_resolve_current_k5(
                 saved_files["backup_dflash"] = str(bin_p)
                 saved_files["backup_report"] = str(rep_p)
                 reporter.info(
-                    tr(
-                        f"Резервная копия Data Flash SPC560D (64 КБ) сохранена: {bin_p}",
-                        f"SPC560D Data Flash backup (64 KB) saved: {bin_p}",
-                    )
+                    tr("can.elv.spc560d_data_flash_backup_64_kb_saved", bin_p=bin_p)
                 )
 
     v850_ambiguous_blocked = det_variant["variant"] is None and bool(
@@ -2473,17 +2334,12 @@ def _backup_and_resolve_current_k5(
         if current_k5 is None:
             elv_spc_refuse_foreign_variant(
                 passport,
-                action_ru="автоматическое чтение ключа K_5 по адресу 0xFCFF8000 отменено — укажите текущий ключ K_5 явно (--current-k5).",
-                action_en="automatic K_5 readout at 0xFCFF8000 was cancelled — supply the known current K_5 explicitly (--current-k5).",
+                action_ru=source_text("labels.can.elv.automatic_k_5_readout_0xfcff8000_was_cancelled", "ru"),
+                action_en=source_text("labels.can.elv.automatic_k_5_readout_0xfcff8000_was_cancelled", "en"),
             )
         elif backup_dir is not None and not link.via_gateway and not link._hw_uds:
             reporter.warning(
-                tr(
-                    "Резервное чтение Data Flash перед записью пропущено: вариант блока ELV (V850 / SPC560D) "
-                    "не подтверждён по F19E — продолжаем с явно указанным ключом K_5 (подтверждается через 22 02F9).",
-                    "Pre-write Data Flash backup skipped because the ELV variant (V850 vs SPC560D) is not "
-                    "confirmed via F19E — continuing with explicitly supplied K_5 (verified live via 22 02F9).",
-                )
+                tr("can.elv.pre_write_data_flash_backup_skipped_because")
             )
 
     need_dflash = (
@@ -2499,10 +2355,7 @@ def _backup_and_resolve_current_k5(
                 raise
             # If user explicitly passed current_k5 (e.g., UDS-only without 29-bit channel), backup is best-effort
             reporter.warning(
-                tr(
-                    "Не удалось выполнить 29-битный бэкап Data Flash перед записью — продолжаем с явно указанным ключом K_5.",
-                    "Could not complete 29-bit Data Flash backup before write — continuing with explicitly supplied K_5.",
-                )
+                tr("can.elv.could_not_complete_29_bit_data_flash")
             )
             dflash_bytes = None
         if dflash_bytes is not None:
@@ -2512,12 +2365,9 @@ def _backup_and_resolve_current_k5(
                     if current_k5 is not None:
                         reporter.warning(
                             tr(
-                                f"Резервная копия Data Flash считана ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRC): "
-                                "незашифрованные блоки целостны, AES-блоки используют нестандартный seed10 — "
-                                "продолжаем с явно указанным ключом K_5 (подтверждается через 22 02F9).",
-                                f"Data Flash backup read ({parsed['crc_valid_count']}/{parsed['crc_total_count']} CRCs): "
-                                "unencrypted blocks are valid while AES blocks use a custom seed10 — "
-                                "continuing with explicitly supplied K_5 (verified live via 22 02F9).",
+                                "can.elv.data_flash_backup_read_crc_valid_count",
+                                crc_valid_count=parsed['crc_valid_count'],
+                                crc_total_count=parsed['crc_total_count'],
                             )
                         )
                     else:
@@ -2533,22 +2383,19 @@ def _backup_and_resolve_current_k5(
                         if ram_rec is not None:
                             _apply_ram_recovery_to_parsed(parsed, ram_rec)
                             reporter.info(
-                                tr(
-                                    f"Текущий ключ K_5 восстановлен из RAM ({ram_rec['source']}) и подтверждён через 22 02F9.",
-                                    f"Current K_5 recovered from ECU RAM ({ram_rec['source']}) and verified via 22 02F9.",
-                                )
+                                tr("can.elv.current_k_5_recovered_ecu_ram_source", source=ram_rec['source'])
                             )
                         else:
                             raise _dflash_integrity_error(
                                 parsed,
-                                action_ru="запись отменена",
-                                action_en="write aborted",
+                                action_ru=source_text("labels.can.elv.write_aborted", "ru"),
+                                action_en=source_text("labels.can.elv.write_aborted", "en"),
                             )
                 else:
                     raise _dflash_integrity_error(
                         parsed,
-                        action_ru="запись отменена",
-                        action_en="write aborted",
+                        action_ru=source_text("labels.can.elv.write_aborted", "ru"),
+                        action_en=source_text("labels.can.elv.write_aborted", "en"),
                     )
 
     if dflash_bytes is not None and parsed is not None and backup_dir is not None:
@@ -2580,7 +2427,7 @@ def _backup_and_resolve_current_k5(
         )
         saved_files["backup_dflash"] = str(bin_p)
         saved_files["backup_report"] = str(rep_p)
-        reporter.info(tr(f"Резервная копия Data Flash сохранена: {bin_p}", f"Data Flash backup saved: {bin_p}"))
+        reporter.info(tr("can.elv.data_flash_backup_saved_bin_p", bin_p=bin_p))
 
     if current_k5 is not None:
         cur_k5 = _norm_key_16b(current_k5, "current_k5")
@@ -2588,7 +2435,7 @@ def _backup_and_resolve_current_k5(
         assert parsed is not None
         slot_a_hex = parsed["block34"]["slot_a_hex"]
         if len(slot_a_hex) != 32:
-            raise RuntimeError(tr("Не удалось извлечь текущий ключ K_5 из Data Flash", "Failed to extract current K_5 from Data Flash"))
+            raise RuntimeError(tr("can.elv.failed_extract_current_k_5_data_flash"))
         cur_k5 = bytes.fromhex(slot_a_hex)
 
     # Confirm key matches live ECU before sending a mutating 02E2/02E1 write (fail-closed to avoid 02EF lockouts)
@@ -2597,20 +2444,14 @@ def _backup_and_resolve_current_k5(
         if pre_check.get("verified") is True:
             raise RuntimeError(
                 tr(
-                    f"Текущий ключ K_5 не прошёл проверку 22 02F9 (ожидалось {pre_check['expected_mac_hex']}, "
-                    f"блок вернул {pre_check['actual_mac_hex']}) — запись отменена во избежание блокировки.",
-                    f"Current K_5 failed live 22 02F9 check (expected {pre_check['expected_mac_hex']}, "
-                    f"ECU returned {pre_check['actual_mac_hex']}) — write aborted to prevent lockout.",
+                    "can.elv.current_k_5_failed_live_22_02f9",
+                    expected_mac_hex=pre_check['expected_mac_hex'],
+                    actual_mac_hex=pre_check['actual_mac_hex'],
                 )
             )
-        reason = pre_check.get("reason") or tr("неизвестная причина", "unknown reason")
+        reason = pre_check.get("reason") or tr("can.elv.unknown_reason")
         raise RuntimeError(
-            tr(
-                f"Не удалось проверить текущий ключ K_5 через 22 02F9 ({reason}) — "
-                "запись отменена во избежание запуска таймера блокировки 02EF.",
-                f"Could not verify current K_5 via live 22 02F9 ({reason}) — "
-                "write aborted to prevent triggering 02EF lockout timers.",
-            )
+            tr("can.elv.could_not_verify_current_k_5_via", reason=reason)
         )
 
     return cur_k5, parsed, saved_files
@@ -2658,33 +2499,23 @@ def can_elv_adapt(
         gateway_bridge=gateway_bridge,
         gateway_channel=gateway_channel,
         needs_raw_komfort=needs_raw,
-        bridge_error_msg=tr(
-            "Адаптация ELV через шлюз без указания текущего ключа K_5 требует чтения 32 КБ Data Flash "
-            "(29-бит 0x1BFD8A0B → 0x1BFD8A0A) через RAM-мост Continental 3Q0 907 530 — укажите известный "
-            "текущий ключ K_5 (--current-k5) либо подключитесь к шине CAN Komfort напрямую.",
-            "Adapting ELV behind a gateway without current K_5 requires reading 32 KB Data Flash "
-            "(29-bit 0x1BFD8A0B → 0x1BFD8A0A) via a Continental 3Q0 907 530 RAM bridge — supply known "
-            "current K_5 (--current-k5) or connect directly to ELV Komfort CAN.",
-        ),
+        bridge_error_msg=tr("can.elv.adapting_elv_behind_gateway_without_current_k"),
         reporter=reporter,
     ) as (link, used_bridge):
-        reporter.step(1, 4, tr("Чтение паспорта, бэкап и проверка текущего ключа K_5", "Reading passport, backup & verifying current K_5"))
+        reporter.step(1, 4, tr("can.elv.reading_passport_backup_verifying_current_k_5"))
         passport, status, raw_dids, _ = _read_elv_passport_and_status(link, read_dtcs=False)
         prof = elv_detect_profile(passport)
         if prof["warning"]:
             reporter.warning(prof["warning"])
         if status.get("mode") == 0xFF:
             raise RuntimeError(
-                tr(
-                    "ELV находится в заводском режиме Plant (0xFF); сначала переведите в Virgin (2E 1105 01).",
-                    "ELV is in Plant mode (0xFF); switch to Virgin (2E 1105 01) before 2E 02E2 adaptation.",
-                )
+                tr("can.elv.elv_plant_mode_0xff_switch_virgin_2e")
             )
         if status.get("lockout_02e2_timer", 0):
             raise RuntimeError(
                 tr(
-                    f"Активен таймер блокировки WFS5 02E2 ({status['lockout_02e2_timer']}) — подождите истечения таймера.",
-                    f"WFS5 02E2 lockout timer is active ({status['lockout_02e2_timer']}) — wait for it to expire.",
+                    "can.elv.wfs5_02e2_lockout_timer_active_lockout_02e2",
+                    lockout_02e2_timer=status['lockout_02e2_timer'],
                 )
             )
 
@@ -2699,11 +2530,11 @@ def can_elv_adapt(
             seed10=seed10,
         )
 
-        reporter.step(2, 4, tr("Отправка условия ДВС заглушен (0x3DC Gateway_71)", "Sending engine-stopped precondition (0x3DC Gateway_71)"))
+        reporter.step(2, 4, tr("can.elv.sending_engine_stopped_precondition_0x3dc_gateway"))
         if not link.via_gateway:
             link.send_02e2_preconditions()
 
-        reporter.step(3, 4, tr("Запись адаптации WFS5 (UDS 2E 02E2, 52 Б)", "Writing WFS5 adaptation (UDS 2E 02E2, 52 B)"))
+        reporter.step(3, 4, tr("can.elv.writing_wfs5_adaptation_uds_2e_02e2_52"))
         payload_52 = elv_build_02e2_adapt_payload(
             cur_k5,
             new_vin=norm_vin,
@@ -2717,7 +2548,7 @@ def can_elv_adapt(
         if not _is_in_memory_bus(link):
             time.sleep(0.15)
 
-        reporter.step(4, 4, tr("Проверка результата адаптации и криптоподписи 02F9", "Verifying post-adaptation state & 02F9 MAC"))
+        reporter.step(4, 4, tr("can.elv.verifying_post_adaptation_state_02f9_mac"))
         post_passport, post_status, post_raw, _ = _read_elv_passport_and_status(link, read_dtcs=False)
         post_02f9 = _verify_live_02f9(link, target_k5, post_passport, post_raw)
 
@@ -2746,10 +2577,7 @@ def can_elv_adapt(
                 idp_hex = str(idp_rec["idp_hex"]).upper()
                 idp_source = str(idp_rec.get("source") or "wfs5_01b_casc_learn_restore")
                 reporter.info(
-                    tr(
-                        f"IDp (MAC ELV) = {idp_hex} автоматически считан по WFS5 0x01B/0x01A (IDac возвращён в автообучение 0x00).",
-                        f"IDp (ELV MAC) = {idp_hex} auto-recovered via WFS5 0x01B/0x01A (IDac restored to auto-learn 0x00).",
-                    )
+                    tr("can.elv.idp_elv_mac_idp_hex_auto_recovered", idp_hex=idp_hex)
                 )
                 post_passport, post_status, post_raw, _ = _read_elv_passport_and_status(link, read_dtcs=False)
 
@@ -2800,19 +2628,14 @@ def can_elv_adapt_from_cluster(
     mat = elv_extract_cluster_material(fpke_dflash, fpke_cflash)
     if mat.get("slot_a_crc_ok") is False:
         raise RuntimeError(
-            tr(
-                "Контрольная сумма CRC-32 ключа Slot A (K_5) в дампе приборной панели FPK_E не совпадает с EEL 0x68 — "
-                "адаптация ELV отменена во избежание записи повреждённого ключа.",
-                "Slot A (K_5) key in the FPK_E cluster dump failed CRC-32 verification against EEL 0x68 — "
-                "ELV adaptation aborted to avoid writing a corrupted key.",
-            )
+            tr("can.elv.slot_k_5_key_fpk_e_cluster")
         )
     if not mat["vin"] or len(mat["vin"]) != 17:
-        raise ValueError(tr("В дампе приборной панели FPK_E отсутствует корректный 17-значный VIN", "FPK_E dump has no valid 17-char VIN"))
+        raise ValueError(tr("can.elv.fpk_e_dump_has_no_valid_17"))
     if not mat["slot_a_hex"] or len(mat["slot_a_hex"]) != 32:
-        raise ValueError(tr("В дампе приборной панели FPK_E отсутствует ключ Slot A (K_5)", "FPK_E dump has no Slot A (K_5) key"))
+        raise ValueError(tr("can.elv.fpk_e_dump_has_no_slot_k"))
     if mat["power_class"] is None:
-        raise ValueError(tr("В дампе приборной панели FPK_E отсутствует PowerClass", "FPK_E dump has no PowerClass"))
+        raise ValueError(tr("can.elv.fpk_e_dump_has_no_powerclass"))
 
     res = can_elv_adapt(
         port,
@@ -2871,33 +2694,23 @@ def can_elv_virginize(
         gateway_bridge=gateway_bridge,
         gateway_channel=gateway_channel,
         needs_raw_komfort=needs_raw,
-        bridge_error_msg=tr(
-            "Сброс ELV в Virgin через шлюз без указания текущего ключа K_5 требует чтения 32 КБ Data Flash "
-            "(29-бит 0x1BFD8A0B → 0x1BFD8A0A) через RAM-мост Continental 3Q0 907 530 — укажите известный "
-            "текущий ключ K_5 (--current-k5) либо подключитесь к шине CAN Komfort напрямую.",
-            "Resetting ELV to Virgin behind a gateway without current K_5 requires reading 32 KB Data Flash "
-            "(29-bit 0x1BFD8A0B → 0x1BFD8A0A) via a Continental 3Q0 907 530 RAM bridge — supply known "
-            "current K_5 (--current-k5) or connect directly to ELV Komfort CAN.",
-        ),
+        bridge_error_msg=tr("can.elv.resetting_elv_virgin_behind_gateway_without_current"),
         reporter=reporter,
     ) as (link, used_bridge):
-        reporter.step(1, 4, tr("Чтение паспорта, бэкап и проверка текущего ключа K_5", "Reading passport, backup & verifying current K_5"))
+        reporter.step(1, 4, tr("can.elv.reading_passport_backup_verifying_current_k_5"))
         passport, status, raw_dids, _ = _read_elv_passport_and_status(link, read_dtcs=False)
         prof = elv_detect_profile(passport)
         if prof["warning"]:
             reporter.warning(prof["warning"])
         if status.get("mode") == 0xFF:
             raise RuntimeError(
-                tr(
-                    "ELV уже в заводском режиме Plant (0xFF) — для перевода в Virgin используйте 2E 1105 01.",
-                    "ELV is in Plant mode (0xFF) — use 2E 1105 01 to switch to Virgin.",
-                )
+                tr("can.elv.elv_plant_mode_0xff_use_2e_1105")
             )
         if status.get("lockout_02e2_timer", 0):
             raise RuntimeError(
                 tr(
-                    f"Активен таймер блокировки WFS5 02E2 ({status['lockout_02e2_timer']}).",
-                    f"WFS5 02E2 lockout timer is active ({status['lockout_02e2_timer']}).",
+                    "can.elv.wfs5_02e2_lockout_timer_active_lockout_02e2_2",
+                    lockout_02e2_timer=status['lockout_02e2_timer'],
                 )
             )
 
@@ -2913,18 +2726,18 @@ def can_elv_virginize(
         )
         vk5 = _norm_key_16b(virgin_k5, "virgin_k5") if virgin_k5 is not None else cur_k5
 
-        reporter.step(2, 4, tr("Отправка условия ДВС заглушен (0x3DC Gateway_71)", "Sending engine-stopped precondition (0x3DC Gateway_71)"))
+        reporter.step(2, 4, tr("can.elv.sending_engine_stopped_precondition_0x3dc_gateway"))
         if not link.via_gateway:
             link.send_02e2_preconditions()
 
-        reporter.step(3, 4, tr("Сброс ELV в Virgin Mode 1 (UDS 2E 02E2)", "Resetting ELV to Virgin Mode 1 (UDS 2E 02E2)"))
+        reporter.step(3, 4, tr("can.elv.resetting_elv_virgin_mode_1_uds_2e"))
         payload_52 = elv_build_02e2_virgin_payload(cur_k5, virgin_k5=vk5)
         with link.keep_engine_stopped_alive(send_initial_burst=False):
             link.request_uds(b"\x2e\x02\xe2" + payload_52, 0x6E, timeout=5.0)
         if not _is_in_memory_bus(link):
             time.sleep(0.15)
 
-        reporter.step(4, 4, tr("Проверка Virgin-состояния (Mode 1, VIN = '---')", "Verifying Virgin state (Mode 1, VIN = '---')"))
+        reporter.step(4, 4, tr("can.elv.verifying_virgin_state_mode_1_vin"))
         post_passport, post_status, post_raw, _ = _read_elv_passport_and_status(link, read_dtcs=False)
         post_02f9 = _verify_live_02f9(link, vk5, post_passport, post_raw)
 
@@ -2972,33 +2785,23 @@ def can_elv_reset_idac(
         gateway_bridge=gateway_bridge,
         gateway_channel=gateway_channel,
         needs_raw_komfort=needs_raw,
-        bridge_error_msg=tr(
-            "Сброс IDac через шлюз без указания текущего ключа K_5 требует чтения 32 КБ Data Flash "
-            "(29-бит 0x1BFD8A0B → 0x1BFD8A0A) через RAM-мост Continental 3Q0 907 530 — укажите известный "
-            "текущий ключ K_5 (--current-k5) либо подключитесь к шине CAN Komfort напрямую.",
-            "Resetting IDac behind a gateway without current K_5 requires reading 32 KB Data Flash "
-            "(29-bit 0x1BFD8A0B → 0x1BFD8A0A) via a Continental 3Q0 907 530 RAM bridge — supply known "
-            "current K_5 (--current-k5) or connect directly to ELV Komfort CAN.",
-        ),
+        bridge_error_msg=tr("can.elv.resetting_idac_behind_gateway_without_current_k"),
         reporter=reporter,
     ) as (link, used_bridge):
-        reporter.step(1, 3, tr("Чтение статуса и проверка текущего ключа K_5", "Reading status & verifying current K_5"))
+        reporter.step(1, 3, tr("can.elv.reading_status_verifying_current_k_5"))
         passport, status, raw_dids, _ = _read_elv_passport_and_status(link, read_dtcs=False)
         prof = elv_detect_profile(passport)
         if prof["warning"]:
             reporter.warning(prof["warning"])
         if status.get("mode") != 0x02:
             raise RuntimeError(
-                tr(
-                    f"Команда сброса IDac (2E 02E1 cmd=04 arg=80) работает только в режиме Adapted (Mode 2), текущий режим: {status.get('mode_label')}.",
-                    f"Reset IDac (2E 02E1 cmd=04 arg=80) requires Adapted mode (Mode 2); current mode: {status.get('mode_label')}.",
-                )
+                tr("can.elv.reset_idac_2e_02e1_cmd_04_arg", mode_label=status.get('mode_label'))
             )
         if status.get("lockout_02e1_timer", 0):
             raise RuntimeError(
                 tr(
-                    f"Активен таймер блокировки WFS5 02E1 ({status['lockout_02e1_timer']}).",
-                    f"WFS5 02E1 lockout timer is active ({status['lockout_02e1_timer']}).",
+                    "can.elv.wfs5_02e1_lockout_timer_active_lockout_02e1",
+                    lockout_02e1_timer=status['lockout_02e1_timer'],
                 )
             )
 
@@ -3013,7 +2816,7 @@ def can_elv_reset_idac(
             seed10=seed10,
         )
 
-        reporter.step(2, 3, tr("Запрос челленджа 22 02E0 и сброс IDac (2E 02E1)", "Requesting 22 02E0 challenge & sending 2E 02E1 reset IDac"))
+        reporter.step(2, 3, tr("can.elv.requesting_22_02e0_challenge_sending_2e_02e1"))
         c_diag = link.request_uds(b"\x22\x02\xe0", 0x62, timeout=1.5)[3:7]
         cmd, arg = ELV_CMD_RESET_IDAC
         payload_4 = elv_build_02e1_payload(cur_k5, c_diag, cmd=cmd, arg=arg)
@@ -3021,7 +2824,7 @@ def can_elv_reset_idac(
         if not _is_in_memory_bus(link):
             time.sleep(0.1)
 
-        reporter.step(3, 3, tr("Проверка статуса IDac (DID 0x02EE)", "Verifying cleared IDac status (DID 0x02EE)"))
+        reporter.step(3, 3, tr("can.elv.verifying_cleared_idac_status_did_0x02ee"))
         post_passport, post_status, _post_raw, _ = _read_elv_passport_and_status(link, read_dtcs=False)
 
         idp_hex = _pre_parsed["block04"]["idp_hex"] if _pre_parsed else ""
@@ -3050,10 +2853,7 @@ def can_elv_reset_idac(
                 idp_hex = str(idp_rec["idp_hex"]).upper()
                 idp_source = str(idp_rec.get("source") or "wfs5_01b_casc_learn_restore")
                 reporter.info(
-                    tr(
-                        f"IDp (MAC ELV) = {idp_hex} автоматически считан по WFS5 0x01B/0x01A (IDac возвращён в автообучение 0x00).",
-                        f"IDp (ELV MAC) = {idp_hex} auto-recovered via WFS5 0x01B/0x01A (IDac restored to auto-learn 0x00).",
-                    )
+                    tr("can.elv.idp_elv_mac_idp_hex_auto_recovered", idp_hex=idp_hex)
                 )
                 post_passport, post_status, _post_raw, _ = _read_elv_passport_and_status(link, read_dtcs=False)
 
@@ -3075,11 +2875,11 @@ def can_elv_reset_idac(
 
 
 _ELV_PRECONDITION_LABELS: dict[int, tuple[str, str]] = {
-    0x01: ("двигатель запущен (RPM > 0)", "engine running (RPM > 0)"),
-    0x02: ("нет авторизации WFS5 / KL15 (0x3C0 + 0x01A/0x01B)", "WFS5 / KL15 authorization not active (0x3C0 + 0x01A/0x01B)"),
-    0x03: ("обороты первичного вала КП не равны 0", "transmission input speed not zero"),
-    0x05: ("автомобиль движется (скорость > 0)", "vehicle moving (speed > 0)"),
-    0x81: ("активна 10-минутная блокировка загрузчика (0xA7)", "10-minute bootloader security lockout active (0xA7)"),
+    0x01: source_pair("labels.can.elv.engine_running_rpm_0"),
+    0x02: source_pair("labels.can.elv.wfs5_kl15_authorization_not_active_0x3c0_0x01a"),
+    0x03: source_pair("labels.can.elv.transmission_input_speed_not_zero"),
+    0x05: source_pair("labels.can.elv.vehicle_moving_speed_0"),
+    0x81: source_pair("labels.can.elv.10_minute_bootloader_security_lockout_active_0xa7"),
 }
 
 
@@ -3090,7 +2890,7 @@ def _decode_precondition_codes(body: bytes) -> list[str]:
             continue
         pair = _ELV_PRECONDITION_LABELS.get(code)
         if pair is not None:
-            out.append(f"0x{code:02X}: {tr(pair[0], pair[1])}")
+            out.append(f"0x{code:02X}: {localized(pair[0], pair[1])}")
         else:
             out.append(f"0x{code:02X}")
     return out
@@ -3257,10 +3057,7 @@ def _request_31_01_02_03_with_wfs5(
 
     if final_uds is None:
         raise TimeoutError(
-            tr(
-                "Таймаут ответа ELV на 31 01 02 03 (проверка условий программирования)",
-                "Timed out waiting for ELV response to 31 01 02 03 (programming preconditions)",
-            )
+            tr("can.elv.timed_out_waiting_elv_response_31_01")
         )
 
     body = final_uds[4:]
@@ -3325,25 +3122,18 @@ def can_elv_check_bootloader(
         gateway_bridge=gateway_bridge,
         gateway_channel=gateway_channel,
         needs_raw_komfort=needs_raw,
-        bridge_error_msg=tr(
-            "Авторизация WFS5 на шине CAN (0x3C0 + 0x01A/0x01B) через шлюз требует шлюз Continental 3Q0 907 530 "
-            "и адаптер с raw CAN для прозрачного RAM-моста ch3 ↔ ch0 — либо прямое подключение к шине CAN Komfort "
-            "ELV (T4: Pin 1 CAN-H / Pin 2 CAN-L), либо запуск check-bootloader без WFS5-данных.",
-            "WFS5 CAN authorization (0x3C0 + 0x01A/0x01B) behind a gateway requires a Continental 3Q0 907 530 "
-            "gateway and a raw-CAN adapter for the transparent ch3 ↔ ch0 bridge — or direct connection to ELV "
-            "Komfort CAN (T4: Pin 1 CAN-H / Pin 2 CAN-L), or omitting WFS5 credentials to test UDS 10 02 / 27 11-12 only.",
-        ),
+        bridge_error_msg=tr("can.elv.wfs5_can_authorization_0x3c0_0x01a_0x01b_behind"),
         reporter=reporter,
     ) as (link, used_bridge):
         result["used_bridge"] = used_bridge
         total_steps = 3 if enter_programming else 1
-        reporter.step(1, total_steps, tr("Проверка связи с ELV и определение режима WFS5", "Connecting to ELV & checking WFS5 mode"))
+        reporter.step(1, total_steps, tr("can.elv.connecting_elv_checking_wfs5_mode"))
         ok, in_bl = link.probe_uds_channel(timeout=0.9)
         if not ok and not link.via_gateway and not link._hw_uds:
             link.send_elv_wake_burst(count=4)
             ok, in_bl = link.probe_uds_channel(timeout=1.1)
         if not ok:
-            raise RuntimeError(tr("ELV (2B) не отвечает по UDS", "ELV (2B) is not responding to UDS"))
+            raise RuntimeError(tr("can.elv.elv_2b_not_responding_uds"))
         result["initially_in_bootloader"] = in_bl
 
         k5_b: bytes | None = _norm_key_16b(current_k5, "current_k5") if current_k5 is not None else None
@@ -3397,26 +3187,18 @@ def can_elv_check_bootloader(
         ):
             if link.via_gateway:
                 raise RuntimeError(
-                    tr(
-                        "Вход в бутлодер адаптированного ELV (Mode 2) требует авторизации WFS5 (0x3C0 + 0x01A/0x01B) "
-                        "по прямому Komfort CAN или через мост J533 (ch0).",
-                        "Entering bootloader on an adapted ELV (Mode 2) requires WFS5 authorization (0x3C0 + 0x01A/0x01B) "
-                        "over direct Komfort CAN or J533 Komfort bridge (ch0).",
-                    )
+                    tr("can.elv.entering_bootloader_adapted_elv_mode_2_requires")
                 )
             reporter.info(
-                tr(
-                    "Адаптированный ELV (Mode 2): автоматическое чтение K_5 / PowerClass / IDac из Data Flash…",
-                    "Adapted ELV (Mode 2): auto-reading K_5 / PowerClass / IDac from Data Flash…",
-                )
+                tr("can.elv.adapted_elv_mode_2_auto_reading_k")
             )
             dflash_bytes = link.read_dflash_32k(reporter=reporter, passport=bl_passport or None)
             parsed = elv_parse_dflash(dflash_bytes)
             if not parsed["all_crc_ok"]:
                 raise _dflash_integrity_error(
                     parsed,
-                    action_ru="авторизация WFS5 отменена.",
-                    action_en="WFS5 authorization aborted.",
+                    action_ru=source_text("labels.can.elv.wfs5_authorization_aborted", "ru"),
+                    action_en=source_text("labels.can.elv.wfs5_authorization_aborted", "en"),
                 )
             pre_idac_state = parsed["block04"]["idac_state"]
             slot_a_hex = parsed["block34"]["slot_a_hex"]
@@ -3452,18 +3234,12 @@ def can_elv_check_bootloader(
                 p4 = elv_build_02e1_payload(k5_b, c_diag, cmd=cmd, arg=arg)
                 link.request_uds(b"\x2e\x02\xe1" + p4, 0x6E, timeout=4.0)
                 reporter.info(
-                    tr(
-                        "Состояние IDac автоматически сброшено обратно в 0x00 (автообучение) после проверки загрузчика.",
-                        "Automatically restored IDac state back to 0x00 (auto-learn) after bootloader check.",
-                    )
+                    tr("can.elv.automatically_restored_idac_state_back_0x00_auto")
                 )
                 return True
             except Exception as exc:  # noqa: BLE001
                 reporter.warning(
-                    tr(
-                        f"Не удалось автоматически сбросить состояние IDac обратно в 0x00 после проверки загрузчика: {exc}",
-                        f"Could not automatically restore IDac state back to 0x00 after bootloader check: {exc}",
-                    )
+                    tr("can.elv.could_not_automatically_restore_idac_state_back", exc=exc)
                 )
                 return False
 
@@ -3478,10 +3254,7 @@ def can_elv_check_bootloader(
                     reporter.step(
                         2,
                         total_steps,
-                        tr(
-                            "Авторизация WFS5 (0x3C0 KL15=1 + 31 01 02 03 + 0x01A/0x01B)",
-                            "WFS5 authorization (0x3C0 KL15=1 + 31 01 02 03 + 0x01A/0x01B)",
-                        ),
+                        tr("can.elv.wfs5_authorization_0x3c0_kl15_1_31_01"),
                     )
                 try:
                     use_wfs5_creds = mode != 1 and mode != 0xFF
@@ -3521,16 +3294,13 @@ def can_elv_check_bootloader(
             if not in_bl and not result["preconditions_ok"]:
                 reasons = ", ".join(result["preconditions_reasons"]) or result.get("preconditions_error") or result["preconditions_raw_hex"] or "unknown"
                 raise RuntimeError(
-                    tr(
-                        f"Условия программирования (31 01 02 03) не выполнены: {reasons}",
-                        f"Programming preconditions (31 01 02 03) not met: {reasons}",
-                    )
+                    tr("can.elv.programming_preconditions_31_01_02_03_not", reasons=reasons)
                 )
 
             reporter.step(
                 3,
                 total_steps,
-                tr("Вход в загрузчик (10 02), проверка SecurityAccess (27 11/12) и возврат (11 01)", "Entering bootloader (10 02), testing SecurityAccess (27 11/12) & resetting (11 01)"),
+                tr("can.elv.entering_bootloader_10_02_testing_securityaccess_27"),
             )
             if not in_bl:
                 # Keep KL15=1 fresh on 0x3C0 right before 10 02 — turning KL15 off clears `DAT_ram_ffffbfdc & 0x10`!

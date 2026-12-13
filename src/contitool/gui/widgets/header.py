@@ -15,8 +15,9 @@ from PySide6.QtWidgets import (
 
 from contitool.gui import icons, theme
 from contitool.gui.connection import CanConnection
+from contitool.gui.widgets.language import LanguageSwitch
 from contitool.gui.widgets.page import button, vdivider
-from contitool.i18n import get_lang, tr
+from contitool.i18n import tr
 
 UNIT_LABELS = {
     "j533": "19 J533",
@@ -27,28 +28,6 @@ UNIT_LABELS = {
     "ars4b": "13 ARS4B",
     "elv": "2B ELV",
 }
-
-
-class LanguageSwitch(QWidget):
-    picked = Signal(str)
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.buttons: dict[str, QPushButton] = {}
-        group = QButtonGroup(self)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        for code, pos, label in (("ru", "left", "Русский"), ("en", "right", "English")):
-            b = button(code.upper(), "SegBtn", slot=lambda c=code: self.picked.emit(c))
-            b.setAccessibleName(label)
-            b.setToolTip(label)
-            b.setProperty("pos", pos)
-            b.setCheckable(True)
-            group.addButton(b)
-            layout.addWidget(b)
-            self.buttons[code] = b
-        self.buttons[get_lang()].setChecked(True)
 
 
 class AppHeader(QWidget):
@@ -94,7 +73,7 @@ class AppHeader(QWidget):
         self.settings = button("", "IconBtn", symbol="tune")
         layout.addWidget(self.settings)
         layout.addSpacing(3)
-        self.language = LanguageSwitch()
+        self.language = LanguageSwitch(allow_management=True)
         layout.addWidget(self.language)
         root.addWidget(top)
 
@@ -117,15 +96,15 @@ class AppHeader(QWidget):
         self, conn: CanConnection, open_units: dict[str, str], active: str, bus_count: int, terminal: bool
     ) -> None:
         self.modes["home"].setVisible(bool(open_units))
-        self.modes["home"].setToolTip(tr("Выбор блока", "Select an ECU"))
+        self.modes["home"].setToolTip(tr("common.select_ecu"))
         self.modes["home"].setAccessibleName(self.modes["home"].toolTip())
         self.modes["bus"].setVisible(bus_count > 0 or active == "bus")
-        bus = tr("Шина CAN", "CAN bus")
+        bus = tr("common.can_bus")
         self.modes["bus"].setText(f"{bus} ({bus_count})" if bus_count else bus)
-        title = tr("Блоки", "ECUs")
+        title = tr("common.ecus")
         if len(open_units) == 1:
             part = next(iter(open_units.values()))
-            title = f"{tr('Блок', 'ECU')} {part}".strip()
+            title = f"{tr("common.ecu")} {part}".strip()
         self._unit_title = title
         self.modes["ecu"].setToolTip(title)
         mode = active if active in ("bus", "home") else "ecu"
@@ -135,25 +114,25 @@ class AppHeader(QWidget):
             b.setVisible(key in open_units)
             b.setChecked(active == key)
             b.setToolTip(f"{UNIT_LABELS[key]}  {open_units.get(key, '')}".strip())
-        self.language.buttons[get_lang()].setChecked(True)
-        self.settings.setAccessibleName(tr("Настройки", "Settings"))
-        self.settings.setToolTip(tr("Настройки и обновления", "Settings and updates"))
+        self.language.sync()
+        self.settings.setAccessibleName(tr("common.settings_2"))
+        self.settings.setToolTip(tr("common.settings_updates"))
         self._show_adapter(conn)
 
     def _show_adapter(self, conn: CanConnection) -> None:
         if conn.port or conn.title or conn.ready:
             full = conn.display()
             status = (
-                tr("Адаптер настроен", "Adapter configured")
+                tr("ui.header.adapter_configured")
                 if conn.ready
-                else tr("Подтвердите схему подключения", "Confirm the wiring")
+                else tr("ui.header.confirm_wiring")
             )
             icons.decorate(self.adapter, "plug", color=theme.OK if conn.ready else theme.WARN)
             self.adapter.setToolTip(f"{full}\n{status}")
         else:
-            full = tr("Выбрать адаптер", "Select adapter")
+            full = tr("ui.header.select_adapter")
             icons.decorate(self.adapter, "plug", color=theme.INFO)
-            self.adapter.setToolTip(tr("Настроить подключение по CAN", "Configure the CAN connection"))
+            self.adapter.setToolTip(tr("ui.header.configure_can_connection"))
         self.adapter.setAccessibleName(self.adapter.toolTip())
         self._adapter_name = full
         self._fit_width()
@@ -164,11 +143,11 @@ class AppHeader(QWidget):
         compact = self.width() < 1050 and self.modes["bus"].isVisibleTo(self)
         width = 119 if compact else 182
         compact_unit = compact and self.modes["home"].isVisibleTo(self) and len(self._unit_title) > 6
-        self.modes["ecu"].setText(tr("Блок", "ECU") if compact_unit else self._unit_title)
+        self.modes["ecu"].setText(tr("common.ecu") if compact_unit else self._unit_title)
         self.adapter.setText(
             self.adapter.fontMetrics().elidedText(self._adapter_name, Qt.TextElideMode.ElideMiddle, width)
         )
-        self.modes["terminal"].setText(tr("Терминал", "Terminal") if compact else tr("CAN-терминал", "CAN terminal"))
+        self.modes["terminal"].setText(tr("common.terminal") if compact else tr("ui.header.terminal"))
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

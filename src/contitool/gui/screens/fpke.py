@@ -113,7 +113,7 @@ class FpkeCanDialog(Dialog):
     ) -> None:
         super().__init__(
             parent,
-            tr("Управление по CAN", "CAN control"),
+            tr("common.can_control"),
             part_number,
             width=740,
         )
@@ -138,7 +138,7 @@ class FpkeCanDialog(Dialog):
         self.panel.note.connect(self.note.emit)
         self.panel.state_changed.connect(self._adjust_for_result)
         self.body.addWidget(self.panel)
-        self.finish(cancel_text=tr("Закрыть", "Close"))
+        self.finish(cancel_text=tr("common.close"))
         self.resize(self.width(), self.height() + 26)
         self._fit_screen()
 
@@ -226,29 +226,16 @@ class FpkeScreen(UnitScreen):
         if blocker == "adapter":
             QMessageBox.warning(
                 self,
-                tr("Неподдерживаемый адаптер", "Unsupported adapter"),
-                tr(
-                    f"Выбран адаптер «{iface}». Для записи приборной панели FPK через шлюз J533 нужен адаптер с "
-                    "произвольным raw CAN (CANable / SLCAN / candleLight или VAS 6154 / VNCI).",
-                    f"Adapter “{iface}” is selected. Writing to an FPK cluster through the J533 gateway requires an "
-                    "adapter with arbitrary raw CAN (CANable / SLCAN / candleLight, or a VAS 6154 / VNCI).",
-                )
+                tr("ui.fpke.unsupported_adapter"),
+                tr("ui.fpke.adapter_iface_selected_writing_fpk_cluster_through", iface=iface)
                 if self.document.via_gateway
-                else tr(
-                    f"Выбран адаптер «{iface}». Для записи приборной панели FPK требуется нативный CAN-адаптер (CANable / SLCAN / candleLight).",
-                    f"Adapter “{iface}” is selected. Writing to an FPK cluster requires a native CAN adapter (CANable / SLCAN / candleLight).",
-                ),
+                else tr("ui.fpke.adapter_iface_selected_writing_fpk_cluster_requires", iface=iface),
             )
         elif blocker == "gateway":
             QMessageBox.warning(
                 self,
-                tr("RAM-мост недоступен", "RAM bridge unavailable"),
-                tr(
-                    "Запись DataFlash приборной панели через шлюз требует шлюз Continental 3Q0 907 530 с поддержкой "
-                    "прозрачного RAM-моста, либо прямое подключение к CAN приборной панели (T18).",
-                    "Writing cluster DataFlash through a gateway requires a Continental 3Q0 907 530 gateway with "
-                    "transparent RAM-bridging, or a direct connection to the cluster CAN bus (T18).",
-                ),
+                tr("ui.fpke.ram_bridge_unavailable"),
+                tr("ui.fpke.writing_cluster_dataflash_through_gateway_requires"),
             )
         return blocker is not None
 
@@ -397,7 +384,7 @@ class FpkeScreen(UnitScreen):
         run_dialog(
             TextResultDialog(
                 self,
-                tr("Подробный отчёт", "Full report"),
+                tr("common.full_report"),
                 txt,
                 self.part_number,
             )
@@ -467,12 +454,12 @@ class FpkeScreen(UnitScreen):
         head_row.addStretch(1)
         if self._key == "secrets" and self.document.dflash_info:
             btn_cmp = button(
-                tr("Сверить с файлом…", "Compare with file…"),
+                tr("ui.fpke.compare_file"),
                 "InlineBtn",
                 slot=lambda: self.compare_immo_with_file(),
             )
             btn_immo_json = button(
-                tr("Экспорт JSON…", "Export JSON…"),
+                tr("ui.fpke.export_json"),
                 "InlineBtn",
                 slot=self.export_immo_passport,
             )
@@ -480,7 +467,7 @@ class FpkeScreen(UnitScreen):
             head_row.addWidget(btn_immo_json)
         elif self._key == "keys" and self.document.dflash_info:
             btn_coil_learn = button(
-                tr("Обучение через катушку…", "Learn via LF coil…"),
+                tr("ui.fpke.learn_via_lf_coil"),
                 "InlineBtn",
                 slot=self.open_coil_key_learn_dialog,
             )
@@ -488,21 +475,21 @@ class FpkeScreen(UnitScreen):
         elif self._key == "transfer" and self.document.dflash_info:
             if self.transfer.donor_passport is not None:
                 btn_pick_donor = button(
-                    tr("Сменить донора…", "Change donor…"),
+                    tr("ui.fpke.change_donor"),
                     "InlineBtn",
                     slot=self.pick_donor_source,
                 )
                 head_row.addWidget(btn_pick_donor)
             if self.transfer.donor_dflash is not None:
                 btn_save_plan = button(
-                    tr("Экспорт плана JSON…", "Export plan JSON…"),
+                    tr("ui.fpke.export_plan_json"),
                     "InlineBtn",
                     slot=self.export_transfer_plan,
                 )
                 head_row.addWidget(btn_save_plan)
         elif self._key == "can_ctrl":
             btn_pop = button(
-                tr("Открыть пульт отдельно", "Open controls in a new window"),
+                tr("ui.fpke.open_controls_new_window"),
                 "InlineBtn",
                 slot=self.open_can_control_dialog,
             )
@@ -596,17 +583,11 @@ class FpkeScreen(UnitScreen):
                 )
                 self._commit_dflash_bytes(
                     new_df,
-                    tr(
-                        f"Список обученных через катушку ключей ({learned_cnt} шт.) синхронизирован с рабочей копией дампа.",
-                        f"Coil-learned key list ({learned_cnt} keys) synchronized with working dump.",
-                    ),
+                    tr("ui.fpke.coil_learned_key_list_learned_cnt_keys", learned_cnt=learned_cnt),
                 )
             except Exception as exc:
                 self.note.emit(
-                    tr(
-                        f"Предупреждение: не удалось синхронизировать список ключей с рабочей копией дампа: {exc}",
-                        f"Warning: failed to synchronize learned key list with working dump: {exc}",
-                    )
+                    tr("ui.fpke.warning_failed_synchronize_learned_key_list_working", exc=exc)
                 )
 
         dlg = FpkeCoilKeyLearnDialog(

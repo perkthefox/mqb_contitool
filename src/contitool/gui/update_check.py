@@ -47,8 +47,8 @@ def set_update_channel(channel: str) -> str:
 def channel_label(channel: str) -> str:
     """Human-readable localized name for an update channel."""
     if normalize_channel(channel, current=__version__) == CHANNEL_CANDIDATE:
-        return tr("candidate (кандидат-релизы)", "candidate (release candidates)")
-    return tr("stable (стабильный)", "stable")
+        return tr("ui.update_check.candidate_release_candidates")
+    return tr("ui.update_check.stable")
 
 
 class UpdateChecker(QObject):
@@ -83,8 +83,8 @@ class UpdateChecker(QObject):
             if manual:
                 QMessageBox.warning(
                     self._win,
-                    tr("Проверка обновлений", "Checking for updates"),
-                    tr(f"Не удалось связаться с GitHub: {exc}", f"Could not reach GitHub: {exc}"),
+                    tr("ui.update_check.checking_updates"),
+                    tr("ui.update_check.could_not_reach_github_exc", exc=exc),
                 )
             return
         QSettings().setValue(_LAST, time.time())
@@ -94,10 +94,11 @@ class UpdateChecker(QObject):
                 ch_txt = channel_label(channel)
                 QMessageBox.information(
                     self._win,
-                    tr("Проверка обновлений", "Checking for updates"),
+                    tr("ui.update_check.checking_updates"),
                     tr(
-                        f"У вас актуальная версия ContiTool ({__version__}).\nКанал обновлений: {ch_txt}.",
-                        f"You have the latest ContiTool ({__version__}).\nUpdate channel: {ch_txt}.",
+                        "ui.update_check.you_have_latest_contitool_version_update_channel",
+                        version=__version__,
+                        ch_txt=ch_txt,
                     ),
                 )
             return
@@ -107,39 +108,33 @@ class UpdateChecker(QObject):
     def _offer(self, release: Release) -> None:
         box = QMessageBox(self._win)
         box.setIcon(QMessageBox.Icon.Information)
-        box.setWindowTitle(tr("Обновление ContiTool", "ContiTool update"))
+        box.setWindowTitle(tr("ui.update_check.contitool_update"))
         if release.prerelease:
             box.setText(
                 tr(
-                    f"Вышел релиз-кандидат ContiTool {release.version} — у вас {__version__}.",
-                    f"ContiTool {release.version} (Release Candidate) is out — you have {__version__}.",
+                    "ui.update_check.contitool_version_release_candidate_out_you_have",
+                    version=release.version,
+                    version_2=__version__,
                 )
             )
             box.setInformativeText(
-                tr(
-                    "Это предварительная тестовая сборка из канала candidate — часть функций может работать "
-                    "нестабильно. Распакуйте архив в новую папку и запускайте оттуда: настройки подхватятся сами.",
-                    "This is an early preview build from the candidate channel — some features may misbehave. "
-                    "Unpack the archive into a new folder and run it from there: your settings carry over.",
-                )
+                tr("ui.update_check.early_preview_build_candidate_channel_some_features")
             )
         else:
             box.setText(
                 tr(
-                    f"Вышла ContiTool {release.version} — у вас {__version__}.",
-                    f"ContiTool {release.version} is out — you have {__version__}.",
+                    "ui.update_check.contitool_version_out_you_have_version_2",
+                    version=release.version,
+                    version_2=__version__,
                 )
             )
             box.setInformativeText(
-                tr(
-                    "Скачайте архив, распакуйте его в новую папку и запускайте оттуда: настройки подхватятся сами.",
-                    "Download the archive, unpack it into a new folder and run it from there: your settings carry over.",
-                )
+                tr("ui.update_check.download_archive_unpack_it_into_new_folder")
             )
-        download = box.addButton(tr("Скачать", "Download"), QMessageBox.ButtonRole.AcceptRole)
-        notes = box.addButton(tr("Что нового", "What's new"), QMessageBox.ButtonRole.ActionRole)
-        skip = box.addButton(tr("Пропустить эту версию", "Skip this version"), QMessageBox.ButtonRole.DestructiveRole)
-        box.addButton(tr("Позже", "Later"), QMessageBox.ButtonRole.RejectRole)
+        download = box.addButton(tr("ui.update_check.download"), QMessageBox.ButtonRole.AcceptRole)
+        notes = box.addButton(tr("ui.update_check.whats_new"), QMessageBox.ButtonRole.ActionRole)
+        skip = box.addButton(tr("ui.update_check.skip_version"), QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(tr("ui.update_check.later"), QMessageBox.ButtonRole.RejectRole)
         box.exec()
         clicked = box.clickedButton()
         if clicked is download:

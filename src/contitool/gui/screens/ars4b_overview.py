@@ -24,29 +24,29 @@ from contitool.i18n import tr
 def protection_badge(state: dict[str, Any]) -> QLabel:
     active = state.get("cp_active")
     if active is True:
-        return status_readout(tr("CP активна", "CP active"), "err")
+        return status_readout(tr("common.cp_active"), "err")
     if active is False or state.get("cp_counter") is not None:
-        return status_readout(tr("В норме", "OK"), "ok")
-    return status_readout(tr("Не считано", "Not read"), "muted")
+        return status_readout(tr("common.ok_2"), "ok")
+    return status_readout(tr("common.not_read_3"), "muted")
 
 
 def _firmware_summary(patch: dict[str, Any], *, locked: bool) -> str:
     if patch.get("swap_legacy_caller"):
         groups = ", ".join(map(str, patch.get("swap_legacy_groups") or []))
-        return tr("Устаревший SWaP", "Legacy SWaP") + (f" ({groups})" if groups else "")
+        return tr("ui.ars4b_overview.legacy_swap") + (f" ({groups})" if groups else "")
     if patch.get("swap_patched"):
         values = ", ".join(map(str, patch.get("swap_groups") or []))
         name = "CP OFF + SWaP" if patch.get("cp_patched") else "SWaP"
         return name + (f" ({values})" if values else "")
     if patch.get("cp_patched"):
-        return tr("Только CP OFF", "CP OFF only")
+        return tr("common.cp_off_only")
     if not patch:
-        return tr("Заводская (51CC)", "Factory (51CC)") if locked else tr("Не проверена", "Not checked")
+        return tr("ui.ars4b_overview.factory_51cc") if locked else tr("ui.ars4b_overview.not_checked")
     changed = int(patch.get("patched_sites") or 0)
     if not changed:
-        return tr("Заводская", "Factory")
+        return tr("ui.ars4b_overview.factory")
     total = patch.get("total_sites", 8)
-    return tr(f"Частичный патч ({changed}/{total})", f"Partial patch ({changed}/{total})")
+    return tr("ui.ars4b_overview.partial_patch_changed_total", changed=changed, total=total)
 
 
 def _enabled(row: dict[str, Any]) -> bool:
@@ -107,30 +107,30 @@ def _feature_list(rows: list[dict[str, Any]], *, firmware: bool, offline: bool) 
     section = Section()
     if not rows:
         section.set_text(
-            tr("Функции радара", "Radar features"),
-            tr("В отчёте нет данных о функциях радара.", "This report has no radar feature data.")
+            tr("ui.ars4b_overview.radar_features"),
+            tr("ui.ars4b_overview.report_has_no_radar_feature_data")
             if offline
-            else tr("Данные о функциях радара ещё не считаны.", "Radar features have not been read yet."),
+            else tr("ui.ars4b_overview.radar_features_have_not_been_read_yet"),
         )
         return section
 
     section.set_text(
-        tr("Функции в прошивке", "Features in firmware")
+        tr("ui.ars4b_overview.features_firmware")
         if firmware
-        else tr("Функции в памяти радара", "Features in radar memory")
+        else tr("ui.ars4b_overview.features_radar_memory")
     )
     count = sum(map(_enabled, rows))
     total = len(rows)
-    summary = tr(f"{count} из {total}", f"{count} of {total}")
+    summary = tr("ui.ars4b_overview.count_total", count=count, total=total)
     if not firmware:
-        summary = tr(f"Активно {count} из {total}", f"{count} of {total} active")
+        summary = tr("ui.ars4b_overview.count_total_active", count=count, total=total)
     count_label = hint(summary)
     count_label.setWordWrap(False)
     section.lbl_title.setWordWrap(False)
     section.head.setStretch(0, 0)
     section.head.addWidget(count_label)
     section.head.addStretch(1)
-    section.head.addWidget(hint(tr("Код FeC", "FeC code")))
+    section.head.addWidget(hint(tr("ui.ars4b_overview.fec_code")))
     section.body.setSpacing(0)
     section.body.setContentsMargins(18, 5, 18, 5)
     for index, entry in enumerate(rows):
@@ -142,26 +142,26 @@ def _details(
     state: dict[str, Any], patch: dict[str, Any], live: list[dict[str, Any]], version: str
 ) -> Section:
     section = Section()
-    section.set_text(tr("Технические данные", "Technical details"))
+    section.set_text(tr("ui.ars4b_overview.technical_details"))
     if version:
-        section.head.addWidget(hint(tr(f"ПО {version}", f"SW {version}")))
+        section.head.addWidget(hint(tr("ui.ars4b_overview.sw_version", version=version)))
 
     counter = state.get("cp_counter")
     active = [str(row["code"]) for row in live if _enabled(row)]
     live_codes = ", ".join(active) or (
-        tr("Нет активных", "None active") if live else tr("Не считано", "Not read")
+        tr("ui.ars4b_overview.none_active") if live else tr("common.not_read_3")
     )
     if counter is not None:
-        cp = (tr("Счётчик CP", "CP counter"), str(counter))
+        cp = (tr("ui.ars4b_overview.cp_counter"), str(counter))
     else:
-        status = tr("Не считано", "Not read")
+        status = tr("common.not_read_3")
         if state.get("cp_active") is not None:
-            status = "U110100" if state["cp_active"] else tr("В норме (UDS)", "OK (UDS)")
-        cp = (tr("Статус CP", "CP status"), status)
+            status = "U110100" if state["cp_active"] else tr("ui.ars4b_overview.ok_uds")
+        cp = (tr("ui.ars4b_overview.cp_status"), status)
     fields = [
         cp,
         ("Code Flash", _firmware_summary(patch, locked=bool(state.get("xcp_gate_locked")))),
-        (tr("Активные FeC в ОЗУ (3C00)", "Active FeCs in RAM (3C00)"), live_codes),
+        (tr("ui.ars4b_overview.active_fecs_ram_3c00"), live_codes),
     ]
     grid = QGridLayout()
     grid.setHorizontalSpacing(22)
@@ -205,9 +205,6 @@ class RadarOverview(QWidget):
             observed = {row.get("code") for row in live if _enabled(row)}
             if expected != observed:
                 notice = Callout("warn")
-                notice.label.setText(tr(
-                    "Коды в памяти радара отличаются от прошивки. Считанные коды перечислены в технических данных.",
-                    "The codes read from radar memory differ from the firmware. See Technical details for the list.",
-                ))
+                notice.label.setText(tr("ui.ars4b_overview.codes_read_radar_memory_differ_firmware_see"))
                 layout.addWidget(notice)
         layout.addWidget(self.details)

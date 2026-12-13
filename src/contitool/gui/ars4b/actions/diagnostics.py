@@ -33,7 +33,7 @@ def read_status(screen: Ars4bScreen, *, status_task: Callable[..., Any]) -> None
         )
 
     screen.runner.run_task(
-        tr("Чтение паспорта и статуса радара ARS4B", "Reading the ARS4B radar passport & status"),
+        tr("ui.ars4b.diagnostics.reading_ars4b_radar_passport_status"),
         task,
         on_success=lambda res, g=gen: screen._on_status_read(res, expected_gen=g),
     )
@@ -66,7 +66,7 @@ def read_dtcs(screen: Ars4bScreen) -> None:
         )
 
     screen.runner.run_task(
-        tr("Чтение ошибок DTC радара 13 ARS4B", "Reading 13 ARS4B radar DTCs"),
+        tr("ui.ars4b.diagnostics.reading_13_ars4b_radar_dtcs"),
         task,
         on_success=lambda res, g=gen: _on_dtcs_read(screen, res, expected_gen=g),
     )
@@ -107,7 +107,7 @@ def clear_dtcs(screen: Ars4bScreen) -> None:
         )
 
     screen.runner.run_task(
-        tr("Сброс ошибок DTC радара 13 ARS4B", "Clearing 13 ARS4B radar DTCs"),
+        tr("ui.ars4b.diagnostics.clearing_13_ars4b_radar_dtcs"),
         task,
         on_success=lambda res, g=gen: _on_dtcs_read(screen, res, expected_gen=g),
     )

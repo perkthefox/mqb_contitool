@@ -266,10 +266,7 @@ class Workspace(QObject):
             except OSError as exc:
                 return str(exc)
             if other is not None:
-                return tr(
-                    f"Этот файл — дамп DataFlash блока {other}, а не шлюза J533.",
-                    f"This file is a {other} DataFlash dump, not a J533 gateway dump.",
-                )
+                return tr("ui.workspace.file_other_dataflash_dump_not_j533_gateway", other=other)
         self.original[kind] = self.current[kind] = path
         self.written.pop(kind, None)
         self.read_warnings.pop(kind, None)

@@ -24,11 +24,8 @@ _CP_DTC_DISPLAY_CODES = frozenset({"U110100", "U110000", "U111400"})
 
 def build_status_page(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
     sec = compact_section(
-        tr("Паспорт блока 13 ACC Radar (UDS)", "13 ACC Radar Passport (UDS)"),
-        tr(
-            "Идентификаторы UDS 0x757 → 0x7C1, длинная кодировка 0x0600 и живое состояние защиты компонентов / XcpGate.",
-            "UDS 0x757 → 0x7C1 identification DIDs, Long Coding 0x0600, and live Component Protection / XcpGate state.",
-        ),
+        tr("ui.ars4b.diagnostics.13_acc_radar_passport_uds"),
+        tr("ui.ars4b.diagnostics.uds_0x757_0x7c1_identification_dids_long_coding"),
     )
     sec.head.addWidget(status_readout("UDS 0x757 → 0x7C1", "info"))
 
@@ -40,27 +37,27 @@ def build_status_page(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
         for col in range(3):
             grid.setColumnStretch(col, 1)
         cells = [
-            (tr("НОМЕР ДЕТАЛИ ПО (F187)", "SW PART NUMBER (F187)"), str(p.get("part_number") or "—")),
-            (tr("НОМЕР ДЕТАЛИ HW (F191)", "HW PART NUMBER (F191)"), str(p.get("hw_part_number") or "—")),
+            (tr("ui.ars4b.diagnostics.sw_part_number_f187"), str(p.get("part_number") or "—")),
+            (tr("ui.ars4b.diagnostics.hw_part_number_f191"), str(p.get("hw_part_number") or "—")),
             (
-                tr("ВЕРСИЯ ПО / HW (F189 / F1A3)", "SW / HW VERSION (F189 / F1A3)"),
+                tr("ui.ars4b.diagnostics.sw_hw_version_f189_f1a3"),
                 f"{p.get('sw_version') or '—'} / {p.get('hw_version') or '—'}",
             ),
-            (tr("ИМЯ СИСТЕМЫ (F197)", "SYSTEM NAME (F197)"), str(p.get("system_name") or "—")),
+            (tr("ui.ars4b.diagnostics.system_name_f197"), str(p.get("system_name") or "—")),
             ("ASAM / ODX (F19E)", str(p.get("asam_odx") or "—")),
             ("FAZIT (F17C)", str(p.get("fazit") or "—")),
             ("VIN (F190)", str(p.get("vin") or "—")),
-            (tr("КОДИРОВКА (0600)", "LONG CODING (0600)"), str(p.get("coding_hex") or "—")),
-            (tr("ПЛАТФОРМА MCU", "MCU PLATFORM"), "NXP S32R274 (PowerPC e200 VLE)"),
+            (tr("ui.ars4b.diagnostics.long_coding_0600"), str(p.get("coding_hex") or "—")),
+            (tr("ui.ars4b.diagnostics.mcu_platform"), "NXP S32R274 (PowerPC e200 VLE)"),
         ]
         for idx, (cap, val) in enumerate(cells):
             grid.addWidget(kv_cell(cap, val), idx // 3, idx % 3)
         sec.body.addLayout(grid)
     else:
-        sec.body.addWidget(hint(tr("Паспорт ещё не считан.", "Passport has not been read yet.")))
+        sec.body.addWidget(hint(tr("ui.ars4b.diagnostics.passport_has_not_been_read_yet")))
 
     btn_poll = screen._register_can_btn(
-        button(tr("Опросить радар", "Poll radar"), "PrimaryBtn", slot=screen.action_read_status),
+        button(tr("common.poll_radar"), "PrimaryBtn", slot=screen.action_read_status),
     )
     sec.add_footer(btn_poll)
     lay.addWidget(sec)
@@ -75,8 +72,8 @@ def build_status_page(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
             vcrn_txt = str(st.get("vcrn_hex") or "—")
             items = [
                 (
-                    tr("ЗАЩИТА КОМПОНЕНТОВ", "COMPONENT PROTECTION"),
-                    tr("АКТИВНА", "ACTIVE") if cp_active else tr("В НОРМЕ", "INACTIVE"),
+                    tr("ui.ars4b.diagnostics.component_protection"),
+                    tr("ui.ars4b.diagnostics.active") if cp_active else tr("ui.ars4b.diagnostics.inactive"),
                     protection_tone(cp_active),
                 ),
                 (
@@ -85,61 +82,61 @@ def build_status_page(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
                     "info" if vcrn_txt != "—" else "muted",
                 ),
                 (
-                    tr("ИСТОЧНИК СТАТУСА", "STATE SOURCE"),
+                    tr("ui.ars4b.diagnostics.state_source"),
                     "UDS (22 3C00)",
                     "info",
                 ),
                 (
-                    tr("XCP-ГЕЙТ (0x51CC)", "XCP GATE (0x51CC)"),
-                    tr("Закрыт (0x2345)", "Locked (0x2345)"),
+                    tr("ui.ars4b.diagnostics.xcp_gate_0x51cc"),
+                    tr("ui.ars4b.diagnostics.locked_0x2345"),
                     "warn",
                 ),
             ]
         elif is_vfbl_nvm:
             items = [
                 (
-                    tr("ЗАЩИТА КОМПОНЕНТОВ", "COMPONENT PROTECTION"),
+                    tr("ui.ars4b.diagnostics.component_protection"),
                     "—"
                     if st.get("cp_active") is None
-                    else (tr("АКТИВНА", "ACTIVE") if cp_active else tr("В НОРМЕ", "INACTIVE")),
+                    else (tr("ui.ars4b.diagnostics.active") if cp_active else tr("ui.ars4b.diagnostics.inactive")),
                     "muted" if st.get("cp_active") is None else protection_tone(cp_active),
                 ),
                 (
-                    tr("СЧЁТЧИК ИСТОЧНИКА CP", "CP SOURCE COUNTER"),
+                    tr("ui.ars4b.diagnostics.cp_source_counter"),
                     str(st.get("cp_source_counter", "—")),
                     "info",
                 ),
                 (
-                    tr("ИСТОЧНИК КЛЮЧЕЙ", "KEY SOURCE"),
+                    tr("ui.ars4b.diagnostics.key_source"),
                     "VFBL NvM (CRC-16 OK)",
                     "ok",
                 ),
                 (
-                    tr("XCP-ГЕЙТ (VFBL)", "XCP GATE (VFBL)"),
-                    tr("Открыт (FbL)", "Open (FbL)"),
+                    tr("ui.ars4b.diagnostics.xcp_gate_vfbl"),
+                    tr("ui.ars4b.diagnostics.open_fbl"),
                     "ok",
                 ),
             ]
         else:
             items = [
                 (
-                    tr("ЗАЩИТА КОМПОНЕНТОВ", "COMPONENT PROTECTION"),
-                    tr("АКТИВНА", "ACTIVE") if cp_active else tr("В НОРМЕ", "INACTIVE"),
+                    tr("ui.ars4b.diagnostics.component_protection"),
+                    tr("ui.ars4b.diagnostics.active") if cp_active else tr("ui.ars4b.diagnostics.inactive"),
                     protection_tone(cp_active),
                 ),
                 (
-                    tr("СЧЁТЧИК CP (ОЗУ / NVM)", "CP COUNTER (RAM / NVM)"),
+                    tr("ui.ars4b.diagnostics.cp_counter_ram_nvm"),
                     "—" if cp_cnt is None else f"{cp_cnt} / {st.get('cp_source_counter', '—')}",
                     protection_tone(cp_active) if cp_cnt is not None else "muted",
                 ),
                 (
-                    tr(" ПРОВЕРКА ~IKA", "~IKA INVARIANT"),
-                    "OK" if st.get("ram_layout_valid", True) else tr("НЕ СОВПАЛ", "MISMATCH"),
+                    tr("ui.ars4b.diagnostics.ika_invariant"),
+                    "OK" if st.get("ram_layout_valid", True) else tr("ui.ars4b.diagnostics.mismatch"),
                     "ok" if st.get("ram_layout_valid", True) else "warn",
                 ),
                 (
-                    tr("XCP-ГЕЙТ (0x51CC)", "XCP GATE (0x51CC)"),
-                    tr("Открыт", "Open"),
+                    tr("ui.ars4b.diagnostics.xcp_gate_0x51cc"),
+                    tr("common.open"),
                     "ok",
                 ),
             ]
@@ -148,19 +145,14 @@ def build_status_page(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
         live_swap = ars4b_describe_swap_table(st.get("swap_table") or [])
         if live_swap:
             sw_title = (
-                tr("Лицензии SWaP / FeC радара (UDS 0x3C00)", "Radar SWaP / FeC Licenses (UDS 0x3C00)")
+                tr("ui.ars4b.diagnostics.radar_swap_fec_licenses_uds_0x3c00")
                 if is_uds
-                else tr("Активные функции SWaP / FeC в ОЗУ радара", "Live SWaP / FeC Features in Radar RAM")
+                else tr("ui.ars4b.diagnostics.live_swap_fec_features_radar_ram")
             )
             sw_sub = (
-                tr(
-                    "Штатная таблица FS-ID 4 групп MQB FeC (UDS ReadDataByIdentifier 0x3C00).",
-                    "Standard 4-group MQB FeC FS-ID list (UDS ReadDataByIdentifier 0x3C00).",
-                )
+                tr("ui.ars4b.diagnostics.standard_4_group_mqb_fec_fs_id")
                 if is_uds
-                else tr(
-                    "Таблица лицензий 4 групп MQB FeC (0x401556F8).", "4-group MQB FeC license table (0x401556F8)."
-                )
+                else tr("ui.ars4b.diagnostics.4_group_mqb_fec_license_table_0x401556f8")
             )
             sec_sw = compact_section(sw_title, sw_sub)
             sec_sw.body.addWidget(build_swap_table(live_swap))
@@ -169,52 +161,39 @@ def build_status_page(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
     if screen.session.gate_error:
         gate_box = Callout("warn")
         gate_box.label.setText(
-            tr(
-                f"Состояние CP / SWaP по XCP не прочитано (доступен только UDS):<br><code>{screen.session.gate_error}</code>",
-                f"CP / SWaP state over XCP was not read (UDS only):<br><code>{screen.session.gate_error}</code>",
-            )
+            tr("ui.ars4b.diagnostics.cp_swap_state_over_xcp_was_not", gate_error=screen.session.gate_error)
         )
         lay.addWidget(gate_box)
 
 
 def build_dtc_page(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
     sec = compact_section(
-        tr(
-            "Регистратор событий 13 ACC Radar (UDS 19 02 / 14 FF FF FF)",
-            "13 ACC Radar Event Memory (UDS 19 02 / 14 FF FF FF)",
-        ),
-        tr(
-            "Расшифровка по официальной базе ODIS Engineering 17.0.1 (EV_ACCMRRCONTIVW376 / EV_ACCMRRCONTIUNECEMQB — 576 кодов, RU / EN).",
-            "Decoded via official ODIS Engineering 17.0.1 database (EV_ACCMRRCONTIVW376 / EV_ACCMRRCONTIUNECEMQB — 576 codes, RU / EN).",
-        ),
+        tr("common.13_acc_radar_event_memory_uds_19"),
+        tr("ui.ars4b.diagnostics.decoded_via_official_odis_engineering_17_0"),
     )
 
     if screen.session.dtcs is None:
-        sec.head.addWidget(status_readout(tr("Не опрошено", "Not read"), "muted"))
+        sec.head.addWidget(status_readout(tr("common.not_read_2"), "muted"))
         sec.body.addWidget(
             hint(
-                tr(
-                    "Ошибки ещё не считывались. Нажмите «Считать DTC» для опроса регистратора событий.",
-                    "Fault codes have not been read yet. Click 'Read DTCs' to query the event memory.",
-                )
+                tr("ui.ars4b.diagnostics.fault_codes_have_not_been_read_yet")
             )
         )
     elif not screen.session.dtcs:
-        sec.head.addWidget(status_readout(tr("Ошибок нет", "No faults"), "ok"))
+        sec.head.addWidget(status_readout(tr("common.no_faults"), "ok"))
         ok_box = Callout("ok")
         ok_box.label.setText(
-            tr(
-                "<b>В памяти 13 ACC Radar нет активных или сохранённых неисправностей.</b>",
-                "<b>No active or stored fault codes in 13 ACC Radar memory.</b>",
-            )
+            tr("common.no_active_stored_fault_codes_13_acc")
         )
         sec.body.addWidget(ok_box)
     else:
         n_active = sum(1 for d in screen.session.dtcs if d.get("active"))
         n_stored = len(screen.session.dtcs) - n_active
         summary_txt = tr(
-            f"Найдено: {len(screen.session.dtcs)} (активных: {n_active}, в памяти: {n_stored})",
-            f"Found: {len(screen.session.dtcs)} ({n_active} active, {n_stored} stored)",
+            "ui.ars4b.diagnostics.found_dtcs_count_n_active_active_n",
+            dtcs_count=len(screen.session.dtcs),
+            n_active=n_active,
+            n_stored=n_stored,
         )
         sec.head.addWidget(status_readout(summary_txt, "err" if n_active else "warn"))
 
@@ -226,15 +205,12 @@ def build_dtc_page(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
             csl.setContentsMargins(12, 7, 10, 7)
             csl.setSpacing(10)
             lbl_cp = QLabel(
-                tr(
-                    "Обнаружена ошибка защиты компонентов (U110100). Отключите CP или привяжите GFA во вкладке «Защита компонентов».",
-                    "Component Protection fault (U110100) detected. Disable CP or pair vehicle GFA in 'Component protection'.",
-                )
+                tr("ui.ars4b.diagnostics.component_protection_fault_u110100_detected_disable")
             )
             lbl_cp.setWordWrap(True)
             set_tone(lbl_cp, "warn")
             btn_go_cp = button(
-                tr("Защита компонентов →", "Component protection →"),
+                tr("common.component_protection_2"),
                 "InlineBtn",
                 slot=lambda: screen.select("cp_keys"),
             )
@@ -254,10 +230,10 @@ def build_dtc_page(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
         hl.setContentsMargins(14, 5, 14, 6)
         hl.setSpacing(12)
         for h_txt, stretch, fix_w in (
-            (tr("КОД ODIS", "ODIS CODE"), 0, 86),
+            (tr("common.odis_code"), 0, 86),
             ("UDS", 0, 76),
-            (tr("СТАТУС", "STATUS"), 0, 126),
-            (tr("ОПИСАНИЕ ODIS", "ODIS DESCRIPTION"), 1, 0),
+            (tr("common.status"), 0, 126),
+            (tr("ui.ars4b.diagnostics.odis_description"), 1, 0),
         ):
             lbl_h = group_label(h_txt)
             if fix_w:
@@ -293,7 +269,7 @@ def build_dtc_page(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
             set_tone(c1, "muted")
             c1.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
-            st_badge_txt = (tr("активна", "active") if is_active else tr("в памяти", "stored")) + (
+            st_badge_txt = (tr("common.active") if is_active else tr("common.stored")) + (
                 f" · {st_byte}" if st_byte else ""
             )
             c2 = status_readout(st_badge_txt, "err" if is_active else "warn")
@@ -317,10 +293,10 @@ def build_dtc_page(screen: Ars4bScreen, lay: QVBoxLayout) -> None:
         sec.body.addWidget(table_wrap)
 
     btn_read_dtc = screen._register_can_btn(
-        button(tr("Прочитать ошибки", "Read fault codes"), "PrimaryBtn", slot=screen.action_read_dtcs),
+        button(tr("common.read_fault_codes"), "PrimaryBtn", slot=screen.action_read_dtcs),
     )
     btn_clear_dtc = screen._register_can_btn(
-        button(tr("Стереть ошибки", "Clear fault codes"), "DangerBtn", slot=screen.action_clear_dtcs),
+        button(tr("common.clear_fault_codes"), "DangerBtn", slot=screen.action_clear_dtcs),
     )
     btn_clear_dtc.setToolTip("UDS 14 FF FF FF")
     sec.add_footer(btn_read_dtc, btn_clear_dtc)

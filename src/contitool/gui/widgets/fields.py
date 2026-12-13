@@ -175,7 +175,7 @@ def field_box(
         in_row.addWidget(control, 1)
         for btn_w in trailing:
             if btn_w.objectName() == "IconBtn":
-                label = tr(f"Скопировать значение поля «{caption}»", f"Copy {caption}")
+                label = tr("ui.fields.copy_caption", caption=caption)
                 btn_w.setAccessibleName(label)
                 btn_w.setToolTip(label)
             btn_w.setCursor(Qt.CursorShape.PointingHandCursor)

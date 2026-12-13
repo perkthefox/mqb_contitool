@@ -89,6 +89,32 @@ class _TargetButton(QPushButton):
         self.setAccessibleName(f"{target.address} {target.title} {target.description}".strip())
         self.setToolTip(target.protocol)
 
+    def preferred_width(self) -> int:
+        """Reserve room for a translated name, the icon and the ECU address."""
+        self.ensurePolished()
+        title = max(label.fontMetrics().horizontalAdvance(label.text()) for label in (self.lbl_name, self.lbl_meta))
+        return self._side_width() + title
+
+    def _side_width(self) -> int:
+        layout = self.layout()
+        assert layout is not None
+        margins = layout.contentsMargins()
+        icon_and_id = self.symbol.sizeHint().width() + self.address.minimumWidth()
+        return margins.left() + margins.right() + 2 * layout.spacing() + icon_and_id + 4
+
+    def fit_labels(self, width: int) -> None:
+        # QPushButton ignores the height-for-width of a layout placed inside it.
+        available = max(1, width - self._side_width())
+        height = 14
+        for label in (self.lbl_name, self.lbl_meta):
+            wraps = label.fontMetrics().horizontalAdvance(label.text()) > available
+            label.setMinimumHeight(0)
+            label.setWordWrap(wraps)
+            if wraps:
+                label.setMinimumHeight(label.heightForWidth(available))
+            height += label.minimumSizeHint().height()
+        self.setMinimumHeight(max(52, height))
+
 
 class _RecentRow(QPushButton):
     def __init__(self, folder: Path) -> None:
@@ -96,7 +122,7 @@ class _RecentRow(QPushButton):
         self.setObjectName("RecentRow")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(str(folder))
-        self.setAccessibleName(tr(f"Открыть {folder}", f"Open {folder}"))
+        self.setAccessibleName(tr("ui.start.open_recent", folder=folder))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setFixedHeight(45)
         meta = _summarize_recent_folder(folder)
@@ -190,6 +216,7 @@ class StartScreen(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         picker = QWidget()
+        self._picker = picker
         picker.setMinimumWidth(294)
         picker.setMaximumWidth(345)
         group = QButtonGroup(self)
@@ -299,43 +326,34 @@ class StartScreen(QWidget):
         target = BY_CODE[self._target_kind]
         scan = target.code == "all"
         read_map = {
-            "all": tr("Считать блок", "Read ECU"),
-            "j533": tr("Считать 19 J533", "Read 19 J533"),
-            "fpke": tr("Считать панель 17", "Read 17 Cluster"),
-            "bcm": tr("Считать 09 BCM", "Read 09 BCM"),
-            "mrr": tr("Считать радар 13", "Read 13 Radar"),
-            "elv": tr("Считать 2B ELV", "Read 2B ELV"),
+            "all": tr("ui.start.read_ecu"),
+            "j533": tr("ui.start.read_19_j533"),
+            "fpke": tr("ui.start.read_17_cluster"),
+            "bcm": tr("common.read_09_bcm"),
+            "mrr": tr("ui.start.read_13_radar"),
+            "elv": tr("common.read_2b_elv"),
         }
-        self.btn_scan.setText(tr("Сканировать шину", "Scan CAN bus"))
+        self.btn_scan.setText(tr("ui.start.scan_bus"))
         self.btn_scan.setVisible(scan)
         self.btn_read.setText(read_map[target.code])
         self.btn_read.setVisible(not scan)
         self.btn_restore.setVisible(target.code in ("all", "j533"))
         if self._target_kind == "bcm":
-            read_tip = tr(
-                "Проверить связь по UDS, считать паспорт, статус, радиоключи FFB и ошибки DTC и открыть 09 BCM",
-                "Check UDS link, read passport, status, FFB remote keys & DTCs, and open 09 BCM",
-            )
+            read_tip = tr("ui.start.check_uds_link_read_passport_status_ffb")
         elif self._target_kind == "mrr":
-            read_tip = tr(
-                "Проверить связь по UDS, считать статус CP (7 точек Code Flash), ключи IKA/GFA (DFLASH0) и ошибки DTC радара 13 ACC",
-                "Check UDS link, read CP patch status (7 Code Flash sites), IKA/GFA keys (DFLASH0), and DTCs for 13 ACC Radar",
-            )
+            read_tip = tr("ui.start.check_uds_link_read_cp_patch_status")
         elif self._target_kind == "elv":
-            read_tip = tr(
-                "Проверить связь, считать паспорт, 32 КБ Data Flash (VIN, ключ иммо, IDp/IDac) и ошибки 2B ELV",
-                "Check link, read passport, 32 KB Data Flash (VIN, immo key, IDp/IDac), and 2B ELV fault codes",
-            )
+            read_tip = tr("ui.start.check_link_read_passport_32_kb_data")
         else:
             read_tip = ""
         next_step = ""
         if self._conn is not None and not self._conn.ready:
-            next_step = tr("Сначала откроется настройка адаптера.", "Adapter setup will open first.")
+            next_step = tr("ui.start.adapter_setup_will_open_first")
         self.btn_scan.setToolTip(next_step)
         self.btn_read.setToolTip("\n".join(filter(None, (next_step, read_tip))))
         self.lbl_proto.setText(target.protocol)
         if scan:
-            message = tr("Поиск блоков через J533", "Scan via J533 gateway")
+            message = tr("ui.start.scan_via_j533_gateway")
         else:
             message = target.family
         self.lbl_sub.setText(message)
@@ -350,22 +368,31 @@ class StartScreen(QWidget):
             self.recent_list.addWidget(entry)
 
     def retranslate_ui(self) -> None:
-        self.lbl_title.setText(tr("Выбор блока", "Select an ECU"))
+        self.lbl_title.setText(tr("common.select_ecu"))
         for card in self._target_cards.values():
             card.retranslate_ui()
+        choices = self._picker.layout()
+        assert choices is not None
+        margins = choices.contentsMargins()
+        preferred = max(card.preferred_width() for card in self._target_cards.values())
+        padding = margins.left() + margins.right()
+        width = max(294, min(preferred + padding, self._picker.maximumWidth()))
+        self._picker.setMinimumWidth(width)
+        for card in self._target_cards.values():
+            card.fit_labels(width - padding)
         self.vehicle.retranslate_ui()
         self._update_action_labels()
-        self.btn_wiring.setText(tr("Схемы подключения", "Wiring diagrams"))
-        self.btn_wiring.setToolTip(tr("Распиновка T20, T18 и T4", "T20, T18 and T4 pinouts"))
-        self.btn_restore.setText(tr("Восстановить J533…", "Restore J533…"))
+        self.btn_wiring.setText(tr("ui.start.wiring_diagrams"))
+        self.btn_wiring.setToolTip(tr("ui.start.t20_t18_t4_pinouts"))
+        self.btn_restore.setText(tr("ui.start.restore_j533"))
         self.btn_restore.setToolTip(
-            tr("Записать сохранённый бэкап J533 в блок", "Write a saved J533 backup to the ECU")
+            tr("ui.start.write_saved_j533_backup_ecu")
         )
-        self.lbl_files_title.setText(tr("Локальные дампы", "Local dumps"))
-        self.lbl_files_sub.setText(tr("Перетащите папку или файлы .bin в окно", "Drop a folder or .bin files here"))
-        self.btn_folder.setText(tr("Открыть папку…", "Open folder…"))
-        self.btn_files.setText(tr("Выбрать файлы…", "Choose files…"))
-        self.lbl_recent.setText(tr("Недавние блоки", "Recent ECUs"))
+        self.lbl_files_title.setText(tr("ui.start.local_dumps"))
+        self.lbl_files_sub.setText(tr("ui.start.drop_folder_bin_files_here"))
+        self.btn_folder.setText(tr("ui.start.open_folder"))
+        self.btn_files.setText(tr("ui.start.choose_files"))
+        self.lbl_recent.setText(tr("ui.start.recent_ecus"))
         self.refresh_recent()
 
     def _set_drop_highlight(self, active: bool) -> None:

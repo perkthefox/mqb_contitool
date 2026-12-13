@@ -19,31 +19,26 @@ if TYPE_CHECKING:
 def build_radar_keys(screen: Ars4bScreen) -> Section:
     keys = screen.session.keys
     sec_keys = compact_section(
-        tr("Ключи радара (IKA + GFA) и привязка к автомобилю", "Radar Keys (IKA + GFA) & Vehicle Pairing"),
-        tr(
-            "Чтение индивидуального ключа IKA (00BE) и группового ключа GFA (00BD) из ОЗУ или напрямую из NvM FEE "
-            "через загрузчик VFBL (FbL, с проверкой CRC-16), а также штатная привязка к автомобилю по UDS (2E 00BE / 00BD).",
-            "Read individual key IKA (00BE) and vehicle group key GFA (00BD) from RAM or directly from NvM FEE "
-            "via the VFBL (FbL) bootloader (CRC-16 verified), or pair the radar to vehicle keys over UDS (2E 00BE / 00BD).",
-        ),
+        tr("ui.ars4b.keys.radar_keys_ika_gfa_vehicle_pairing"),
+        tr("ui.ars4b.keys.read_individual_key_ika_00be_vehicle_group"),
     )
     if keys.get("state_source") == "vfbl_nvm":
         sec_keys.head.addWidget(
-            status_readout(tr("VFBL NvM (FEE · CRC-16 OK)", "VFBL NvM (FEE · CRC-16 OK)"), "ok")
+            status_readout(tr("ui.ars4b.keys.vfbl_nvm_fee_crc_16_ok"), "ok")
         )
     elif keys.get("ika_hex"):
         ram_ok = keys.get("ram_layout_valid") is not False
         sec_keys.head.addWidget(
             status_readout(
-                tr("ОЗУ XCP (~IKA OK)", "RAM XCP (~IKA OK)")
+                tr("ui.ars4b.keys.ram_xcp_ika_ok")
                 if ram_ok
-                else tr("ОЗУ XCP (не проверено)", "RAM XCP (unverified)"),
+                else tr("ui.ars4b.keys.ram_xcp_unverified"),
                 "ok" if ram_ok else "warn",
             )
         )
     else:
         sec_keys.head.addWidget(
-            status_readout(tr("ОЗУ / VFBL (FbL) + UDS 2E", "RAM / VFBL (FbL) + UDS 2E"), "info")
+            status_readout(tr("ui.ars4b.keys.ram_vfbl_fbl_uds_2e"), "info")
         )
 
     ika = str(keys.get("ika_hex") or "")
@@ -58,11 +53,11 @@ def build_radar_keys(screen: Ars4bScreen) -> Section:
     ed_ika = QLineEdit(ika.upper())
     ed_ika.setFont(mono_font(12))
     ed_ika.setReadOnly(True)
-    ed_ika.setPlaceholderText(tr("Не считано", "Not read"))
+    ed_ika.setPlaceholderText(tr("common.not_read_3"))
     ed_ika.setCursorPosition(0)
     btn_cp_ika = copy_button(slot=lambda: copy_text(screen, ika.upper(), "IKA"))
     c_ika, _ = field_box(
-        tr("СЧИТАННЫЙ IKA РАДАРА (DID 0x00BE)", "READ RADAR IKA (DID 0x00BE)"),
+        tr("ui.ars4b.keys.read_radar_ika_did_0x00be"),
         ed_ika,
         badge_text="16 B" if ika else "",
         badge_tone="ok" if ika else "muted",
@@ -73,11 +68,11 @@ def build_radar_keys(screen: Ars4bScreen) -> Section:
     ed_gfa = QLineEdit(gfa.upper())
     ed_gfa.setFont(mono_font(12))
     ed_gfa.setReadOnly(True)
-    ed_gfa.setPlaceholderText(tr("Не считано", "Not read"))
+    ed_gfa.setPlaceholderText(tr("common.not_read_3"))
     ed_gfa.setCursorPosition(0)
     btn_cp_gfa = copy_button(slot=lambda: copy_text(screen, gfa.upper(), "GFA"))
     c_gfa, _ = field_box(
-        tr("СЧИТАННЫЙ GFA АВТОМОБИЛЯ (DID 0x00BD)", "READ VEHICLE GFA (DID 0x00BD)"),
+        tr("ui.ars4b.keys.read_vehicle_gfa_did_0x00bd"),
         ed_gfa,
         badge_text="16 B" if gfa else "",
         badge_tone="ok" if gfa else "muted",
@@ -97,19 +92,19 @@ def build_radar_keys(screen: Ars4bScreen) -> Section:
     cur_ika_init = ika.upper() if screen.draft.cur_ika is None else screen.draft.cur_ika
     screen.ed_cur_ika = QLineEdit(cur_ika_init)
     screen.ed_cur_ika.setFont(mono_font(12))
-    screen.ed_cur_ika.setPlaceholderText(tr("Авточтение", "Automatic read"))
+    screen.ed_cur_ika.setPlaceholderText(tr("ui.ars4b.keys.automatic_read"))
     screen.ed_cur_ika.setToolTip(
-        tr("Пустое поле означает автоматическое чтение.", "Leave this field blank to read the value automatically.")
+        tr("ui.ars4b.keys.leave_field_blank_read_value_automatically")
     )
     screen.ed_cur_ika.textChanged.connect(lambda t: setattr(screen.draft, "cur_ika", t))
     btn_use_ika = button(
-        tr("Из считанного", "Use read IKA"),
+        tr("common.use_read_ika"),
         "InlineBtn",
         slot=lambda: screen.ed_cur_ika.setText(ika.upper()),
     )
     btn_use_ika.setEnabled(bool(ika))
     c_cur, b_cur = field_box(
-        tr("ТЕКУЩИЙ IKA РАДАРА (ДЛЯ ШИФРОВАНИЯ)", "CURRENT RADAR IKA (ENCRYPTS CONTAINER)"),
+        tr("ui.ars4b.keys.current_radar_ika_encrypts_container"),
         screen.ed_cur_ika,
         trailing=(btn_use_ika,),
     )
@@ -118,10 +113,10 @@ def build_radar_keys(screen: Ars4bScreen) -> Section:
 
     screen.ed_new_ika = QLineEdit(screen.draft.new_ika)
     screen.ed_new_ika.setFont(mono_font(12))
-    screen.ed_new_ika.setPlaceholderText(tr("Без изменений", "No change"))
+    screen.ed_new_ika.setPlaceholderText(tr("ui.ars4b.keys.no_change"))
     screen.ed_new_ika.textChanged.connect(lambda t: setattr(screen.draft, "new_ika", t))
     c_new_ika, b_new_ika = field_box(
-        tr("НОВЫЙ IKA (DID 0x00BE, ОПЦИОНАЛЬНО)", "NEW IKA (DID 0x00BE, OPTIONAL)"),
+        tr("common.new_ika_did_0x00be_optional"),
         screen.ed_new_ika,
     )
     bind_hex_validator(screen.ed_new_ika, b_new_ika, 16, allow_empty=True)
@@ -136,16 +131,13 @@ def build_radar_keys(screen: Ars4bScreen) -> Section:
     gfa_trailing: tuple[QWidget, ...] = ()
     if callable(screen._cluster_provider):
         screen.btn_gfa_from_cluster = button(
-            tr("Из 17 FPK_E", "From 17 FPK_E"),
+            tr("ui.ars4b.keys.17_fpk_e"),
             "InlineBtn",
             slot=screen.action_fill_gfa_from_cluster,
         )
         gfa_trailing = (screen.btn_gfa_from_cluster,)
     c_new_gfa, b_new_gfa = field_box(
-        tr(
-            "ЦЕЛЕВОЙ GFA АВТОМОБИЛЯ (DID 0x00BD — СЛОТ /1 ИЗ 17 FPK_E / 09 BCM)",
-            "TARGET VEHICLE GFA (DID 0x00BD — SLOT /1 FROM 17 FPK_E / 09 BCM)",
-        ),
+        tr("ui.ars4b.keys.target_vehicle_gfa_did_0x00bd_slot_1"),
         screen.ed_new_gfa,
         trailing=gfa_trailing,
     )
@@ -153,22 +145,22 @@ def build_radar_keys(screen: Ars4bScreen) -> Section:
     sec_keys.body.addWidget(c_new_gfa)
 
     screen.chk_wr_reset = QCheckBox(
-        tr("Перезагрузить радар (UDS 11 02) после записи ключей", "Reboot radar (UDS 11 02) after writing keys")
+        tr("ui.ars4b.keys.reboot_radar_uds_11_02_after_writing")
     )
     screen.chk_wr_reset.setChecked(screen.draft.write_reset)
     screen.chk_wr_reset.toggled.connect(lambda v: setattr(screen.draft, "write_reset", bool(v)))
     sec_keys.body.addWidget(screen.chk_wr_reset)
 
     btn_rd_keys = screen._register_can_btn(
-        button(tr("Считать ключи (XCP)", "Read keys (XCP)"), slot=screen.action_read_keys),
+        button(tr("ui.ars4b.keys.read_keys_xcp"), slot=screen.action_read_keys),
         needs_xcp=True,
     )
     btn_rd_keys_vfbl = screen._register_can_btn(
-        button(tr("Через VFBL (FbL)", "Read via VFBL (FbL)"), slot=screen.action_read_keys_vfbl),
+        button(tr("ui.ars4b.keys.read_via_vfbl_fbl"), slot=screen.action_read_keys_vfbl),
         needs_xcp=True,
     )
     btn_wr_keys = screen._register_can_btn(
-        button(tr("Записать ключи…", "Write keys (UDS)…"), "PrimaryBtn", slot=screen.action_write_keys),
+        button(tr("ui.ars4b.keys.write_keys_uds"), "PrimaryBtn", slot=screen.action_write_keys),
     )
     sec_keys.add_footer(btn_wr_keys, btn_rd_keys, btn_rd_keys_vfbl)
     return sec_keys

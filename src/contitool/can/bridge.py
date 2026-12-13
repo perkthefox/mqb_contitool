@@ -31,7 +31,7 @@ from contitool.can.hw_applets import (
     build_j533_can_bridge_applet,
 )
 from contitool.can.transport import J533CanLink, UdsNegativeResponse, UnexpectedUdsResponse
-from contitool.i18n import tr
+from contitool.i18n import localized, tr
 from contitool.progress import NULL_REPORTER, OperationReporter
 
 BRIDGE_NATIVE_INTERFACES: tuple[str, ...] = ("slcan", "gs_usb", "socketcan", "pcan", "kvaser", "vector", "canhacker")
@@ -58,21 +58,12 @@ def bridge_bus_label(channel: int) -> str:
     if spec is None:
         return f"ch{channel}"
     _, ru, en = spec
-    return f"ch{channel} — {tr(ru, en)}"
+    return f"ch{channel} — {localized(ru, en)}"
 
 
 def _no_bridge_adapter(interface: str) -> RuntimeError:
     return RuntimeError(
-        tr(
-            f"Прозрачный CAN-мост через шлюз J533 требует адаптер с произвольным raw CAN (11 и 29 бит): "
-            f"CANable / SLCAN / candleLight / SocketCAN / PCAN / Kvaser / Vector или VAS 6154 / VNCI, "
-            f"принимающий в RawMode все идентификаторы. Интерфейс «{interface}» так не может (VNCI без RawMode, "
-            f"VNCI, которому нужен запуск CAN1 каналом ISO-TP, или J2534 через драйвер VW).",
-            f"The J533 transparent CAN bridge needs an adapter with arbitrary raw CAN (11- and 29-bit): "
-            f"CANable / SLCAN / candleLight / SocketCAN / PCAN / Kvaser / Vector, or a VAS 6154 / VNCI whose RawMode "
-            f"receives every identifier. Interface “{interface}” cannot (a VNCI without RawMode, a VNCI that needs "
-            f"CAN1 started by an ISO-TP link, or J2534 through the VW driver).",
-        )
+        tr("can.bridge.j533_transparent_can_bridge_needs_adapter_arbitrary", interface=interface)
     )
 
 
@@ -176,10 +167,7 @@ class J533CanBridge:
 
         bus_lbl = bridge_bus_label(self.target_channel)
         self.reporter.info(
-            tr(
-                f"Запуск прозрачного CAN-моста в шлюзе J533 (Diag CAN ch3 ↔ {bus_lbl})…",
-                f"Starting transparent CAN bridge in J533 gateway (Diag CAN ch3 ↔ {bus_lbl})…",
-            )
+            tr("can.bridge.starting_transparent_can_bridge_j533_gateway_diag", bus_lbl=bus_lbl)
         )
         link = J533CanLink(
             self.port,
@@ -220,8 +208,11 @@ class J533CanBridge:
             ports_note = ", stock Port_Init" if self.full_port_init_used else ""
             self.reporter.can_log(
                 tr(
-                    f"Загрузка RAM-апплета CAN-моста ({len(applet)} Б, ch3 ↔ ch{self.target_channel}{filter_note}{ports_note})…",
-                    f"Uploading CAN-bridge RAM applet ({len(applet)} B, ch3 ↔ ch{self.target_channel}{filter_note}{ports_note})…",
+                    "can.bridge.uploading_can_bridge_ram_applet_applet_count",
+                    applet_count=len(applet),
+                    target_channel=self.target_channel,
+                    filter_note=filter_note,
+                    ports_note=ports_note,
                 )
             )
             link.send_loader_payload(
@@ -234,16 +225,13 @@ class J533CanBridge:
             if not self._wait_beacon(J533_BRIDGE_READY_ID, J533_BRIDGE_READY_DATA, self.ready_timeout):
                 raise TimeoutError(
                     tr(
-                        f"Шлюз J533 не подтвердил запуск CAN-моста (ожидался маяк 0x{J533_BRIDGE_READY_ID:03X} = J533BRDG).",
-                        f"J533 gateway did not confirm CAN bridge startup (expected 0x{J533_BRIDGE_READY_ID:03X} = J533BRDG beacon).",
+                        "can.bridge.j533_gateway_did_not_confirm_can_bridge",
+                        j533_bridge_ready_id=f'{J533_BRIDGE_READY_ID:03X}',
                     )
                 )
             self.active = True
             self.reporter.success(
-                tr(
-                    f"Прозрачный CAN-мост J533 активен (Diag CAN ch3 ↔ {bus_lbl}).",
-                    f"J533 transparent CAN bridge is active (Diag CAN ch3 ↔ {bus_lbl}).",
-                )
+                tr("can.bridge.j533_transparent_can_bridge_active_diag_can", bus_lbl=bus_lbl)
             )
             return self
         except BaseException:
@@ -270,10 +258,9 @@ class J533CanBridge:
             self.stock_ports_info = {"mode": "auto", "used": False, "reason": f"read failed: {exc}"}
             self.reporter.warning(
                 tr(
-                    f"Не удалось прочитать таблицы Port_Init шлюза ({exc}) — мост ch{self.target_channel} "
-                    "запускается со старой настройкой выводов (передача на этой шине может не работать).",
-                    f"Could not read the gateway's Port_Init tables ({exc}): the ch{self.target_channel} bridge "
-                    "starts with the old pin setup (transmitting on this bus may not work).",
+                    "can.bridge.could_not_read_gateways_port_init_tables",
+                    exc=exc,
+                    target_channel=self.target_channel,
                 )
             )
             return False
@@ -281,23 +268,15 @@ class J533CanBridge:
         if digest == STOCK_PORT_TABLES_SHA256:
             self.stock_ports_info = {"mode": "auto", "used": True, "sha256": digest}
             self.reporter.info(
-                tr(
-                    f"Таблицы Port_Init шлюза совпадают с известными — мост ch{self.target_channel} повторяет "
-                    "заводскую настройку выводов (P8/P9/P11/P12/P18/P20).",
-                    f"Gateway Port_Init tables match the known ones: the ch{self.target_channel} bridge replays the "
-                    "stock pin setup (P8/P9/P11/P12/P18/P20).",
-                )
+                tr("can.bridge.gateway_port_init_tables_match_known_ones", target_channel=self.target_channel)
             )
             return True
         self.stock_ports_info = {"mode": "auto", "used": False, "sha256": digest, "reason": "unknown tables"}
         self.reporter.warning(
             tr(
-                f"Таблицы Port_Init этого шлюза отличаются от известных (SHA-256 {digest[:16]}…) — неизвестный "
-                f"вариант. Мост ch{self.target_channel} запускается со старой настройкой выводов, передача может "
-                "не работать. Пришлите, пожалуйста, дамп Cflash этого шлюза.",
-                f"This gateway's Port_Init tables differ from the known ones (SHA-256 {digest[:16]}…): unknown "
-                f"variant. The ch{self.target_channel} bridge starts with the old pin setup, so transmitting may not "
-                "work. Please send a Cflash dump of this gateway.",
+                "can.bridge.gateways_port_init_tables_differ_known_ones",
+                digest=digest[:16],
+                target_channel=self.target_channel,
             )
         )
         return False
@@ -311,17 +290,9 @@ class J533CanBridge:
         The gateway can only send the table uploaded with the applet, so `frames` must equal it: the caller asks for
         exactly the stream that will go out. Whether that stream suits the ECU is the caller's check."""
         if not self.active:
-            raise RuntimeError(tr(
-                "CAN-мост в шлюзе J533 не запущен — поток не отправлен.",
-                "The J533 CAN bridge is not running — the stream was not sent.",
-            ))
+            raise RuntimeError(tr("can.bridge.j533_can_bridge_not_running_stream_was"))
         if self.burst_frames is None or list(frames) != self.burst_frames:
-            raise RuntimeError(tr(
-                "Поток не отправлен: он не совпадает с таблицей кадров, загруженной в шлюз J533 вместе с мостом "
-                "(или таблица не загружалась).",
-                "The stream was not sent: it differs from the frame table uploaded to the J533 gateway with the "
-                "bridge (or no table was uploaded).",
-            ))
+            raise RuntimeError(tr("can.bridge.stream_was_not_sent_it_differs_frame"))
         self.link.send_frame(J533_BRIDGE_BURST_ID, J533_BRIDGE_BURST_DATA)
         end = time.monotonic() + timeout
         while (rem := end - time.monotonic()) > 0:
@@ -333,19 +304,10 @@ class J533CanBridge:
                 return
             if data == J533_BRIDGE_BURST_FAIL:
                 bus_lbl = bridge_bus_label(self.target_channel)
-                raise RuntimeError(tr(
-                    f"Шлюз J533 не смог отправить поток в {bus_lbl}: кадр не получил "
-                    f"подтверждения (ACK), остаток потока отброшен. Проверьте питание блока, "
-                    f"провода шины и убедитесь, что целевой блок подключён именно к подшине "
-                    f"шлюза {bus_lbl}, а не напрямую на шину Diag CAN (ch3) вместе со шлюзом.",
-                    f"The J533 gateway could not send the stream on {bus_lbl}: a frame "
-                    f"got no ACK and the rest was dropped. Check the ECU power and bus wiring, "
-                    f"and verify that the target ECU is connected specifically to the gateway's "
-                    f"{bus_lbl} sub-bus rather than directly onto Diag CAN (ch3) alongside the gateway.",
-                ))
+                raise RuntimeError(tr("can.bridge.j533_gateway_could_not_send_stream_bus", bus_lbl=bus_lbl))
         raise TimeoutError(tr(
-            f"Шлюз J533 не подтвердил отправку потока (ожидался 0x{J533_BRIDGE_END_ID:03X} BURST-OK).",
-            f"The J533 gateway did not confirm the stream (expected 0x{J533_BRIDGE_END_ID:03X} BURST-OK).",
+            "can.bridge.j533_gateway_did_not_confirm_stream_expected",
+            j533_bridge_end_id=f'{J533_BRIDGE_END_ID:03X}',
         ))
 
     def _close_safely(self, *, had_error: bool) -> dict[str, Any]:
@@ -361,10 +323,7 @@ class J533CanBridge:
                 was_active = self.active
                 if was_active:
                     self.reporter.info(
-                        tr(
-                            "Закрытие CAN-моста и возврат шлюза J533 в штатный режим…",
-                            "Closing CAN bridge and returning J533 gateway to Application mode…",
-                        )
+                        tr("can.bridge.closing_can_bridge_returning_j533_gateway")
                     )
                 with contextlib.suppress(*LINK_ERRORS):
                     link.drain_rx(max_frames=256, quick=True)
@@ -396,27 +355,16 @@ class J533CanBridge:
                             info["returned_to_app"] = not in_fbl
                             if not in_fbl:
                                 self.reporter.can_log(
-                                    tr(
-                                        "Шлюз J533 вернулся в штатное приложение.",
-                                        "J533 gateway returned to Application mode.",
-                                    )
+                                    tr("can.bridge.j533_gateway_returned_application_mode")
                                 )
                             else:
                                 self.reporter.warning(
-                                    tr(
-                                        "Внимание: шлюз J533 после выхода из CAN-моста остался в загрузчике FBL.",
-                                        "Warning: J533 gateway remained in FBL bootloader after exiting the CAN bridge.",
-                                    )
+                                    tr("can.bridge.warning_j533_gateway_remained_fbl_bootloader_after")
                                 )
                         except LINK_ERRORS as exc:
                             info["return_error"] = str(exc)
                             self.reporter.warning(
-                                tr(
-                                    f"Не удалось подтвердить возврат шлюза J533 в штатное приложение ({exc}). "
-                                    "При необходимости выключите и включите зажигание (или перезапустите питание).",
-                                    f"Could not verify that the J533 gateway returned to Application mode ({exc}). "
-                                    "Cycle ignition (or bench power) if needed.",
-                                )
+                                tr("can.bridge.could_not_verify_j533_gateway_returned_application", exc=exc)
                             )
                 elif had_error and self.loader_info.get("loader_ready"):
                     # Applet was sent but did not acknowledge STOPBRDG — try factory RAM-Loader reset as fallback

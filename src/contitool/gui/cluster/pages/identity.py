@@ -28,7 +28,7 @@ from contitool.gui.cluster.fields import (
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.fields import FieldColumns, field_box
 from contitool.gui.widgets.page import Callout, Section, button, copy_button, status_readout
-from contitool.i18n import tr
+from contitool.i18n import localized, source_pair, tr
 
 if TYPE_CHECKING:
     from contitool.gui.screens.fpke import FpkeScreen
@@ -47,36 +47,25 @@ def build_identity_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
 
     sec_immo = compact_section(Section())
     sec_immo.set_text(
-        tr("Паспорт иммобилайзера", "Immobilizer passport"),
+        tr("ui.cluster.identity.immobilizer_passport"),
     )
     pers = bool(immo_cfg.get("personalized"))
     ext_5c = bool(immo_cfg.get("external_immo_5c"))
     if pers:
-        st_lbl = status_readout(tr("Персонализирован", "Personalized"), "ok")
+        st_lbl = status_readout(tr("common.personalized"), "ok")
     elif ext_5c:
         st_lbl = status_readout(
-            tr("Immo 5c в 05 KESSY (щиток без иммо)", "Immo 5c in 05 KESSY (no cluster immo)"),
+            tr("ui.cluster.identity.immo_5c_05_kessy_no_cluster_immo"),
             "info",
         )
     else:
-        st_lbl = status_readout(tr("Чистый / не привязан", "Virgin / blank"), "warn")
+        st_lbl = status_readout(tr("ui.cluster.identity.virgin_blank"), "warn")
     sec_immo.head.addWidget(st_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
     if ext_5c:
         ext_box = Callout("info")
         ext_box.label.setText(
-            tr(
-                "<b>Платформа VW48x (Passat B8 / Arteon, щитки 3G0 920 xxx):</b> мастер иммобилайзера "
-                "<b>WFS5c</b> находится в блоке <b>05/25 KESSY (3Q0 959 435)</b>, а не в приборной панели "
-                "<code>17</code>. В самом щитке хранятся только <b>защита компонентов (CP / IKA)</b> и "
-                "<b>пробег</b> — секция WFS5a (<code>EEL 0x66–0x68</code>) остаётся пустой "
-                "(<code>Virgin / blank</code>) с завода.",
-                "<b>VW48x platform (Passat B8 / Arteon, 3G0 920 xxx clusters):</b> the <b>WFS5c</b> "
-                "immobilizer master resides in <b>05/25 KESSY (3Q0 959 435)</b> rather than <code>17</code> "
-                "Instruments. Only <b>Component Protection (CP / IKA)</b> and <b>odometer</b> are stored in "
-                "the cluster — WFS5a records (<code>EEL 0x66–0x68</code>) remain <code>Virgin / blank</code> "
-                "from the factory.",
-            )
+            tr("ui.cluster.identity.vw48x_platform_passat_b8_arteon_3g0_920")
         )
         sec_immo.body.addWidget(ext_box)
 
@@ -121,7 +110,7 @@ def build_identity_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
                 cflash=cf_cur,
             )
         except Exception as exc:
-            QMessageBox.warning(screen, tr("Ошибка проверки полей", "Validation error"), str(exc))
+            QMessageBox.warning(screen, tr("common.validation_error"), str(exc))
             return False
         if silent_if_unchanged and new_df == df_cur:
             return True
@@ -129,26 +118,23 @@ def build_identity_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
             new_df,
             ""
             if silent_if_unchanged
-            else tr(
-                "Данные иммобилайзера и MAC сохранены в рабочую копию дампа.",
-                "Immobilizer and MAC fields saved to working dump.",
-            ),
+            else tr("ui.cluster.identity.immobilizer_mac_fields_saved_working_dump"),
         )
         return True
 
     screen._page_commit_fn = _save_immo_changes
     btn_write_immo = button(
-        tr("Записать в блок", "Write to ECU"),
+        tr("common.write_ecu"),
         "PrimaryBtn",
         slot=lambda: screen.write_dflash_to_ecu() if _save_immo_changes(True) else None,
     )
     btn_write_immo.setEnabled(not screen.runner.is_busy)
     btn_apply_immo = button(
-        tr("Только в копию дампа", "Apply to copy only"),
+        tr("common.apply_copy_only"),
         slot=lambda: _save_immo_changes(False),
     )
     btn_reset_immo = button(
-        tr("Отменить ввод", "Reset fields"),
+        tr("common.reset_fields"),
         "GhostBtn",
         slot=screen._render_page,
     )
@@ -169,9 +155,9 @@ def _vehicle_fields(
     ed_vin.setFont(mono_font(12, bold=True))
     ed_vin.setMaxLength(17)
     ed_vin.setMinimumWidth(0)
-    ed_vin.setPlaceholderText(tr("17 символов (A–Z, 0–9)", "17 chars (A–Z, 0–9)"))
+    ed_vin.setPlaceholderText(tr("ui.cluster.identity.17_chars_z_0_9"))
     c_vin, b_vin = field_box(
-        tr("VIN АВТОМОБИЛЯ", "VEHICLE VIN"),
+        tr("common.vehicle_vin"),
         ed_vin,
         tip="EEL 0x68 + 0x17 (DID F190, 17 ASCII bytes)",
     )
@@ -180,7 +166,7 @@ def _vehicle_fields(
         s = txt.strip().upper()
         if not s:
             set_tone(ed_vin, "")
-            b_vin.setText(tr("пусто", "empty"))
+            b_vin.setText(tr("common.empty"))
             set_tone(b_vin, "muted")
             b_vin.setVisible(True)
             return
@@ -202,22 +188,19 @@ def _vehicle_fields(
     c_pc, b_pc = field_box(
         "POWER CLASS",
         ed_pc,
-        tip=tr(
-            "Класс мощности двигателя (EEL 0x68+0x40, DID 02ED байт 3)",
-            "Engine PowerClass (EEL 0x68+0x40, DID 02ED byte 3)",
-        ),
+        tip=tr("ui.cluster.identity.engine_powerclass_eel_0x68_0x40_did_02ed"),
     )
     bind_hex_validator(ed_pc, b_pc, 1)
 
     cmb_mode = QComboBox()
     cmb_mode.setMinimumWidth(0)
     mode_options = (
-        (1, tr("1 — Рабочий", "1 — Normal")),
-        (0, tr("0 — Заводской", "0 — Virgin")),
-        (2, tr("2 — Без ключей", "2 — No keys")),
-        (3, tr("3 — Обучение", "3 — Learning")),
-        (4, tr("4 — Дообучение (4)", "4 — Add-key (4)")),
-        (5, tr("5 — Дообучение (5)", "5 — Add-key (5)")),
+        (1, tr("ui.cluster.identity.1_normal")),
+        (0, tr("ui.cluster.identity.0_virgin")),
+        (2, tr("ui.cluster.identity.2_no_keys")),
+        (3, tr("ui.cluster.identity.3_learning")),
+        (4, tr("ui.cluster.identity.4_add_key_4")),
+        (5, tr("ui.cluster.identity.5_add_key_5")),
     )
     cur_mode = immo_cfg.get("immo_mode")
     cur_mode_val = 1 if cur_mode is None else int(cur_mode)
@@ -226,18 +209,18 @@ def _vehicle_fields(
         if m_val == cur_mode_val:
             cmb_mode.setCurrentIndex(cmb_mode.count() - 1)
     c_mode, _ = field_box(
-        tr("РЕЖИМ ИММО", "IMMO MODE"),
+        tr("ui.cluster.identity.immo_mode"),
         cmb_mode,
         tip="EEL 0x68 + 0x4B",
     )
 
     cmb_kpath = QComboBox()
     cmb_kpath.setMinimumWidth(0)
-    cmb_kpath.addItem(tr("Катушка замка", "Local coil"), False)
-    cmb_kpath.addItem(tr("KESSY по CAN", "KESSY over CAN"), True)
+    cmb_kpath.addItem(tr("ui.cluster.identity.local_coil"), False)
+    cmb_kpath.addItem(tr("ui.cluster.identity.kessy_over_can"), True)
     cmb_kpath.setCurrentIndex(1 if immo_cfg.get("key_over_can") else 0)
     c_kpath, _ = field_box(
-        tr("ОПРОС КЛЮЧА", "KEY READER"),
+        tr("ui.cluster.identity.key_reader"),
         cmb_kpath,
         tip="EEL 0x68 + 0x4D bit 7 (0x80)",
     )
@@ -262,7 +245,7 @@ def _key_fields(screen: FpkeScreen, sec_immo: Section, by_id: dict[str, Any]) ->
     ed_kc.setPlaceholderText("32 HEX (16 B)")
     btn_copy_kc = copy_button(slot=lambda: copy_hex(screen, ed_kc.text(), "CS / Kc"))
     c_kc, b_kc = field_box(
-        tr("СЕКРЕТ CS / KC (16 Б)", "IMMO SECRET CS / KC (16 B)"),
+        tr("ui.cluster.identity.immo_secret_cs_kc_16_b"),
         ed_kc,
         trailing=(btn_copy_kc,),
         tip="EEL 0x68 + 0x28..0x37 (16 bytes)",
@@ -278,7 +261,7 @@ def _key_fields(screen: FpkeScreen, sec_immo: Section, by_id: dict[str, Any]) ->
         slot=lambda: copy_hex(screen, ed_k_ffb.text(), "K_ffb"),
     )
     c_k_ffb, b_k_ffb = field_box(
-        tr("КЛЮЧ K_FFB (09 BCM)", "RADIO KEY K_FFB (09 BCM)"),
+        tr("ui.cluster.identity.radio_key_k_ffb_09_bcm"),
         ed_k_ffb,
         trailing=(btn_copy_k_ffb,),
         tip="K_ffb = AES128_ECB_ENC(K_c, C16 @ 0x19DA90: e7ad3585e2f937e81c75df6e47f11a71)",
@@ -295,7 +278,7 @@ def _key_fields(screen: FpkeScreen, sec_immo: Section, by_id: dict[str, Any]) ->
             btn_copy_k_ffb.setEnabled(True)
         else:
             ed_k_ffb.setText("")
-            b_k_ffb.setText(tr("нужен K_c", "needs K_c"))
+            b_k_ffb.setText(tr("common.needs_k_c"))
             set_tone(b_k_ffb, "muted")
             btn_copy_k_ffb.setEnabled(False)
         b_k_ffb.setVisible(True)
@@ -317,7 +300,7 @@ def _slot_fields(sec_immo: Section, slots: dict[str, Any]) -> tuple[QLineEdit, Q
     ed_crc_a.setMinimumWidth(0)
     ed_crc_a.setPlaceholderText("8 HEX")
     c_crc_a, b_crc_a = field_box(
-        tr("VDO CS+ (СЛОТ A)", "VDO CS+ (SLOT A)"),
+        tr("ui.cluster.identity.vdo_cs_slot"),
         ed_crc_a,
         tip="EEL 0x68 + 0x38..0x3B (CRC-32 LE)",
     )
@@ -329,7 +312,7 @@ def _slot_fields(sec_immo: Section, slots: dict[str, Any]) -> tuple[QLineEdit, Q
     ed_crc_b.setMinimumWidth(0)
     ed_crc_b.setPlaceholderText("8 HEX")
     c_crc_b, b_crc_b = field_box(
-        tr("VDO CS+ (СЛОТ B)", "VDO CS+ (SLOT B)"),
+        tr("ui.cluster.identity.vdo_cs_slot_b"),
         ed_crc_b,
         tip="EEL 0x68 + 0x3C..0x3F (CRC-32 LE)",
     )
@@ -349,7 +332,7 @@ def _partner_section(
 ) -> tuple[Section, QLineEdit, dict[str, tuple[QCheckBox, QLineEdit, int]]]:
     sec_mac = compact_section(Section())
     sec_mac.set_text(
-        tr("Привязанные блоки (MAC)", "Partner modules (MAC)"),
+        tr("ui.cluster.identity.partner_modules_mac"),
     )
     lbl_mac4 = status_readout("MAC4: —", "info")
     lbl_mac4.setFont(mono_font(11, bold=True))
@@ -370,8 +353,9 @@ def _partner_section(
     dt_lay.setSpacing(4)
     dt_top = QHBoxLayout()
     dt_top.setSpacing(4)
-    lbl_dash_t = QLabel(tr("Панель", "Cluster"))
+    lbl_dash_t = QLabel(tr("ui.cluster.identity.cluster"))
     lbl_dash_t.setObjectName("FieldLabel")
+    lbl_dash_t.setWordWrap(True)
     lbl_dash_t.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
     lbl_dash_tag = QLabel("DASH")
     lbl_dash_tag.setFont(mono_font(10))
@@ -392,9 +376,9 @@ def _partner_section(
     by_pcode = {p["code"]: p for p in immo_cfg.get("partners", [])}
     partner_controls: dict[str, tuple[QCheckBox, QLineEdit, int]] = {}
     for p_idx, code, short_tag, title_ru, title_en, ph in (
-        (0, "MSG_1", "ECU", "Двигатель", "Engine", "—"),
-        (1, "GSG", "TCU", "Коробка", "Gearbox", "—"),
-        (5, "ELV", "ELV", "Руль", "Steering", "—"),
+        (0, "MSG_1", "ECU", *source_pair("labels.cluster.identity.engine"), "—"),
+        (1, "GSG", "TCU", *source_pair("labels.cluster.identity.gearbox"), "—"),
+        (5, "ELV", "ELV", *source_pair("labels.cluster.identity.steering"), "—"),
     ):
         p_info = by_pcode.get(code) or {}
         tile = QFrame()
@@ -404,7 +388,7 @@ def _partner_section(
         t_lay.setSpacing(4)
         p_top = QHBoxLayout()
         p_top.setSpacing(4)
-        chk = QCheckBox(tr(title_ru, title_en))
+        chk = QCheckBox(localized(title_ru, title_en))
         chk.setChecked(bool(p_info.get("adapted")))
         lbl_ptag = QLabel(short_tag)
         lbl_ptag.setFont(mono_font(10))

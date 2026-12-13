@@ -42,8 +42,8 @@ def build_transfer_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
     sec_apply = compact_section(Section())
     sec_apply.body.setSpacing(4)
     sec_apply.set_text(
-        tr("3. Что перенести в текущий дамп", "3. Data to transfer into current dump"),
-        tr("Калибровки и кодировка цели сохраняются.", "Target calibration and coding are preserved."),
+        tr("ui.cluster.transfer.3_data_transfer_into_current_dump"),
+        tr("ui.cluster.transfer.target_calibration_coding_preserved"),
     )
 
     im_d = (donor_passport or {}).get("immo") or {}
@@ -78,15 +78,12 @@ def build_transfer_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
     prev_immo = (
         f"→ VIN: {im_d.get('vin') or '—'}  •  PC: {im_d.get('power_class_hex') or '—'}  •  MAC4: {im_d.get('mac4') or '—'}"
         if donor_passport
-        else tr(
-            "VIN, CS/Kc, Power Class, VDO CS+, MAC (DASH / ECU / TCU / ELV)",
-            "VIN, CS/Kc, Power Class, VDO CS+, MAC IDs",
-        )
+        else tr("ui.cluster.transfer.vin_cs_kc_power_class_vdo_cs")
     )
     sec_apply.body.addWidget(
         _xfer_option_row(
             screen.options.transfer_immo,
-            tr("Иммобилайзер (VIN, CS, Power Class, MAC)", "Immobilizer (VIN, CS, Power Class, MAC)"),
+            tr("ui.cluster.transfer.immobilizer_vin_cs_power_class_mac"),
             prev_immo,
             lambda v: setattr(screen.options, "transfer_immo", bool(v)),
         )
@@ -95,16 +92,19 @@ def build_transfer_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
     active_d_keys = [k for k in (im_d.get("keys") or []) if k]
     prev_keys = (
         tr(
-            f"{cnt_t.get('learned_keys', 0)} кл. → {cnt_d.get('learned_keys', 0)}/{cnt_d.get('allowed_keys', 8)} ({', '.join(active_d_keys[:3]) or '—'})",
-            f"{cnt_t.get('learned_keys', 0)} keys → {cnt_d.get('learned_keys', 0)}/{cnt_d.get('allowed_keys', 8)} ({', '.join(active_d_keys[:3]) or '—'})",
+            "ui.cluster.transfer.learned_keys_keys_learned_keys_2_allowed",
+            learned_keys=cnt_t.get('learned_keys', 0),
+            learned_keys_2=cnt_d.get('learned_keys', 0),
+            allowed_keys=cnt_d.get('allowed_keys', 8),
+            items=', '.join(active_d_keys[:3]) or '—',
         )
         if donor_passport
-        else tr("8 слотов ID транспондеров и счётчики ключей", "8 transponder ID slots and key counters")
+        else tr("ui.cluster.transfer.8_transponder_id_slots_key_counters")
     )
     sec_apply.body.addWidget(
         _xfer_option_row(
             screen.options.transfer_keys,
-            tr("Ключи автомобиля (8 слотов и счётчики)", "Vehicle keys (8 slots & counters)"),
+            tr("ui.cluster.transfer.vehicle_keys_8_slots_counters"),
             prev_keys,
             lambda v: setattr(screen.options, "transfer_keys", bool(v)),
         )
@@ -112,20 +112,20 @@ def build_transfer_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
 
     d_odo_val = meta_d.get("odometer_km")
     d_odo_preview = (
-        tr(f"{int(d_odo_val):,} км", f"{int(d_odo_val):,} km").replace(",", " ") if d_odo_val is not None else "—"
+        tr(
+            "ui.cluster.transfer.d_odo_val_km",
+            d_odo_val=f'{int(d_odo_val):,}',
+        ).replace(",", " ") if d_odo_val is not None else "—"
     )
     prev_odo = (
         f"{t_odo_str}  →  {d_odo_preview}"
         if donor_passport
-        else tr(
-            "Синхронизация 3 копий пробега и сброс ошибок счётчика",
-            "Synchronize 3 odometer copies & clear error counter",
-        )
+        else tr("ui.cluster.transfer.synchronize_3_odometer_copies_clear_error_counter")
     )
     sec_apply.body.addWidget(
         _xfer_option_row(
             screen.options.transfer_odo,
-            tr("Пробег со старой панели приборов", "Odometer from donor cluster"),
+            tr("ui.cluster.transfer.odometer_donor_cluster"),
             prev_odo,
             lambda v: setattr(screen.options, "transfer_odo", bool(v)),
         )
@@ -134,42 +134,39 @@ def build_transfer_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
     prev_cp = (
         f"IKA: {(cp_d.get('ika_cp3') or '—')[:16]}…  •  SAFE CP → 0"
         if donor_passport
-        else tr(
-            "Опционально: ключи IKA (J533) и GFA /1 (BCM 09 / 0x0E)",
-            "Optional: IKA (J533) and GFA /1 (BCM 09 / 0x0E) keys",
-        )
+        else tr("ui.cluster.transfer.optional_ika_j533_gfa_1_bcm_09")
     )
     sec_apply.body.addWidget(
         _xfer_option_row(
             screen.options.transfer_cp,
-            tr("Защита компонентов (ключи IKA / GFA)", "Component Protection (IKA / GFA keys)"),
+            tr("ui.cluster.transfer.component_protection_ika_gfa_keys"),
             prev_cp,
             lambda v: setattr(screen.options, "transfer_cp", bool(v)),
         )
     )
 
     btn_write_xfer = button(
-        tr("Перенести и записать в блок", "Transfer and write to ECU"),
+        tr("ui.cluster.transfer.transfer_write_ecu"),
         "PrimaryBtn",
         slot=screen.apply_and_write_donor_transfer,
     )
     btn_write_xfer.setEnabled(donor_passport is not None and not screen.runner.is_busy)
     btn_exec_xfer = button(
-        tr("Только в копию дампа", "Apply to copy only"),
+        tr("common.apply_copy_only"),
         slot=screen.apply_donor_transfer_to_current,
     )
     btn_exec_xfer.setEnabled(donor_passport is not None)
     footer_btns: list[QWidget] = [btn_write_xfer, btn_exec_xfer]
     if donor_passport is not None:
         btn_cmp_pair = button(
-            tr("Сверить…", "Compare…"),
+            tr("ui.cluster.transfer.compare"),
             "GhostBtn",
             slot=lambda: screen.compare_immo_with_file(),
         )
         footer_btns.append(btn_cmp_pair)
     if screen.transfer.donor_dflash is not None:
         btn_plan_rep = button(
-            tr("План…", "Plan…"),
+            tr("ui.cluster.transfer.plan"),
             "GhostBtn",
             slot=screen.show_transfer_plan_dialog,
         )
@@ -180,26 +177,42 @@ def build_transfer_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
     lay.addWidget(sec_apply)
 
 
+def _passport_rows(rows: tuple[tuple[str, Any], ...]) -> QGridLayout:
+    """Let translated captions and summaries share the space in either passport."""
+    grid = QGridLayout()
+    grid.setHorizontalSpacing(12)
+    grid.setVerticalSpacing(3)
+    grid.setColumnStretch(1, 1)
+    for index, (caption, text) in enumerate(rows):
+        label = group_label(caption.upper())
+        label.setWordWrap(True)
+        value = QLabel(str(text))
+        value.setFont(mono_font(11, bold=index == 0))
+        value.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        value.setWordWrap(True)
+        value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        grid.addWidget(label, index, 0)
+        grid.addWidget(value, index, 1)
+    return grid
+
+
 def _source_section(screen: FpkeScreen, donor_passport: dict[str, Any] | None) -> Section:
     sec_donor = compact_section(Section())
     sec_donor.set_text(
-        tr("1. Донор", "1. Donor"),
+        tr("ui.cluster.transfer.1_donor"),
     )
     if donor_passport is None:
         sec_donor.head.addWidget(
-            status_readout(tr("Не выбран", "Not loaded"), "warn"), 0, Qt.AlignmentFlag.AlignVCenter
+            status_readout(tr("ui.cluster.transfer.not_loaded"), "warn"), 0, Qt.AlignmentFlag.AlignVCenter
         )
         lbl_empty_d = QLabel(
-            tr(
-                "Загрузите дамп DataFlash (64 КБ) или Immo-паспорт (.json) родной панели приборов.",
-                "Load the 64 KB DataFlash dump or Immo passport (.json) of the car's original cluster.",
-            )
+            tr("ui.cluster.transfer.load_64_kb_dataflash_dump_immo_passport")
         )
         lbl_empty_d.setObjectName("Hint")
         lbl_empty_d.setWordWrap(True)
         sec_donor.body.addWidget(lbl_empty_d)
         btn_load_donor = button(
-            tr("Выбрать донора…", "Select donor…"),
+            tr("ui.cluster.transfer.select_donor"),
             "PrimaryBtn",
             slot=screen.pick_donor_source,
         )
@@ -209,40 +222,33 @@ def _source_section(screen: FpkeScreen, donor_passport: dict[str, Any] | None) -
         meta_d = donor_passport.get("cluster_metadata") or {}
         cnt_d = im_d.get("counts") or {}
         d_pn = meta_d.get("part_number") or (
-            screen.transfer.donor_path.name if screen.transfer.donor_path else tr("Донор", "Donor")
+            screen.transfer.donor_path.name if screen.transfer.donor_path else tr("ui.cluster.transfer.donor")
         )
         sec_donor.head.addWidget(
             status_readout(str(d_pn), "info"),
             0,
             Qt.AlignmentFlag.AlignVCenter,
         )
-        d_grid = QGridLayout()
-        d_grid.setHorizontalSpacing(12)
-        d_grid.setVerticalSpacing(3)
         d_odo = meta_d.get("odometer_km")
-        d_odo_str = tr(f"{int(d_odo):,} км", f"{int(d_odo):,} km").replace(",", " ") if d_odo is not None else "—"
+        d_odo_str = tr(
+            "ui.cluster.transfer.d_odo_km",
+            d_odo=f'{int(d_odo):,}',
+        ).replace(",", " ") if d_odo is not None else "—"
         d_rows = (
             ("VIN", im_d.get("vin") or "—"),
             ("PC / MAC4", f"{im_d.get('power_class_hex') or '—'}   •   {im_d.get('mac4') or '—'}"),
             ("CS / KC", (im_d.get("cs") or "—")[:16] + ("…" if im_d.get("cs") else "")),
             (
-                tr("КЛЮЧИ / КМ", "KEYS / KM"),
+                tr("ui.cluster.transfer.keys_km"),
                 tr(
-                    f"{cnt_d.get('learned_keys', 0)}/{cnt_d.get('allowed_keys', 8)} кл.   •   {d_odo_str}",
-                    f"{cnt_d.get('learned_keys', 0)}/{cnt_d.get('allowed_keys', 8)} keys   •   {d_odo_str}",
+                    "ui.cluster.transfer.learned_keys_allowed_keys_keys_d_odo",
+                    learned_keys=cnt_d.get('learned_keys', 0),
+                    allowed_keys=cnt_d.get('allowed_keys', 8),
+                    d_odo_str=d_odo_str.replace(" ", "\u00a0"),
                 ),
             ),
         )
-        for r_i, (k_txt, v_txt) in enumerate(d_rows):
-            lk = group_label(k_txt.upper())
-            lv = QLabel(str(v_txt))
-            lv.setFont(mono_font(11, bold=(r_i == 0)))
-            lv.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            lv.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            d_grid.addWidget(lk, r_i, 0)
-            d_grid.addWidget(lv, r_i, 1)
-        d_grid.setColumnStretch(1, 1)
-        sec_donor.body.addLayout(d_grid)
+        sec_donor.body.addLayout(_passport_rows(d_rows))
     return sec_donor
 
 
@@ -251,7 +257,7 @@ def _target_section(
 ) -> tuple[Section, dict[str, Any], str]:
     sec_target = compact_section(Section())
     sec_target.set_text(
-        tr("2. Цель (этот блок)", "2. Target (this unit)"),
+        tr("ui.cluster.transfer.2_target_unit"),
     )
     sec_target.head.addWidget(
         status_readout(screen.part_number, "ok"),
@@ -262,36 +268,29 @@ def _target_section(
     meta_t = (target_passport or {}).get("cluster_metadata") or {}
     cnt_t = im_t.get("counts") or {}
     t_odo = meta_t.get("odometer_km")
-    t_odo_str = tr(f"{int(t_odo):,} км", f"{int(t_odo):,} km").replace(",", " ") if t_odo is not None else "—"
-    t_grid = QGridLayout()
-    t_grid.setHorizontalSpacing(12)
-    t_grid.setVerticalSpacing(3)
+    t_odo_str = tr(
+        "ui.cluster.transfer.t_odo_km",
+        t_odo=f'{int(t_odo):,}',
+    ).replace(",", " ") if t_odo is not None else "—"
     t_rows = (
         ("VIN", im_t.get("vin") or "—"),
         ("PC / MAC4", f"{im_t.get('power_class_hex') or '—'}   •   {im_t.get('mac4') or '—'}"),
         (
-            tr("ПРОШИВКА", "SOFTWARE"),
+            tr("ui.cluster.transfer.software"),
             tr(
-                f"SW {meta_t.get('sw_version_eel') or '—'} (сохраняется)",
-                f"SW {meta_t.get('sw_version_eel') or '—'} (preserved)",
+                "ui.cluster.transfer.sw_sw_version_eel_preserved",
+                sw_version_eel=meta_t.get('sw_version_eel') or '—',
             ),
         ),
         (
-            tr("КЛЮЧИ / КМ", "KEYS / KM"),
+            tr("ui.cluster.transfer.keys_km"),
             tr(
-                f"{cnt_t.get('learned_keys', 0)}/{cnt_t.get('allowed_keys', 8)} кл.   •   {t_odo_str}",
-                f"{cnt_t.get('learned_keys', 0)}/{cnt_t.get('allowed_keys', 8)} keys   •   {t_odo_str}",
+                "ui.cluster.transfer.learned_keys_allowed_keys_keys_t_odo",
+                learned_keys=cnt_t.get('learned_keys', 0),
+                allowed_keys=cnt_t.get('allowed_keys', 8),
+                t_odo_str=t_odo_str.replace(" ", "\u00a0"),
             ),
         ),
     )
-    for r_i, (k_txt, v_txt) in enumerate(t_rows):
-        lk = group_label(k_txt.upper())
-        lv = QLabel(str(v_txt))
-        lv.setFont(mono_font(11, bold=(r_i == 0)))
-        lv.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        lv.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        t_grid.addWidget(lk, r_i, 0)
-        t_grid.addWidget(lv, r_i, 1)
-    t_grid.setColumnStretch(1, 1)
-    sec_target.body.addLayout(t_grid)
+    sec_target.body.addLayout(_passport_rows(t_rows))
     return sec_target, cnt_t, t_odo_str

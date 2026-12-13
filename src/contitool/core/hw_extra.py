@@ -25,7 +25,7 @@ from contitool.core.constants import (
     SLAVE_SLOTS,
     SlotSpec,
 )
-from contitool.i18n import tr
+from contitool.i18n import localized, source_pair, tr
 
 # RH850/F1L User's Manual: Hardware (Table 35.34) — OPBT0 reserved bits that must be 1 on a programmed device
 OPBT0_REQUIRED_ONES_MASK = 0x9A20FECF
@@ -204,7 +204,7 @@ class OpbtField:
 
     @property
     def value_text(self) -> str:
-        return tr(self.value_ru, self.value_en)
+        return localized(self.value_ru, self.value_en)
 
 
 @dataclasses.dataclass
@@ -296,10 +296,7 @@ def analyze_opbt(
         opbt_bytes = raw
     else:
         raise ValueError(
-            tr(
-                f"Ожидался дамп OPBT размером 32, 36 или 256 байт, получено: {len(raw)} Б",
-                f"Expected a 32, 36, or 256-byte OPBT dump, got {len(raw)} B",
-            )
+            tr("core.hw_extra.expected_32_36_256_byte_opbt_dump", raw_count=len(raw))
         )
 
     n_words = len(opbt_bytes) // 4
@@ -311,13 +308,10 @@ def analyze_opbt(
 
     jtag_mode = (opbt0 >> 29) & 0x3
     jtag_map = {
-        0: (
-            "Порт общего назначения JP0 (отладочный интерфейс JTAG/LPD отключён)",
-            "General-purpose port JP0 (JTAG/LPD debug interface disabled)",
-        ),
-        1: ("1-проводной интерфейс LPD (1-pin LPD)", "1-pin LPD debug interface"),
-        2: ("4-проводной интерфейс LPD (4-pin LPD)", "4-pin LPD debug interface"),
-        3: ("Интерфейс отладки JTAG / Nexus", "JTAG / Nexus debug interface"),
+        0: source_pair("labels.core.hw_extra.general_purpose_port_jp0_jtag_lpd_debug"),
+        1: source_pair("labels.core.hw_extra.1_pin_lpd_debug_interface"),
+        2: source_pair("labels.core.hw_extra.4_pin_lpd_debug_interface"),
+        3: source_pair("labels.core.hw_extra.jtag_nexus_debug_interface"),
     }
 
     wdt1_var = bool((opbt0 >> 26) & 1)
@@ -345,71 +339,97 @@ def analyze_opbt(
             "26",
             "WDT1_3",
             int(wdt1_var),
-            "Переменный код активации WDTA1" if wdt1_var else "Фиксированный код активации WDTA1 (0xAC)",
-            "Variable WDTA1 activation code" if wdt1_var else "Fixed WDTA1 activation code (0xAC)",
+            *(
+                source_pair("core.hw_extra.variable_wdta1_activation_code")
+                if wdt1_var
+                else source_pair("core.hw_extra.fixed_wdta1_activation_code_0xac")
+            ),
         ),
         OpbtField(
             "24",
             "WDT1_1",
             int(wdt1_auto),
-            "Автозапуск WDTA1 сразу после сброса" if wdt1_auto else "Запуск WDTA1 программным триггером",
-            "WDTA1 starts automatically after reset" if wdt1_auto else "WDTA1 starts on software trigger",
+            *(
+                source_pair("core.hw_extra.wdta1_starts_automatically_after_reset")
+                if wdt1_auto
+                else source_pair("core.hw_extra.wdta1_starts_software_trigger")
+            ),
         ),
         OpbtField(
             "23",
             "WDT1_0",
             int(wdt1_en),
-            "WDTA1 включён" if wdt1_en else "WDTA1 выключен",
-            "WDTA1 enabled" if wdt1_en else "WDTA1 disabled",
+            *(
+                source_pair("core.hw_extra.wdta1_enabled")
+                if wdt1_en
+                else source_pair("core.hw_extra.wdta1_disabled")
+            ),
         ),
         OpbtField(
             "22",
             "WDT0_3",
             int(wdt0_var),
-            "Переменный код активации WDTA0" if wdt0_var else "Фиксированный код активации WDTA0 (0xAC)",
-            "Variable WDTA0 activation code" if wdt0_var else "Fixed WDTA0 activation code (0xAC)",
+            *(
+                source_pair("core.hw_extra.variable_wdta0_activation_code")
+                if wdt0_var
+                else source_pair("core.hw_extra.fixed_wdta0_activation_code_0xac")
+            ),
         ),
         OpbtField(
             "20",
             "WDT0_1",
             int(wdt0_auto),
-            "Автозапуск WDTA0 сразу после сброса" if wdt0_auto else "Запуск WDTA0 программным триггером",
-            "WDTA0 starts automatically after reset" if wdt0_auto else "WDTA0 starts on software trigger",
+            *(
+                source_pair("core.hw_extra.wdta0_starts_automatically_after_reset")
+                if wdt0_auto
+                else source_pair("core.hw_extra.wdta0_starts_software_trigger")
+            ),
         ),
         OpbtField(
             "19",
             "WDT0_0",
             int(wdt0_en),
-            "WDTA0 включён" if wdt0_en else "WDTA0 выключен",
-            "WDTA0 enabled" if wdt0_en else "WDTA0 disabled",
+            *(
+                source_pair("core.hw_extra.wdta0_enabled")
+                if wdt0_en
+                else source_pair("core.hw_extra.wdta0_disabled")
+            ),
         ),
         OpbtField(
             "18..16",
             "WDT_[2:0]",
             wdt_sel,
-            f"Период переполнения 2^{wdt_exp} / WDTATCKI",
-            f"Overflow interval 2^{wdt_exp} / WDTATCKI",
+            *source_pair("core.hw_extra.overflow_interval_2_wdt_exp_wdtatcki", wdt_exp=wdt_exp),
         ),
         OpbtField(
             "8",
             "MEMCDIV",
             int(memcdiv_div4),
-            "Тактирование контроллера памяти CPUCLK/4 (штатно для 96 МГц)" if memcdiv_div4 else "Тактирование CPUCLK/2",
-            "Memory controller clock CPUCLK/4 (standard for 96 MHz)" if memcdiv_div4 else "Memory controller clock CPUCLK/2",
+            *(
+                source_pair("core.hw_extra.memory_controller_clock_cpuclk_4_standard_96")
+                if memcdiv_div4
+                else source_pair("core.hw_extra.memory_controller_clock_cpuclk_2")
+            ),
         ),
         OpbtField(
             "5",
             "CVM_HD_EN",
             int(cvm_hd),
-            "Монитор повышенного напряжения ядра включён" if cvm_hd else "Монитор повышенного напряжения выключен",
-            "High core voltage monitor enabled" if cvm_hd else "High core voltage monitor disabled",
+            *(
+                source_pair("core.hw_extra.high_core_voltage_monitor_enabled")
+                if cvm_hd
+                else source_pair("core.hw_extra.high_core_voltage_monitor_disabled")
+            ),
         ),
         OpbtField(
             "4",
             "CVM_LD_EN",
             int(cvm_ld),
-            "Монитор пониженного напряжения ядра включён" if cvm_ld else "Монитор пониженного напряжения выключен",
-            "Low core voltage monitor enabled" if cvm_ld else "Low core voltage monitor disabled",
+            *(
+                source_pair("core.hw_extra.low_core_voltage_monitor_enabled")
+                if cvm_ld
+                else source_pair("core.hw_extra.low_core_voltage_monitor_disabled")
+            ),
         ),
     ]
 
@@ -469,7 +489,7 @@ class EepromRdsrInfo:
 
     @property
     def protected_range(self) -> str:
-        return tr(self.protected_range_ru, self.protected_range_en)
+        return localized(self.protected_range_ru, self.protected_range_en)
 
 
 def decode_m95640_rdsr(rdsr: int) -> EepromRdsrInfo:
@@ -477,10 +497,10 @@ def decode_m95640_rdsr(rdsr: int) -> EepromRdsrInfo:
     v = rdsr & 0xFF
     bp = (v >> 2) & 0x3
     ranges = {
-        0: ("Нет аппаратной защиты секторов (вся память открыта)", "None (entire array unprotected)"),
-        1: ("Верхняя 1/4 памяти (0x1800..0x1FFF)", "Upper quarter (0x1800..0x1FFF)"),
-        2: ("Верхняя 1/2 памяти (0x1000..0x1FFF)", "Upper half (0x1000..0x1FFF)"),
-        3: ("Вся микросхема 8 КБ (0x0000..0x1FFF)", "Whole 8 KB memory (0x0000..0x1FFF)"),
+        0: source_pair("labels.core.hw_extra.none_entire_array_unprotected"),
+        1: source_pair("labels.core.hw_extra.upper_quarter_0x1800_0x1fff"),
+        2: source_pair("labels.core.hw_extra.upper_half_0x1000_0x1fff"),
+        3: source_pair("labels.core.hw_extra.whole_8_kb_memory_0x0000_0x1fff"),
     }
     return EepromRdsrInfo(
         raw=v,
@@ -649,10 +669,7 @@ def analyze_eeprom(
     """Decode an 8,192-byte Continental J533 external SPI EEPROM (`ST M95640`) image."""
     if len(raw) != EEPROM_SIZE:
         raise ValueError(
-            tr(
-                f"Ожидался дамп внешней EEPROM M95640 размером 8192 байта (8 КБ), получено: {len(raw)} Б",
-                f"Expected an 8,192-byte (8 KB) M95640 external EEPROM dump, got {len(raw)} B",
-            )
+            tr("core.hw_extra.expected_8_192_byte_8_kb_m95640", raw_count=len(raw))
         )
 
     blank = all(b == 0xFF for b in raw)

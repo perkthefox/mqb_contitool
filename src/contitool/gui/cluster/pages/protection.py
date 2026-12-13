@@ -44,22 +44,19 @@ def build_protection_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
 
     sec_cp = compact_section(Section())
     sec_cp.set_text(
-        tr("Защита компонентов (CP)", "Component Protection (CP)"),
-        tr(
-            "Ключ IKA (/3, 00BE) привязывает панель к шлюзу J533; ключ GFA (/1, 00BD) — для обмена с BCM 09 (радиоканал).",
-            "IKA (/3, 00BE) binds the cluster to the J533 gateway; GFA (/1, 00BD) links with 09 BCM (remote keys).",
-        ),
+        tr("ui.cluster.protection.component_protection_cp"),
+        tr("ui.cluster.protection.ika_3_00be_binds_cluster_j533_gateway"),
     )
     err_cnt = cp_st.get("error_counter")
     if cp_st.get("active"):
         cp_txt, cp_tone = (
-            tr(f"Блокировка SAFE CP (ошибок: {err_cnt})", f"SAFE CP active (errors: {err_cnt})"),
+            tr("ui.cluster.protection.safe_cp_active_errors_err_cnt", err_cnt=err_cnt),
             "err",
         )
     elif cp_st.get("adapted"):
-        cp_txt, cp_tone = tr(f"Адаптирована (ошибок: {err_cnt or 0})", f"Adapted (errors: {err_cnt or 0})"), "ok"
+        cp_txt, cp_tone = tr("ui.cluster.protection.adapted_errors_err_cnt", err_cnt=err_cnt or 0), "ok"
     else:
-        cp_txt, cp_tone = tr("Статус не заполнен", "Status not set"), "muted"
+        cp_txt, cp_tone = tr("ui.cluster.protection.status_not_set"), "muted"
     sec_cp.head.addWidget(status_readout(cp_txt, cp_tone), 0, Qt.AlignmentFlag.AlignVCenter)
 
     raw_ika = (by_id.get("ika_cp3") or {}).get("hex", "").upper()
@@ -69,7 +66,7 @@ def build_protection_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
     ed_ika.setCursorPosition(0)
     ed_ika.setPlaceholderText("32 HEX (16 B)")
     btn_gen_ika = button(
-        tr("Сгенерировать", "Generate"),
+        tr("common.generate"),
         "InlineBtn",
         slot=lambda: ed_ika.setText(_py_secrets.token_hex(16).upper()),
     )
@@ -77,7 +74,7 @@ def build_protection_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         slot=lambda: copy_hex(screen, ed_ika.text(), "IKA"),
     )
     c_ika, b_ika = field_box(
-        tr("КЛЮЧ IKA ДЛЯ ШЛЮЗА J533 (16 Б)", "IKA KEY FOR J533 GATEWAY (16 B)"),
+        tr("ui.cluster.protection.ika_key_j533_gateway_16_b"),
         ed_ika,
         trailing=(btn_gen_ika, btn_cp_ika),
         tip=(by_id.get("ika_cp3") or {}).get("role") or "EEL 0x6B (CP /3 working key, UDS 00BE)",
@@ -92,7 +89,7 @@ def build_protection_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
     ed_gfa.setCursorPosition(0)
     ed_gfa.setPlaceholderText("32 HEX (16 B)")
     btn_gen_gfa = button(
-        tr("Сгенерировать", "Generate"),
+        tr("common.generate"),
         "InlineBtn",
         slot=lambda: ed_gfa.setText(_py_secrets.token_hex(16).upper()),
     )
@@ -100,7 +97,7 @@ def build_protection_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         slot=lambda: copy_hex(screen, ed_gfa.text(), "GFA"),
     )
     c_gfa, b_gfa = field_box(
-        tr("КЛЮЧ СЛОТА /1 — GFA (BCM 09, 16 Б)", "CP /1 KEY — GFA (BCM 09, 16 B)"),
+        tr("ui.cluster.protection.cp_1_key_gfa_bcm_09_16"),
         ed_gfa,
         trailing=(btn_gen_gfa, btn_cp_gfa),
         tip="EEL 0x6B + 0x12..0x21 (UDS 00BD: 0x17F8140E & 0x29E/0x29F)",
@@ -109,10 +106,7 @@ def build_protection_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
     sec_cp.body.addWidget(c_gfa)
 
     chk_reset_cp = QCheckBox(
-        tr(
-            "Сбросить счётчик ошибок SAFE CP и отметить как адаптированную",
-            "Reset SAFE CP error counter and mark cluster as adapted",
-        )
+        tr("ui.cluster.protection.reset_safe_cp_error_counter_mark_cluster")
     )
     chk_reset_cp.setChecked(bool(cp_st.get("active")))
     sec_cp.body.addWidget(chk_reset_cp)
@@ -147,7 +141,7 @@ def build_protection_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
                 cflash=cf_cur,
             )
         except Exception as exc:
-            QMessageBox.warning(screen, tr("Ошибка проверки ключей CP", "CP validation error"), str(exc))
+            QMessageBox.warning(screen, tr("ui.cluster.protection.cp_validation_error"), str(exc))
             return False
         if silent_if_unchanged and new_df == df_cur:
             return True
@@ -155,25 +149,22 @@ def build_protection_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
             new_df,
             ""
             if silent_if_unchanged
-            else tr(
-                "Ключи защиты компонентов сохранены в рабочую копию дампа.",
-                "Component Protection keys saved to working dump.",
-            ),
+            else tr("ui.cluster.protection.component_protection_keys_saved_working_dump"),
         )
         return True
 
     screen._page_commit_fn = _save_cp_changes
     btn_write_cp = button(
-        tr("Записать в блок", "Write to ECU"),
+        tr("common.write_ecu"),
         "PrimaryBtn",
         slot=lambda: screen.write_dflash_to_ecu() if _save_cp_changes(True) else None,
     )
     btn_write_cp.setEnabled(not screen.runner.is_busy)
     btn_apply_cp = button(
-        tr("Только в копию дампа", "Apply to copy only"),
+        tr("common.apply_copy_only"),
         slot=lambda: _save_cp_changes(False),
     )
-    btn_reset_cp = button(tr("Отменить ввод", "Reset fields"), "GhostBtn", slot=screen._render_page)
+    btn_reset_cp = button(tr("common.reset_fields"), "GhostBtn", slot=screen._render_page)
     sec_cp.add_footer(btn_write_cp, btn_apply_cp, btn_reset_cp)
     lay.addWidget(sec_cp)
 
@@ -196,19 +187,19 @@ def build_keys_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
 
     sec_tp = compact_section(Section())
     sec_tp.set_text(
-        tr("Ключи (8 слотов)", "Keys (8 slots)"),
+        tr("ui.cluster.protection.keys_8_slots"),
     )
 
     cnt_bar = QHBoxLayout()
     cnt_bar.setSpacing(6)
-    lbl_lrn = group_label(tr("ОБУЧЕНО:", "LEARNED:"))
+    lbl_lrn = group_label(tr("ui.cluster.protection.learned"))
     spn_learned = QSpinBox()
     spn_learned.setRange(0, 8)
     spn_learned.setValue(learned)
     spn_learned.setFont(mono_font(11, bold=True))
     spn_learned.setFixedWidth(56)
 
-    lbl_alw = group_label(tr("РАЗРЕШЕНО:", "ALLOWED:"))
+    lbl_alw = group_label(tr("ui.cluster.protection.allowed"))
     spn_allowed = QSpinBox()
     spn_allowed.setRange(0, 8)
     spn_allowed.setValue(allowed)
@@ -242,9 +233,9 @@ def build_keys_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         ed_k.setFont(mono_font(12, bold=bool(disp_id)))
         ed_k.setMaxLength(8)
         ed_k.setMinimumWidth(0)
-        ed_k.setPlaceholderText(tr("Свободен", "Empty"))
+        ed_k.setPlaceholderText(tr("ui.cluster.protection.empty"))
         cell_w, b_lbl = field_box(
-            tr(f"КЛЮЧ {slot_idx + 1}", f"KEY {slot_idx + 1}"),
+            tr("ui.cluster.protection.key_slot_idx", slot_idx=slot_idx + 1),
             ed_k,
             tip=f"EEL 0x67 slot {slot_idx + 1} (4-byte u32 LE transponder ID)",
         )
@@ -259,7 +250,7 @@ def build_keys_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
             raw = ed_k.text().strip().upper()
             if not raw or raw == "FFFFFFFF":
                 set_tone(ed_k, "")
-                b_lbl.setText(tr("пуст", "free"))
+                b_lbl.setText(tr("ui.cluster.protection.free"))
                 set_tone(b_lbl, "muted")
                 b_lbl.setVisible(True)
                 continue
@@ -270,11 +261,11 @@ def build_keys_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
                 set_tone(b_lbl, "err")
             elif idx < lrn_cnt:
                 set_tone(ed_k, "")
-                b_lbl.setText(tr("активен", "active"))
+                b_lbl.setText(tr("ui.cluster.protection.active"))
                 set_tone(b_lbl, "ok")
             else:
                 set_tone(ed_k, "")
-                b_lbl.setText(tr("резерв", "spare"))
+                b_lbl.setText(tr("ui.cluster.protection.spare"))
                 set_tone(b_lbl, "warn")
             b_lbl.setVisible(True)
 
@@ -302,7 +293,7 @@ def build_keys_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
                 cflash=cf_cur,
             )
         except Exception as exc:
-            QMessageBox.warning(screen, tr("Ошибка проверки полей", "Validation error"), str(exc))
+            QMessageBox.warning(screen, tr("common.validation_error"), str(exc))
             return False
         if silent_if_unchanged and new_df == df_cur:
             return True
@@ -310,25 +301,22 @@ def build_keys_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
             new_df,
             ""
             if silent_if_unchanged
-            else tr(
-                "Ключи и пробег сохранены в рабочую копию дампа.",
-                "Keys and odometer saved to working dump.",
-            ),
+            else tr("ui.cluster.protection.keys_odometer_saved_working_dump"),
         )
         return True
 
     screen._page_commit_fn = _save_keys_and_odo
     btn_write_keys = button(
-        tr("Записать в блок", "Write to ECU"),
+        tr("common.write_ecu"),
         "PrimaryBtn",
         slot=lambda: screen.write_dflash_to_ecu() if _save_keys_and_odo(True) else None,
     )
     btn_write_keys.setEnabled(not screen.runner.is_busy)
     btn_apply_keys = button(
-        tr("Только в копию дампа", "Apply to copy only"),
+        tr("common.apply_copy_only"),
         slot=lambda: _save_keys_and_odo(False),
     )
-    btn_reset_keys = button(tr("Отменить ввод", "Reset fields"), "GhostBtn", slot=screen._render_page)
+    btn_reset_keys = button(tr("common.reset_fields"), "GhostBtn", slot=screen._render_page)
     sec_tp.add_footer(btn_write_keys, btn_apply_keys, btn_reset_keys)
     lay.addWidget(sec_tp)
 
@@ -338,13 +326,13 @@ def _add_instrument_fields(
 ) -> tuple[QSpinBox, QLineEdit]:
     sec_odo = compact_section(Section())
     sec_odo.set_text(
-        tr("Пробег и кодирование", "Odometer & coding"),
+        tr("ui.cluster.protection.odometer_coding"),
     )
     odo_ok = bool(odo.get("unanimous"))
     odo_badge = status_readout(
-        tr("3 из 3 копий совпадают", "3 of 3 copies match")
+        tr("ui.cluster.protection.3_3_copies_match")
         if odo_ok
-        else tr("Голосование 2 из 3", "2-of-3 majority vote"),
+        else tr("ui.cluster.protection.2_3_majority_vote"),
         "ok" if odo_ok else "warn",
     )
     sec_odo.head.addWidget(odo_badge, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -355,14 +343,14 @@ def _add_instrument_fields(
     spn_odo = QSpinBox()
     spn_odo.setRange(0, 999_998)
     spn_odo.setSingleStep(2)
-    spn_odo.setSuffix(tr(" км", " km"))
+    spn_odo.setSuffix(tr("ui.cluster.protection.km"))
     spn_odo.setFont(mono_font(12, bold=True))
     spn_odo.setMinimumWidth(0)
     spn_odo.setValue(int(odo.get("odometer_km") or 0))
     c_odo, _ = field_box(
-        tr("ПРОБЕГ (КМ)", "ODOMETER (KM)"),
+        tr("ui.cluster.protection.odometer_km"),
         spn_odo,
-        badge_text=tr("шаг 2 км", "2 km"),
+        badge_text=tr("ui.cluster.protection.2_km"),
         badge_tone="muted",
     )
 
@@ -371,12 +359,12 @@ def _add_instrument_fields(
     ed_coding.setFont(mono_font(12))
     ed_coding.setMinimumWidth(0)
     ed_coding.setCursorPosition(0)
-    ed_coding.setPlaceholderText(tr("40 HEX-символов (20 байт)", "40 hex chars (20 bytes)"))
+    ed_coding.setPlaceholderText(tr("ui.cluster.protection.40_hex_chars_20_bytes"))
     btn_cp_cod = copy_button(
         slot=lambda: copy_hex(screen, ed_coding.text(), "Coding"),
     )
     c_cod, b_cod = field_box(
-        tr("ДЛИННОЕ КОДИРОВАНИЕ (20 Б)", "LONG CODING (20 B)"),
+        tr("ui.cluster.protection.long_coding_20_b"),
         ed_coding,
         trailing=(btn_cp_cod,),
         tip="EEL 0x30 + 11..30 (DID 0x0600, 20 bytes)",
@@ -399,9 +387,9 @@ def _add_instrument_fields(
     )
     btn_cp_keys_kffb.setEnabled(bool(cur_k_ffb))
     c_keys_kffb, _ = field_box(
-        tr("КЛЮЧ РАДИОКАНАЛА K_FFB (09 BCM)", "RADIO CHANNEL KEY K_FFB (09 BCM)"),
+        tr("common.radio_channel_key_k_ffb_09_bcm"),
         ed_keys_kffb,
-        badge_text="AES_Kc(C16)" if cur_k_ffb else tr("нет K_c", "no K_c"),
+        badge_text="AES_Kc(C16)" if cur_k_ffb else tr("ui.cluster.protection.no_k_c"),
         badge_tone="ok" if cur_k_ffb else "muted",
         trailing=(btn_cp_keys_kffb,),
         tip="K_ffb = AES128_ECB_ENC(K_c, C16 @ 0x19DA90: e7ad3585e2f937e81c75df6e47f11a71)",

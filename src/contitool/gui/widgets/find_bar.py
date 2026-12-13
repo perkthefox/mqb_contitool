@@ -62,19 +62,19 @@ class FindBar(QWidget):
         owner.addAction(action)
 
     def retranslate_ui(self) -> None:
-        self.query.setPlaceholderText(tr("Поиск по тексту", "Find text"))
+        self.query.setPlaceholderText(tr("ui.find_bar.find_text"))
         shortcut = QKeySequence(QKeySequence.StandardKey.Find).toString(QKeySequence.SequenceFormat.NativeText)
         for ctrl, name in (
-            (self.trigger, tr("Найти", "Find") + f" ({shortcut})"),
-            (self.previous, tr("Предыдущее совпадение", "Previous match")),
-            (self.next, tr("Следующее совпадение", "Next match")),
-            (self.close_btn, tr("Закрыть поиск", "Close search")),
+            (self.trigger, tr("ui.find_bar.find") + f" ({shortcut})"),
+            (self.previous, tr("ui.find_bar.previous_match")),
+            (self.next, tr("ui.find_bar.next_match")),
+            (self.close_btn, tr("ui.find_bar.close_search")),
         ):
             ctrl.setAccessibleName(name)
             ctrl.setToolTip(name)
             ctrl.setAutoDefault(False)
         if self.result.text():
-            self.result.setText(tr("Нет совпадений", "No matches"))
+            self.result.setText(tr("common.no_matches"))
 
     def open(self) -> None:
         self.show()
@@ -108,7 +108,7 @@ class FindBar(QWidget):
             cursor.movePosition(edge)
             match = edit.document().find(query, cursor, flags)
         if match.isNull():
-            self.result.setText(tr("Нет совпадений", "No matches"))
+            self.result.setText(tr("common.no_matches"))
             set_tone(self.result, "warn")
             return
         edit.setTextCursor(match)

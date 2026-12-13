@@ -31,11 +31,11 @@ _ROW_H = 30
 def slot_state_text(st: SlotState | None) -> tuple[str, str]:
     """(label, colour) for a CP bank state."""
     if st is None or st.empty:
-        return tr("свободен", "empty"), theme.TEXT_MUTED
+        return tr("ui.dialog.cp.empty"), theme.TEXT_MUTED
     if st.kind == "PLAIN":
-        return tr("ключ IKA", "IKA key"), theme.OK
+        return tr("ui.dialog.cp.ika_key"), theme.OK
     if st.kind == "SHE":
-        return tr("заводской SHE", "factory SHE"), theme.INFO
+        return tr("ui.dialog.cp.factory_she"), theme.INFO
     return st.kind, theme.WARN
 
 
@@ -45,11 +45,8 @@ class CpBindDialog(Dialog):
     def __init__(self, slots: list[SlotState], parent: QWidget | None = None) -> None:
         super().__init__(
             parent,
-            tr("Адаптация модулей", "Module adaptation"),
-            tr(
-                "Отметьте модули для привязки и укажите их 16-байтный ключ IKA. Заводские модули не затрагиваются.",
-                "Tick modules to bind and enter their 16-byte IKA key. Factory modules stay untouched.",
-            ),
+            tr("ui.dialog.cp.module_adaptation"),
+            tr("ui.dialog.cp.tick_modules_bind_enter_their_16_byte"),
             width=740,
         )
         self.action = ""
@@ -58,9 +55,9 @@ class CpBindDialog(Dialog):
         states = {st.spec.slot: st for st in slots}
 
         # 1. ECUs
-        self.body.addWidget(group_label(tr("1. МОДУЛИ", "1. ECUs")))
+        self.body.addWidget(group_label(tr("ui.dialog.cp.1_ecus")))
         self.tbl = QTableWidget(len(SLAVE_SLOTS), 3)
-        self.tbl.setHorizontalHeaderLabels([tr("Адрес", "Addr"), tr("Блок", "ECU"), tr("Сейчас в банке", "Bank now")])
+        self.tbl.setHorizontalHeaderLabels([tr("ui.dialog.cp.addr"), tr("common.ecu"), tr("ui.dialog.cp.bank_now")])
         self.tbl.verticalHeader().setVisible(False)
         self.tbl.verticalHeader().setDefaultSectionSize(_ROW_H)
         self.tbl.setShowGrid(False)
@@ -81,7 +78,15 @@ class CpBindDialog(Dialog):
             addr.setFont(mono_font(12, bold=True))
             name = QTableWidgetItem(spec.short)
             name.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            name.setToolTip(f"{spec.details}\nDataFlash 0x{spec.off1:04X} / 0x{spec.off2:04X}, bank #{spec.slot}")
+            name.setToolTip(
+                tr(
+                    "ui.dialog.cp.bank_tooltip",
+                    details=spec.details,
+                    first=f"{spec.off1:04X}",
+                    second=f"{spec.off2:04X}",
+                    slot=spec.slot,
+                )
+            )
             txt, col = slot_state_text(states.get(spec.slot))
             st = QTableWidgetItem(txt)
             st.setFlags(Qt.ItemFlag.ItemIsEnabled)
@@ -96,19 +101,16 @@ class CpBindDialog(Dialog):
         self.body.addWidget(self.tbl)
 
         # 2. Key
-        self.body.addWidget(group_label(tr("2. КЛЮЧ IKA", "2. IKA KEY")))
+        self.body.addWidget(group_label(tr("ui.dialog.cp.2_ika_key")))
         self.ed_key = QLineEdit()
         self.ed_key.setFont(mono_font(13))
         self.ed_key.setPlaceholderText("A1B2C3D4E5F60718293A4B5C6D7E8F90")
         self.ed_key.textChanged.connect(lambda _t: self._sync())
-        btn_gen = button(tr("Сгенерировать", "Generate"), "InlineBtn", slot=self._generate)
+        btn_gen = button(tr("common.generate"), "InlineBtn", slot=self._generate)
         btn_gen.setToolTip(
-            tr(
-                "Случайный ключ: тот же ключ нужно записать в слот IKA адаптируемого модуля.",
-                "Random key: the same key must be written into the IKA slot of the bound ECU.",
-            )
+            tr("ui.dialog.cp.random_key_same_key_must_be_written")
         )
-        btn_copy = button(tr("Копировать", "Copy"), "InlineBtn", slot=self._copy)
+        btn_copy = button(tr("common.copy"), "InlineBtn", slot=self._copy)
         key_row = QHBoxLayout()
         key_row.setSpacing(6)
         key_row.addWidget(self.ed_key, 1)
@@ -120,28 +122,22 @@ class CpBindDialog(Dialog):
         self.body.addWidget(self.lbl_guard)
         self.body.addWidget(
             hint(
-                tr(
-                    "16 байт (32 hex) из дампа модуля, либо сгенерируйте ключ и запишите в оба блока.",
-                    "16 bytes (32 hex) from the module dump, or generate a key and write it to both units.",
-                )
+                tr("ui.dialog.cp.16_bytes_32_hex_module_dump_generate")
             )
         )
 
         # Advanced (collapsed)
-        self.btn_more = button(tr("Дополнительно ▸", "Advanced ▸"), "GhostBtn")
+        self.btn_more = button(tr("ui.dialog.cp.advanced"), "GhostBtn")
         self.btn_more.setCheckable(True)
         self.adv = QWidget()
         adv_lay = QVBoxLayout(self.adv)
         adv_lay.setContentsMargins(8, 0, 0, 0)
         adv_lay.setSpacing(6)
         self.chk_force_mask = QCheckBox(
-            tr(
-                "Всегда обходить маску EEPROM 95640 (для пустых банков включается автоматически)",
-                "Always bypass the 95640 EEPROM mask (automatic for empty banks)",
-            )
+            tr("ui.dialog.cp.always_bypass_95640_eeprom_mask_automatic_empty")
         )
         self.chk_allow_suspicious = QCheckBox(
-            tr("Разрешить нестандартный ключ (00..00 / заголовок M1)", "Allow a non-standard key (00..00 / M1 header)")
+            tr("ui.dialog.cp.allow_non_standard_key_00_00_m1")
         )
         self.chk_allow_suspicious.toggled.connect(lambda _c: self._sync())
         adv_lay.addWidget(self.chk_force_mask)
@@ -151,11 +147,11 @@ class CpBindDialog(Dialog):
         self.body.addLayout(row(self.btn_more))
         self.body.addWidget(self.adv)
 
-        self.btn_clear = button(tr("Очистить банки…", "Erase banks…"), "DangerBtn", slot=self._clear)
+        self.btn_clear = button(tr("ui.dialog.cp.erase_banks"), "DangerBtn", slot=self._clear)
         self.btn_clear.setToolTip(
-            tr("Вернуть отмеченные банки в заводское состояние FF..FF", "Return the ticked banks to factory FF..FF")
+            tr("ui.dialog.cp.return_ticked_banks_factory_ff_ff")
         )
-        self.btn_ok = button(tr("Адаптировать", "Adapt"), "PrimaryBtn", slot=self._bind)
+        self.btn_ok = button(tr("ui.dialog.cp.adapt"), "PrimaryBtn", slot=self._bind)
         self.finish(self.btn_clear, ok=self.btn_ok)
         self._sync()
 
@@ -166,7 +162,7 @@ class CpBindDialog(Dialog):
 
     def _toggle_adv(self, on: bool) -> None:
         self.adv.setVisible(on)
-        self.btn_more.setText(tr("Дополнительно ▾", "Advanced ▾") if on else tr("Дополнительно ▸", "Advanced ▸"))
+        self.btn_more.setText(tr("ui.dialog.cp.advanced_2") if on else tr("ui.dialog.cp.advanced"))
 
     def _checked(self) -> list[SlotSpec]:
         return [
@@ -194,7 +190,7 @@ class CpBindDialog(Dialog):
             stop = any(s == "STOP" for s, _ in warns)
             return k, (not stop) or self.chk_allow_suspicious.isChecked()
         set_tone(self.lbl_guard, "ok")
-        self.lbl_guard.setText(tr("✓  Ключ корректен", "✓  Valid key"))
+        self.lbl_guard.setText(tr("ui.dialog.cp.valid_key"))
         return k, True
 
     def _sync(self) -> None:
@@ -202,7 +198,7 @@ class CpBindDialog(Dialog):
         key, allowed = self._parsed_key()
         self.btn_ok.setEnabled(bool(banks) and key is not None and allowed)
         self.btn_ok.setText(
-            tr(f"Адаптировать ({len(banks)})", f"Adapt ({len(banks)})") if banks else tr("Адаптировать", "Adapt")
+            tr("ui.dialog.cp.adapt_banks_count", banks_count=len(banks)) if banks else tr("ui.dialog.cp.adapt")
         )
         self.btn_clear.setEnabled(bool(banks))
 
@@ -229,11 +225,8 @@ class CpBindDialog(Dialog):
         addrs = ", ".join(s.ecu_addr for s in banks)
         ans = QMessageBox.question(
             self,
-            tr("Очистка банков", "Erase banks"),
-            tr(
-                f"Вернуть банки {addrs} в заводское пустое состояние FF..FF?\nИзменение попадёт в копию DataFlash.",
-                f"Return banks {addrs} to factory empty FF..FF?\nThe change goes into the DataFlash copy.",
-            ),
+            tr("ui.dialog.cp.erase_banks_2"),
+            tr("ui.dialog.cp.return_banks_addrs_factory_empty_ff_ff", addrs=addrs),
         )
         if ans == QMessageBox.StandardButton.Yes:
             self.action, self.banks = "clear", banks

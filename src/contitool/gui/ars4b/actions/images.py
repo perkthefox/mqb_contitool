@@ -29,14 +29,8 @@ if TYPE_CHECKING:
 
 def choose_and_patch_flash_file(screen: Ars4bScreen) -> None:
     path = screen._pick_file(
-        tr(
-            "Выбрать контейнер .odx / .frf (или .bin) для патча и прошивки",
-            "Select .odx / .frf container (or .bin) to patch and flash",
-        ),
-        tr(
-            "Контейнеры и образы (*.odx *.frf *.bin);;Все файлы (*)",
-            "Containers & firmware images (*.odx *.frf *.bin);;All Files (*)",
-        ),
+        tr("ui.ars4b.images.select_odx_frf_container_bin_patch_flash"),
+        tr("ui.ars4b.images.containers_firmware_images_odx_frf_bin_all"),
         str(screen.session.patch_source_path.parent)
         if screen.session.patch_source_path
         else (str(screen.session.app_image_path.parent) if screen.session.app_image_path else ""),
@@ -72,11 +66,8 @@ def run_patch_and_flash_for_path(
     if not cp_off and not suppress_cp_errors and swap_groups is None:
         QMessageBox.warning(
             screen,
-            tr("Опции патча выключены", "No patch options selected"),
-            tr(
-                "Включите отключение защиты компонентов (CP OFF) и/или активацию SWaP.",
-                "Enable Component Protection deactivation (CP OFF) and/or SWaP activation.",
-            ),
+            tr("common.no_patch_options_selected"),
+            tr("common.enable_component_protection_deactivation_cp_off"),
         )
         return
     try:
@@ -95,7 +86,7 @@ def run_patch_and_flash_for_path(
             odx_chk = None
         insp = inspect_app_patch(app_preview)
     except (OSError, ValueError) as exc:
-        QMessageBox.warning(screen, tr("Ошибка чтения файла", "File read error"), str(exc))
+        QMessageBox.warning(screen, tr("common.file_read_error"), str(exc))
         return
 
     resolved = screen._resolve_driver_and_check(odx_driver=odx_drv, odx_check=odx_chk)
@@ -114,7 +105,7 @@ def run_patch_and_flash_for_path(
         try:
             unlock_odx_bytes = unlock_x_path.read_bytes()
         except OSError as exc:
-            QMessageBox.warning(screen, tr("Ошибка чтения X-ODX", "X-ODX read error"), str(exc))
+            QMessageBox.warning(screen, tr("ui.ars4b.images.x_odx_read_error"), str(exc))
             return
 
     if not screen.show_dialog(
@@ -165,10 +156,7 @@ def run_patch_and_flash_for_path(
         )
 
     screen.runner.run_task(
-        tr(
-            f"Патч CP/SWaP и прошивка {path.name}",
-            f"Patching CP/SWaP and flashing {path.name}",
-        ),
+        tr("ui.ars4b.images.patching_cp_swap_flashing_path_name", path_name=path.name),
         task,
         on_success=lambda res, g=gen: _on_odx_patched_and_flashed(screen, res, source_path=path, expected_gen=g),
     )
@@ -195,10 +183,7 @@ def _on_odx_patched_and_flashed(
         screen.session.patched_image_path = Path(str(patched))
         screen.session.app_image_path = screen.session.patched_image_path
     screen.note.emit(
-        tr(
-            f"Образ {source_path.name} пропатчен и успешно прошит в радар.",
-            f"Image {source_path.name} patched and flashed to the radar.",
-        )
+        tr("ui.ars4b.images.image_source_path_name_patched_flashed_radar", source_path_name=source_path.name)
     )
     screen.refresh()
     screen.changed.emit()
@@ -220,12 +205,12 @@ def inspect_patch(screen: Ars4bScreen) -> None:
     gen = screen._session_gen
 
     def task(rep: Any) -> dict[str, Any]:
-        rep.info(tr(f"Проверка патча в образе {path.name}", f"Inspecting the patch state in {path.name}"))
+        rep.info(tr("ui.ars4b.images.inspecting_patch_state_path_name", path_name=path.name))
         app_bytes, _, _ = screen._load_app_bytes_from_file(path)
         return inspect_app_patch(app_bytes)
 
     screen.runner.run_task(
-        tr("Проверка состояния патча в образе ARS4B", "Inspecting the ARS4B image patch state"),
+        tr("ui.ars4b.images.inspecting_ars4b_image_patch_state"),
         task,
         on_success=lambda res, g=gen: _on_patch_inspected(screen, res, expected_gen=g),
     )
@@ -235,7 +220,7 @@ def _on_patch_inspected(screen: Ars4bScreen, res: dict[str, Any], *, expected_ge
     if not screen._callback_valid(expected_gen):
         return
     screen._show_text_dialog(
-        tr("Отчёт: состояние патча", "Report: patch state"),
+        tr("ui.ars4b.images.report_patch_state"),
         format_inspection(res),
     )
 
@@ -247,9 +232,9 @@ def apply_patch(screen: Ars4bScreen) -> None:
     default_out = path.with_name(f"{path.stem}_cp_swap.bin")
     out_str, _ = QFileDialog.getSaveFileName(
         screen,
-        tr("Сохранить пропатченный образ", "Save the patched image"),
+        tr("ui.ars4b.images.save_patched_image"),
         str(default_out),
-        tr("Бинарные образы (*.bin);;Все файлы (*)", "Binary images (*.bin);;All Files (*)"),
+        tr("ui.ars4b.images.binary_images_bin_all_files"),
     )
     if not out_str:
         return
@@ -261,7 +246,7 @@ def apply_patch(screen: Ars4bScreen) -> None:
     gen = screen._session_gen
 
     def task(rep: Any) -> dict[str, Any]:
-        rep.info(tr(f"Патч образа {path.name}", f"Patching {path.name}"))
+        rep.info(tr("ui.ars4b.images.patching_path_name", path_name=path.name))
         raw_src = path.read_bytes()
         db51_blk = extract_ars4b_odx_db51_block(raw_src) if is_ars4b_odx_or_frf_bytes(raw_src) else None
         app_bytes, _, _ = screen._load_app_bytes_from_file(path)
@@ -290,7 +275,7 @@ def apply_patch(screen: Ars4bScreen) -> None:
         return out
 
     screen.runner.run_task(
-        tr("Патч CP / SWaP в образе приложения ARS4B", "Patching CP / SWaP in the ARS4B application image"),
+        tr("ui.ars4b.images.patching_cp_swap_ars4b_application_image"),
         task,
         on_success=lambda res, g=gen: _on_patch_applied(screen, res, expected_gen=g),
     )
@@ -306,12 +291,12 @@ def _on_patch_applied(screen: Ars4bScreen, res: dict[str, Any], *, expected_gen:
         screen.session.app_image_path = screen.session.patched_image_path
         screen.note.emit(
             tr(
-                f"Пропатченный образ сохранён: {screen.session.patched_image_path.name} — выбран для прошивки.",
-                f"Patched image saved: {screen.session.patched_image_path.name} — selected for flashing.",
+                "ui.ars4b.images.patched_image_saved_patched_image_path_name",
+                patched_image_path_name=screen.session.patched_image_path.name,
             )
         )
     screen._show_text_dialog(
-        tr("Отчёт: патч CP / SWaP", "Report: CP / SWaP patch"),
+        tr("ui.ars4b.images.report_cp_swap_patch"),
         format_changes(res),
     )
     screen.refresh()

@@ -80,14 +80,11 @@ class VehicleMap(QWidget):
         self.retranslate_ui()
 
     def retranslate_ui(self) -> None:
-        self.setAccessibleName(tr("Схема выбора блоков MQB", "MQB ECU selector"))
+        self.setAccessibleName(tr("ui.vehicle_map.mqb_ecu_selector"))
         self.setToolTip(
-            tr(
-                "Нажмите на адрес, чтобы выбрать блок. Расположение меток условное.",
-                "Select an address to choose an ECU. Positions are illustrative.",
-            )
+            tr("ui.vehicle_map.select_address_choose_ecu_positions_illustrative")
         )
-        self._focus_label.setToolTip(tr("Вернуться ко всей шине", "Return to the full CAN bus"))
+        self._focus_label.setToolTip(tr("ui.vehicle_map.return_full_can_bus"))
         for code, b in self._buttons.items():
             target = BY_CODE[code]
             b.setAccessibleName(f"{target.address} {target.title}")

@@ -77,6 +77,7 @@ class NavRow(QWidget):
         stack.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         self.lbl_name = QLabel()
         self.lbl_name.setObjectName("NavName")
+        self.lbl_name.setWordWrap(True)
         self.pill = pill()
         stack.addWidget(self.lbl_name)
         stack.addWidget(self.pill)
@@ -84,13 +85,27 @@ class NavRow(QWidget):
 
     def set_active(self, active: bool) -> None:
         self.item.setData(Qt.ItemDataRole.AccessibleTextRole, self.lbl_name.text())
-        if self.lbl_name.property("active") == active:
+        if self.lbl_name.property("active") != active:
+            self.lbl_name.setProperty("active", active)
+            self.lbl_name.style().unpolish(self.lbl_name)
+            self.lbl_name.style().polish(self.lbl_name)
+            color = theme.ACCENT_TEXT if active else theme.TEXT_MUTED
+            self.symbol.setPixmap(icons.pixmap(self._icon, color, 19))
+        self._fit_title()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_title()
+
+    def _fit_title(self) -> None:
+        # The list owns the row height. Allocate only the extra lines the title needs.
+        title = self.lbl_name
+        if not title.text() or title.width() <= 0:
             return
-        self.lbl_name.setProperty("active", active)
-        self.lbl_name.style().unpolish(self.lbl_name)
-        self.lbl_name.style().polish(self.lbl_name)
-        color = theme.ACCENT_TEXT if active else theme.TEXT_MUTED
-        self.symbol.setPixmap(icons.pixmap(self._icon, color, 19))
+        extra = max(0, title.heightForWidth(title.width()) - title.fontMetrics().height())
+        height = 51 + extra
+        if self.item.sizeHint().height() != height:
+            self.item.setSizeHint(QSize(0, height))
 
 
 class UnitScreen(QWidget):
@@ -200,10 +215,10 @@ class UnitScreen(QWidget):
 
     def _set_passport(self, fields: Sequence[Field], extra: Sequence[Field] = ()) -> None:
         """Show addresses and the data source at all times. Expand the full, selectable passport on demand."""
-        self.btn_details.setText(tr("Паспорт блока", "ECU details"))
-        self.action_menu.setText(tr("Действия", "Actions"))
-        self.action_menu.setAccessibleName(tr("Действия с блоком", "ECU actions"))
-        self.btn_close.setText(tr("Закрыть блок", "Close ECU"))
+        self.btn_details.setText(tr("common.ecu_details"))
+        self.action_menu.setText(tr("common.actions"))
+        self.action_menu.setAccessibleName(tr("ui.unit_screen.ecu_actions"))
+        self.btn_close.setText(tr("common.close_ecu"))
         self.btn_details.setVisible(bool(fields or extra))
         if not fields and not extra:
             self.btn_details.setChecked(False)

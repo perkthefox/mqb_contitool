@@ -39,17 +39,19 @@ from contitool.gui import theme
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.file_drop import DumpFileSelector
 from contitool.gui.widgets.page import Callout, Dialog, button, group_label, hint, row
-from contitool.i18n import get_lang, tr
+from contitool.i18n import localized, source_pair, source_text, tr
 
 _SWAP_ROW_H = 26
 
 def key_selector(private: bool, path: Path | None = None) -> DumpFileSelector:
     """File field accepting an RSA-1024 key bundle, optionally pre-filled with the last key used."""
+    title = source_pair("ui.dialog.crypto.rsa_private") if private else source_pair("ui.dialog.crypto.rsa")
+    hint = (".json / .private.pem",) * 2 if private else source_pair("ui.dialog.crypto.rsa_formats")
     sel = DumpFileSelector(
-        title_ru="Приватный ключ RSA-1024" if private else "Ключ RSA-1024",
-        title_en="Private RSA-1024 key" if private else "RSA-1024 key",
-        hint_ru=".json / .private.pem" if private else ".json / .pem / 128 Б .bin",
-        hint_en=".json / .private.pem" if private else ".json / .pem / 128 B .bin",
+        title_ru=title[0],
+        title_en=title[1],
+        hint_ru=hint[0],
+        hint_en=hint[1],
         expected_kinds=("rsa_key",),
     )
     if path is not None and path.is_file():
@@ -68,14 +70,8 @@ class SwapActivateDialog(Dialog):
     ) -> None:
         super().__init__(
             parent,
-            tr(
-                "Активация SWaP/FEC в DataFlash",
-                "SWaP/FEC activation in DataFlash",
-            ),
-            tr(
-                "Отметьте нужные коды FEC — запись идёт напрямую в слоты Multi-FSC DataFlash без правки CodeFlash.",
-                "Select FECs to activate — written directly to Multi-FSC slots in DataFlash without touching CodeFlash.",
-            ),
+            tr("ui.dialog.crypto.swap_fec_activation_dataflash"),
+            tr("ui.dialog.crypto.select_fecs_activate_written_directly_multi_fsc"),
             width=760,
         )
         self._swap = swap_summary
@@ -95,8 +91,8 @@ class SwapActivateDialog(Dialog):
                 self._support_by_fec[code] = FecDatasetSupport(
                     fec_code=code,
                     supported=False,
-                    reason_ru="Данные параметрии ZDC недоступны",
-                    reason_en="ZDC dataset information unavailable",
+                    reason_ru=source_text("labels.dialog.crypto.zdc_dataset_information_unavailable", "ru"),
+                    reason_en=source_text("labels.dialog.crypto.zdc_dataset_information_unavailable", "en"),
                 )
 
         if dataset_summary is not None and dataset_summary.has_any_valid_dataset:
@@ -104,14 +100,14 @@ class SwapActivateDialog(Dialog):
             ver = f" ({dataset_summary.dataset_ver})" if dataset_summary.dataset_ver else ""
             tag = f" ({dataset_summary.maingw_tag})" if dataset_summary.maingw_tag else ""
             ds_line = tr(
-                f"Текущий датасет ZDC: {pn}{ver}{tag}, поддерживает FEC: {len(dataset_summary.supported_fecs)}",
-                f"Current ZDC dataset: {pn}{ver}{tag}, FECs supported: {len(dataset_summary.supported_fecs)}",
+                "ui.dialog.crypto.current_zdc_dataset_pn_ver_tag_fecs",
+                pn=pn,
+                ver=ver,
+                tag=tag,
+                supported_fecs_count=len(dataset_summary.supported_fecs),
             )
         else:
-            ds_line = tr(
-                "Текущий датасет ZDC: область 0x0000..0x303F пуста (параметрия не записана)",
-                "Current ZDC dataset: region 0x0000..0x303F is empty (no dataset flashed)",
-            )
+            ds_line = tr("ui.dialog.crypto.current_zdc_dataset_region_0x0000_0x303f_empty")
         self.lbl_dataset = hint(ds_line)
         self.body.addWidget(self.lbl_dataset)
 
@@ -122,12 +118,10 @@ class SwapActivateDialog(Dialog):
             cur_vcrn = swap_summary.vcrn.hex().upper()
             self.foreign_callout.label.setText(
                 tr(
-                    f"В DataFlash найдено {len(swap_summary.foreign_fscs)} старых сертификат(ов) с чужим VCRN ({f_vcrns}). "
-                    f"При применении выбранные функции будут пересобраны под текущий VCRN ({cur_vcrn}), "
-                    "а неотмеченные донорские слоты очистятся.",
-                    f"DataFlash holds {len(swap_summary.foreign_fscs)} old certificate(s) with a foreign VCRN ({f_vcrns}). "
-                    f"Applying will rebuild the selected features for this ECU's VCRN ({cur_vcrn}) "
-                    "and clear unselected donor slots.",
+                    "ui.dialog.crypto.dataflash_holds_foreign_fscs_count_old_certificate",
+                    foreign_fscs_count=len(swap_summary.foreign_fscs),
+                    f_vcrns=f_vcrns,
+                    cur_vcrn=cur_vcrn,
                 )
             )
             self.foreign_callout.setVisible(True)
@@ -137,16 +131,16 @@ class SwapActivateDialog(Dialog):
 
         # 1. Feature table + quick selection buttons
         self.btn_supported = button(
-            tr("Из датасета", "Dataset-supported"),
+            tr("ui.dialog.crypto.dataset_supported"),
             "Chip",
             slot=self._select_supported,
         )
         self.btn_supported.setEnabled(bool(dataset_summary and dataset_summary.supported_fecs))
-        self.btn_all = button(tr("Все", "All"), "Chip", slot=self._select_all)
-        self.btn_none = button(tr("Снять все", "Clear"), "Chip", slot=self._select_none)
+        self.btn_all = button(tr("ui.dialog.crypto.all"), "Chip", slot=self._select_all)
+        self.btn_none = button(tr("common.clear_2"), "Chip", slot=self._select_none)
         self.body.addLayout(
             row(
-                group_label(tr("1. ФУНКЦИИ SWAP / FEC", "1. SWAP / FEC FEATURES")),
+                group_label(tr("ui.dialog.crypto.1_swap_fec_features")),
                 1,
                 self.btn_supported,
                 self.btn_all,
@@ -157,9 +151,9 @@ class SwapActivateDialog(Dialog):
         self.tbl = QTableWidget(len(self._fecs), 3)
         self.tbl.setHorizontalHeaderLabels(
             [
-                tr("Код FeC", "FeC"),
-                tr("Функция шлюза", "Gateway feature"),
-                tr("Текущий датасет", "Current dataset"),
+                tr("ui.dialog.crypto.fec"),
+                tr("ui.dialog.crypto.gateway_feature"),
+                tr("ui.dialog.crypto.current_dataset"),
             ]
         )
         self.tbl.verticalHeader().setVisible(False)
@@ -183,18 +177,19 @@ class SwapActivateDialog(Dialog):
             it_code.setCheckState(Qt.CheckState.Checked if code in active_set else Qt.CheckState.Unchecked)
             it_code.setFont(mono_font(12, bold=True))
 
-            ru_d, en_d = KNOWN_GATEWAY_FECS.get(code, (f"Пользовательский FeC (0x{code:08X})", f"Custom FeC (0x{code:08X})"))
-            feat_label = (en_d if get_lang() == "en" else ru_d).replace(f" (0x{code:08X})", "")
+            names = KNOWN_GATEWAY_FECS.get(code)
+            title = localized(*names) if names else tr("ui.dialog.crypto.custom_fec", code=f"{code:08X}")
+            feat_label = title.replace(f" (0x{code:08X})", "")
             it_name = QTableWidgetItem(feat_label)
             it_name.setFlags(Qt.ItemFlag.ItemIsEnabled)
 
             sup = self._support_by_fec[code]
             it_ds = QTableWidgetItem(
-                tr("✓ Поддерживается", "✓ Supported") if sup.supported else tr("⚠ Не в датасете", "⚠ Unsupported")
+                tr("ui.dialog.crypto.supported") if sup.supported else tr("ui.dialog.crypto.unsupported")
             )
             it_ds.setFlags(Qt.ItemFlag.ItemIsEnabled)
             it_ds.setForeground(QColor(theme.OK if sup.supported else theme.WARN))
-            tip = sup.reason if sup.supported else f"{tr(UNSUPPORTED_DATASET_RU, UNSUPPORTED_DATASET_WARNING)}\n{sup.reason}"
+            tip = sup.reason if sup.supported else f"{localized(UNSUPPORTED_DATASET_RU, UNSUPPORTED_DATASET_WARNING)}\n{sup.reason}"
             it_name.setToolTip(tip)
             it_ds.setToolTip(tip)
 
@@ -219,10 +214,7 @@ class SwapActivateDialog(Dialog):
         pf_lay.setContentsMargins(14, 12, 14, 12)
         pf_lay.setSpacing(10)
         self.chk_auto_param = QCheckBox(
-            tr(
-                "Добавить в параметрию данные для выбранных FEC",
-                "Add data for the selected FECs to the parameterization",
-            )
+            tr("ui.dialog.crypto.add_data_selected_fecs_parameterization")
         )
         self.chk_auto_param.setChecked(True)
         pf_lay.addWidget(self.chk_auto_param)
@@ -232,32 +224,29 @@ class SwapActivateDialog(Dialog):
         pf_grid.setVerticalSpacing(8)
         self.cmb_param_preset = QComboBox()
         self.cmb_param_preset.addItem(
-            tr(
-                "Добавить в текущую параметрию",
-                "Add to the current parameterization",
-            ),
+            tr("ui.dialog.crypto.add_current_parameterization"),
             "surgical",
         )
         for pkey, pru, pen in FPA_PRESET_CATALOG:
-            self.cmb_param_preset.addItem(pen if get_lang() == "en" else pru, pkey)
+            self.cmb_param_preset.addItem(localized(pru, pen), pkey)
 
         self.cmb_param_btn = QComboBox()
         for bkey, bru, ben in (
-            ("keep", "Оставить как есть (или штатная кнопка MODE)", "Keep existing setting (or console MODE)"),
-            ("console", "Только штатная кнопка MODE на консоли", "Console MODE button only"),
-            ("both", "Кнопка MODE на консоли + кнопка на руле", "Console MODE + steering-wheel button"),
-            ("mfl", "Только кнопка на руле", "Steering-wheel button only"),
+            ("keep", *source_pair("labels.dialog.crypto.keep_existing_setting_console_mode")),
+            ("console", *source_pair("labels.dialog.crypto.console_mode_button_only")),
+            ("both", *source_pair("labels.dialog.crypto.console_mode_steering_wheel_button")),
+            ("mfl", *source_pair("labels.dialog.crypto.steering_wheel_button_only")),
         ):
-            self.cmb_param_btn.addItem(ben if get_lang() == "en" else bru, bkey)
+            self.cmb_param_btn.addItem(localized(bru, ben), bkey)
 
-        self.lbl_param_wheel = QLabel(tr("Кнопка на руле:", "Wheel button:"))
+        self.lbl_param_wheel = QLabel(tr("common.wheel_button"))
         self.cmb_param_mfl_key = QComboBox()
         for kcode, kru, ken in MFL_KEYCODE_PRESETS:
-            self.cmb_param_mfl_key.addItem(ken if get_lang() == "en" else kru, kcode)
+            self.cmb_param_mfl_key.addItem(localized(kru, ken), kcode)
 
-        pf_grid.addWidget(QLabel(tr("Шаблон профилей:", "Profile template:")), 0, 0)
+        pf_grid.addWidget(QLabel(tr("ui.dialog.crypto.profile_template")), 0, 0)
         pf_grid.addWidget(self.cmb_param_preset, 0, 1)
-        pf_grid.addWidget(QLabel(tr("Переключение кнопками:", "Physical buttons:")), 1, 0)
+        pf_grid.addWidget(QLabel(tr("ui.dialog.crypto.physical_buttons")), 1, 0)
         pf_grid.addWidget(self.cmb_param_btn, 1, 1)
         pf_grid.addWidget(self.lbl_param_wheel, 2, 0)
         pf_grid.addWidget(self.cmb_param_mfl_key, 2, 1)
@@ -265,10 +254,7 @@ class SwapActivateDialog(Dialog):
         pf_lay.addLayout(pf_grid)
 
         self.chk_param_kl15 = QCheckBox(
-            tr(
-                "Оставлять выбранный профиль после выключения зажигания",
-                "Keep the selected profile after the ignition is switched off",
-            )
+            tr("ui.dialog.crypto.keep_selected_profile_after_ignition_switched_off")
         )
         pf_lay.addWidget(self.chk_param_kl15)
         self.param_frame.setVisible(False)
@@ -278,7 +264,7 @@ class SwapActivateDialog(Dialog):
         self.cmb_param_btn.currentIndexChanged.connect(lambda _i: self._sync())
 
         # 2. Vehicle identity (VCRN + optional VIN)
-        self.body.addWidget(group_label(tr("2. ИДЕНТИФИКАТОРЫ БЛОКА", "2. ECU IDENTITY")))
+        self.body.addWidget(group_label(tr("ui.dialog.crypto.2_ecu_identity")))
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(6)
@@ -297,7 +283,7 @@ class SwapActivateDialog(Dialog):
         grid.addWidget(self.ed_vin, 0, 3)
         self.body.addLayout(grid)
 
-        self.chk_no_vin = QCheckBox(tr("Без привязки к VIN", "No VIN binding"))
+        self.chk_no_vin = QCheckBox(tr("ui.dialog.crypto.no_vin_binding"))
         self.chk_no_vin.toggled.connect(lambda _c: self._sync())
         self.ed_vin.textChanged.connect(lambda _t: self._sync())
         self.body.addWidget(self.chk_no_vin)
@@ -307,7 +293,7 @@ class SwapActivateDialog(Dialog):
         self.lbl_vin_guard.setVisible(False)
         self.body.addWidget(self.lbl_vin_guard)
 
-        self.btn_ok = button(tr("Применить в DataFlash", "Apply to DataFlash"), "PrimaryBtn", slot=self.accept)
+        self.btn_ok = button(tr("ui.dialog.crypto.apply_dataflash"), "PrimaryBtn", slot=self.accept)
         self.finish(ok=self.btn_ok)
         self._sync()
 
@@ -385,7 +371,7 @@ class SwapActivateDialog(Dialog):
             return True
         set_tone(self.lbl_vin_guard, "err")
         self.lbl_vin_guard.setText(
-            tr("✗  VIN должен содержать ровно 17 ASCII-символов (или очистите поле)", "✗  VIN must be 17 ASCII characters (or leave empty)")
+            tr("ui.dialog.crypto.vin_must_be_17_ascii_characters_leave")
         )
         self.lbl_vin_guard.setVisible(True)
         return False
@@ -396,11 +382,8 @@ class SwapActivateDialog(Dialog):
         if unsup:
             codes_txt = ", ".join(f"{c:08X}" for c in unsup)
             self.warn_callout.label.setText(
-                f"{tr(UNSUPPORTED_DATASET_RU, UNSUPPORTED_DATASET_WARNING)}\n"
-                + tr(
-                    f"Для выбранных FEC ({codes_txt}) в параметрии нет данных. Их можно добавить галочкой ниже.",
-                    f"The parameterization has no data for the selected FECs ({codes_txt}). The option below adds it.",
-                )
+                f"{localized(UNSUPPORTED_DATASET_RU, UNSUPPORTED_DATASET_WARNING)}\n"
+                + tr("ui.dialog.crypto.parameterization_has_no_data_selected_fecs_codes", codes_txt=codes_txt)
             )
             self.warn_callout.setVisible(True)
             self.param_frame.setVisible(True)
@@ -420,9 +403,9 @@ class SwapActivateDialog(Dialog):
 
         sel_cnt = len(self.selected_fecs)
         self.btn_ok.setText(
-            tr(f"Применить в DataFlash ({sel_cnt})", f"Apply to DataFlash ({sel_cnt})")
+            tr("ui.dialog.crypto.apply_dataflash_sel_cnt", sel_cnt=sel_cnt)
             if sel_cnt
-            else tr("Отключить все в DataFlash", "Disable all in DataFlash")
+            else tr("ui.dialog.crypto.disable_all_dataflash")
         )
         self.btn_ok.setEnabled(self._vin_valid())
 
@@ -434,19 +417,13 @@ class RsaKeyDialog(Dialog):
         swap = target == "swap"
         super().__init__(
             parent,
-            tr("Свой ключ SWaP", "Your SWaP key") if swap else tr("Свой ключ FBL", "Your FBL key"),
-            tr(
-                "Вшивает публичный ключ RSA-1024 (e=3) в CodeFlash для приёма сертификатов, подписанных вашим ключом.",
-                "Embeds your RSA-1024 (e=3) public key in CodeFlash so the gateway accepts your signed certificates.",
-            )
+            tr("common.swap_key") if swap else tr("common.fbl_key"),
+            tr("ui.dialog.crypto.embeds_rsa_1024_e_3_public_key")
             if swap
-            else tr(
-                "Вшивает публичный ключ RSA-1024 (e=3) в область загрузчика CodeFlash для приёма ваших прошивок.",
-                "Embeds your RSA-1024 (e=3) public key in CodeFlash bootloader area to accept your signed firmware.",
-            ),
+            else tr("ui.dialog.crypto.embeds_rsa_1024_e_3_public_key_2"),
         )
-        self.rb_new = QRadioButton(tr("Создать новую пару ключей", "Create a new keypair"))
-        self.rb_file = QRadioButton(tr("Взять из файла", "Use a key file"))
+        self.rb_new = QRadioButton(tr("ui.dialog.crypto.create_new_keypair"))
+        self.rb_file = QRadioButton(tr("ui.dialog.crypto.use_key_file"))
         grp = QButtonGroup(self)
         for rb in (self.rb_new, self.rb_file):
             grp.addButton(rb)
@@ -454,16 +431,13 @@ class RsaKeyDialog(Dialog):
         self.rb_new.setChecked(True)
 
         self.lbl_new = hint(
-            tr(
-                "Ключи сохранятся в ContiTool_keys рядом с дампами (.json, .pem). Сохраните приватный ключ для подписи.",
-                "Keys are saved to ContiTool_keys next to the dumps (.json, .pem). Keep the private key for signing.",
-            )
+            tr("ui.dialog.crypto.keys_saved_contitool_keys_next_dumps_json")
         )
         self.body.addWidget(self.lbl_new)
         self.sel_key = key_selector(private=False)
         self.body.addWidget(self.sel_key)
 
-        self.btn_ok = button(tr("Вшить ключ", "Embed key"), "PrimaryBtn", slot=self.accept)
+        self.btn_ok = button(tr("ui.dialog.crypto.embed_key"), "PrimaryBtn", slot=self.accept)
         self.finish(ok=self.btn_ok)
         for rb in (self.rb_new, self.rb_file):
             rb.toggled.connect(lambda _c: self._sync())
@@ -489,19 +463,14 @@ class FscDialog(Dialog):
     ) -> None:
         super().__init__(
             parent,
-            tr("Выпустить сертификат функции", "Issue a feature certificate"),
-            tr(
-                "Сертификат SWaP (FSC, 171 байт) включает функцию в шлюзе. Он подписывается приватным ключом, "
-                "публичная часть которого уже вшита в прошивку.",
-                "A SWaP certificate (FSC, 171 bytes) enables a feature in the gateway. It is signed with the private "
-                "key whose public part is already embedded in the firmware.",
-            ),
+            tr("ui.dialog.crypto.issue_feature_certificate"),
+            tr("ui.dialog.crypto.swap_certificate_fsc_171_bytes_enables_feature"),
             width=720,
         )
         self.sel_key = key_selector(private=True, path=key_path)
         self.body.addWidget(self.sel_key)
 
-        self.body.addWidget(group_label(tr("ПАРАМЕТРЫ", "PARAMETERS")))
+        self.body.addWidget(group_label(tr("ui.dialog.crypto.parameters")))
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(8)
@@ -513,8 +482,8 @@ class FscDialog(Dialog):
         self.cmb_fec.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.cmb_fec.setMinimumContentsLength(28)
         for code, (ru_d, en_d) in KNOWN_GATEWAY_FECS.items():
-            self.cmb_fec.addItem(f"{code:08X} — {en_d if get_lang() == 'en' else ru_d}", f"{code:08X}")
-        grid.addWidget(QLabel(tr("Функция", "Feature")), 0, 0)
+            self.cmb_fec.addItem(f"{code:08X} — {localized(ru_d, en_d)}", f"{code:08X}")
+        grid.addWidget(QLabel(tr("ui.dialog.crypto.feature")), 0, 0)
         grid.addWidget(self.cmb_fec, 0, 1, 1, 3)
 
         self.ed_vcrn = QLineEdit(vcrn)
@@ -529,24 +498,18 @@ class FscDialog(Dialog):
         grid.addWidget(self.ed_vin, 1, 3)
         self.body.addLayout(grid)
 
-        self.chk_no_vin = QCheckBox(tr("Без привязки к VIN", "No VIN binding"))
+        self.chk_no_vin = QCheckBox(tr("ui.dialog.crypto.no_vin_binding"))
         self.chk_no_vin.toggled.connect(self._sync)
         self.body.addWidget(self.chk_no_vin)
         self.body.addWidget(
             hint(
-                tr(
-                    "VCRN и VIN подставлены из DataFlash этого блока. Сертификат действует только для них.",
-                    "VCRN and VIN are taken from this ECU's DataFlash. The certificate is valid for those only.",
-                )
+                tr("ui.dialog.crypto.vcrn_vin_taken_ecus_dataflash_certificate_valid")
                 if vcrn or vin
-                else tr(
-                    "VCRN (5 байт) и VIN (17 символов) берутся из DataFlash автомобиля.",
-                    "VCRN (5 bytes) and VIN (17 characters) come from the vehicle's DataFlash.",
-                )
+                else tr("ui.dialog.crypto.vcrn_5_bytes_vin_17_characters_come")
             )
         )
 
-        self.btn_ok = button(tr("Подписать", "Sign"), "PrimaryBtn", slot=self.accept)
+        self.btn_ok = button(tr("common.sign"), "PrimaryBtn", slot=self.accept)
         self.finish(ok=self.btn_ok)
         self.sel_key.file_changed.connect(lambda _d: self._sync())
         for ed in (self.ed_vcrn, self.ed_vin):
@@ -589,17 +552,12 @@ class OdxSignDialog(Dialog):
     def __init__(self, key_path: Path | None = None, parent: QWidget | None = None) -> None:
         super().__init__(
             parent,
-            tr("Подписать прошивку для ODX", "Sign firmware for ODX"),
-            tr(
-                "Считает значение <FW-SIGNATURE> для текущего CodeFlash — его вставляют в контейнер .odx, "
-                "чтобы заводской загрузчик принял прошивку.",
-                "Computes the <FW-SIGNATURE> value for the current CodeFlash — paste it into the .odx container "
-                "so the stock bootloader accepts the firmware.",
-            ),
+            tr("ui.dialog.crypto.sign_firmware_odx"),
+            tr("ui.dialog.crypto.computes_value_current_codeflash_paste_it_into"),
         )
         self.sel_key = key_selector(private=True, path=key_path)
         self.body.addWidget(self.sel_key)
-        self.btn_ok = button(tr("Подписать", "Sign"), "PrimaryBtn", slot=self.accept)
+        self.btn_ok = button(tr("common.sign"), "PrimaryBtn", slot=self.accept)
         self.finish(ok=self.btn_ok)
         self.sel_key.file_changed.connect(lambda _d: self._sync())
         self._sync()

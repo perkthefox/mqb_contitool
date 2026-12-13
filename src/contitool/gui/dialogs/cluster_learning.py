@@ -97,12 +97,14 @@ class ClusterLearningDialog(Dialog):
         ]
 
         subtitle = tr(
-            f"{part_number} • Штатная катушка 125 кГц (Megamos AES) • VIN: {self._vin or '—'} • P_class: 0x{self._power_class:02X}",
-            f"{part_number} • Stock 125 kHz LF coil (Megamos AES) • VIN: {self._vin or '—'} • P_class: 0x{self._power_class:02X}",
+            "ui.dialog.cluster_learning.part_number_stock_125_khz_lf_coil",
+            part_number=part_number,
+            vin=self._vin or '—',
+            power_class=f'{self._power_class:02X}',
         )
         super().__init__(
             parent,
-            tr("Обучение ключей через штатную катушку", "Key learning via stock LF coil"),
+            tr("ui.dialog.cluster_learning.key_learning_via_stock_lf_coil"),
             subtitle,
             width=760,
         )
@@ -124,7 +126,7 @@ class ClusterLearningDialog(Dialog):
         self.runner.busy_changed.connect(self._on_runner_busy)
         self._on_runner_busy(self.runner.is_busy)
 
-        self.finish(cancel_text=tr("Закрыть", "Close"))
+        self.finish(cancel_text=tr("common.close"))
         self.resize(self.width(), self.height() + 26)
         self._fit_screen()
 
@@ -152,12 +154,13 @@ class ClusterLearningDialog(Dialog):
         s0_h = self._clean_hex(self.ed_s0.text())
         s1_h = self._clean_hex(self.ed_s1.text())
         if len(s0_h) != 32 or len(s1_h) != 32 or not all(c in "0123456789ABCDEF" for c in s0_h + s1_h):
-            self.lbl_crc_state.setText(tr("Не заданы S0/S1", "S0/S1 missing"))
+            self.lbl_crc_state.setText(tr("ui.dialog.cluster_learning.s0_s1_missing"))
             set_tone(self.lbl_crc_state, "warn")
             self.lbl_slots_preview.setText(
                 tr(
-                    f"Ожидаемые CRC-32 (0x68): A={self._expected_crc_a or '—'} • B={self._expected_crc_b or '—'}",
-                    f"Expected CRC-32 (0x68): A={self._expected_crc_a or '—'} • B={self._expected_crc_b or '—'}",
+                    "ui.dialog.cluster_learning.expected_crc_32_0x68_expected_crc_b",
+                    expected_crc_a=self._expected_crc_a or '—',
+                    expected_crc_b=self._expected_crc_b or '—',
                 )
             )
             self.btn_prepare_additive.setEnabled(False)
@@ -172,23 +175,29 @@ class ClusterLearningDialog(Dialog):
                 self._expected_crc_b or None,
             )
         except ValueError:
-            self.lbl_crc_state.setText(tr("Некорректные S0/S1 или CRC", "Invalid S0/S1 or CRC"))
+            self.lbl_crc_state.setText(tr("ui.dialog.cluster_learning.invalid_s0_s1_crc"))
             set_tone(self.lbl_crc_state, "err")
             self.lbl_slots_preview.setText(
                 tr(
-                    f"Ожидаемые CRC-32 (0x68): A={self._expected_crc_a or '—'} • B={self._expected_crc_b or '—'}",
-                    f"Expected CRC-32 (0x68): A={self._expected_crc_a or '—'} • B={self._expected_crc_b or '—'}",
+                    "ui.dialog.cluster_learning.expected_crc_32_0x68_expected_crc_b",
+                    expected_crc_a=self._expected_crc_a or '—',
+                    expected_crc_b=self._expected_crc_b or '—',
                 )
             )
             self.btn_prepare_additive.setEnabled(False)
             self.btn_start_02f7.setEnabled(False)
             return
         self.lbl_slots_preview.setText(
-            f"Slot A: {ver['slot_a_hex']} (CRC: {ver['crc_a_le_hex']})  •  "
-            f"Slot B: {ver['slot_b_hex']} (CRC: {ver['crc_b_le_hex']})"
+            tr(
+                "ui.dialog.cluster_learning.slot_preview",
+                slot_a=ver["slot_a_hex"],
+                crc_a=ver["crc_a_le_hex"],
+                slot_b=ver["slot_b_hex"],
+                crc_b=ver["crc_b_le_hex"],
+            )
         )
         if ver["valid"]:
-            self.lbl_crc_state.setText(tr("CRC A/B совпали с 0x68", "CRC A/B match 0x68"))
+            self.lbl_crc_state.setText(tr("ui.dialog.cluster_learning.crc_b_match_0x68"))
             set_tone(self.lbl_crc_state, "ok")
             idle = not self.runner.is_busy
             self.btn_prepare_additive.setEnabled(idle)
@@ -196,7 +205,7 @@ class ClusterLearningDialog(Dialog):
             if self._on_s0_s1_cached is not None:
                 self._on_s0_s1_cached(s0_h, s1_h)
         else:
-            self.lbl_crc_state.setText(tr("CRC A/B НЕ совпадают!", "CRC A/B mismatch!"))
+            self.lbl_crc_state.setText(tr("ui.dialog.cluster_learning.crc_b_mismatch"))
             set_tone(self.lbl_crc_state, "err")
             self.btn_prepare_additive.setEnabled(False)
             self.btn_start_02f7.setEnabled(False)
@@ -327,7 +336,7 @@ class ClusterLearningDialog(Dialog):
             self._set_status(summary, tone)
 
         self.runner.run_task(
-            tr("Опрос штатной катушки LF (02E4 / 02ED)", "Polling stock LF coil (02E4 / 02ED)"),
+            tr("ui.dialog.cluster_learning.polling_stock_lf_coil_02e4_02ed"),
             task,
             on_success=lambda res: QTimer.singleShot(0, lambda r=res: done(r)),
         )
@@ -365,7 +374,7 @@ class ClusterLearningDialog(Dialog):
             )
 
         self._run_l8_task(
-            tr("Чтение S0 / S1 из ОЗУ панели приборов", "Extracting S0 / S1 from cluster RAM"),
+            tr("ui.dialog.cluster_learning.extracting_s0_s1_cluster_ram"),
             _extract_fn,
             done,
         )
@@ -412,10 +421,7 @@ class ClusterLearningDialog(Dialog):
             )
 
         self._run_l8_task(
-            tr(
-                "Активация режима дообучения 5 в ОЗУ (без удаления старых ключей)",
-                "Activating additive learning mode 5 in RAM (keeping existing keys)",
-            ),
+            tr("ui.dialog.cluster_learning.activating_additive_learning_mode_5_ram_keeping"),
             _prepare_fn,
             done,
         )
@@ -426,19 +432,8 @@ class ClusterLearningDialog(Dialog):
         target_n = self.spn_target_keys.value()
         ans = QMessageBox.warning(
             self,
-            tr("Перезапись всех ключей (2E 02F7)", "Overwrite all keys (2E 02F7)"),
-            tr(
-                f"Команда 2E 02F7 полностью сотрёт ВСЕ текущие транспондерные ключи в панели приборов (learned_keys = 0)!\n\n"
-                f"После запуска потребуется заново приложить к катушке все {target_n} ключ(ей) (и старые, и новые). "
-                "Неприложенные старые ключи перестанут заводить автомобиль.\n\n"
-                "Для добавления ключа без удаления старых используйте кнопку «1А. Дописать новый (Режим 5)».\n\n"
-                "Продолжить и стереть текущие ключи (2E 02F7)?",
-                f"Command 2E 02F7 will erase ALL existing transponder keys stored in the cluster (learned_keys = 0)!\n\n"
-                f"You will need to present all {target_n} key(s) (both existing and new) to the LF coil. "
-                "Any existing key not re-learned will stop starting the vehicle.\n\n"
-                "To add a key while keeping existing ones, use “1A. Add new key (Mode 5)” instead.\n\n"
-                "Proceed and erase existing keys (2E 02F7)?",
-            ),
+            tr("ui.dialog.cluster_learning.overwrite_all_keys_2e_02f7"),
+            tr("ui.dialog.cluster_learning.command_2e_02f7_will_erase_all_existing", target_n=target_n),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -453,7 +448,7 @@ class ClusterLearningDialog(Dialog):
             self._set_status(str(res.get("summary") or ""), "ok")
 
         self._run_l8_task(
-            tr("Открытие режима обучения ключей (2E 02F7)", "Opening key learning session (2E 02F7)"),
+            tr("ui.dialog.cluster_learning.opening_key_learning_session_2e_02f7"),
             lambda lnk, rep: fpke_start_coil_key_learning(
                 lnk,
                 vin=self._vin,
@@ -480,7 +475,7 @@ class ClusterLearningDialog(Dialog):
             self._set_status(str(res.get("summary") or ""), "ok")
 
         self._run_l8_task(
-            tr("Обучение ключа в штатной катушке (2E 02E1 40 00)", "Learning key in stock LF coil (2E 02E1 40 00)"),
+            tr("ui.dialog.cluster_learning.learning_key_stock_lf_coil_2e_02e1"),
             lambda lnk, rep: fpke_learn_next_key_on_coil(lnk, param=0x00, reporter=rep),
             done,
             needs_level8=False,
@@ -520,7 +515,7 @@ class ClusterLearningDialog(Dialog):
             )
 
         self._run_l8_task(
-            tr("Завершение обучения ключей (2E 02E1 80 00)", "Finishing key learning (2E 02E1 80 00)"),
+            tr("ui.dialog.cluster_learning.finishing_key_learning_2e_02e1_80_00"),
             _finish_fn,
             done,
             needs_level8=bool((self._key_flags & 0x80) and self.gateway_bridge and not is_kombi),

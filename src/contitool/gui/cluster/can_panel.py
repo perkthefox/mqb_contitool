@@ -198,8 +198,8 @@ class ClusterCanPanel(QWidget):
         self.state_changed.emit()
 
     def _update_gauge_labels(self) -> None:
-        self.lbl_spd_val.setText(f"{self.sld_speed.value()} " + tr("км/ч", "km/h"))
-        self.lbl_rpm_val.setText(f"{self.sld_rpm.value()} " + tr("об/мин", "rpm"))
+        self.lbl_spd_val.setText(f"{self.sld_speed.value()} " + tr("common.km_h"))
+        self.lbl_rpm_val.setText(f"{self.sld_rpm.value()} " + tr("common.rpm"))
 
     def _on_kl15_toggled(self, checked: bool) -> None:
         services = self.services()
@@ -210,7 +210,7 @@ class ClusterCanPanel(QWidget):
             link = services.active_link()
             self._sweep_timer.stop()
             if link is None:
-                self._set_status(tr("Зажигание KL15 выключено.", "KL15 ignition turned OFF."), "muted")
+                self._set_status(tr("ui.cluster.can_panel.kl15_ignition_turned_off"), "muted")
                 return
 
             def task_off(_rep: Any) -> bool:
@@ -218,13 +218,13 @@ class ClusterCanPanel(QWidget):
                 return True
 
             self.runner.run_task(
-                tr("Выключение зажигания KL15", "Turning KL15 ignition OFF"),
+                tr("ui.cluster.can_panel.turning_kl15_ignition_off"),
                 task_off,
                 on_success=lambda _r: QTimer.singleShot(
                     0,
                     lambda: (
                         _qt_valid(self)
-                        and self._set_status(tr("Зажигание KL15 выключено.", "KL15 ignition turned OFF."), "muted")
+                        and self._set_status(tr("ui.cluster.can_panel.kl15_ignition_turned_off"), "muted")
                     ),
                 ),
             )
@@ -245,13 +245,13 @@ class ClusterCanPanel(QWidget):
             return True
 
         self.runner.run_task(
-            tr("Включение зажигания KL15", "Turning KL15 ignition ON"),
+            tr("ui.cluster.can_panel.turning_kl15_ignition"),
             task_on,
             on_success=lambda _r: QTimer.singleShot(
                 0,
                 lambda: (
                     _qt_valid(self)
-                    and self._set_status(tr("Зажигание KL15 включено.", "KL15 ignition turned ON."), "ok")
+                    and self._set_status(tr("ui.cluster.can_panel.kl15_ignition_turned"), "ok")
                 ),
             ),
         )
@@ -265,7 +265,7 @@ class ClusterCanPanel(QWidget):
             link = services.active_link()
             self._sweep_timer.stop()
             if link is None:
-                self._set_status(tr("Эмуляция движения остановлена.", "Drive simulation stopped."), "muted")
+                self._set_status(tr("ui.cluster.can_panel.drive_simulation_stopped"), "muted")
                 return
 
             def task_stop(_rep: Any) -> bool:
@@ -273,14 +273,14 @@ class ClusterCanPanel(QWidget):
                 return True
 
             self.runner.run_task(
-                tr("Остановка эмуляции движения", "Stopping drive simulation"),
+                tr("ui.cluster.can_panel.stopping_drive_simulation"),
                 task_stop,
                 on_success=lambda _r: QTimer.singleShot(
                     0,
                     lambda: (
                         _qt_valid(self)
                         and self._set_status(
-                            tr("Эмуляция движения остановлена.", "Drive simulation stopped."), "muted"
+                            tr("ui.cluster.can_panel.drive_simulation_stopped"), "muted"
                         )
                     ),
                 ),
@@ -310,10 +310,10 @@ class ClusterCanPanel(QWidget):
                 return
             if auto:
                 self._sweep_timer.start()
-            self._set_status(tr("Эмуляция движения запущена.", "Drive simulation started."), "ok")
+            self._set_status(tr("ui.cluster.can_panel.drive_simulation_started"), "ok")
 
         self.runner.run_task(
-            tr("Запуск эмуляции движения", "Starting drive simulation"),
+            tr("ui.cluster.can_panel.starting_drive_simulation"),
             task_start,
             on_success=lambda r: QTimer.singleShot(0, lambda res=r: on_started(res)),
         )
@@ -386,14 +386,14 @@ class ClusterCanPanel(QWidget):
             return True
 
         self.runner.run_task(
-            tr(f"Кнопка руля: {title}", f"Steering button: {title}"),
+            tr("ui.cluster.can_panel.steering_button_title", title=title),
             task,
             on_success=lambda _r: QTimer.singleShot(
                 0,
                 lambda: (
                     _qt_valid(self)
                     and self._set_status(
-                        tr(f"Нажата кнопка руля: {title}", f"Steering button pressed: {title}"),
+                        tr("ui.cluster.can_panel.steering_button_pressed_title", title=title),
                         "ok",
                     )
                 ),
@@ -425,14 +425,14 @@ class ClusterCanPanel(QWidget):
             return True
 
         self.runner.run_task(
-            tr(f"Отправка CAN {id_fmt}", f"Sending CAN {id_fmt}"),
+            tr("ui.cluster.can_panel.sending_can_id_fmt", id_fmt=id_fmt),
             task,
             on_success=lambda _r: QTimer.singleShot(
                 0,
                 lambda: (
                     _qt_valid(self)
                     and self._set_status(
-                        tr(f"Отправлено {id_fmt}: {hex_str}", f"Sent {id_fmt}: {hex_str}"),
+                        tr("ui.cluster.can_panel.sent_id_fmt_hex_str", id_fmt=id_fmt, hex_str=hex_str),
                         "ok",
                     )
                 ),
@@ -473,7 +473,7 @@ class ClusterCanPanel(QWidget):
             return fpke_run_procedure(lnk, "clear_dtc", reporter=rep)
 
         def done(res: dict[str, Any]) -> None:
-            msg = str(res.get("summary") or tr("Ошибки блока сброшены.", "Fault codes cleared."))
+            msg = str(res.get("summary") or tr("common.fault_codes_cleared"))
             if dtcs_sink is not None:
                 dtcs_sink([])
             if sink is not None:
@@ -487,7 +487,7 @@ class ClusterCanPanel(QWidget):
             self.dtc_cleared.emit(msg)
 
         self.runner.run_task(
-            tr("Сброс ошибок блока", "Clearing fault codes"),
+            tr("ui.cluster.can_panel.clearing_fault_codes"),
             task,
             on_success=lambda res: QTimer.singleShot(0, lambda r=res: done(r)),
         )
@@ -634,10 +634,7 @@ class ClusterCanPanel(QWidget):
         link = services.active_link()
         direct_only = not self.via_gateway
         gw_tip = (
-            tr(
-                "Доступно только при прямом подключении к CAN приборной панели (T18). Через шлюз J533 работают UDS-процедуры.",
-                "Available only on a direct connection to the cluster CAN bus (T18). UDS procedures work via J533 gateway.",
-            )
+            tr("ui.cluster.can_panel.available_only_direct_connection_cluster_can_bus")
             if not direct_only
             else ""
         )
@@ -675,20 +672,20 @@ class ClusterCanPanel(QWidget):
 
         if self.via_gateway:
             self.lbl_access_state.setText(
-                tr("Через шлюз J533 (RAM-мост)", "Via J533 gateway (RAM-Bridge)")
+                tr("ui.cluster.can_panel.via_j533_gateway_ram_bridge")
                 if self.gateway_bridge
-                else tr("Через шлюз J533 (UDS)", "Via J533 gateway (UDS)")
+                else tr("common.via_j533_gateway_uds")
             )
             set_tone(self.lbl_access_state, "ok" if self.gateway_bridge else "info")
             self.lbl_access_state.setVisible(True)
         elif lvl8_on:
             self.lbl_access_state.setText(
-                tr("● Уровень SL 7", "● Level SL 7") if self.kombi_mode else tr("● Уровень 8", "● Level 8")
+                tr("ui.cluster.can_panel.level_sl_7") if self.kombi_mode else tr("ui.cluster.can_panel.level_8")
             )
             set_tone(self.lbl_access_state, "ok")
             self.lbl_access_state.setVisible(True)
         elif link is not None:
-            self.lbl_access_state.setText(tr("● Подключено", "● Connected"))
+            self.lbl_access_state.setText(tr("ui.cluster.can_panel.connected"))
             set_tone(self.lbl_access_state, "info")
             self.lbl_access_state.setVisible(True)
         else:

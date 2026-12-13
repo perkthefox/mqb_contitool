@@ -61,7 +61,7 @@ from contitool.core.fpke import (
     parse_fpke_transponders,
     vote_fpke_odometer,
 )
-from contitool.i18n import tr
+from contitool.i18n import localized, tr
 
 # ────────────────────────────── CAN IDs & V850E2 Memory Constants ──────────────────────────────
 
@@ -654,13 +654,14 @@ def kombi_support_info(
 
     warning: str | None = None
     if not verified:
-        unit_id_ru = f"{pn} (ПО {sw})" if (pn and sw) else (pn or f"ПО {sw}")
-        unit_id_en = f"{pn} (SW {sw})" if (pn and sw) else (pn or f"SW {sw}")
+        unit_id = (
+            tr("common.part_with_version", pn=pn, sw=sw)
+            if pn and sw
+            else pn or tr("common.software_with_version", sw=sw)
+        )
         warning = tr(
-            f"Блок Kombi {unit_id_ru} официально не проверен (эталоны: Continental 5NA 920 740 B ПО 0310, 8V0 920 860 E ПО 2220, V850E2). "
-            "Доступно чтение по UDS / Supplier Level 7; перед записью в DataFlash проверьте адреса RAM.",
-            f"Kombi unit {unit_id_en} is not officially verified (references: Continental 5NA 920 740 B SW 0310, 8V0 920 860 E SW 2220, V850E2). "
-            "UDS / Supplier Level 7 reading is available; verify RAM addresses before writing DataFlash.",
+            "core.kombi.kombi_unit_unit_id_not_officially_verified",
+            unit_id=unit_id,
         )
 
     return {
@@ -1131,10 +1132,7 @@ def normalize_kombi_dflash_input(data: bytes) -> bytes:
         recs = unpack_kombi_logical_eel(data)
         return build_kombi_eel_dflash(recs, eel_ids={k: len(v) for k, v in recs.items()})
     raise ValueError(
-        tr(
-            f"Некорректный дамп DataFlash Kombi ({len(data)} Б): ожидается 32 768 Б (физический DataFlash), 65 536 Б (Dflash.bin / дамп программатора V850) или 9 533 / 8 334 / 8 321 Б (EelLogical.bin).",
-            f"Invalid Kombi DataFlash dump ({len(data)} B): expected 32,768 B (physical DataFlash), 65,536 B (Dflash.bin / V850 programmer dump), or 9,533 / 8,334 / 8,321 B (EelLogical.bin).",
-        )
+        tr("core.kombi.invalid_kombi_dataflash_dump_data_count_b", data_count=len(data))
     )
 
 
@@ -1731,10 +1729,7 @@ def apply_kombi_dflash_edits(
             else:
                 if len(v_clean) != 17 or not all(("0" <= c <= "9") or ("A" <= c <= "Z") for c in v_clean):
                     raise ValueError(
-                        tr(
-                            "VIN должен содержать ровно 17 латинских букв и цифр (A–Z, 0–9).",
-                            "VIN must be exactly 17 ASCII alphanumeric characters (A–Z, 0–9).",
-                        )
+                        tr("common.vin_must_be_exactly_17_ascii_alphanumeric")
                     )
                 r68[0x17:0x28] = v_clean.encode("ascii")
         if cs_hex is not None:
@@ -1753,19 +1748,13 @@ def apply_kombi_dflash_edits(
                         pc_val = int(pc_s, 16)
                     except ValueError as exc:
                         raise ValueError(
-                            tr(
-                                f"PowerClass: некорректное HEX-значение «{power_class}».",
-                                f"PowerClass: invalid hex value '{power_class}'.",
-                            )
+                            tr("core.fpke.powerclass_invalid_hex_value_power_class", power_class=power_class)
                         ) from exc
             else:
                 pc_val = int(power_class)
             if not (0 <= pc_val <= 0xFF):
                 raise ValueError(
-                    tr(
-                        "PowerClass должен быть в диапазоне 0x00..0xFF.",
-                        "PowerClass must be in range 0x00..0xFF.",
-                    )
+                    tr("common.powerclass_must_be_range_0x00_0xff")
                 )
             r68[0x40] = pc_val
         is_2220 = (
@@ -1818,10 +1807,7 @@ def apply_kombi_dflash_edits(
         if key_display_ids is not None:
             if len(key_display_ids) > 8:
                 raise ValueError(
-                    tr(
-                        "Поддерживается не более 8 слотов транспондеров (ключей).",
-                        "Up to 8 transponder key slots are supported.",
-                    )
+                    tr("common.up_8_transponder_key_slots_supported")
                 )
             parsed_slots: list[bytes] = []
             for slot in range(8):
@@ -1831,19 +1817,13 @@ def apply_kombi_dflash_edits(
                     continue
                 if len(cleaned) != 8:
                     raise ValueError(
-                        tr(
-                            f"Ключ {slot + 1}: требуется 8 HEX-символов (4 байта).",
-                            f"Key {slot + 1}: expected 8 hex digits (4 bytes).",
-                        )
+                        tr("core.fpke.key_slot_expected_8_hex_digits_4", slot=slot + 1)
                     )
                 try:
                     val_u32 = int(cleaned, 16)
                 except ValueError as exc:
                     raise ValueError(
-                        tr(
-                            f"Ключ {slot + 1}: некорректное HEX-значение «{disp}».",
-                            f"Key {slot + 1}: invalid hex '{disp}'.",
-                        )
+                        tr("core.fpke.key_slot_invalid_hex_disp", slot=slot + 1, disp=disp)
                     ) from exc
                 parsed_slots.append(val_u32.to_bytes(4, "little"))
             for slot in range(8):
@@ -1920,17 +1900,11 @@ def apply_kombi_dflash_edits(
         km = int(odometer_km)
         if not (0 <= km <= 999_998):
             raise ValueError(
-                tr(
-                    "Пробег должен быть в диапазоне от 0 до 999 998 км.",
-                    "Odometer must be between 0 and 999,998 km.",
-                )
+                tr("common.odometer_must_be_between_0_999_998")
             )
         if km % 2 != 0:
             raise ValueError(
-                tr(
-                    f"Пробег в EEL 0x60 хранится с шагом 2 км — укажите чётное значение (получено {km} км).",
-                    f"EEL 0x60 stores odometer in 2 km units — enter an even value (got {km} km).",
-                )
+                tr("core.fpke.eel_0x60_stores_odometer_2_km_units", km=km)
             )
         half = km // 2
         r60 = _base_record(0x60)
@@ -2005,7 +1979,7 @@ def summarize_kombi_dflash_changes(before_dflash: bytes, after_dflash: bytes) ->
             "changed_eel_ids": [],
             "raw_diff_blocks": 0,
             "lines": [],
-            "short_summary": tr("Изменений нет", "No changes"),
+            "short_summary": tr("common.no_changes"),
         }
 
     p1 = extract_kombi_immo_passport(norm_before)
@@ -2035,7 +2009,7 @@ def summarize_kombi_dflash_changes(before_dflash: bytes, after_dflash: bytes) ->
         short_tags.append("VDO CS+")
 
     if 0x69 in updates:
-        lines.append(tr("Слоты S0 / S1 (EEL 0x69): обновлены", "Slots S0 / S1 (EEL 0x69): updated"))
+        lines.append(tr("common.slots_s0_s1_eel_0x69_updated"))
         short_tags.append("S0/S1")
 
     if im1.get("power_class_hex") != im2.get("power_class_hex"):
@@ -2050,11 +2024,12 @@ def summarize_kombi_dflash_changes(before_dflash: bytes, after_dflash: bytes) ->
     ):
         lines.append(
             tr(
-                f"Режим и флаги иммо: mode={mf2.get('immo_mode')}, партнёры={mf2.get('partners_mask_hex')}",
-                f"Immo mode & flags: mode={mf2.get('immo_mode')}, partners={mf2.get('partners_mask_hex')}",
+                "core.fpke.immo_mode_flags_mode_immo_mode_partners",
+                immo_mode=mf2.get('immo_mode'),
+                partners_mask_hex=mf2.get('partners_mask_hex'),
             )
         )
-        short_tags.append(tr("режим иммо", "immo mode"))
+        short_tags.append(tr("common.immo_mode"))
 
     if im1.get("mac_fields") != im2.get("mac_fields") or _partner_mac_map(im1) != _partner_mac_map(im2):
         lines.append(f"MAC IDs (EEL 0x66): MAC4={im1.get('mac4') or '—'} → {im2.get('mac4') or '—'}")
@@ -2065,46 +2040,43 @@ def summarize_kombi_dflash_changes(before_dflash: bytes, after_dflash: bytes) ->
         k_sum = f"{cnt2.get('learned_keys', 0)}/{cnt2.get('allowed_keys', 0)}"
         lines.append(
             tr(
-                f"Ключи и транспондеры (EEL 0x67): обучено {cnt1.get('learned_keys', 0)}/{cnt1.get('allowed_keys', 0)} → {k_sum}",
-                f"Keys & transponders (EEL 0x67): learned {cnt1.get('learned_keys', 0)}/{cnt1.get('allowed_keys', 0)} → {k_sum}",
+                "core.kombi.keys_transponders_eel_0x67_learned_learned_keys",
+                learned_keys=cnt1.get('learned_keys', 0),
+                allowed_keys=cnt1.get('allowed_keys', 0),
+                k_sum=k_sum,
             )
         )
-        short_tags.append(tr(f"ключи ({k_sum})", f"keys ({k_sum})"))
+        short_tags.append(tr("core.kombi.keys_k_sum", k_sum=k_sum))
 
     odo1, odo2 = m1.get("odometer_km"), m2.get("odometer_km")
     if odo1 != odo2 or 0x60 in updates:
         o1_s = f"{odo1:,}".replace(",", " ") if odo1 is not None else "—"
         o2_s = f"{odo2:,}".replace(",", " ") if odo2 is not None else "—"
-        lines.append(tr(f"Пробег (EEL 0x60): {o1_s} км → {o2_s} км", f"Odometer (EEL 0x60): {o1_s} km → {o2_s} km"))
-        short_tags.append(tr(f"пробег → {o2_s} км", f"odo → {o2_s} km"))
+        lines.append(tr("core.fpke.odometer_eel_0x60_o1_s_km_o2", o1_s=o1_s, o2_s=o2_s))
+        short_tags.append(tr("core.fpke.odo_o2_s_km", o2_s=o2_s))
 
     if cp1 != cp2 or 0x6B in updates or 0x6D in updates:
         lines.append(
-            tr(
-                "Защита компонентов (EEL 0x6B / 0x6D): ключи IKA/GFA или статус SAFE CP обновлены",
-                "Component Protection (EEL 0x6B / 0x6D): IKA/GFA keys or SAFE CP status updated",
-            )
+            tr("common.component_protection_eel_0x6b_0x6d_ika_gfa")
         )
         short_tags.append("CP/IKA")
 
     if m1.get("coding_hex") != m2.get("coding_hex") or 0x30 in updates:
         lines.append(
             tr(
-                f"Кодировка (EEL 0x30, CRC-16={m2.get('coding_crc16_hex', '—')}): {(m2.get('coding_hex') or '—')[:16]}…",
-                f"Coding (EEL 0x30, CRC-16={m2.get('coding_crc16_hex', '—')}): {(m2.get('coding_hex') or '—')[:16]}…",
+                "core.kombi.coding_eel_0x30_crc_16_coding_crc16",
+                coding_crc16_hex=m2.get('coding_crc16_hex', '—'),
+                coding_hex=(m2.get('coding_hex') or '—')[:16],
             )
         )
-        short_tags.append(tr("кодировка", "coding"))
+        short_tags.append(tr("common.coding"))
 
     covered_ids = {0x68, 0x69, 0x66, 0x67, 0x60, 0x35, 0x6B, 0x6D, 0x30}
     extra_ids = [f"0x{i:02X}" for i in sorted(updates) if i not in covered_ids]
     if extra_ids or not lines:
         if extra_ids:
             lines.append(
-                tr(
-                    f"Дополнительные записи EEL: {', '.join(extra_ids)}",
-                    f"Additional EEL records: {', '.join(extra_ids)}",
-                )
+                tr("core.fpke.additional_eel_records_items", items=', '.join(extra_ids))
             )
             short_tags.append(f"EEL {', '.join(extra_ids[:3])}")
 
@@ -2135,10 +2107,7 @@ def _extract_donor_passport_any(donor: bytes | dict[str, Any], donor_cflash: byt
 
         return extract_fpke_immo_passport(raw, donor_cflash)
     raise ValueError(
-        tr(
-            f"Неподдерживаемый формат файла донора ({len(raw)} Б): ожидается дамп Kombi/FPK_E или immo_passport.json.",
-            f"Unsupported donor file format ({len(raw)} B): expected a Kombi/FPK_E DataFlash dump or immo_passport.json.",
-        )
+        tr("core.kombi.unsupported_donor_file_format_raw_count_b", raw_count=len(raw))
     )
 
 
@@ -2155,25 +2124,18 @@ def plan_kombi_a_to_b_transfer(
     warnings: list[str] = []
     if not im_a.get("personalized"):
         warnings.append(
-            tr(
-                "Донор A не персонализирован (CS/K_c = FF…): перенос иммо не требуется или источник пуст.",
-                "Donor A is not personalized (CS/K_c = FF…): immo source appears blank.",
-            )
+            tr("core.kombi.donor_not_personalized_cs_k_c_ff")
         )
     if donor_passport.get("platform") != recipient_passport.get("platform"):
         warnings.append(
             tr(
-                f"Межплатформенный перенос ({donor_passport.get('platform')} → {recipient_passport.get('platform')}): "
-                "переносятся только семантические поля WFS5/CP/пробега с пересчётом форматов V850E2 Kombi (EEL 0x6B 50 Б, 0x6D 18 Б).",
-                f"Cross-platform transfer ({donor_passport.get('platform')} → {recipient_passport.get('platform')}): "
-                "only semantic WFS5/CP/odometer fields are mapped into native V850E2 Kombi EEL formats (0x6B 50 B, 0x6D 18 B).",
+                "core.kombi.cross_platform_transfer_platform_platform_2_only",
+                platform=donor_passport.get('platform'),
+                platform_2=recipient_passport.get('platform'),
             )
         )
     warnings.append(
-        tr(
-            "Записи оборудования (0x45), датасета (0x46), кодировки (0x30) и ключей FD11 (0x63/0x64) панели B сохраняются.",
-            "Recipient B hardware metadata (0x45), dataset (0x46), coding (0x30), and FD11 keys (0x63/0x64) are preserved.",
-        )
+        tr("core.kombi.recipient_b_hardware_metadata_0x45_dataset_0x46")
     )
 
     mf_a = im_a.get("mode_and_flags") or {}
@@ -2250,33 +2212,30 @@ def format_kombi_transfer_plan(plan: dict[str, Any]) -> str:
 
     lines = [
         "═" * 72,
-        tr(
-            "ПЛАН ПЕРЕНОСА ДАННЫХ A → B ДЛЯ KOMBI VDD (V850E2/Dx4, SL 7)",
-            "DATA MIGRATION PLAN A → B FOR KOMBI VDD (V850E2/Dx4, SL 7)",
-        ),
+        tr("core.kombi.data_migration_plan_b_kombi_vdd_v850e2"),
         "═" * 72,
-        f"  {tr('Донор A', 'Donor A'):<26}: {da.get('part_number') or '—'} ({da.get('platform') or '—'})",
-        f"  {tr('Приёмник B (Kombi)', 'Recipient B (Kombi)'):<26}: {rb.get('part_number') or '—'} ({rb.get('platform') or '—'})",
+        f"  {tr("core.kombi.donor"):<26}: {da.get('part_number') or '—'} ({da.get('platform') or '—'})",
+        f"  {tr("core.kombi.recipient_b_kombi"):<26}: {rb.get('part_number') or '—'} ({rb.get('platform') or '—'})",
         "",
-        tr("── 1. Переносится из донора A в панель B ──", "── 1. Transferred from Donor A to Recipient B ──"),
+        tr("core.kombi.1_transferred_donor_recipient_b"),
         f"  VIN (EEL 0x68)            : {tx.get('vin') or '—'}",
         f"  CS / K_c (EEL 0x68)       : {tx.get('cs') or '—'}",
         f"  K_ffb (FFB)               : {tx.get('k_ffb') or '—'}",
         f"  VDO CS+ (A / B)           : {tx.get('crc32_a_le') or '—'} / {tx.get('crc32_b_le') or '—'}",
         f"  PowerClass                : {tx.get('power_class_hex') or '—'}",
         f"  MAC4 (DASH + ECU)         : {tx.get('mac4') or '—'}",
-        f"  {tr('Партнёры WFS5', 'WFS5 Partners'):<26}: {tx.get('partners_mask_hex') or '—'} ({', '.join(tx.get('adapted_partner_codes') or []) or 'none'})",
-        f"  {tr('Ключи (EEL 0x67)', 'Keys (EEL 0x67)'):<26}: {', '.join(str(k) for k in (tx.get('keys') or []) if k) or '—'}",
+        f"  {tr("core.kombi.wfs5_partners"):<26}: {tx.get('partners_mask_hex') or '—'} ({', '.join(tx.get('adapted_partner_codes') or []) or 'none'})",
+        f"  {tr("core.kombi.keys_eel_0x67"):<26}: {', '.join(str(k) for k in (tx.get('keys') or []) if k) or '—'}",
         "",
-        tr("── 2. Сохраняется от панели B ──", "── 2. Preserved from Recipient B ──"),
+        tr("core.kombi.2_preserved_recipient_b"),
         f"  Part Number / SW (0x45)   : {pr.get('part_number') or '—'} / {pr.get('sw_version_eel') or '—'}",
         f"  Dataset (0x46)            : {pr.get('dataset_pn') or '—'}",
         f"  Coding (0x30)             : {pr.get('coding_hex') or '—'}",
         "",
-        tr("── 3. Пробег и Защита компонентов (отдельные области) ──", "── 3. Odometer & Component Protection (separate areas) ──"),
+        tr("common.3_odometer_component_protection_separate_areas"),
         (
-            f"  {tr('Пробег A → B (EEL 0x60)', 'Odometer A → B (EEL 0x60)'):<26}: "
-            f"{od.get('donor_a_km')} km  →  {tr('текущий на B', 'current on B')}: {od.get('recipient_b_km')} km"
+            f"  {tr("common.odometer_b_eel_0x60"):<26}: "
+            f"{od.get('donor_a_km')} km  →  {tr("common.current_b")}: {od.get('recipient_b_km')} km"
         ),
         f"  Donor A IKA /3            : {(cp.get('donor_a') or {}).get('ika_cp3') or '—'}",
         f"  Recipient B IKA /3 (0x6B) : {(cp.get('recipient_b') or {}).get('ika_cp3') or '—'}",
@@ -2284,7 +2243,7 @@ def format_kombi_transfer_plan(plan: dict[str, Any]) -> str:
     ]
     if plan.get("warnings"):
         lines.append("")
-        lines.append(tr("── Примечания и ограничения ──", "── Notes & Safeguards ──"))
+        lines.append(tr("common.notes_safeguards"))
         for w in plan["warnings"]:
             lines.append(f"  • {w}")
     return "\n".join(lines)
@@ -2407,18 +2366,15 @@ def format_kombi_report(
     lines: list[str] = []
     lines.append("═" * 72)
     lines.append(
-        tr(
-            "ОТЧЁТ ПО ПРИБОРНОЙ ПАНЕЛИ VAG KOMBI VDD (V850E2/Dx4, uPD70F3526)",
-            "VAG KOMBI VDD INSTRUMENT CLUSTER REPORT (V850E2/Dx4, uPD70F3526)",
-        )
+        tr("core.kombi.vag_kombi_vdd_instrument_cluster_report_v850e2")
     )
     lines.append("═" * 72)
 
     if ident:
         lines.append("")
-        lines.append(tr("── Идентификация UDS (0x714 / 0x77E) ──", "── UDS Identification (0x714 / 0x77E) ──"))
+        lines.append(tr("common.uds_identification_0x714_0x77e"))
         for item in ident:
-            lbl = tr(item.get("label_ru", item["did"]), item.get("label_en", item["did"]))
+            lbl = localized(item.get('label_ru', item['did']), item.get('label_en', item['did']))
             lines.append(f"  {item['did']}  {lbl:<24} : {item['value']}")
 
     if dflash_info:
@@ -2428,18 +2384,16 @@ def format_kombi_report(
         log_sz = KOMBI_EEL_2220_LOGICAL_SIZE if tot_ids == len(EEL_KOMBI_2220_IDS) else KOMBI_EEL_LOGICAL_SIZE
         lines.append("")
         lines.append(
-            tr(
-                f"── DataFlash Kombi V850E2 ({tot_ids} бл. EEL, Supplier Level 7) ──",
-                f"── Kombi V850E2 DataFlash ({tot_ids} EEL blocks, Supplier Level 7) ──",
-            )
+            tr("core.kombi.kombi_v850e2_dataflash_tot_ids_eel_blocks", tot_ids=tot_ids)
         )
         lines.append(f"  SHA-256                  : {dflash_info.get('sha256', '—')}")
         lines.append(
             tr(
-                f"  Записи EEL (0x0001..0x{tot_ids:02X}): {pool.get('active_ids', 0)} / {tot_ids} "
-                f"(логический размер {log_sz} Б)",
-                f"  EEL records (0x0001..0x{tot_ids:02X}): {pool.get('active_ids', 0)} / {tot_ids} "
-                f"(logical size {log_sz} B)",
+                "core.kombi.eel_records_0x0001_0x_tot_ids_active",
+                tot_ids=f'{tot_ids:02X}',
+                active_ids=pool.get('active_ids', 0),
+                tot_ids_2=tot_ids,
+                log_sz=log_sz,
             )
         )
         if meta.get("vin"):
@@ -2474,10 +2428,7 @@ def format_kombi_report(
 
         lines.append("")
         lines.append(
-            tr(
-                "── Паспорт иммобилайзера WFS5 (EEL 0x66 / 0x67 / 0x68 / 0x69) ──",
-                "── Immobilizer WFS5 Passport (EEL 0x66 / 0x67 / 0x68 / 0x69) ──",
-            )
+            tr("core.kombi.immobilizer_wfs5_passport_eel_0x66_0x67_0x68")
         )
         if "kc" in by_id:
             lines.append(f"  {'CS / K_c (0x68+0x28)':<28} : {by_id['kc']['hex'].upper()}")
@@ -2502,9 +2453,9 @@ def format_kombi_report(
             )
             for p in immo_cfg.get("partners", []):
                 if p.get("adapted") or p.get("mac_id_hex"):
-                    st_lbl = tr("адаптирован", "adapted") if p.get("adapted") else tr("не активен", "inactive")
+                    st_lbl = tr("common.adapted") if p.get("adapted") else tr("common.inactive")
                     lines.append(
-                        f"    Partner {p['index']} ({p['code']:<5})          : ID={p['mac_id_hex'] or '----'} ({st_lbl}, {tr(p['label_ru'], p['label_en'])})"
+                        f"    Partner {p['index']} ({p['code']:<5})          : ID={p['mac_id_hex'] or '----'} ({st_lbl}, {localized(p['label_ru'], p['label_en'])})"
                     )
         if tp:
             keys_list = [str(k) for k in (tp.get("display_ids") or []) if k]
@@ -2513,16 +2464,13 @@ def format_kombi_report(
                 + (f" ({', '.join(keys_list)})" if keys_list else "")
             )
         if slots.get("S0") or slots.get("S1"):
-            s0 = tr("стёрто (FF×16)", "erased (FF×16)") if slots.get("S0") == "ff" * 16 else slots.get("S0", "").upper()
-            s1 = tr("стёрто (FF×16)", "erased (FF×16)") if slots.get("S1") == "ff" * 16 else slots.get("S1", "").upper()
+            s0 = tr("common.erased_ff_16") if slots.get("S0") == "ff" * 16 else slots.get("S0", "").upper()
+            s1 = tr("common.erased_ff_16") if slots.get("S1") == "ff" * 16 else slots.get("S1", "").upper()
             lines.append(f"  {'Slot S0 / S1 (0x69)':<28} : {s0} / {s1}")
 
         lines.append("")
         lines.append(
-            tr(
-                "── Защита компонентов IKA / CP (EEL 0x6B 50 Б / 0x6C / 0x6D 18 Б) ──",
-                "── Component Protection IKA / CP (EEL 0x6B 50 B / 0x6C / 0x6D 18 B) ──",
-            )
+            tr("core.kombi.component_protection_ika_cp_eel_0x6b_50")
         )
         for item in dflash_info.get("items", []):
             if item["key_id"].startswith(("ika_", "cp1_", "cp4_")):
@@ -2537,10 +2485,7 @@ def format_kombi_report(
 
         lines.append("")
         lines.append(
-            tr(
-                "── Доступ поставщика Continental FD11 (EEL 0x63 / 0x64, SL 7) ──",
-                "── Continental Vendor Access FD11 (EEL 0x63 / 0x64, SL 7) ──",
-            )
+            tr("core.kombi.continental_vendor_access_fd11_eel_0x63_0x64")
         )
         if dflash_info.get("fd11_identifier"):
             lines.append(f"  {'FD11 Identifier':<28} : {dflash_info['fd11_identifier'].upper()}")

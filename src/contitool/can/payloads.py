@@ -436,14 +436,7 @@ def build_uflash_faci_payloads(
     max_one_shot_pages = 120 if flid_16b is not None else 122
     if pages > max_one_shot_pages:
         raise ValueError(
-            tr(
-                f"Образ Uflash занимает {pages} страниц — больше 122, его нельзя записать одним пакетом. "
-                "Запись двумя пакетами может оставить блок без загрузчика, поэтому она запрещена. "
-                "Проверьте, что это загрузчик именно этого блока (обычно 99 страниц).",
-                f"The Uflash image uses {pages} pages — more than 122, so it cannot be written in one packet. "
-                "A two-packet write can leave the ECU without a bootloader and is refused. "
-                "Check that this is this ECU's own bootloader (usually 99 pages).",
-            )
+            tr("can.payloads.uflash_image_uses_pages_pages_more_than", pages=pages)
         )
     if flid_16b is not None:
         pkts = build_cflash_faci_block_payloads(

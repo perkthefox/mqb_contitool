@@ -10,7 +10,7 @@ from contitool.core import T18_KOMBI_BENCH_PINS, T20_BENCH_PINS, T4_ELV_BENCH_PI
 from contitool.gui import theme
 from contitool.gui.theme import mono_font
 from contitool.gui.widgets.page import Callout, Section
-from contitool.i18n import get_lang, subscribe_lang_change, tr
+from contitool.i18n import localized, subscribe_lang_change, tr
 
 PIN_COLORS = {
     1: theme.ERR,  # KL30 +12V
@@ -199,16 +199,11 @@ class PinoutCard(Section):
         self.retranslate_ui()
 
     def retranslate_ui(self) -> None:
-        self.set_text(tr("Шлюз J533 (T20) — подключение на стенде", "J533 gateway (T20) — bench wiring"))
+        self.set_text(tr("ui.pinout_card.j533_gateway_t20_bench_wiring"))
         for (_pin, _sig, desc_ru, desc_en), (_num, _name, lbl) in zip(T20_BENCH_PINS, self._pin_labels, strict=True):
-            lbl.setText(desc_ru if get_lang() == "ru" else desc_en)
+            lbl.setText(localized(desc_ru, desc_en))
         self.lbl_warn.setText(
-            tr(
-                "<b>Обязательно:</b> включите терминатор в адаптере или поставьте резистор 120 Ом между "
-                "Pin 19 (CAN-H) и Pin 9 (CAN-L), иначе шина уйдёт в Bus-Off.",
-                "<b>Required:</b> enable the adapter's terminator or fit a 120 Ω resistor between "
-                "Pin 19 (CAN-H) and Pin 9 (CAN-L) to avoid Bus-Off.",
-            )
+            tr("ui.pinout_card.required_enable_adapters_terminator_fit_120")
         )
 
 
@@ -257,24 +252,14 @@ class KombiPinoutCard(Section):
 
     def retranslate_ui(self) -> None:
         self.set_text(
-            tr(
-                "Панель Kombi FPK_E (T18) — подключение на стенде",
-                "Kombi FPK_E cluster (T18) — bench wiring",
-            )
+            tr("ui.pinout_card.kombi_fpk_e_cluster_t18_bench_wiring")
         )
         for (_pin, _sig, desc_ru, desc_en), (_num, _name, lbl) in zip(
             T18_KOMBI_BENCH_PINS, self._pin_labels, strict=True
         ):
-            lbl.setText(desc_ru if get_lang() == "ru" else desc_en)
+            lbl.setText(localized(desc_ru, desc_en))
         self.lbl_warn.setText(
-            tr(
-                "<b>Пробуждение по CAN:</b> отдельного пина KL15 нет — панель пробуждается автоматически по CAN "
-                "(<code>0x3C0 / 0x663 / 0x585 / 0x3BE</code>). Нужен нативный CAN-адаптер "
-                "(CANable / SLCAN / candleLight) и терминатор 120 Ом между Pin 18 (CAN-H) и Pin 17 (CAN-L).",
-                "<b>CAN wake-up:</b> T18 has no KL15 pin — the cluster wakes automatically over CAN "
-                "(<code>0x3C0 / 0x663 / 0x585 / 0x3BE</code>). Requires a native CAN adapter "
-                "(CANable / SLCAN / candleLight) and 120 Ω termination between Pin 18 (CAN-H) and Pin 17 (CAN-L).",
-            )
+            tr("ui.pinout_card.can_wake_up_t18_has_no_kl15")
         )
 
 
@@ -374,20 +359,12 @@ class ElvPinoutCard(Section):
 
     def retranslate_ui(self) -> None:
         self.set_text(
-            tr(
-                "Блокиратор руля ELV / J764 (T4) — подключение на стенде",
-                "Steering column lock ELV / J764 (T4) — bench wiring",
-            )
+            tr("ui.pinout_card.steering_column_lock_elv_j764_t4_bench")
         )
         for (_pin, _sig, desc_ru, desc_en), (_num, _name, lbl) in zip(
             T4_ELV_BENCH_PINS, self._pin_labels, strict=True
         ):
-            lbl.setText(desc_ru if get_lang() == "ru" else desc_en)
+            lbl.setText(localized(desc_ru, desc_en))
         self.lbl_warn.setText(
-            tr(
-                "<b>Пробуждение по CAN Komfort (500 кбит/с):</b> после подачи +12 В (Pin 3) и GND (Pin 4) "
-                "защёлка просыпается кадром <code>0x1B000010</code>. Обязателен терминатор 120 Ом между Pin 1 (CAN-H) и Pin 2 (CAN-L).",
-                "<b>Komfort CAN wake-up (500 kbit/s):</b> after applying +12 V (Pin 3) and GND (Pin 4), "
-                "ELV wakes via <code>0x1B000010</code>. 120 Ω termination between Pin 1 (CAN-H) and Pin 2 (CAN-L) is required.",
-            )
+            tr("ui.pinout_card.komfort_can_wake_up_500_kbit_s")
         )

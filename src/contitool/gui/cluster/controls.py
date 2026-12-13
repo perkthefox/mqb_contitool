@@ -25,7 +25,7 @@ from contitool.gui import theme
 from contitool.gui.cluster.fields import compact_section
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.page import Section, button, divider, group_label, vdivider
-from contitool.i18n import tr
+from contitool.i18n import localized, tr
 
 if TYPE_CHECKING:
     from contitool.gui.cluster.can_panel import ClusterCanPanel
@@ -81,7 +81,7 @@ def build_bench_bar(panel: ClusterCanPanel) -> QWidget:
 
     panel.sw_kl15 = _ToggleSwitch(theme.OK)
     panel.sw_kl15.clicked.connect(panel._on_kl15_toggled)
-    panel.lbl_kl15_title = QLabel(tr("Зажигание (KL15)", "Ignition (KL15)"))
+    panel.lbl_kl15_title = QLabel(tr("ui.cluster.controls.ignition_kl15"))
     panel.lbl_kl15_title.setObjectName("FieldLabel")
 
     top.addWidget(panel.sw_kl15, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -95,7 +95,7 @@ def build_bench_bar(panel: ClusterCanPanel) -> QWidget:
 
     panel.sw_drive = _ToggleSwitch(theme.ACCENT)
     panel.sw_drive.clicked.connect(panel._on_drive_toggled)
-    panel.lbl_drv_title = QLabel(tr("Эмуляция движения", "Drive simulation"))
+    panel.lbl_drv_title = QLabel(tr("ui.cluster.controls.drive_simulation"))
     panel.lbl_drv_title.setObjectName("FieldLabel")
 
     top.addWidget(panel.sw_drive, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -112,7 +112,7 @@ def build_bench_bar(panel: ClusterCanPanel) -> QWidget:
     gauges = QHBoxLayout()
     gauges.setSpacing(8)
 
-    lbl_spd = group_label(tr("СКОРОСТЬ", "SPEED"))
+    lbl_spd = group_label(tr("common.speed"))
     panel.sld_speed = QSlider(Qt.Orientation.Horizontal)
     panel.sld_speed.setRange(0, 240)
     panel.sld_speed.setSingleStep(5)
@@ -121,17 +121,17 @@ def build_bench_bar(panel: ClusterCanPanel) -> QWidget:
     panel.sld_speed.setMinimumWidth(36)
     panel.sld_speed.sliderMoved.connect(panel._on_manual_gauge_moved)
     panel.sld_speed.valueChanged.connect(panel._update_gauge_labels)
-    panel.lbl_spd_val = QLabel("0 " + tr("км/ч", "km/h"))
+    panel.lbl_spd_val = QLabel("0 " + tr("common.km_h"))
     panel.lbl_spd_val.setFont(mono_font(12, bold=True))
     panel.lbl_spd_val.setFixedWidth(
-        panel.lbl_spd_val.fontMetrics().horizontalAdvance(tr("300 км/ч", "300 km/h")) + 4
+        panel.lbl_spd_val.fontMetrics().horizontalAdvance(tr("ui.cluster.controls.300_km_h")) + 4
     )
     panel.lbl_spd_val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
     sep2 = vdivider()
     sep2.setFixedHeight(14)
 
-    lbl_rpm = group_label(tr("ТАХОМЕТР", "RPM"))
+    lbl_rpm = group_label(tr("ui.cluster.controls.rpm"))
     panel.sld_rpm = QSlider(Qt.Orientation.Horizontal)
     panel.sld_rpm.setRange(0, 7000)
     panel.sld_rpm.setSingleStep(100)
@@ -140,14 +140,14 @@ def build_bench_bar(panel: ClusterCanPanel) -> QWidget:
     panel.sld_rpm.setMinimumWidth(36)
     panel.sld_rpm.sliderMoved.connect(panel._on_manual_gauge_moved)
     panel.sld_rpm.valueChanged.connect(panel._update_gauge_labels)
-    panel.lbl_rpm_val = QLabel("800 " + tr("об/мин", "rpm"))
+    panel.lbl_rpm_val = QLabel("800 " + tr("common.rpm"))
     panel.lbl_rpm_val.setFont(mono_font(12, bold=True))
     panel.lbl_rpm_val.setFixedWidth(
-        panel.lbl_rpm_val.fontMetrics().horizontalAdvance(tr("7000 об/мин", "7000 rpm")) + 4
+        panel.lbl_rpm_val.fontMetrics().horizontalAdvance(tr("ui.cluster.controls.7000_rpm")) + 4
     )
     panel.lbl_rpm_val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
-    panel.btn_auto_sweep = button(tr("Автопрогон", "Auto sweep"), "Chip", slot=panel._on_auto_sweep_clicked)
+    panel.btn_auto_sweep = button(tr("ui.cluster.controls.auto_sweep"), "Chip", slot=panel._on_auto_sweep_clicked)
     panel.btn_auto_sweep.setCheckable(True)
     panel.btn_auto_sweep.setChecked(True)
     panel.btn_auto_sweep.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -166,8 +166,7 @@ def build_bench_bar(panel: ClusterCanPanel) -> QWidget:
 
 def build_mfl_pad(panel: ClusterCanPanel) -> QWidget:
     sec = compact_section(Section())
-    sec.setFixedWidth(224)
-    sec.set_text(tr("Кнопки руля", "Wheel buttons"))
+    sec.set_text(tr("ui.cluster.controls.wheel_buttons"))
 
     def mfl_btn(label: str, code: int, ev: int, kind: str = "", tip: str = "") -> QWidget:
         b = button(label, kind, slot=lambda c=code, e=ev, t=tip or label: panel._send_mfl(c, e, t))
@@ -178,11 +177,11 @@ def build_mfl_pad(panel: ClusterCanPanel) -> QWidget:
         return b
 
     btn_assist = mfl_btn(
-        tr("Ассистенты", "Assistants"),
+        tr("labels.can.fpke.assistants"),
         0x04,
         0x01,
         "Chip",
-        tip=tr("Меню ассистентов водителя", "Driver assistants menu"),
+        tip=tr("ui.cluster.controls.driver_assistants_menu"),
     )
     sec.head.addWidget(btn_assist, 0, Qt.AlignmentFlag.AlignVCenter)
 
@@ -193,11 +192,11 @@ def build_mfl_pad(panel: ClusterCanPanel) -> QWidget:
     pad.setHorizontalSpacing(5)
     pad.setVerticalSpacing(4)
 
-    btn_up = mfl_btn("▲", 0x06, 0x0F, tip=tr("Вверх", "Up"))
-    btn_back = mfl_btn(tr("Назад", "Back"), 0x01, 0x01)
+    btn_up = mfl_btn("▲", 0x06, 0x0F, tip=tr("ui.cluster.controls.up"))
+    btn_back = mfl_btn(tr("common.back"), 0x01, 0x01)
     btn_ok = mfl_btn("OK", 0x07, 0x01)
-    btn_menu = mfl_btn(tr("Меню", "Menu"), 0x02, 0x01)
-    btn_down = mfl_btn("▼", 0x06, 0x01, tip=tr("Вниз", "Down"))
+    btn_menu = mfl_btn(tr("labels.can.fpke.menu"), 0x02, 0x01)
+    btn_down = mfl_btn("▼", 0x06, 0x01, tip=tr("ui.cluster.controls.down"))
 
     pad.addWidget(btn_up, 0, 1)
     pad.addWidget(btn_back, 1, 0)
@@ -207,18 +206,20 @@ def build_mfl_pad(panel: ClusterCanPanel) -> QWidget:
     for col in range(3):
         pad.setColumnStretch(col, 1)
     sec.body.addWidget(well)
+    sec.ensurePolished()
+    sec.setFixedWidth(max(224, sec.minimumSizeHint().width()))
     return sec
 
 
 def build_packet_sender(panel: ClusterCanPanel) -> QWidget:
     sec = compact_section(Section())
-    sec.set_text(tr("CAN-пакет", "CAN packet"))
+    sec.set_text(tr("ui.cluster.controls.can_packet"))
 
     panel.cmb_preset = QComboBox()
     panel.cmb_preset.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
     panel.cmb_preset.setMinimumContentsLength(10)
     for _key, cid, ext, hex_str, ru_lbl, en_lbl in FPKE_CAN_PRESETS:
-        panel.cmb_preset.addItem(tr(ru_lbl, en_lbl), (cid, ext, hex_str))
+        panel.cmb_preset.addItem(localized(ru_lbl, en_lbl), (cid, ext, hex_str))
     panel.cmb_preset.currentIndexChanged.connect(panel._on_preset_selected)
     sec.body.addSpacing(4)
     sec.body.addWidget(panel.cmb_preset)
@@ -242,7 +243,7 @@ def build_packet_sender(panel: ClusterCanPanel) -> QWidget:
     panel.ed_can_data.setPlaceholderText("00 00 03 00")
     panel.ed_can_data.returnPressed.connect(panel._send_selected_packet)
 
-    panel.btn_send_pkt = button(tr("Отправить", "Send"), "PrimaryBtn", slot=panel._send_selected_packet)
+    panel.btn_send_pkt = button(tr("common.send"), "PrimaryBtn", slot=panel._send_selected_packet)
     panel.btn_send_pkt.setCursor(Qt.CursorShape.PointingHandCursor)
 
     send_row.addWidget(lbl_id)
@@ -252,10 +253,7 @@ def build_packet_sender(panel: ClusterCanPanel) -> QWidget:
     sec.body.addLayout(send_row)
     if panel.via_gateway:
         lbl_gw_pkt = QLabel(
-            tr(
-                "Произвольные кадры Komfort CAN (0x3C0 / 0x5BF) доступны только при прямом подключении T18 — через шлюз J533 используйте UDS-процедуры ниже.",
-                "Raw Komfort CAN frames (0x3C0 / 0x5BF) require a direct T18 bench connection — via J533 gateway use the UDS procedures below.",
-            )
+            tr("ui.cluster.controls.raw_komfort_can_frames_0x3c0_0x5bf_require")
         )
         lbl_gw_pkt.setObjectName("Hint")
         lbl_gw_pkt.setWordWrap(True)
@@ -271,7 +269,7 @@ def build_procedures_section(panel: ClusterCanPanel) -> QWidget:
     sec.head.setContentsMargins(14, 8, 14, 2)
     sec.body.setContentsMargins(14, 6, 14, 12)
     sec.body.setSpacing(8)
-    sec.set_text(tr("Диагностика и сервис", "Diagnostics and service"))
+    sec.set_text(tr("ui.cluster.controls.diagnostics_service"))
 
     deck_frame = QFrame()
     deck_frame.setObjectName("ProcDeck")
@@ -281,28 +279,28 @@ def build_procedures_section(panel: ClusterCanPanel) -> QWidget:
 
     groups = (
         (
-            tr("Ошибки блока", "Fault codes"),
+            tr("common.fault_codes"),
             (
-                ("read_dtc", tr("Прочитать", "Read"), ""),
-                ("clear_dtc", tr("Стереть", "Clear"), "DangerBtn"),
+                ("read_dtc", tr("common.read_3"), ""),
+                ("clear_dtc", tr("common.clear"), "DangerBtn"),
             ),
         ),
         (
-            tr("Иммобилайзер", "Immobilizer"),
+            tr("common.immobilizer"),
             (
-                ("immo_status", tr("Статус", "Status"), ""),
-                ("key_poll", tr("Ключи", "Keys"), "GhostBtn"),
+                ("immo_status", tr("ui.cluster.controls.status"), ""),
+                ("key_poll", tr("common.keys"), "GhostBtn"),
             ),
         ),
         (
-            tr("Сервис", "Service"),
+            tr("common.service"),
             (
                 (
                     "ensure_sl7" if panel.kombi_mode else "ensure_level8",
-                    tr("Уровень SL 7", "Level SL 7") if panel.kombi_mode else tr("Уровень 8", "Level 8"),
+                    tr("ui.cluster.controls.level_sl_7") if panel.kombi_mode else tr("ui.cluster.controls.level_8"),
                     "",
                 ),
-                ("ecu_reset", tr("Перезагрузить", "Reset"), "DangerBtn"),
+                ("ecu_reset", tr("common.reset"), "DangerBtn"),
             ),
         ),
     )
@@ -346,7 +344,7 @@ def build_procedures_section(panel: ClusterCanPanel) -> QWidget:
     set_tone(panel.lbl_status, panel._last_tone)
     sl.addWidget(panel.lbl_status, 1)
 
-    panel.btn_dtc_details = button(tr("Список…", "List…"), "Chip", slot=panel.show_dtc_dialog)
+    panel.btn_dtc_details = button(tr("common.list"), "Chip", slot=panel.show_dtc_dialog)
     panel.btn_dtc_details.setCursor(Qt.CursorShape.PointingHandCursor)
     panel.btn_dtc_details.setVisible(bool(panel._last_dtcs))
     sl.addWidget(panel.btn_dtc_details, 0, Qt.AlignmentFlag.AlignVCenter)

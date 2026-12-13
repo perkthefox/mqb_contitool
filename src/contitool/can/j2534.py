@@ -132,19 +132,16 @@ def resolve_device(port: str) -> str:
     if devices:
         raise RuntimeError(_bitness_message(devices[0]))
     raise RuntimeError(
-        tr(
-            "J2534-адаптер не найден. Установите драйвер PassThru от производителя адаптера.",
-            "No J2534 adapter found. Install the PassThru driver from the adapter vendor.",
-        )
+        tr("can.j2534.no_j2534_adapter_found_install_passthru_driver")
     )
 
 
 def _bitness_message(dev: J2534Device) -> str:
     return tr(
-        f"Драйвер «{dev.name}» {dev.bits}-битный, а ContiTool {_PY_BITS}-битный — Windows не загружает такой драйвер "
-        "в программу. Нужен драйвер PassThru той же разрядности от производителя адаптера.",
-        f"The “{dev.name}” driver is {dev.bits}-bit and ContiTool is {_PY_BITS}-bit — Windows cannot load it. "
-        "Get a PassThru driver of the same bitness from the adapter vendor.",
+        "can.j2534.dev_name_driver_bits_bit_contitool_py",
+        dev_name=dev.name,
+        bits=dev.bits,
+        py_bits=_PY_BITS,
     )
 
 
@@ -258,7 +255,7 @@ class J2534Bus(can.BusABC):
         self._call("PassThruWriteMsgs", self._chan.value, ctypes.byref(out), ctypes.byref(n),
                    100 if timeout is None else int(timeout * 1000))
         if n.value != 1:
-            raise can.CanOperationError(tr("J2534: кадр не отправлен", "J2534: frame not sent"))
+            raise can.CanOperationError(tr("can.j2534.j2534_frame_not_sent"))
 
     def send_batch(self, msgs: list[can.Message], timeout: float | None = None) -> None:
         """Write a whole block of ConsecutiveFrames in one PassThruWriteMsgs call instead of one USB/TCP call each."""
@@ -282,7 +279,7 @@ class J2534Bus(can.BusABC):
             n = ctypes.c_uint32(rem)
             self._call("PassThruWriteMsgs", self._chan.value, ctypes.byref(arr), ctypes.byref(n), timeout_ms)
             if n.value == 0:
-                raise can.CanOperationError(tr("J2534: кадр не отправлен", "J2534: frame not sent"))
+                raise can.CanOperationError(tr("can.j2534.j2534_frame_not_sent"))
             idx += n.value
 
     @contextlib.contextmanager
@@ -382,7 +379,7 @@ class J2534Bus(can.BusABC):
         self._call("PassThruWriteMsgs", self._uds_chan, ctypes.byref(out), ctypes.byref(n),
                    max(2000, int(timeout * 1000)))
         if n.value != 1:
-            raise can.CanOperationError(tr("J2534: запрос UDS не отправлен", "J2534: UDS request not sent"))
+            raise can.CanOperationError(tr("can.j2534.j2534_uds_request_not_sent"))
 
         # P2 bounds the wait for the first byte; after a `7F xx 78` the ECU gets P2* for the next one. Without
         # this a dead ECU held the caller for the whole operation timeout — 120 s for an erase.

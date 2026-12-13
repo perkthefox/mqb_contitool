@@ -64,8 +64,9 @@ from contitool.gui.widgets.page import (
     set_pill,
     status_readout,
 )
-from contitool.gui.widgets.fields import field_box, ledger_row
+from contitool.gui.widgets.fields import WrappingComboBox, field_box, ledger_row
 from contitool.gui.widgets.commands import CommandMenu
+from contitool.gui.widgets.labels import WrapCheckBox
 from contitool.gui.widgets.unit_screen import UnitScreen
 from contitool.gui.worker import OperationRunner
 from contitool.i18n import subscribe_lang_change, tr
@@ -88,14 +89,11 @@ class BcmReadKeysDialog(Dialog):
         parent: QWidget | None = None,
     ) -> None:
         title = (
-            tr("Чтение ключей IKA и GFA", "Read IKA & GFA keys")
+            tr("ui.bcm.read_ika_gfa_keys")
             if include_ika
-            else tr("Чтение группового ключа GFA", "Read GFA group key")
+            else tr("ui.bcm.read_gfa_group_key")
         )
-        subtitle = tr(
-            "Чтение ключей CP через WFS Ch 3 (0x17F8140E / 0x17FA0E14) и XCP (0x1BFC7600 / 0x1BFC6C00).",
-            "Reading CP keys via WFS Ch 3 (0x17F8140E / 0x17FA0E14) and XCP (0x1BFC7600 / 0x1BFC6C00).",
-        )
+        subtitle = tr("ui.bcm.reading_cp_keys_via_wfs_ch_3")
         super().__init__(parent, title, subtitle, width=620)
         self.body.setSpacing(8)
 
@@ -104,81 +102,48 @@ class BcmReadKeysDialog(Dialog):
         pop_count = sum(1 for s in slots if s.get("populated")) or int(st.get("ffb_learned_count") or 0)
 
         if include_ika:
-            what_text = tr(
-                "<b>Что сделает программа:</b> извлечёт ключи <b>GFA</b> и <b>IKA</b> из SRAM (<code>Crypto Job 5</code> + <code>Job 3</code>, "
-                "без записи во Flash) и выполнит <code>HardReset</code>.",
-                "<b>What ContiTool will do:</b> extract <b>GFA</b> and <b>IKA</b> from SRAM (<code>Crypto Job 5</code> + <code>Job 3</code>, "
-                "zero flash writes) and run <code>HardReset</code>.",
-            )
+            what_text = tr("ui.bcm.what_contitool_will_do_extract_gfa_ika")
         else:
-            what_text = tr(
-                "<b>Что сделает программа:</b> извлечёт групповой ключ <b>GFA</b> из SRAM через <code>Crypto Job 5</code> (<code>80 01</code>).",
-                "<b>What ContiTool will do:</b> extract vehicle group key <b>GFA</b> from SRAM via <code>Crypto Job 5</code> (<code>80 01</code>).",
-            )
+            what_text = tr("ui.bcm.what_contitool_will_do_extract_vehicle_group")
         what_lbl = hint(what_text)
         what_lbl.setTextFormat(Qt.TextFormat.RichText)
         self.body.addWidget(what_lbl)
 
         cp_warn = Callout("warn")
         cp_warn.label.setText(
-            tr(
-                "<b>Защита компонентов (SAFE CP):</b> на стенде без шлюза <code>19 J533</code> блок перейдёт в "
-                "<code>SAFE CP</code> (<code>U110100</code>). Ключи <b>IKA/GFA</b> не меняются — CP снимется сама "
-                "после первого KS-хендшейка со шлюзом.",
-                "<b>Component Protection (SAFE CP):</b> on the bench without a <code>19 J533</code> gateway, BCM enters "
-                "<code>SAFE CP</code> (<code>U110100</code>). <b>IKA/GFA</b> keys stay intact — CP clears automatically "
-                "after the first valid KS handshake with the gateway.",
-            )
+            tr("ui.bcm.component_protection_safe_cp_bench_without_19")
         )
         self.body.addWidget(cp_warn)
 
         ffb_info = Callout("info")
         if pop_count > 0:
             ffb_info.label.setText(
-                tr(
-                    f"<b>Радиоключи FFB (обучено: {pop_count}):</b> команда <code>80 01</code> временно очищает "
-                    "<code>K_ffb</code> и слоты ключей. Программа сохранит их заранее и <b>автоматически восстановит</b> в конце.",
-                    f"<b>FFB remote keys ({pop_count} learned):</b> command <code>80 01</code> temporarily clears "
-                    "<code>K_ffb</code> and key slots. ContiTool backs them up first and <b>automatically restores them</b> at the end.",
-                )
+                tr("ui.bcm.ffb_remote_keys_pop_count_learned_command", pop_count=pop_count)
             )
         else:
             ffb_info.label.setText(
-                tr(
-                    "<b>Радиоключи FFB:</b> при наличии обученных радиоключей программа автоматически сохранит "
-                    "<code>K_ffb</code> и слоты перед чтением и восстановит их обратно.",
-                    "<b>FFB remote keys:</b> if any remote keys are learned, ContiTool backs up <code>K_ffb</code> "
-                    "and all slots beforehand and restores them automatically.",
-                )
+                tr("ui.bcm.ffb_remote_keys_if_any_remote_keys")
             )
         self.body.addWidget(ffb_info)
 
         if via_gateway:
             gw_warn = Callout("warn")
             gw_warn.label.setText(
-                tr(
-                    "<b>Работа в автомобиле через RAM-мост шлюза J533:</b> заглушите двигатель и включите зажигание "
-                    "(<b>KL15 ON</b>). На время работы моста временно приостановится обмен на других шинах автомобиля "
-                    "и появятся предупреждения на приборной панели. После завершения очистите ошибки "
-                    "<code>U112100</code> / <code>U0146</code>.",
-                    "<b>In-vehicle operation via J533 gateway RAM-Bridge:</b> turn the engine OFF and switch ignition "
-                    "ON (<b>KL15 ON</b>). While the bridge is active, other vehicle buses are temporarily paused and "
-                    "dashboard warnings will appear. Clear <code>U112100</code> / <code>U0146</code> DTCs afterwards.",
-                )
+                tr("ui.bcm.vehicle_operation_via_j533_gateway_ram_bridge")
             )
             self.body.addWidget(gw_warn)
 
-        ok_lbl = tr("Считать IKA + GFA", "Read IKA + GFA") if include_ika else tr("Считать GFA", "Read GFA")
+        ok_lbl = tr("ui.bcm.read_ika_gfa") if include_ika else tr("ui.bcm.read_gfa")
         self.btn_ok = button(ok_lbl, "PrimaryBtn", slot=self.accept)
         self.finish(ok=self.btn_ok)
 
 
 def _bcm_nav_title(key: str) -> str:
     return {
-        "cp_keys": tr("Защита компонентов", "Component protection"),
-        "ffb": tr("Радиоключи FFB", "FFB remote keys"),
-        "status": tr("Паспорт и статус", "Passport & status"),
-        "dtc": tr("Ошибки (DTC)", "Fault codes (DTC)"),
+        "cp_keys": tr("common.component_protection"),
+        "ffb": tr("ui.bcm.ffb_remote_keys"),
+        "status": tr("common.passport_status"),
+        "dtc": tr("common.fault_codes_dtc"),
     }[key]
 
 
@@ -401,7 +366,7 @@ class BcmScreen(UnitScreen):
             raw = "".join(txt.split()).replace("0x", "").replace("0X", "")
             if not raw:
                 set_tone(ed, "")
-                badge.setText(tr("пусто", "empty") if allow_empty else f"0/{expected_bytes * 2}")
+                badge.setText(tr("common.empty") if allow_empty else f"0/{expected_bytes * 2}")
                 set_tone(badge, "muted" if allow_empty else "err")
                 badge.setVisible(True)
                 return
@@ -422,7 +387,7 @@ class BcmScreen(UnitScreen):
         cb = QGuiApplication.clipboard()
         if cb is not None:
             cb.setText(cleaned)
-            self.note.emit(tr(f"Скопировано в буфер обмена: {label}", f"Copied to clipboard: {label}"))
+            self.note.emit(tr("ui.ars4b.fields.copied_clipboard_label", label=label))
 
     # ────────────────────────────── Refresh & Rendering ──────────────────────────────
 
@@ -449,44 +414,47 @@ class BcmScreen(UnitScreen):
     def _refresh_identity(self) -> None:
         busy = self.runner.is_busy
         self.lbl_pn.setText(self.part_number)
-        sys_txt = self._passport.get("system_name") or tr("Блок бортовой сети BCM (09)", "Central Electrics BCM (09)")
+        sys_txt = self._passport.get("system_name") or tr("ui.bcm.central_electrics_bcm_09")
         self.lbl_sys.set_path(sys_txt)
 
         if self._via_gateway:
             if self._gateway_bridge:
                 self.pill_source.setText(
-                    tr(f"Через шлюз J533 (RAM-мост ch{self._gateway_channel})", f"Via J533 gateway (RAM-Bridge ch{self._gateway_channel})")
+                    tr(
+                        "ui.cluster.navigation.via_j533_gateway_ram_bridge_ch_gateway",
+                        gateway_channel=self._gateway_channel,
+                    )
                 )
                 set_tone(self.pill_source, "ok")
             else:
-                self.pill_source.setText(tr("Через шлюз J533 (только UDS)", "Via J533 gateway (UDS only)"))
+                self.pill_source.setText(tr("common.via_j533_gateway_uds_only"))
                 set_tone(self.pill_source, "warn")
         else:
-            self.pill_source.setText(tr("Прямой CAN Komfort", "Direct Komfort CAN"))
+            self.pill_source.setText(tr("ui.bcm.direct_komfort_can"))
             set_tone(self.pill_source, "info")
 
-        self.btn_poll_top.setText(tr("Опросить BCM", "Poll BCM"))
+        self.btn_poll_top.setText(tr("ui.bcm.poll_bcm"))
         self.btn_poll_top.setEnabled(not busy)
-        self.btn_export_top.setText(tr("Сохранить данные в JSON…", "Save data as JSON…"))
+        self.btn_export_top.setText(tr("common.save_data_as_json"))
         self.btn_export_top.setEnabled(bool(self._ika_hex or self._gfa_hex or self._status))
-        self.btn_term_top.setText(tr("Открыть CAN-терминал", "Open CAN terminal"))
+        self.btn_term_top.setText(tr("common.open_can_terminal"))
         self.btn_term_top.setEnabled(not busy)
         self.btn_close_top.setEnabled(not busy)
 
         top_fields: list[tuple[str, str]] = []
         if self._passport.get("sw_version"):
-            top_fields.append((tr("ВЕРСИЯ ПО", "SOFTWARE"), str(self._passport["sw_version"])))
+            top_fields.append((tr("common.software"), str(self._passport["sw_version"])))
         hw_pn = self._passport.get("hw_part_number") or ""
         hw_v = self._passport.get("hw_version") or ""
         if hw_pn:
-            top_fields.append((tr("ОБОРУДОВАНИЕ", "HARDWARE"), f"{hw_pn} / {hw_v}" if hw_v else hw_pn))
+            top_fields.append((tr("common.hardware"), f"{hw_pn} / {hw_v}" if hw_v else hw_pn))
         if self._passport.get("fazit"):
             top_fields.append(("FAZIT", str(self._passport["fazit"])))
         if self._passport.get("vin"):
             top_fields.append(("VIN", str(self._passport["vin"])))
         prof_id = self._profile.get("id", "ea_0511")
         if self._passport and not self._profile.get("matched", True) and not self._profile_override:
-            prof_short = tr("не проверен", "unverified")
+            prof_short = tr("common.unverified")
         else:
             prof_short = {
                 "ea_0511": "EA / SW 0511",
@@ -497,17 +465,17 @@ class BcmScreen(UnitScreen):
                 "ac_0137": "AC / SW 0137",
                 "s_0112": "S / SW 0112",
             }.get(prof_id, prof_id)
-        top_fields.append((tr("ПРОФИЛЬ ОЗУ", "RAM PROFILE"), prof_short))
+        top_fields.append((tr("ui.bcm.ram_profile"), prof_short))
         if self._status.get("rf_0a65_hex"):
-            top_fields.append((tr("ЧАСТОТА FFB", "FFB RF"), str(self._status.get("freq_label") or "—")))
+            top_fields.append((tr("ui.bcm.ffb_rf"), str(self._status.get("freq_label") or "—")))
         else:
             top_fields.append(("CAN UDS", "0x70E → 0x778"))
 
         self._set_passport(top_fields)
 
     def _refresh_nav(self) -> None:
-        self._group_labels["main"].setText(tr("Основное", "Main"))
-        self._group_labels["service"].setText(tr("Сервис", "Service"))
+        self._group_labels["main"].setText(tr("common.main"))
+        self._group_labels["service"].setText(tr("common.service"))
 
         for key, nav_row in self.nav_rows.items():
             nav_row.lbl_name.setText(_bcm_nav_title(key))
@@ -521,7 +489,7 @@ class BcmScreen(UnitScreen):
         elif self._gfa_hex:
             set_pill(self.nav_rows["cp_keys"].pill, "GFA", "info")
         elif self._status.get("ika_virgin"):
-            set_pill(self.nav_rows["cp_keys"].pill, tr("заводской", "virgin"), "warn")
+            set_pill(self.nav_rows["cp_keys"].pill, tr("common.virgin"), "warn")
         else:
             set_pill(self.nav_rows["cp_keys"].pill, "—", "muted")
 
@@ -533,7 +501,7 @@ class BcmScreen(UnitScreen):
         if eff_learned is not None:
             set_pill(
                 self.nav_rows["ffb"].pill,
-                tr(f"ключей: {eff_learned}", f"{eff_learned} keys"),
+                tr("ui.bcm.eff_learned_keys", eff_learned=eff_learned),
                 "ok" if eff_learned else "muted",
             )
         elif self._cluster_material and self._cluster_material.get("kc_hex"):
@@ -547,7 +515,7 @@ class BcmScreen(UnitScreen):
             if self._status.get("cp_active_fault"):
                 set_pill(self.nav_rows["status"].pill, f"03DE={cp_cnt}", "err")
             else:
-                set_pill(self.nav_rows["status"].pill, tr("в норме", "ok"), "ok")
+                set_pill(self.nav_rows["status"].pill, tr("common.ok_3"), "ok")
         else:
             set_pill(self.nav_rows["status"].pill, "—", "muted")
 
@@ -555,22 +523,22 @@ class BcmScreen(UnitScreen):
         if self._dtcs is None:
             set_pill(self.nav_rows["dtc"].pill, "—", "muted")
         elif len(self._dtcs) == 0:
-            set_pill(self.nav_rows["dtc"].pill, tr("нет", "none"), "ok")
+            set_pill(self.nav_rows["dtc"].pill, tr("common.none"), "ok")
         else:
             n_act = sum(1 for d in self._dtcs if d.get("active"))
             set_pill(
                 self.nav_rows["dtc"].pill,
-                tr(f"{len(self._dtcs)} шт.", f"{len(self._dtcs)}"),
+                tr("ui.ars4b.navigation.dtcs_count", dtcs_count=len(self._dtcs)),
                 "err" if n_act else "warn",
             )
 
         # Bottom ledger (matching EcuScreen / FpkeScreen NavDumps)
-        self.ledger_title.setText(tr("Данные 09 BCM", "09 BCM data"))
+        self.ledger_title.setText(tr("ui.bcm.09_bcm_data"))
         clear_layout(self.ledger)
         self.ledger.addWidget(
             ledger_row(
                 "IKA (00BE)",
-                tr("считан", "read") if self._ika_hex else tr("нет", "none"),
+                tr("common.read") if self._ika_hex else tr("common.none"),
                 "ok" if self._ika_hex else "muted",
                 self._ika_hex.upper() if self._ika_hex else "",
             )
@@ -578,15 +546,15 @@ class BcmScreen(UnitScreen):
         self.ledger.addWidget(
             ledger_row(
                 "GFA (00BD)",
-                tr("считан", "read") if self._gfa_hex else tr("нет", "none"),
+                tr("common.read") if self._gfa_hex else tr("common.none"),
                 "ok" if self._gfa_hex else "muted",
                 self._gfa_hex.upper() if self._gfa_hex else "",
             )
         )
-        rf_lbl = str(self._status.get("freq_label") or tr("не опрошен", "not polled"))
+        rf_lbl = str(self._status.get("freq_label") or tr("ui.bcm.not_polled"))
         self.ledger.addWidget(
             ledger_row(
-                tr("Частота FFB", "FFB freq"),
+                tr("ui.bcm.ffb_freq"),
                 rf_lbl,
                 "info" if self._status.get("rf_0a65_hex") else "muted",
             )
@@ -594,8 +562,8 @@ class BcmScreen(UnitScreen):
         has_cluster = bool(self._cluster_material and self._cluster_material.get("kc_hex"))
         self.ledger.addWidget(
             ledger_row(
-                tr("Панель приборов", "17 Cluster"),
-                tr("открыта", "loaded") if has_cluster else tr("не открыта", "not open"),
+                tr("ui.bcm.17_cluster"),
+                tr("ui.bcm.loaded") if has_cluster else tr("common.not_open"),
                 "ok" if has_cluster else "muted",
             )
         )
@@ -613,29 +581,26 @@ class BcmScreen(UnitScreen):
 
         if self._key == "ffb":
             btn_open_17 = button(
-                tr("Из открытой 17 FPK_E", "From open 17 FPK_E"),
+                tr("common.open_17_fpk_e"),
                 "InlineBtn",
                 slot=lambda: self._sync_cluster_material_if_available(silent=False, force=True),
             )
             btn_file_17 = button(
-                tr("Загрузить Dflash.bin…", "Load Dflash.bin…"),
+                tr("common.load_dflash_bin"),
                 "InlineBtn",
                 slot=self.action_load_cluster_dflash_file,
             )
             head_row.addWidget(btn_open_17)
             head_row.addWidget(btn_file_17)
         elif self._key == "status":
-            lbl_p = QLabel(tr("Профиль ОЗУ:", "RAM profile:"))
+            lbl_p = QLabel(tr("ui.bcm.ram_profile_2"))
             lbl_p.setObjectName("Hint")
             self.cmb_profile = QComboBox()
             self.cmb_profile.setMinimumWidth(220)
-            self.cmb_profile.addItem(
-                tr(
-                    "Авто (0112 / 0137 / 0173 / 0175 / 0212 / 0273 / 0312 / 0511)",
-                    "Auto (0112 / 0137 / 0173 / 0175 / 0212 / 0273 / 0312 / 0511)",
-                ),
-                "",
-            )
+            self.cmb_profile.addItem(tr("ui.bcm.auto_profile"), "")
+            automatic_profiles = tr("ui.bcm.auto_0112_0137_0173_0175_0212_0273")
+            self.cmb_profile.setItemData(0, automatic_profiles, Qt.ItemDataRole.ToolTipRole)
+            self.cmb_profile.setToolTip(automatic_profiles)
             self.cmb_profile.addItem("EA / BH — SW 0511", "ea_0511")
             self.cmb_profile.addItem("DG / DH — SW 0312", "dg_0312")
             self.cmb_profile.addItem("DD / CG — SW 0273", "dd_0273")
@@ -658,8 +623,8 @@ class BcmScreen(UnitScreen):
             msg = sup_info["warning"]
             if self._profile_override:
                 msg += " " + tr(
-                    f"(Выбран ручной профиль ОЗУ: {self._profile_override}.)",
-                    f"(Manual RAM profile override active: {self._profile_override}.)",
+                    "ui.bcm.manual_ram_profile_override_active_profile_override",
+                    profile_override=self._profile_override,
                 )
             sup_box.label.setText(msg)
             lay.addWidget(sup_box)
@@ -691,10 +656,7 @@ class BcmScreen(UnitScreen):
     # ────────────────────────────── Page 1: Component Protection (IKA / GFA) ──────────────────────────────
 
     def _bridge_blocked_tip(self) -> str:
-        return tr(
-            "Требуется прямое подключение к Komfort CAN или RAM-мост шлюза Continental 3Q0 907 530 (29-бит XCP / WFS Ch 3 недоступны через этот шлюз).",
-            "Requires a direct Komfort CAN connection or a Continental 3Q0 907 530 gateway RAM-Bridge (29-bit XCP / WFS Ch 3 are unavailable through this gateway).",
-        )
+        return tr("ui.bcm.requires_direct_komfort_can_connection_continental")
 
     def _build_cp_keys_page(self, lay: QVBoxLayout) -> None:
         busy = self.runner.is_busy
@@ -703,31 +665,28 @@ class BcmScreen(UnitScreen):
         # Card 1: Read keys via WFS Ch 3 + XCP (zero flash writes)
         sec_read = self._compact_section(Section())
         sec_read.set_text(
-            tr("Чтение ключей IKA и GFA (WFS Ch 3 + XCP)", "Read IKA & GFA keys (WFS Ch 3 + XCP)"),
-            tr(
-                "Извлечение ключей GFA и IKA из ОЗУ блока без записи во Flash.",
-                "Extracts GFA and IKA keys from BCM SRAM with zero flash writes.",
-            ),
+            tr("ui.bcm.read_ika_gfa_keys_wfs_ch_3"),
+            tr("ui.bcm.extracts_gfa_ika_keys_bcm_sram_zero"),
         )
         cp_cnt = self._status.get("cp_mismatch_counter")
         if self._status.get("cp_active_fault"):
-            st_txt, st_tone = tr(f"SAFE CP (03DE={cp_cnt})", f"SAFE CP (03DE={cp_cnt})"), "err"
+            st_txt, st_tone = tr("ui.bcm.safe_cp_03de_cp_cnt", cp_cnt=cp_cnt), "err"
         elif self._ika_hex and self._gfa_hex:
-            st_txt, st_tone = tr("IKA и GFA считаны", "IKA & GFA read"), "ok"
+            st_txt, st_tone = tr("ui.bcm.ika_gfa_read"), "ok"
         elif self._gfa_hex:
-            st_txt, st_tone = tr("GFA считан", "GFA read"), "info"
+            st_txt, st_tone = tr("ui.bcm.gfa_read"), "info"
         else:
-            st_txt, st_tone = tr("Ключи не считаны", "Not read yet"), "muted"
+            st_txt, st_tone = tr("common.not_read_yet"), "muted"
         sec_read.head.addWidget(status_readout(st_txt, st_tone), 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.ed_read_ika = QLineEdit(self._ika_hex.upper())
         self.ed_read_ika.setFont(mono_font(12, bold=True))
         self.ed_read_ika.setReadOnly(True)
         self.ed_read_ika.setCursorPosition(0)
-        self.ed_read_ika.setPlaceholderText(tr("Нажмите «Считать IKA + GFA»…", "Click “Read IKA + GFA”…"))
+        self.ed_read_ika.setPlaceholderText(tr("ui.bcm.click_read_ika_gfa"))
         btn_cp_ika = copy_button(slot=lambda: self._copy_hex(self.ed_read_ika.text(), "IKA"))
         c_ika, _ = field_box(
-            tr("ИНДИВИДУАЛЬНЫЙ КЛЮЧ IKA (16 Б, DID 0x00BE)", "INDIVIDUAL KEY IKA (16 B, DID 0x00BE)"),
+            tr("ui.bcm.individual_key_ika_16_b_did_0x00be"),
             self.ed_read_ika,
             badge_text="16 B" if self._ika_hex else "",
             badge_tone="ok" if self._ika_hex else "muted",
@@ -740,10 +699,10 @@ class BcmScreen(UnitScreen):
         self.ed_read_gfa.setFont(mono_font(12))
         self.ed_read_gfa.setReadOnly(True)
         self.ed_read_gfa.setCursorPosition(0)
-        self.ed_read_gfa.setPlaceholderText(tr("Нажмите «Считать IKA + GFA» или «Только GFA»…", "Click “Read IKA + GFA” or “GFA only”…"))
+        self.ed_read_gfa.setPlaceholderText(tr("ui.bcm.click_read_ika_gfa_gfa_only"))
         btn_cp_gfa = copy_button(slot=lambda: self._copy_hex(self.ed_read_gfa.text(), "GFA"))
         c_gfa, _ = field_box(
-            tr("ГРУППОВОЙ КЛЮЧ GFA (16 Б, DID 0x00BD)", "VEHICLE GROUP KEY GFA (16 B, DID 0x00BD)"),
+            tr("ui.bcm.vehicle_group_key_gfa_16_b_did"),
             self.ed_read_gfa,
             badge_text="16 B" if self._gfa_hex else "",
             badge_tone="ok" if self._gfa_hex else "muted",
@@ -756,23 +715,20 @@ class BcmScreen(UnitScreen):
         self.ed_read_kffb.setFont(mono_font(12))
         self.ed_read_kffb.setReadOnly(True)
         self.ed_read_kffb.setCursorPosition(0)
-        self.ed_read_kffb.setPlaceholderText(tr("Считывается автоматически при чтении IKA / GFA…", "Read automatically during IKA / GFA extraction…"))
+        self.ed_read_kffb.setPlaceholderText(tr("ui.bcm.read_automatically_during_ika_gfa_extraction"))
         btn_cp_kffb = copy_button(slot=lambda: self._copy_hex(self.ed_read_kffb.text(), "K_ffb"))
         c_kffb, _ = field_box(
-            tr("СЕКРЕТ РАДИОКАНАЛА K_ffb (16 Б, NvM 0x02)", "FFB CHANNEL SECRET K_ffb (16 B, NvM 0x02)"),
+            tr("ui.bcm.ffb_channel_secret_k_ffb_16_b"),
             self.ed_read_kffb,
             badge_text="16 B" if self._k_ffb_hex else "",
             badge_tone="ok" if self._k_ffb_hex else "muted",
             trailing=(btn_cp_kffb,),
-            tip=tr(
-                "Полный 16-байтный секрет радиоключей FFB (автоматически сохраняется в bcm_report.txt / bcm_report.json)",
-                "Full 16-byte FFB remote key secret (automatically logged to bcm_report.txt / bcm_report.json)",
-            ),
+            tip=tr("ui.bcm.full_16_byte_ffb_remote_key_secret"),
         )
         sec_read.body.addWidget(c_kffb)
 
-        btn_read_both = button(tr("Считать IKA + GFA", "Read IKA + GFA"), "PrimaryBtn", slot=self.action_read_keys)
-        btn_read_gfa = button(tr("Только GFA (Job 5)", "GFA only (Job 5)"), slot=self.action_read_gfa)
+        btn_read_both = button(tr("ui.bcm.read_ika_gfa"), "PrimaryBtn", slot=self.action_read_keys)
+        btn_read_gfa = button(tr("ui.bcm.gfa_only_job_5"), slot=self.action_read_gfa)
         bridge_tip = self._bridge_blocked_tip() if bridge_blocked else ""
         for b in (btn_read_both, btn_read_gfa):
             b.setEnabled(not busy and not bridge_blocked)
@@ -784,11 +740,8 @@ class BcmScreen(UnitScreen):
         # Card 2: Standard UDS write (22 02F9 -> 2E 00BE / 2E 00BD)
         sec_write = self._compact_section(Section())
         sec_write.set_text(
-            tr("Запись ключей по UDS (2E 00BE / 2E 00BD)", "Write keys over UDS (2E 00BE / 2E 00BD)"),
-            tr(
-                "Штатный контейнер ODIS по UDS 0x70E/0x778 (напрямую и через любой шлюз).",
-                "Standard ODIS container over UDS 0x70E/0x778 (direct or via any gateway).",
-            ),
+            tr("ui.bcm.write_keys_over_uds_2e_00be_2e"),
+            tr("ui.bcm.standard_odis_container_over_uds_0x70e_0x778"),
         )
 
         cur_ika_val = (self._draft_cur_ika if self._draft_cur_ika is not None else self._ika_hex).upper()
@@ -797,38 +750,32 @@ class BcmScreen(UnitScreen):
         self.ed_write_cur_ika.setPlaceholderText("32 HEX (16 B)")
         self.ed_write_cur_ika.textChanged.connect(lambda t: setattr(self, "_draft_cur_ika", t))
         c_cur, b_cur = field_box(
-            tr("ТЕКУЩИЙ IKA БЛОКА (ШИФРУЕТ КОНТЕЙНЕР)", "CURRENT BCM IKA (ENCRYPTS CONTAINER)"),
+            tr("ui.bcm.current_bcm_ika_encrypts_container"),
             self.ed_write_cur_ika,
-            tip=tr(
-                "Текущий рабочий IKA этого BCM, под которым проверяется контейнер 2E 00BE / 2E 00BD",
-                "Current working IKA of this BCM used to authenticate the 2E 00BE / 2E 00BD container",
-            ),
+            tip=tr("ui.bcm.current_working_ika_bcm_used_authenticate_2e"),
         )
         self._bind_hex_validator(self.ed_write_cur_ika, b_cur, 16, allow_empty=False)
         sec_write.body.addWidget(c_cur)
 
         self.ed_write_new_ika = QLineEdit(self._draft_new_ika.upper())
         self.ed_write_new_ika.setFont(mono_font(12))
-        self.ed_write_new_ika.setPlaceholderText(tr("Пусто = не менять IKA (записать только GFA)", "Blank = keep current IKA (write GFA only)"))
+        self.ed_write_new_ika.setPlaceholderText(tr("common.blank_keep_current_ika_write_gfa_only"))
         self.ed_write_new_ika.textChanged.connect(lambda t: setattr(self, "_draft_new_ika", t))
         btn_gen_ika = button(
-            tr("Сгенерировать", "Generate"),
+            tr("common.generate"),
             "InlineBtn",
             slot=lambda: self.ed_write_new_ika.setText(_py_secrets.token_hex(16).upper()),
         )
         btn_same_ika = button(
-            tr("Текущий IKA", "Current IKA"),
+            tr("common.current_ika"),
             "InlineBtn",
             slot=lambda: self.ed_write_new_ika.setText(self.ed_write_cur_ika.text().strip()),
         )
         c_new_ika, b_new_ika = field_box(
-            tr("НОВЫЙ IKA (DID 0x00BE, ОПЦИОНАЛЬНО)", "NEW IKA (DID 0x00BE, OPTIONAL)"),
+            tr("common.new_ika_did_0x00be_optional"),
             self.ed_write_new_ika,
             trailing=(btn_gen_ika, btn_same_ika),
-            tip=tr(
-                "При записи 2E 00BE прошивка BCM стирает GFA в FF×16, поэтому следом записывается 2E 00BD",
-                "Writing 2E 00BE erases GFA to FF×16 in BCM firmware, so 2E 00BD is written immediately afterwards",
-            ),
+            tip=tr("ui.bcm.writing_2e_00be_erases_gfa_ff_16"),
         )
         self._bind_hex_validator(self.ed_write_new_ika, b_new_ika, 16, allow_empty=True)
         sec_write.body.addWidget(c_new_ika)
@@ -839,24 +786,21 @@ class BcmScreen(UnitScreen):
         self.ed_write_new_gfa.setPlaceholderText("32 HEX (16 B)")
         self.ed_write_new_gfa.textChanged.connect(lambda t: setattr(self, "_draft_new_gfa", t))
         btn_gfa_17 = button(
-            tr("Из 17 FPK_E (/1)", "From 17 FPK_E (/1)"),
+            tr("common.17_fpk_e_1"),
             "InlineBtn",
             slot=self._fill_gfa_from_cluster,
         )
         c_new_gfa, b_new_gfa = field_box(
-            tr("ЦЕЛЕВОЙ GFA АВТОМОБИЛЯ (DID 0x00BD)", "TARGET VEHICLE GFA (DID 0x00BD)"),
+            tr("common.target_vehicle_gfa_did_0x00bd"),
             self.ed_write_new_gfa,
             trailing=(btn_gfa_17,),
-            tip=tr(
-                "Групповой ключ автомобиля GFA (совпадает со слотом /1 в панели приборов 17 FPK_E)",
-                "Vehicle group key GFA (matches slot /1 in the 17 FPK_E instrument cluster)",
-            ),
+            tip=tr("ui.bcm.vehicle_group_key_gfa_matches_slot_1"),
         )
         self._bind_hex_validator(self.ed_write_new_gfa, b_new_gfa, 16, allow_empty=True)
         sec_write.body.addWidget(c_new_gfa)
 
         self.chk_write_reset = QCheckBox(
-            tr("Перезагрузить BCM после записи (UDS 11 01 HardReset)", "Hard-reset BCM after write (UDS 11 01)")
+            tr("ui.bcm.hard_reset_bcm_after_write_uds_11")
         )
         self.chk_write_reset.setChecked(self._draft_write_reset)
         self.chk_write_reset.toggled.connect(lambda v: setattr(self, "_draft_write_reset", bool(v)))
@@ -864,15 +808,12 @@ class BcmScreen(UnitScreen):
 
         note = Callout("info")
         note.label.setText(
-            tr(
-                "Запись нового <b>IKA (00BE)</b> обнуляет <b>GFA</b> — «Записать IKA + GFA» сразу восстанавливает <code>00BD</code> на новом IKA.",
-                "Writing a new <b>IKA (00BE)</b> clears <b>GFA</b> — “Write IKA + GFA” immediately restores <code>00BD</code> under the new IKA.",
-            )
+            tr("ui.bcm.writing_new_ika_00be_clears_gfa_write")
         )
         sec_write.body.addWidget(note)
 
-        btn_wr_gfa = button(tr("Записать GFA (00BD)", "Write GFA (00BD)"), "PrimaryBtn", slot=lambda: self.action_write_keys(include_ika=False))
-        btn_wr_both = button(tr("Записать IKA + GFA (00BE → 00BD)", "Write IKA + GFA (00BE → 00BD)"), slot=lambda: self.action_write_keys(include_ika=True))
+        btn_wr_gfa = button(tr("common.write_gfa_00bd"), "PrimaryBtn", slot=lambda: self.action_write_keys(include_ika=False))
+        btn_wr_both = button(tr("common.write_ika_gfa_00be_00bd"), slot=lambda: self.action_write_keys(include_ika=True))
         for b in (btn_wr_gfa, btn_wr_both):
             b.setEnabled(not busy)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -898,21 +839,18 @@ class BcmScreen(UnitScreen):
         # Card 1: Unified pre-populated Channel 3 parameters & 7 FFB remote key slots
         sec_cfg = self._compact_section(Section())
         sec_cfg.set_text(
-            tr("Радиоключи FFB (слоты 1..7)", "FFB remote key slots (1..7)"),
-            tr(
-                "Заполняются автоматически из 09 BCM или из открытого дампа панели 17 FPK_E.",
-                "Populated automatically from 09 BCM or an open 17 FPK_E cluster dump.",
-            ),
+            tr("ui.bcm.ffb_remote_key_slots_1_7"),
+            tr("ui.bcm.populated_automatically_09_bcm_open_17_fpk"),
         )
         if not st:
-            sec_cfg.head.addWidget(status_readout(tr("Не считано", "Not read yet"), "muted"), 0, Qt.AlignmentFlag.AlignVCenter)
+            sec_cfg.head.addWidget(status_readout(tr("ui.bcm.not_read_yet"), "muted"), 0, Qt.AlignmentFlag.AlignVCenter)
         elif n_learned:
-            hdr_txt = tr(f"Обучено в BCM: {n_learned}", f"Learned in BCM: {n_learned}")
+            hdr_txt = tr("ui.bcm.learned_bcm_n_learned", n_learned=n_learned)
             if freq_lbl:
                 hdr_txt += f" · {freq_lbl}"
             sec_cfg.head.addWidget(status_readout(hdr_txt, "ok"), 0, Qt.AlignmentFlag.AlignVCenter)
         else:
-            hdr_txt = tr("В BCM ключей нет (0)", "No keys in BCM (0)")
+            hdr_txt = tr("ui.bcm.no_keys_bcm_0")
             if freq_lbl:
                 hdr_txt += f" · {freq_lbl}"
             sec_cfg.head.addWidget(status_readout(hdr_txt, "warn"), 0, Qt.AlignmentFlag.AlignVCenter)
@@ -929,16 +867,16 @@ class BcmScreen(UnitScreen):
         ).upper()
         self.ed_ffb_gfa = QLineEdit(gfa_val)
         self.ed_ffb_gfa.setFont(mono_font(12))
-        self.ed_ffb_gfa.setPlaceholderText(tr("Пусто = авто-чтение GFA из BCM по XCP", "Blank = auto-read GFA via XCP"))
+        self.ed_ffb_gfa.setPlaceholderText(tr("ui.bcm.blank_auto_read_gfa_via_xcp"))
         self.ed_ffb_gfa.textChanged.connect(self._on_ffb_gfa_changed)
-        c_fgfa, b_fgfa = field_box(tr("GFA БЛОКА 09 BCM (16 Б)", "09 BCM GFA (16 B)"), self.ed_ffb_gfa)
+        c_fgfa, b_fgfa = field_box(tr("ui.bcm.09_bcm_gfa_16_b"), self.ed_ffb_gfa)
         self._bind_hex_validator(self.ed_ffb_gfa, b_fgfa, 16, allow_empty=True)
 
-        self.cmb_ffb_freq = QComboBox()
+        self.cmb_ffb_freq = WrappingComboBox()
         self.cmb_ffb_freq.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.cmb_ffb_freq.wheelEvent = lambda event: event.ignore()  # type: ignore[method-assign]
         for f_code, f_label in BCM_FREQUENCIES.items():
-            disp_lbl = tr("Нет радиоканала", "No RF") if f_code == 0 else f_label
+            disp_lbl = tr("ui.bcm.no_rf") if f_code == 0 else f_label
             self.cmb_ffb_freq.addItem(f"0x{f_code:02X} — {disp_lbl}", f_code)
         eff_freq = int(self._draft_ffb_freq)
         idx_f = self.cmb_ffb_freq.findData(eff_freq)
@@ -946,8 +884,8 @@ class BcmScreen(UnitScreen):
             self.cmb_ffb_freq.setCurrentIndex(idx_f)
         self._draft_ffb_freq = int(self.cmb_ffb_freq.currentData() if self.cmb_ffb_freq.currentData() is not None else 0x03)
         self.cmb_ffb_freq.currentIndexChanged.connect(self._on_ffb_freq_changed)
-        c_freq, _ = field_box(tr("ЧАСТОТА DID 0x0A65", "FREQUENCY DID 0x0A65"), self.cmb_ffb_freq)
-        r1.addWidget(c_fgfa, 3)
+        c_freq, _ = field_box(tr("ui.bcm.frequency_did_0x0a65"), self.cmb_ffb_freq)
+        r1.addWidget(c_fgfa, 2)
         r1.addWidget(c_freq, 1)
         sec_cfg.body.addLayout(r1)
 
@@ -959,7 +897,7 @@ class BcmScreen(UnitScreen):
         self.ed_ffb_kc.setFont(mono_font(12))
         self.ed_ffb_kc.setPlaceholderText("32 HEX (EEL 0x68)")
         self.ed_ffb_kc.textChanged.connect(self._on_kc_text_changed)
-        c_kc, b_kc = field_box(tr("МАСТЕР-КЛЮЧ K_c (17 FPK_E)", "IMMO MASTER KEY K_c (17 FPK_E)"), self.ed_ffb_kc)
+        c_kc, b_kc = field_box(tr("ui.bcm.immo_master_key_k_c_17_fpk"), self.ed_ffb_kc)
         self._bind_hex_validator(self.ed_ffb_kc, b_kc, 16, allow_empty=True)
 
         kffb_val = (self._draft_ffb_kffb if self._draft_ffb_kffb is not None else (cm.get("k_ffb_hex") or "")).upper()
@@ -967,7 +905,7 @@ class BcmScreen(UnitScreen):
         self.ed_ffb_kffb.setFont(mono_font(12))
         self.ed_ffb_kffb.setPlaceholderText("AES_Kc(C16)")
         self.ed_ffb_kffb.textChanged.connect(self._on_ffb_kffb_changed)
-        c_kffb, b_kffb = field_box(tr("СЕКРЕТ РАДИОКАНАЛА K_ffb", "FFB SECRET K_ffb"), self.ed_ffb_kffb)
+        c_kffb, b_kffb = field_box(tr("ui.bcm.ffb_secret_k_ffb"), self.ed_ffb_kffb)
         self._bind_hex_validator(self.ed_ffb_kffb, b_kffb, 16, allow_empty=True)
         r2.addWidget(c_kc, 1)
         r2.addWidget(c_kffb, 1)
@@ -979,12 +917,9 @@ class BcmScreen(UnitScreen):
             empty_callout = Callout("info")
             empty_callout.label.setText(
                 tr(
-                    f"В энергонезависимой памяти 09 BCM сейчас нет обученных радиоключей "
-                    f"(0 из 7 слотов NvM 0x13..0x19, DID 0x1983 = {n_learned_1983 if n_learned_1983 is not None else 0}, "
-                    f"частота: {freq_lbl or '—'}). Введите ключи ниже или нажмите «Считать панель приборов 17 по CAN и адаптировать FFB».",
-                    f"No FFB remote keys are currently stored in 09 BCM memory "
-                    f"(0 of 7 NvM 0x13..0x19 slots, DID 0x1983 = {n_learned_1983 if n_learned_1983 is not None else 0}, "
-                    f"frequency: {freq_lbl or '—'}). Enter keys below or click “Read 17 cluster over CAN & adapt FFB”.",
+                    "ui.bcm.no_ffb_remote_keys_currently_stored_09",
+                    state=n_learned_1983 if n_learned_1983 is not None else 0,
+                    freq_lbl=freq_lbl or '—',
                 )
             )
             sec_cfg.body.addWidget(empty_callout)
@@ -993,18 +928,13 @@ class BcmScreen(UnitScreen):
         k_grid = QGridLayout()
         k_grid.setHorizontalSpacing(10)
         k_grid.setVerticalSpacing(4)
-        cnt_tip = tr(
-            "Скользящий 24-битный счётчик радиокода (Rolling Counter, NvM 0x05..0x0B) — защита от перехвата/повтора.\n"
-            "Увеличивается в брелоке на +1 при каждом нажатии кнопки. Для нового ключа оставляйте 0.",
-            "24-bit anti-replay Rolling Counter (NvM 0x05..0x0B).\n"
-            "Increments by +1 inside the key fob on every button press. Leave at 0 for fresh adaptation.",
-        )
+        cnt_tip = tr("ui.bcm.24_bit_anti_replay_rolling_counter_nvm")
         for col, h_txt in enumerate(
             (
-                tr("СЛОТ", "SLOT"),
-                tr("СЕРИЙНЫЙ ID КЛЮЧА (8 HEX)", "KEY SERIAL ID (8 HEX)"),
-                tr("СЧЁТЧИК НАЖАТИЙ", "ROLLING COUNTER"),
-                tr("СОСТОЯНИЕ / ИСТОЧНИК", "STATE / SOURCE"),
+                tr("ui.bcm.slot"),
+                tr("ui.bcm.key_serial_id_8_hex"),
+                tr("ui.bcm.rolling_counter"),
+                tr("ui.bcm.state_source"),
             )
         ):
             hl = group_label(h_txt)
@@ -1025,7 +955,7 @@ class BcmScreen(UnitScreen):
 
             ed_ser = QLineEdit(str(row_data["serial"]))
             ed_ser.setFont(mono_font(12))
-            ed_ser.setPlaceholderText(tr("8 HEX (напр. 532B3512)", "8 HEX (e.g. 532B3512)"))
+            ed_ser.setPlaceholderText(tr("ui.bcm.8_hex_e_g_532b3512"))
             ed_ser.textChanged.connect(lambda t, i=idx: self._set_ffb_row_field(i, "serial", t))
 
             sp_cnt = QSpinBox()
@@ -1038,20 +968,20 @@ class BcmScreen(UnitScreen):
             src_kind = row_data.get("source") or ("cluster" if row_data.get("from_cluster") else "manual")
             if src_kind == "cluster":
                 if row_data.get("in_bcm"):
-                    src_lbl = status_readout(tr("17 FPK_E · в BCM", "17 FPK_E · in BCM"), "ok")
+                    src_lbl = status_readout(tr("ui.bcm.17_fpk_e_bcm"), "ok")
                 else:
-                    src_lbl = status_readout(tr("17 FPK_E (EEL 0x67)", "17 FPK_E (EEL 0x67)"), "info")
+                    src_lbl = status_readout(tr("ui.bcm.17_fpk_e_eel_0x67"), "info")
             elif src_kind == "bcm":
                 if row_data.get("desynced"):
-                    src_lbl = status_readout(tr("09 BCM · рассинхр.", "09 BCM · desynced"), "warn")
+                    src_lbl = status_readout(tr("ui.bcm.09_bcm_desynced"), "warn")
                 elif row_data.get("bcm_synced"):
-                    src_lbl = status_readout(tr("09 BCM · синхронизирован", "09 BCM · synced"), "ok")
+                    src_lbl = status_readout(tr("ui.bcm.09_bcm_synced"), "ok")
                 else:
-                    src_lbl = status_readout(tr("09 BCM · обучен", "09 BCM · learned"), "info")
+                    src_lbl = status_readout(tr("ui.bcm.09_bcm_learned"), "info")
             else:
                 has_txt = bool(str(row_data["serial"]).strip())
                 src_lbl = status_readout(
-                    tr("вручную", "manual") if has_txt else tr("пусто", "empty"),
+                    tr("ui.bcm.manual") if has_txt else tr("common.empty"),
                     "muted",
                 )
             k_grid.addWidget(chk, slot_num, 0)
@@ -1064,15 +994,12 @@ class BcmScreen(UnitScreen):
 
         cnt_note = Callout("info")
         cnt_note.label.setText(
-            tr(
-                "<b>Счётчик нажатий (Rolling Counter):</b> для нового ключа оставляйте <b>0</b> — BCM синхронизирует его по первому нажатию кнопки брелока.",
-                "<b>Rolling Counter:</b> leave at <b>0</b> for fresh adaptation — BCM syncs it on the first key fob button press.",
-            )
+            tr("ui.bcm.rolling_counter_leave_0_fresh_adaptation_bcm")
         )
         sec_cfg.body.addWidget(cnt_note)
 
-        btn_adapt = button(tr("Адаптировать ключи (80 01 + 80 02)", "Adapt keys (80 01 + 80 02)"), "PrimaryBtn", slot=self.action_adapt_selected_ffb)
-        btn_clr = button(tr("Очистить слоты (80 02 00)", "Clear slots (80 02 00)"), "GhostBtn", slot=self.action_clear_all_ffb)
+        btn_adapt = button(tr("ui.bcm.adapt_keys_80_01_80_02"), "PrimaryBtn", slot=self.action_adapt_selected_ffb)
+        btn_clr = button(tr("ui.bcm.clear_slots_80_02_00"), "GhostBtn", slot=self.action_clear_all_ffb)
         for b in (btn_adapt, btn_clr):
             b.setEnabled(not busy and not bridge_blocked)
             b.setToolTip(bridge_tip)
@@ -1083,37 +1010,32 @@ class BcmScreen(UnitScreen):
         # Card 2: One-click cluster-driven stock protocol sync over CAN
         sec_auto = self._compact_section(Section())
         sec_auto.set_text(
-            tr("Адаптация по данным панели 17 FPK_E", "Adaptation from 17 FPK_E cluster"),
-            tr(
-                "Штатный протокол канала 3 WFS (80 01 + 80 02) с проверкой частоты DID 0x0A65 и CRC-32.",
-                "Stock WFS Channel 3 protocol (80 01 + 80 02) with DID 0x0A65 frequency and CRC-32 check.",
-            ),
+            tr("ui.bcm.adaptation_17_fpk_e_cluster"),
+            tr("ui.bcm.stock_wfs_channel_3_protocol_80_01"),
         )
         if cm.get("kc_hex"):
             c_txt = tr(
-                f"Открыт дамп 17 ({cm.get('part_number') or 'FPK_E'}, ключей: {cm.get('learned_keys', 0)})",
-                f"17 dump open ({cm.get('part_number') or 'FPK_E'}, keys: {cm.get('learned_keys', 0)})",
+                "ui.bcm.17_dump_open_part_number_keys_learned",
+                part_number=cm.get('part_number') or 'FPK_E',
+                learned_keys=cm.get('learned_keys', 0),
             )
             sec_auto.head.addWidget(status_readout(c_txt, "info"), 0, Qt.AlignmentFlag.AlignVCenter)
         else:
             sec_auto.head.addWidget(
-                status_readout(tr("Дамп 17 FPK_E не открыт", "17 FPK_E dump not open"), "muted"),
+                status_readout(tr("ui.bcm.17_fpk_e_dump_not_open"), "muted"),
                 0,
                 Qt.AlignmentFlag.AlignVCenter,
             )
 
-        self.chk_sync_gfa = QCheckBox(
-            tr(
-                "Синхронизировать GFA блока BCM с GFA (/1) панели приборов (2E 00BD)",
-                "Sync BCM GFA to cluster GFA (/1) via 2E 00BD before sending 80 01",
-            )
+        self.chk_sync_gfa = WrapCheckBox(
+            tr("ui.bcm.sync_bcm_gfa_cluster_gfa_1_via")
         )
         self.chk_sync_gfa.setChecked(self._draft_sync_gfa)
         self.chk_sync_gfa.toggled.connect(lambda v: setattr(self, "_draft_sync_gfa", bool(v)))
         sec_auto.body.addWidget(self.chk_sync_gfa)
 
         btn_auto_can = button(
-            tr("Считать панель приборов 17 по CAN и адаптировать FFB", "Read 17 cluster over CAN & adapt FFB"),
+            tr("ui.bcm.read_17_cluster_over_can_adapt_ffb"),
             "PrimaryBtn",
             slot=self.action_read_cluster_and_adapt_ffb,
         )
@@ -1130,56 +1052,54 @@ class BcmScreen(UnitScreen):
 
         sec_st = self._compact_section(Section())
         sec_st.set_text(
-            tr("Защита компонентов (KS) и радиоканал FFB", "Component Protection (KS) & FFB status"),
-            tr(
-                "Диагностические параметры CP (0x03DE / 0x0440 / 0x02F9) и УВЧ-приёмника (0x0A65 / 0x1983 / 0x24A6).",
-                "Component Protection diagnostics (0x03DE / 0x0440 / 0x02F9) and UHF receiver (0x0A65 / 0x1983 / 0x24A6).",
-            ),
+            tr("ui.bcm.component_protection_ks_ffb_status"),
+            tr("ui.bcm.component_protection_diagnostics_0x03de_0x0440"),
         )
         cp_cnt = self._status.get("cp_mismatch_counter")
         if cp_cnt is not None:
             if self._status.get("cp_active_fault"):
-                sec_st.head.addWidget(status_readout(tr(f"CP активна (03DE={cp_cnt})", f"CP active (03DE={cp_cnt})"), "err"))
+                sec_st.head.addWidget(status_readout(tr("ui.bcm.cp_active_03de_cp_cnt", cp_cnt=cp_cnt), "err"))
             else:
-                sec_st.head.addWidget(status_readout(tr(f"CP в норме (03DE={cp_cnt})", f"CP OK (03DE={cp_cnt})"), "ok"))
+                sec_st.head.addWidget(status_readout(tr("ui.bcm.cp_ok_03de_cp_cnt", cp_cnt=cp_cnt), "ok"))
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(22)
         grid.setVerticalSpacing(6)
         last_slot = self._status.get("ffb_active_slot")
         last_slot_txt = (
-            tr("нет нажатий", "no press")
+            tr("ui.bcm.no_press")
             if last_slot in (None, 0xFF)
             else f"#{last_slot}"
         )
         pairs = [
             (
-                tr("СЧЁТЧИК ОШИБОК CP (0x03DE)", "CP MISMATCH (0x03DE)"),
-                f"{cp_cnt} " + (tr("(>= 31: DTC U110100)", "(>= 31: DTC U110100)") if self._status.get("cp_active_fault") else tr("(норма)", "(OK)"))
+                tr("ui.bcm.cp_mismatch_0x03de"),
+                f"{cp_cnt} " + (tr("ui.bcm.31_dtc_u110100") if self._status.get("cp_active_fault") else tr("ui.bcm.ok"))
                 if cp_cnt is not None
                 else "—",
             ),
             (
-                tr("СОСТОЯНИЕ IKA (0x0440)", "IKA STATE (0x0440)"),
-                (tr("Virgin (заводской)", "Virgin (factory)") if self._status.get("ika_virgin") else tr("Персонализирован", "Personalized"))
+                tr("common.ika_state_0x0440"),
+                (tr("ui.bcm.virgin_factory") if self._status.get("ika_virgin") else tr("common.personalized"))
                 if self._status.get("ika_virgin") is not None
                 else "—",
             ),
-            (tr("ВЫЗОВ KS ODIS (0x02F9)", "KS CHALLENGE (0x02F9)"), self._status.get("challenge_02f9") or "—"),
+            (tr("ui.bcm.ks_challenge_0x02f9"), self._status.get("challenge_02f9") or "—"),
             (
-                tr("ЧАСТОТА FFB (0x0A65)", "FFB FREQ (0x0A65)"),
+                tr("ui.bcm.ffb_freq_0x0a65"),
                 f"{self._status.get('freq_label')} (0x{int(self._status.get('freq_code', 3)):02X})" if self._status.get("rf_0a65_hex") else "—",
             ),
             (
-                tr("КЛЮЧИ FFB (0x1983)", "FFB STATUS (0x1983)"),
+                tr("ui.bcm.ffb_status_0x1983"),
                 tr(
-                    f"обучено {self._status.get('ffb_learned_count')}, последний: {last_slot_txt}",
-                    f"learned {self._status.get('ffb_learned_count')}, last: {last_slot_txt}",
+                    "ui.bcm.learned_ffb_learned_count_last_last_slot",
+                    ffb_learned_count=self._status.get('ffb_learned_count'),
+                    last_slot_txt=last_slot_txt,
                 )
                 if self._status.get("ffb_1983_hex")
                 else "—",
             ),
-            (tr("ПРОФИЛЬ ОЗУ", "RAM PROFILE"), str(self._profile.get("label") or self._profile.get("id") or "—")),
+            (tr("ui.bcm.ram_profile"), str(self._profile.get("label") or self._profile.get("id") or "—")),
         ]
         for idx, (k_txt, v_txt) in enumerate(pairs):
             r, c = divmod(idx, 3)
@@ -1211,7 +1131,7 @@ class BcmScreen(UnitScreen):
             sl.addStretch(1)
             sec_st.body.addWidget(strip)
 
-        btn_poll = button(tr("Опросить статус 09 BCM", "Poll 09 BCM status"), "PrimaryBtn", slot=self.action_read_status)
+        btn_poll = button(tr("ui.bcm.poll_09_bcm_status"), "PrimaryBtn", slot=self.action_read_status)
         btn_poll.setEnabled(not busy)
         btn_poll.setCursor(Qt.CursorShape.PointingHandCursor)
         sec_st.add_footer(btn_poll)
@@ -1220,11 +1140,8 @@ class BcmScreen(UnitScreen):
         # Learned FFB slots from NvM 0x05..0x19
         sec_slots = self._compact_section(Section())
         sec_slots.set_text(
-            tr("Слоты радиоключей FFB в NvM (0x05..0x19)", "FFB key slots in NvM (0x05..0x19)"),
-            tr(
-                "Серийные номера ключей (0x13..0x19) и скользящие счётчики (0x05..0x0B) из сессии разработки.",
-                "Key Serial IDs (0x13..0x19) and rolling counters (0x05..0x0B) from Development Session.",
-            ),
+            tr("ui.bcm.ffb_key_slots_nvm_0x05_0x19"),
+            tr("ui.bcm.key_serial_ids_0x13_0x19_rolling_counters"),
         )
         slots = self._status.get("ffb_slots") or []
         if slots:
@@ -1232,7 +1149,7 @@ class BcmScreen(UnitScreen):
             s_grid.setHorizontalSpacing(18)
             s_grid.setVerticalSpacing(4)
             for col, h_txt in enumerate(
-                (tr("СЛОТ", "SLOT"), tr("СЕРИЙНЫЙ ID (BE)", "SERIAL ID (BE)"), tr("СЧЁТЧИК НАЖАТИЙ", "ROLLING COUNTER"), tr("СОСТОЯНИЕ", "STATE"))
+                (tr("ui.bcm.slot"), tr("ui.bcm.serial_id_be"), tr("ui.bcm.rolling_counter"), tr("common.state_2"))
             ):
                 s_grid.addWidget(group_label(h_txt), 0, col)
             for r_idx, sl_item in enumerate(slots, start=1):
@@ -1244,13 +1161,13 @@ class BcmScreen(UnitScreen):
                 c2 = QLabel(f"{sl_item['rolling_counter']} (0x{sl_item['counter_hex']})" if sl_item["populated"] else "—")
                 c2.setFont(mono_font(11))
                 if sl_item.get("desynced"):
-                    st_lbl = status_readout(tr("рассинхронизирован", "desynced"), "warn")
+                    st_lbl = status_readout(tr("ui.bcm.desynced"), "warn")
                 elif sl_item["populated"] and sl_item.get("mask_synced"):
-                    st_lbl = status_readout(tr("синхронизирован", "synced"), "ok")
+                    st_lbl = status_readout(tr("ui.bcm.synced"), "ok")
                 elif sl_item["populated"]:
-                    st_lbl = status_readout(tr("обучен", "learned"), "info")
+                    st_lbl = status_readout(tr("common.learned"), "info")
                 else:
-                    st_lbl = status_readout(tr("пусто", "empty"), "muted")
+                    st_lbl = status_readout(tr("common.empty"), "muted")
                 s_grid.addWidget(c0, r_idx, 0, Qt.AlignmentFlag.AlignVCenter)
                 s_grid.addWidget(c1, r_idx, 1, Qt.AlignmentFlag.AlignVCenter)
                 s_grid.addWidget(c2, r_idx, 2, Qt.AlignmentFlag.AlignVCenter)
@@ -1259,7 +1176,7 @@ class BcmScreen(UnitScreen):
             sec_slots.body.addLayout(s_grid)
         else:
             lbl_e = QLabel(
-                tr("Нажмите «Опросить статус 09 BCM» для чтения слотов радиоключей из NvM.", "Click “Poll 09 BCM status” to read FFB slots from NvM.")
+                tr("ui.bcm.click_poll_09_bcm_status_read_ffb")
             )
             lbl_e.setObjectName("Hint")
             sec_slots.body.addWidget(lbl_e)
@@ -1271,27 +1188,26 @@ class BcmScreen(UnitScreen):
         busy = self.runner.is_busy
         sec = self._compact_section(Section())
         sec.set_text(
-            tr("Ошибки 09 BCM (UDS 19 02 / 14 FF FF FF)", "09 BCM fault codes (UDS 19 02 / 14 FF FF FF)"),
-            tr(
-                "Расшифровка по базе ODIS BV_CentrElectUDS, включая коды защиты компонентов U110100 и U110000.",
-                "Decoded via ODIS BV_CentrElectUDS, including Component Protection DTCs U110100 and U110000.",
-            ),
+            tr("ui.bcm.09_bcm_fault_codes_uds_19_02"),
+            tr("ui.bcm.decoded_via_odis_bv_centrelectuds_including"),
         )
         if self._dtcs is None:
-            lbl = QLabel(tr("Ошибки ещё не считывались.", "Fault codes have not been read yet."))
+            lbl = QLabel(tr("ui.bcm.fault_codes_have_not_been_read_yet"))
             lbl.setObjectName("Hint")
             sec.body.addWidget(lbl)
         elif not self._dtcs:
-            sec.head.addWidget(status_readout(tr("Ошибок нет", "No faults"), "ok"))
-            lbl = QLabel(tr("В памяти 09 BCM нет активных или сохранённых неисправностей.", "No active or stored fault codes in 09 BCM."))
+            sec.head.addWidget(status_readout(tr("common.no_faults"), "ok"))
+            lbl = QLabel(tr("ui.bcm.no_active_stored_fault_codes_09_bcm"))
             lbl.setObjectName("Hint")
             sec.body.addWidget(lbl)
         else:
             n_active = sum(1 for d in self._dtcs if d.get("active"))
             n_stored = len(self._dtcs) - n_active
             summary_txt = tr(
-                f"Найдено: {len(self._dtcs)} (активных: {n_active}, в памяти: {n_stored})",
-                f"Found: {len(self._dtcs)} ({n_active} active, {n_stored} stored)",
+                "ui.ars4b.diagnostics.found_dtcs_count_n_active_active_n",
+                dtcs_count=len(self._dtcs),
+                n_active=n_active,
+                n_stored=n_stored,
             )
             sec.head.addWidget(status_readout(summary_txt, "err" if n_active else "warn"))
 
@@ -1299,7 +1215,7 @@ class BcmScreen(UnitScreen):
             d_grid.setHorizontalSpacing(14)
             d_grid.setVerticalSpacing(6)
             for col, h_txt in enumerate(
-                (tr("КОД ODIS", "ODIS CODE"), tr("UDS", "UDS"), tr("СТАТУС", "STATUS"), tr("ОПИСАНИЕ", "DESCRIPTION"))
+                (tr("common.odis_code"), tr("common.uds"), tr("common.status"), tr("common.description"))
             ):
                 d_grid.addWidget(group_label(h_txt), 0, col)
             for idx, item in enumerate(self._dtcs, start=1):
@@ -1319,7 +1235,7 @@ class BcmScreen(UnitScreen):
                 c1.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
                 st_badge_txt = (
-                    tr("активна", "active") if is_active else tr("в памяти", "stored")
+                    tr("common.active") if is_active else tr("common.stored")
                 ) + (f" · {st_byte}" if st_byte else "")
                 c2 = status_readout(st_badge_txt, "err" if is_active else "warn")
                 if st_detail:
@@ -1345,8 +1261,8 @@ class BcmScreen(UnitScreen):
             d_grid.setColumnStretch(3, 1)
             sec.body.addLayout(d_grid)
 
-        btn_rd = button(tr("Прочитать ошибки", "Read fault codes"), "PrimaryBtn", slot=self.action_read_dtc)
-        btn_cl = button(tr("Стереть ошибки", "Clear fault codes"), "DangerBtn", slot=self.action_clear_dtc)
+        btn_rd = button(tr("common.read_fault_codes"), "PrimaryBtn", slot=self.action_read_dtc)
+        btn_cl = button(tr("common.clear_fault_codes"), "DangerBtn", slot=self.action_clear_dtc)
         for b in (btn_rd, btn_cl):
             b.setEnabled(not busy)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1479,10 +1395,7 @@ class BcmScreen(UnitScreen):
                 QMessageBox.information(
                     self,
                     "ContiTool",
-                    tr(
-                        "Дамп DataFlash панели приборов 17 FPK_E не открыт. Используйте «Считать панель приборов 17 по CAN и адаптировать FFB» или «Загрузить Dflash.bin…».",
-                        "No 17 FPK_E cluster DataFlash is open. Use “Read 17 cluster over CAN & adapt FFB” or “Load Dflash.bin…”.",
-                    ),
+                    tr("ui.bcm.no_17_fpk_e_cluster_dataflash_open"),
                 )
             return
         if force:
@@ -1514,10 +1427,7 @@ class BcmScreen(UnitScreen):
             QMessageBox.information(
                 self,
                 "ContiTool",
-                tr(
-                    "В рабочем пространстве не открыт дамп DataFlash панели приборов 17 FPK_E с ключом GFA (/1, EEL 0x6B).",
-                    "No 17 FPK_E DataFlash dump containing GFA (/1, EEL 0x6B) is currently loaded.",
-                ),
+                tr("ui.bcm.no_17_fpk_e_dataflash_dump_containing"),
             )
             return
         self._draft_new_gfa = gfa_hex.upper()
@@ -1527,10 +1437,7 @@ class BcmScreen(UnitScreen):
     def action_load_cluster_dflash_file(self) -> None:
         path_str, _ = QFileDialog.getOpenFileName(
             self,
-            tr(
-                "Выберите DataFlash (Dflash.bin / EelLogical.bin) панели приборов 17 FPK_E / Kombi",
-                "Select 17 FPK_E / Kombi DataFlash (Dflash.bin / EelLogical.bin)",
-            ),
+            tr("ui.bcm.select_17_fpk_e_kombi_dataflash_dflash"),
             str(Path.cwd()),
             "Binary (*.bin *.raw);;All Files (*)",
         )
@@ -1542,10 +1449,7 @@ class BcmScreen(UnitScreen):
                 QMessageBox.warning(
                     self,
                     "ContiTool",
-                    tr(
-                        "Выбранный файл не распознан как DataFlash панели приборов 17 FPK_E (64 КиБ) или 17 Kombi VDD (64 / 32 КиБ / EEL 9 533 / 8 334 Б).",
-                        "The selected file is not a recognised 17 FPK_E (64 KiB) or 17 Kombi VDD (64 / 32 KiB / EEL 9,533 / 8,334 B) cluster DataFlash dump.",
-                    ),
+                    tr("ui.bcm.selected_file_not_recognised_17_fpk_e"),
                 )
                 return
             freq = int(self._status.get("freq_code", self._draft_ffb_freq))
@@ -1583,7 +1487,7 @@ class BcmScreen(UnitScreen):
         txt_path = str(res.get("report_txt_path") or "")
         if txt_path:
             self._last_report_path = txt_path
-            self.note.emit(tr(f"Отчёт 09 BCM сохранён: {txt_path}", f"09 BCM report saved: {txt_path}"))
+            self.note.emit(tr("can.bcm.09_bcm_report_saved_txt_path", txt_path=txt_path))
 
     def action_read_all(self) -> None:
         if self.runner.is_busy or not ensure_ready(self.conn, self):
@@ -1594,7 +1498,7 @@ class BcmScreen(UnitScreen):
         via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
         gen = self._session_gen
         self.runner.run_task(
-            tr("Опрос 09 BCM (паспорт, статус, радиоключи FFB, ошибки)", "Polling 09 BCM (passport, status, FFB keys, DTCs)"),
+            tr("ui.bcm.polling_09_bcm_passport_status_ffb_keys"),
             lambda rep: can_bcm_read_all(
                 port,
                 interface=iface,
@@ -1649,7 +1553,7 @@ class BcmScreen(UnitScreen):
         via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
         gen = self._session_gen
         self.runner.run_task(
-            tr("Опрос паспорта и статуса 09 BCM (UDS 0x70E)", "Polling 09 BCM passport & status (UDS 0x70E)"),
+            tr("ui.bcm.polling_09_bcm_passport_status_uds_0x70e"),
             lambda rep: can_bcm_status(
                 port,
                 interface=iface,
@@ -1693,7 +1597,7 @@ class BcmScreen(UnitScreen):
         via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
         gen = self._session_gen
         self.runner.run_task(
-            tr("Чтение GFA из 09 BCM (WFS Job 5 + XCP)", "Reading GFA from 09 BCM (WFS Job 5 + XCP)"),
+            tr("ui.bcm.reading_gfa_09_bcm_wfs_job_5"),
             lambda rep: can_bcm_read_gfa(
                 port,
                 interface=iface,
@@ -1720,7 +1624,7 @@ class BcmScreen(UnitScreen):
         via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
         gen = self._session_gen
         self.runner.run_task(
-            tr("Чтение IKA + GFA из 09 BCM (WFS Ch 3 + XCP)", "Reading IKA + GFA from 09 BCM (WFS Ch 3 + XCP)"),
+            tr("ui.bcm.reading_ika_gfa_09_bcm_wfs_ch"),
             lambda rep: can_bcm_read_keys(
                 port,
                 interface=iface,
@@ -1766,7 +1670,7 @@ class BcmScreen(UnitScreen):
     def action_export_keys_json(self) -> None:
         path_str, _ = QFileDialog.getSaveFileName(
             self,
-            tr("Сохранить данные 09 BCM в JSON", "Save 09 BCM data to JSON"),
+            tr("ui.bcm.save_09_bcm_data_json"),
             str(self.conn.out_dir / f"bcm_{self.part_number.replace(' ', '_')}_keys.json"),
             "JSON (*.json)",
         )
@@ -1785,9 +1689,9 @@ class BcmScreen(UnitScreen):
         try:
             Path(path_str).write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         except OSError as exc:
-            QMessageBox.warning(self, tr("Ошибка сохранения", "Save error"), str(exc))
+            QMessageBox.warning(self, tr("common.save_error"), str(exc))
             return
-        self.note.emit(tr(f"Данные 09 BCM сохранены: {path_str}", f"09 BCM data saved: {path_str}"))
+        self.note.emit(tr("ui.bcm.09_bcm_data_saved_path_str", path_str=path_str))
 
     def action_write_keys(self, *, include_ika: bool) -> None:
         if self.runner.is_busy or not ensure_ready(self.conn, self):
@@ -1817,15 +1721,15 @@ class BcmScreen(UnitScreen):
             QMessageBox.warning(
                 self,
                 "ContiTool",
-                tr("Укажите текущий IKA блока 09 BCM (или нажмите «Считать IKA + GFA»).", "Enter the current 09 BCM IKA (or click “Read IKA + GFA”)."),
+                tr("ui.bcm.enter_current_09_bcm_ika_click_read"),
             )
             return
         cur_ok, cur_ika = self._parse_hex_field(cur_ika_raw, 16, allow_empty=False)
         if not cur_ok:
             QMessageBox.warning(
                 self,
-                tr("Некорректный текущий IKA", "Invalid current IKA"),
-                tr("Текущий IKA должен содержать ровно 32 hex-символа (16 байт).", "Current IKA must contain exactly 32 hex characters (16 bytes)."),
+                tr("common.invalid_current_ika"),
+                tr("ui.bcm.current_ika_must_contain_exactly_32_hex"),
             )
             return
         if include_ika:
@@ -1833,15 +1737,15 @@ class BcmScreen(UnitScreen):
                 QMessageBox.warning(
                     self,
                     "ContiTool",
-                    tr("Укажите новый IKA (32 hex) для DID 0x00BE.", "Enter the new IKA (32 hex) for DID 0x00BE."),
+                    tr("ui.bcm.enter_new_ika_32_hex_did_0x00be"),
                 )
                 return
             new_ika_ok, new_ika = self._parse_hex_field(new_ika_raw, 16, allow_empty=False)
             if not new_ika_ok:
                 QMessageBox.warning(
                     self,
-                    tr("Некорректный новый IKA", "Invalid new IKA"),
-                    tr("Новый IKA (DID 0x00BE) должен содержать ровно 32 hex-символа (16 байт).", "New IKA (DID 0x00BE) must contain exactly 32 hex characters (16 bytes)."),
+                    tr("common.invalid_new_ika"),
+                    tr("ui.bcm.new_ika_did_0x00be_must_contain_exactly"),
                 )
                 return
         else:
@@ -1850,40 +1754,27 @@ class BcmScreen(UnitScreen):
             QMessageBox.warning(
                 self,
                 "ContiTool",
-                tr(
-                    "Укажите целевой GFA (32 hex) для DID 0x00BD. Запись нового IKA (00BE) автоматически стирает GFA в BCM, поэтому GFA обязателен.",
-                    "Enter the target GFA (32 hex) for DID 0x00BD. Writing a new IKA (00BE) automatically erases GFA in BCM, so GFA is required.",
-                ),
+                tr("ui.bcm.enter_target_gfa_32_hex_did_0x00bd"),
             )
             return
         gfa_ok, new_gfa = self._parse_hex_field(new_gfa_raw, 16, allow_empty=False)
         if not gfa_ok:
             QMessageBox.warning(
                 self,
-                tr("Некорректный GFA", "Invalid GFA"),
-                tr("Целевой GFA (DID 0x00BD) должен содержать ровно 32 hex-символа (16 байт).", "Target GFA (DID 0x00BD) must contain exactly 32 hex characters (16 bytes)."),
+                tr("common.invalid_gfa"),
+                tr("ui.bcm.target_gfa_did_0x00bd_must_contain_exactly"),
             )
             return
 
         confirm_body = (
-            tr(
-                f"Записать новый IKA (2E 00BE) и групповой ключ GFA (2E 00BD) в NvM блока 09 BCM?\n\n"
-                f"Новый IKA: {new_ika}\nНовый GFA: {new_gfa}\n\n"
-                "Запись 00BE изменяет активный ключ шифрования BCM — обязательно сохраните новый IKA!",
-                f"Write new IKA (2E 00BE) and group key GFA (2E 00BD) to 09 BCM NvM?\n\n"
-                f"New IKA: {new_ika}\nNew GFA: {new_gfa}\n\n"
-                "Writing 00BE changes the BCM's active encryption key — make sure you save the new IKA!",
-            )
+            tr("ui.bcm.write_new_ika_2e_00be_group_key", new_ika=new_ika, new_gfa=new_gfa)
             if include_ika
-            else tr(
-                f"Записать групповой ключ GFA (2E 00BD) в NvM блока 09 BCM?\n\nНовый GFA: {new_gfa}",
-                f"Write group key GFA (2E 00BD) to 09 BCM NvM?\n\nNew GFA: {new_gfa}",
-            )
+            else tr("ui.bcm.write_group_key_gfa_2e_00bd_09", new_gfa=new_gfa)
         )
         if (
             QMessageBox.question(
                 self,
-                tr("Подтверждение записи в 09 BCM", "Confirm 09 BCM NvM Write"),
+                tr("ui.bcm.confirm_09_bcm_nvm_write"),
                 confirm_body,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
@@ -1900,7 +1791,7 @@ class BcmScreen(UnitScreen):
         via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
         gen = self._session_gen
         self.runner.run_task(
-            tr("Запись ключей CP (2E 00BE / 00BD) в 09 BCM", "Writing CP keys (2E 00BE / 00BD) to 09 BCM"),
+            tr("ui.bcm.writing_cp_keys_2e_00be_00bd_09"),
             lambda rep: can_bcm_write_keys(
                 port,
                 current_ika=cur_ika,
@@ -1962,24 +1853,24 @@ class BcmScreen(UnitScreen):
         if not gfa_ok:
             QMessageBox.warning(
                 self,
-                tr("Некорректный GFA", "Invalid GFA"),
-                tr("GFA блока 09 BCM должен содержать ровно 32 hex-символа (16 байт) либо быть пустым.", "09 BCM GFA must contain exactly 32 hex characters (16 bytes) or be left blank."),
+                tr("common.invalid_gfa"),
+                tr("ui.bcm.09_bcm_gfa_must_contain_exactly_32"),
             )
             return
         kc_ok, kc_txt = self._parse_hex_field(kc_raw, 16, allow_empty=True)
         if not kc_ok:
             QMessageBox.warning(
                 self,
-                tr("Некорректный K_c", "Invalid K_c"),
-                tr("Мастер-ключ K_c должен содержать ровно 32 hex-символа (16 байт) либо быть пустым.", "Master key K_c must contain exactly 32 hex characters (16 bytes) or be left blank."),
+                tr("ui.bcm.invalid_k_c"),
+                tr("ui.bcm.master_key_k_c_must_contain_exactly"),
             )
             return
         kffb_ok, kffb_txt = self._parse_hex_field(kffb_raw, 16, allow_empty=True)
         if not kffb_ok:
             QMessageBox.warning(
                 self,
-                tr("Некорректный K_ffb", "Invalid K_ffb"),
-                tr("Секрет радиоканала K_ffb должен содержать ровно 32 hex-символа (16 байт) либо быть пустым.", "FFB secret K_ffb must contain exactly 32 hex characters (16 bytes) or be left blank."),
+                tr("ui.bcm.invalid_k_ffb"),
+                tr("ui.bcm.ffb_secret_k_ffb_must_contain_exactly"),
             )
             return
 
@@ -1987,10 +1878,7 @@ class BcmScreen(UnitScreen):
             QMessageBox.warning(
                 self,
                 "ContiTool",
-                tr(
-                    "Укажите мастер-ключ K_c (или K_ffb), либо нажмите «Считать панель приборов 17 по CAN и адаптировать FFB».",
-                    "Enter K_c (or K_ffb), or click “Read 17 cluster over CAN & adapt FFB”.",
-                ),
+                tr("ui.bcm.enter_k_c_k_ffb_click_read"),
             )
             return
 
@@ -2003,10 +1891,7 @@ class BcmScreen(UnitScreen):
                 QMessageBox.warning(
                     self,
                     "ContiTool",
-                    tr(
-                        f"Слот #{idx}: серийный ID ключа должен содержать ровно 8 корректных hex-символов (4 байта).",
-                        f"Slot #{idx}: Serial ID must be exactly 8 valid hex characters (4 bytes).",
-                    ),
+                    tr("ui.bcm.slot_idx_serial_id_must_be_exactly", idx=idx),
                 )
                 return
             if not ser_hex:
@@ -2024,7 +1909,7 @@ class BcmScreen(UnitScreen):
             QMessageBox.warning(
                 self,
                 "ContiTool",
-                tr("Выберите хотя бы один слот с заполненным серийным ID.", "Select at least one key slot with a Serial ID."),
+                tr("ui.bcm.select_least_one_key_slot_serial_id"),
             )
             return
 
@@ -2032,14 +1917,11 @@ class BcmScreen(UnitScreen):
         if (
             QMessageBox.question(
                 self,
-                tr("Адаптация радиоключей FFB", "Adapt FFB Remote Keys"),
+                tr("ui.bcm.adapt_ffb_remote_keys"),
                 tr(
-                    f"Перезаписать слоты радиоключей FFB в DFLASH блока 09 BCM (WFS Ch 3: 80 01 + 80 02)?\n\n"
-                    f"Выбрано ключей: {len(keys_list)} ({serial_summary}).\n"
-                    "Предыдущие слоты FFB в BCM будут заменены выбранным списком.",
-                    f"Overwrite FFB remote key slots in 09 BCM DFLASH (WFS Ch 3: 80 01 + 80 02)?\n\n"
-                    f"Selected keys: {len(keys_list)} ({serial_summary}).\n"
-                    "Existing FFB slots in BCM will be replaced by this list.",
+                    "ui.bcm.overwrite_ffb_remote_key_slots_09_bcm",
+                    keys_list_count=len(keys_list),
+                    serial_summary=serial_summary,
                 ),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
@@ -2056,7 +1938,7 @@ class BcmScreen(UnitScreen):
         via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
         gen = self._session_gen
         self.runner.run_task(
-            tr("Адаптация радиоключей FFB (WFS Ch 3: 80 01 + 80 02)", "Adapting FFB remote keys (WFS Ch 3: 80 01 + 80 02)"),
+            tr("ui.bcm.adapting_ffb_remote_keys_wfs_ch_3"),
             lambda rep: can_bcm_adapt_ffb(
                 port,
                 gfa=gfa_txt or None,
@@ -2101,37 +1983,32 @@ class BcmScreen(UnitScreen):
         if not gfa_ok:
             QMessageBox.warning(
                 self,
-                tr("Некорректный GFA", "Invalid GFA"),
-                tr("GFA блока 09 BCM должен содержать ровно 32 hex-символа (16 байт) либо быть пустым.", "09 BCM GFA must contain exactly 32 hex characters (16 bytes) or be left blank."),
+                tr("common.invalid_gfa"),
+                tr("ui.bcm.09_bcm_gfa_must_contain_exactly_32"),
             )
             return
         kc_ok, kc_txt = self._parse_hex_field(kc_raw, 16, allow_empty=True)
         if not kc_ok:
             QMessageBox.warning(
                 self,
-                tr("Некорректный K_c", "Invalid K_c"),
-                tr("Мастер-ключ K_c должен содержать ровно 32 hex-символа (16 байт) либо быть пустым.", "Master key K_c must contain exactly 32 hex characters (16 bytes) or be left blank."),
+                tr("ui.bcm.invalid_k_c"),
+                tr("ui.bcm.master_key_k_c_must_contain_exactly"),
             )
             return
         kffb_ok, kffb_clean = self._parse_hex_field(kffb_raw, 16, allow_empty=True)
         if not kffb_ok:
             QMessageBox.warning(
                 self,
-                tr("Некорректный K_ffb", "Invalid K_ffb"),
-                tr("Секрет радиоканала K_ffb должен содержать ровно 32 hex-символа (16 байт) либо быть пустым.", "FFB secret K_ffb must contain exactly 32 hex characters (16 bytes) or be left blank."),
+                tr("ui.bcm.invalid_k_ffb"),
+                tr("ui.bcm.ffb_secret_k_ffb_must_contain_exactly"),
             )
             return
 
         if (
             QMessageBox.question(
                 self,
-                tr("Очистка всех радиоключей FFB", "Clear All FFB Remote Keys"),
-                tr(
-                    "Очистить ВСЕ обученные радиоключи FFB в DFLASH блока 09 BCM (команда WFS 80 02 00)?\n"
-                    "После этого кнопки на пультах перестанут открывать/закрывать автомобиль до повторной адаптации.",
-                    "Erase ALL learned FFB remote keys in 09 BCM DFLASH (WFS 80 02 00)?\n"
-                    "Key fob buttons will stop locking/unlocking the car until re-adapted.",
-                ),
+                tr("ui.bcm.clear_all_ffb_remote_keys"),
+                tr("ui.bcm.erase_all_learned_ffb_remote_keys_09"),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -2147,7 +2024,7 @@ class BcmScreen(UnitScreen):
         via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
         gen = self._session_gen
         self.runner.run_task(
-            tr("Очистка всех слотов радиоключей FFB (80 02 00)", "Clearing all FFB remote key slots (80 02 00)"),
+            tr("ui.bcm.clearing_all_ffb_remote_key_slots_80"),
             lambda rep: can_bcm_adapt_ffb(
                 port,
                 gfa=gfa_txt or None,
@@ -2170,25 +2047,14 @@ class BcmScreen(UnitScreen):
         if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
         sync_gfa = self._draft_sync_gfa
-        sync_note_ru = (
-            "\nТакже будет синхронизирован ключ GFA блока BCM по данным панели 17 (2E 00BD)."
-            if sync_gfa
-            else ""
-        )
-        sync_note_en = (
-            "\nBCM GFA will also be synchronized from cluster 17 (2E 00BD)."
-            if sync_gfa
-            else ""
-        )
+        sync_note = (tr("ui.bcm.bcm_gfa_will_also_be_synchronized_cluster") if sync_gfa else '')
         if (
             QMessageBox.question(
                 self,
-                tr("Адаптация FFB по данным панели 17", "Read 17 Cluster & Adapt FFB"),
+                tr("ui.bcm.read_17_cluster_adapt_ffb"),
                 tr(
-                    "Считать ключи и транспондеры из панели приборов 17 по CAN и перезаписать слоты радиоключей FFB в DFLASH блока 09 BCM (WFS Ch 3: 80 01 + 80 02)?"
-                    + sync_note_ru,
-                    "Read keys and transponders from instrument cluster 17 over CAN and overwrite FFB remote key slots in 09 BCM DFLASH (WFS Ch 3: 80 01 + 80 02)?"
-                    + sync_note_en,
+                    "ui.bcm.read_keys_transponders_instrument_cluster_17_over",
+                    sync_note=sync_note,
                 ),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
@@ -2205,7 +2071,7 @@ class BcmScreen(UnitScreen):
         via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
         gen = self._session_gen
         self.runner.run_task(
-            tr("Чтение 17 FPK_E по CAN и адаптация FFB в 09 BCM", "Reading 17 FPK_E over CAN and adapting FFB in 09 BCM"),
+            tr("ui.bcm.reading_17_fpk_e_over_can_adapting"),
             lambda rep: can_bcm_adapt_ffb_from_cluster(
                 port,
                 fpke_dflash=None,
@@ -2252,7 +2118,7 @@ class BcmScreen(UnitScreen):
         via_gw = self._via_gateway
         gen = self._session_gen
         self.runner.run_task(
-            tr("Чтение ошибок 09 BCM (19 02)", "Reading 09 BCM fault codes (19 02)"),
+            tr("ui.bcm.reading_09_bcm_fault_codes_19_02"),
             lambda rep: can_uds_read_dtc(
                 port,
                 tx_id=BCM_UDS_TX_ID,
@@ -2272,7 +2138,7 @@ class BcmScreen(UnitScreen):
         via_gw = self._via_gateway
         gen = self._session_gen
         self.runner.run_task(
-            tr("Сброс ошибок 09 BCM (14 FF FF FF)", "Clearing 09 BCM fault codes (14 FF FF FF)"),
+            tr("ui.bcm.clearing_09_bcm_fault_codes_14_ff"),
             lambda rep: can_uds_clear_dtc(
                 port,
                 tx_id=BCM_UDS_TX_ID,

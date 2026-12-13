@@ -27,8 +27,8 @@ class ProblemReportDialog(Dialog):
         what = failure.title or "ContiTool"
         super().__init__(
             parent,
-            tr("Отчёт о проблеме", "Report a problem"),
-            tr(f"Не удалось выполнить операцию «{what}».", f"“{what}” failed.") if failure.message else "",
+            tr("ui.dialog.problem_report.report_problem"),
+            tr("ui.dialog.problem_report.what_failed", what=what) if failure.message else "",
         )
         self.failure, self.conn, self.log_text, self.dumps = failure, conn, log_text, dumps or {}
         self.report_path: Path | None = None
@@ -41,29 +41,14 @@ class ProblemReportDialog(Dialog):
             set_tone(err, "err")
             self.body.addWidget(err)
         self.body.addWidget(hint(tr(
-            "ContiTool сохранит ZIP с журналом операции и сведениями о системе, затем откроет страницу GitHub. "
-            "Опишите, как повторить ошибку, и приложите архив к обращению.",
-            "ContiTool saves a ZIP with the operation log and system details, then opens GitHub. "
-            "Describe how to reproduce the problem and attach the ZIP to the issue.",
+            "ui.dialog.problem_report.contitool_saves_zip_operation_log_system_details",
         )))
         note = Callout("warn")
-        note.label.setText(tr(
-            "<b>Проверьте архив перед публикацией.</b> Журналы могут содержать идентификаторы блока. "
-            "По умолчанию дампы не прикладываются. В отчёте без дампов ключи автомобиля удаляются или маскируются. "
-            "Отправляйте отчёты только через GitHub Issues.",
-            "<b>Review the ZIP before posting.</b> Logs may contain ECU identifiers. "
-            "Memory dumps are excluded by default. In reports without dumps, vehicle keys are stripped/masked. "
-            "Use GitHub Issues to report problems.",
-        ))
+        note.label.setText(tr("ui.dialog.problem_report.review_zip_before_posting_logs_may_contain"))
         self.body.addWidget(note)
-        self.chk_dumps = QCheckBox(tr("Приложить дампы памяти", "Attach the memory dumps"))
+        self.chk_dumps = QCheckBox(tr("ui.dialog.problem_report.attach_memory_dumps"))
         self.body.addWidget(self.chk_dumps)
-        dumps_note = hint(tr(
-            "В дампах могут быть VIN, FAZIT, VCRN и ключи автомобиля. Приложите их только в том случае, "
-            "если без них нельзя воспроизвести ошибку.",
-            "Dumps may contain the VIN, FAZIT, VCRN and vehicle keys. Attach them only if they are essential "
-            "to reproduce the problem.",
-        ))
+        dumps_note = hint(tr("ui.dialog.problem_report.dumps_may_contain_vin_fazit_vcrn_vehicle"))
         dumps_note.setWordWrap(True)
         self.body.addWidget(dumps_note)
         self.lbl_status = hint()
@@ -71,22 +56,22 @@ class ProblemReportDialog(Dialog):
         self.lbl_status.hide()
         self.body.addWidget(self.lbl_status)
 
-        self.btn_create = button(tr("Сохранить отчёт…", "Save report…"), "PrimaryBtn", slot=self.create)
-        self.finish(button(tr("Скопировать текст", "Copy text"), "GhostBtn", slot=self.copy_text),
-                    ok=self.btn_create, cancel_text=tr("Закрыть", "Close"))
+        self.btn_create = button(tr("ui.dialog.problem_report.save_report"), "PrimaryBtn", slot=self.create)
+        self.finish(button(tr("ui.dialog.problem_report.copy_text"), "GhostBtn", slot=self.copy_text),
+                    ok=self.btn_create, cancel_text=tr("common.close"))
 
     def _env(self) -> dict[str, str]:
         return environment(self.conn.interface, self.conn.port, self.conn.title)
 
     def copy_text(self) -> None:
         QGuiApplication.clipboard().setText(issue_body(self.failure, self._env(), self.log_text))
-        self._status(tr("Текст скопирован в буфер обмена.", "Text copied to the clipboard."))
+        self._status(tr("ui.dialog.problem_report.text_copied_clipboard"))
 
     def create(self, dest: Path | None = None, *, open_browser: bool = True) -> Path | None:
         if dest is None:
             stamp = time.strftime("%Y%m%d_%H%M%S")
             chosen, _f = QFileDialog.getSaveFileName(
-                self, tr("Сохранить отчёт", "Save report"), str(self.conn.out_dir / f"contitool_report_{stamp}.zip"), "ZIP (*.zip)"
+                self, tr("ui.dialog.problem_report.save_report_2"), str(self.conn.out_dir / f"contitool_report_{stamp}.zip"), "ZIP (*.zip)"
             )
             if not chosen:
                 return None
@@ -97,7 +82,7 @@ class ProblemReportDialog(Dialog):
             self.report_path = build_report_zip(dest, self.failure, env, self.log_text, self.conn.out_dir,
                                                 dumps=self.dumps if self.chk_dumps.isChecked() else None)
         except OSError as exc:
-            self._status(tr(f"Не удалось сохранить архив: {exc}", f"Could not save the archive: {exc}"), "err")
+            self._status(tr("ui.dialog.problem_report.could_not_save_archive_exc", exc=exc), "err")
             return None
         finally:
             QApplication.restoreOverrideCursor()
@@ -105,13 +90,14 @@ class ProblemReportDialog(Dialog):
         dest_html = html.escape(str(dest))
         if size > GITHUB_ATTACH_LIMIT:
             self._status(tr(
-                f"Архив сохранён: {dest_html}<br>Он {size / 2**20:.0f} МБ, а GitHub принимает до 25 МБ — создайте отчёт без дампов.",
-                f"Archive saved: {dest_html}<br>It is {size / 2**20:.0f} MB and GitHub takes up to 25 MB — create the report without dumps.",
+                "ui.dialog.problem_report.archive_saved_dest_html_it_size_mb",
+                dest_html=dest_html,
+                size=f'{size / 2 ** 20:.0f}',
             ), "warn")
         else:
             self._status(tr(
-                f"Архив сохранён в {dest_html}<br>Перетащите файл в описание обращения на GitHub.",
-                f"Archive saved and selected in its folder: {dest_html}<br>Drag it into the issue description on the GitHub page that opened.",
+                "ui.dialog.problem_report.archive_saved_selected_its_folder_dest_html",
+                dest_html=dest_html,
             ), "ok")
         if open_browser:
             QDesktopServices.openUrl(QUrl(issue_url(self.failure, env, self.log_text)))

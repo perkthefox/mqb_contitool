@@ -12,7 +12,7 @@ from contitool.gui import icons, motion
 from contitool.gui.ars4b.fields import compact_section
 from contitool.gui.widgets.fields import WrappingComboBox, field_box
 from contitool.gui.widgets.page import Section, button, hint
-from contitool.i18n import tr
+from contitool.i18n import localized, tr
 
 if TYPE_CHECKING:
     from contitool.gui.screens.ars4b import Ars4bScreen
@@ -20,33 +20,27 @@ if TYPE_CHECKING:
 
 def build_settings(screen: Ars4bScreen) -> Section:
     sec_patch = compact_section(
-        tr("Защита и функции радара", "Protection and radar features"),
-        tr(
-            "Здесь показан выбранный набор. Текущие данные радара — на вкладке «Обзор».",
-            "This is your selection. See Overview for data read from the radar.",
-        ),
+        tr("ui.ars4b.settings.protection_radar_features"),
+        tr("ui.ars4b.settings.selection_see_overview_data_read_radar"),
     )
     # Simple checkboxes: CP OFF + Keep SWaP (stacked so narrow windows never clip)
     chk_col = QVBoxLayout()
     chk_col.setContentsMargins(0, 2, 0, 2)
     chk_col.setSpacing(5)
     screen.chk_cp_off = QCheckBox(
-        tr("Отключить защиту компонентов (CP OFF)", "Disable component protection (CP OFF)")
+        tr("ui.ars4b.settings.disable_component_protection_cp_off")
     )
     screen.chk_cp_off.setChecked(screen.options.cp_off)
     screen.chk_cp_off.toggled.connect(lambda v: setattr(screen.options, "cp_off", bool(v)))
 
     screen.chk_suppress_cp_errors = QCheckBox(
-        tr(
-            "Погасить ошибки автомата CP (U110000 / U110100 / U111400)",
-            "Suppress CP automaton fault codes (U110000 / U110100 / U111400)",
-        )
+        tr("ui.ars4b.settings.suppress_cp_automaton_fault_codes_u110000_u110100")
     )
     screen.chk_suppress_cp_errors.setChecked(screen.options.suppress_cp_errors)
     screen.chk_suppress_cp_errors.toggled.connect(lambda v: setattr(screen.options, "suppress_cp_errors", bool(v)))
 
     screen.chk_swap_keep = QCheckBox(
-        tr("Не трогать SWaP (оставить текущие лицензии)", "Do not touch SWaP (keep current licenses)")
+        tr("ui.ars4b.settings.do_not_touch_swap_keep_current_licenses")
     )
     screen.chk_swap_keep.setChecked(screen.options.swap_keep)
     screen.chk_swap_keep.toggled.connect(lambda checked: _on_keep_toggled(screen, checked))
@@ -58,7 +52,7 @@ def build_settings(screen: Ars4bScreen) -> Section:
     _add_group_settings(screen, sec_patch)
     btn_auto = screen._register_can_btn(
         button(
-            tr("Деактивировать CP / SWaP…", "Deactivate CP / activate SWaP…"),
+            tr("ui.ars4b.settings.deactivate_cp_activate_swap"),
             "PrimaryBtn",
             slot=screen.action_read_patch_flash,
         ),
@@ -67,14 +61,14 @@ def build_settings(screen: Ars4bScreen) -> Section:
     )
     btn_patch_flash_odx = screen._register_can_btn(
         button(
-            tr("Патч и прошивка ODX…", "Patch & flash ODX…"),
+            tr("ui.ars4b.settings.patch_flash_odx"),
             slot=screen.action_choose_and_patch_flash_file,
         ),
         needs_xcp=True,
         needs_flash_write=True,
     )
     btn_pick_offline = button(
-        tr("Патч в .bin…", "Patch to .bin…"),
+        tr("ui.ars4b.settings.patch_bin"),
         slot=screen.action_choose_and_patch_file,
     )
     sec_patch.add_footer(btn_auto, btn_patch_flash_odx, btn_pick_offline)
@@ -84,20 +78,15 @@ def build_settings(screen: Ars4bScreen) -> Section:
 def _add_group_settings(screen: Ars4bScreen, section: Section) -> None:
     screen.cmb_swap_preset = WrappingComboBox()
     for pr in ARS4B_SWAP_PRESETS:
-        screen.cmb_swap_preset.addItem(tr(pr["title_ru"], pr["title_en"]), pr["id"])
-    screen.cmb_swap_preset.addItem(tr("Свой набор", "Custom selection"), "custom")
+        screen.cmb_swap_preset.addItem(localized(pr['title_ru'], pr['title_en']), pr["id"])
+    screen.cmb_swap_preset.addItem(tr("ui.ars4b.settings.custom_selection"), "custom")
     screen.cmb_swap_preset.currentIndexChanged.connect(
         lambda _i, c=screen.cmb_swap_preset: _on_preset_changed(screen, str(c.currentData() or "custom"))
     )
     cell_preset, _ = field_box(
-        tr("Набор функций SWaP / FeC", "SWaP / FeC preset"),
+        tr("ui.ars4b.settings.swap_fec_preset"),
         screen.cmb_swap_preset,
-        tip=tr(
-            "Выберите готовый пакет под комплектацию автомобиля или настройте каждую из 4 групп FeC ниже. "
-            "Если в машине нет навигации MIB, выбирайте пресет «без pACC», чтобы не висела ошибка B163002.",
-            "Pick a preset matching the car's equipment or customize each of the 4 FeC groups below. "
-            "For cars without MIB navigation, pick a 'without pACC' preset to avoid fault B163002.",
-        ),
+        tip=tr("ui.ars4b.settings.pick_preset_matching_cars_equipment_customize_each"),
     )
     section.body.addWidget(cell_preset)
 
@@ -109,13 +98,13 @@ def _add_group_settings(screen: Ars4bScreen, section: Section) -> None:
     for g_idx, g_meta in enumerate(ARS4B_SWAP_GROUPS):
         cmb_g = WrappingComboBox()
         for var_code, (_fsid_int, ru_lbl, en_lbl) in g_meta["variants"].items():
-            cmb_g.addItem(tr(ru_lbl, en_lbl), int(var_code))
+            cmb_g.addItem(localized(ru_lbl, en_lbl), int(var_code))
         cmb_g.currentIndexChanged.connect(
             lambda _i, gi=g_idx, c=cmb_g: _on_group_changed(screen, gi, int(c.currentData() or 0))
         )
         screen._swap_group_combos.append(cmb_g)
         cell_g, _ = field_box(
-            tr(g_meta["title_ru"], g_meta["title_en"]),
+            localized(g_meta['title_ru'], g_meta['title_en']),
             cmb_g,
         )
         group_layout.addWidget(cell_g)
@@ -123,7 +112,7 @@ def _add_group_settings(screen: Ars4bScreen, section: Section) -> None:
     screen._selection_summary = hint()
     screen._selection_summary.setWordWrap(False)
     _sync_group_controls(screen)
-    toggle = button(tr("Отдельные группы", "Individual groups"), "DisclosureBtn")
+    toggle = button(tr("ui.ars4b.settings.individual_groups"), "DisclosureBtn")
     toggle.setCheckable(True)
     toggle.setChecked("groups" in screen._expanded_sections)
 
@@ -163,13 +152,13 @@ def _sync_group_controls(screen: Ars4bScreen) -> None:
         control.setToolTip(control.currentText())
 
     if screen.options.swap_keep:
-        caption = tr("Без изменений", "Unchanged")
+        caption = tr("ui.ars4b.settings.unchanged")
     else:
         values = ars4b_describe_swap_groups(groups)
         codes = ", ".join(row["fsid_short"][-4:] for row in values if row["active"])
-        caption = tr("Выбранные FeC", "Selected FeCs") + "  " + (codes or tr("нет", "none"))
+        caption = tr("ui.ars4b.settings.selected_fecs") + "  " + (codes or tr("common.none"))
     screen._selection_summary.setText(caption)
-    screen._selection_summary.setToolTip(tr("Значения групп", "Group values") + f"  {groups}")
+    screen._selection_summary.setToolTip(tr("ui.ars4b.settings.group_values") + f"  {groups}")
 
 
 def _on_keep_toggled(screen: Ars4bScreen, checked: bool) -> None:

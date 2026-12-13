@@ -27,10 +27,7 @@ def compact_section(sec: Section) -> Section:
 def empty_dflash_callout(lay: QVBoxLayout) -> None:
     empty = Callout("info")
     empty.label.setText(
-        tr(
-            "Дамп <b>DataFlash</b> ещё не загружен. Перейдите в раздел <b>«Чтение памяти»</b> и нажмите <b>«Считать блок»</b>.",
-            "No <b>DataFlash</b> dump is loaded yet. Open <b>“Memory read”</b> and click <b>“Read the ECU”</b>.",
-        )
+        tr("ui.cluster.fields.no_dataflash_dump_loaded_yet_open_memory")
     )
     lay.addWidget(empty)
 
@@ -40,7 +37,7 @@ def bind_hex_validator(ed: QLineEdit, badge: QLabel, expected_bytes: int, *, all
         raw = "".join(txt.split()).replace("0x", "").replace("0X", "")
         if not raw:
             set_tone(ed, "")
-            badge.setText(tr("пусто", "empty") if allow_empty else f"0/{expected_bytes * 2}")
+            badge.setText(tr("common.empty") if allow_empty else f"0/{expected_bytes * 2}")
             set_tone(badge, "muted" if allow_empty else "err")
             badge.setVisible(True)
             return
@@ -64,18 +61,15 @@ def copy_hex(screen: FpkeScreen, hex_value: str, label: str) -> None:
     cb = QGuiApplication.clipboard()
     if cb is not None:
         cb.setText(cleaned)
-        screen.note.emit(tr(f"Скопировано в буфер обмена: {label}", f"Copied to clipboard: {label}"))
+        screen.note.emit(tr("ui.ars4b.fields.copied_clipboard_label", label=label))
 
 
 def build_calculator(screen: FpkeScreen, lay: QVBoxLayout, initial_kc: str = "") -> None:
     """Standalone K_ffb = AES128_ECB_ENC(K_c, C16) calculator card when no DataFlash dump is loaded yet."""
     sec_calc = compact_section(Section())
     sec_calc.set_text(
-        tr("Калькулятор ключа радиоканала K_ffb", "Radio channel secret K_ffb calculator"),
-        tr(
-            "Расчёт 16-байтного ключа радиоканала K_ffb = AES-128-ECB(K_c, C16) из секрета панели CS / K_c для блока 09 BCM.",
-            "Derives the 16-byte remote key secret K_ffb = AES-128-ECB(K_c, C16) from cluster key CS / K_c for 09 BCM.",
-        ),
+        tr("ui.cluster.fields.radio_channel_secret_k_ffb_calculator"),
+        tr("ui.cluster.fields.derives_16_byte_remote_key_secret_k"),
     )
     row_calc = QHBoxLayout()
     row_calc.setSpacing(10)
@@ -88,7 +82,7 @@ def build_calculator(screen: FpkeScreen, lay: QVBoxLayout, initial_kc: str = "")
         slot=lambda: copy_hex(screen, ed_kc_in.text(), "CS / Kc"),
     )
     c_kc_in, b_kc_in = field_box(
-        tr("СЕКРЕТ ИММО CS / KC (16 Б)", "IMMO SECRET CS / KC (16 B)"),
+        tr("ui.cluster.fields.immo_secret_cs_kc_16_b"),
         ed_kc_in,
         trailing=(btn_cp_kc_in,),
         tip="EEL 0x68 + 0x28..0x37 (16 bytes)",
@@ -104,7 +98,7 @@ def build_calculator(screen: FpkeScreen, lay: QVBoxLayout, initial_kc: str = "")
         slot=lambda: copy_hex(screen, ed_kffb_out.text(), "K_ffb"),
     )
     c_kffb_out, b_kffb_out = field_box(
-        tr("КЛЮЧ РАДИОКАНАЛА K_FFB (09 BCM)", "RADIO CHANNEL KEY K_FFB (09 BCM)"),
+        tr("common.radio_channel_key_k_ffb_09_bcm"),
         ed_kffb_out,
         trailing=(btn_cp_kffb_out,),
         tip="K_ffb = AES128_ECB_ENC(K_c, e7ad3585e2f937e81c75df6e47f11a71)",
@@ -121,7 +115,7 @@ def build_calculator(screen: FpkeScreen, lay: QVBoxLayout, initial_kc: str = "")
             btn_cp_kffb_out.setEnabled(True)
         else:
             ed_kffb_out.setText("")
-            b_kffb_out.setText(tr("нужен K_c", "needs K_c"))
+            b_kffb_out.setText(tr("common.needs_k_c"))
             set_tone(b_kffb_out, "muted")
             btn_cp_kffb_out.setEnabled(False)
         b_kffb_out.setVisible(True)

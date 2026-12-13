@@ -55,7 +55,7 @@ class OperationWorker(QThread):
     def run(self) -> None:
         try:
             self.reporter.info(
-                tr(f"Запуск операции: {self.title}", f"Starting operation: {self.title}")
+                tr("ui.worker.starting_operation_title", title=self.title)
             )
             result = self._task_fn(self.reporter)
             self.succeeded.emit(result)

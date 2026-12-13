@@ -164,14 +164,7 @@ def _dpdu_frame_by_frame(link: Any) -> bool:
 
 def _err_dpdu_no_hw_isotp() -> RuntimeError:
     return RuntimeError(
-        tr(
-            "Аппаратный ISO-TP адаптера VAS 6154 / VNCI (0x757 → 0x7C1) не запустился, а без него запись прошивки ARS4B "
-            "(~260 000 кадров CAN) оборвётся примерно на 125-тысячном кадре. Стирание флеши не начиналось. "
-            "Переподключите адаптер, используйте драйвер D-PDU 27.2 или нативный CAN-адаптер (CANable / SLCAN / candleLight).",
-            "VAS 6154 / VNCI hardware ISO-TP (0x757 → 0x7C1) did not come up, and without it an ARS4B Code Flash write "
-            "(~260,000 CAN frames) breaks off around the 125,000th frame. Flash erase was not started. "
-            "Reconnect the VCI, use D-PDU driver 27.2, or flash with a native CAN adapter (CANable / SLCAN / candleLight).",
-        )
+        tr("can.ars4b.vas_6154_vnci_hardware_iso_tp_0x757")
     )
 
 
@@ -249,19 +242,21 @@ class _StepOffsetReporter:
 
 def _describe_patch_summary(patch_state: dict[str, Any] | None) -> str:
     if not isinstance(patch_state, dict):
-        return tr("не проверено", "not inspected")
+        return tr("can.ars4b.not_inspected")
     cp_p = bool(patch_state.get("cp_patched"))
     sw_p = bool(patch_state.get("swap_patched"))
     sw_leg = bool(patch_state.get("swap_legacy_caller"))
     dtc_p = bool(patch_state.get("cp_errors_suppressed"))
-    dtc_suffix = tr(" + ошибки CP погашены", " + CP DTCs off") if dtc_p else ""
+    dtc_suffix = tr("can.ars4b.cp_dtcs_off") if dtc_p else ""
     if sw_leg:
         leg_groups = patch_state.get("swap_legacy_groups") or []
         leg_txt = f" ({', '.join(str(x) for x in leg_groups)})" if leg_groups else ""
         cp_prefix = "CP OFF + " if cp_p else ""
         return tr(
-            f"{cp_prefix}устаревший патч SWaP{leg_txt} (FeC в ОЗУ не активны — обновите патч){dtc_suffix}",
-            f"{cp_prefix}legacy SWaP patch{leg_txt} (RAM FeC inactive — re-apply patch){dtc_suffix}",
+            "can.ars4b.cp_prefix_legacy_swap_patch_leg_txt",
+            cp_prefix=cp_prefix,
+            leg_txt=leg_txt,
+            dtc_suffix=dtc_suffix,
         )
     groups = patch_state.get("swap_groups") or []
     grp_txt = ", ".join(str(x) for x in groups)
@@ -270,22 +265,25 @@ def _describe_patch_summary(patch_state: dict[str, Any] | None) -> str:
         fecs = ", ".join(r["code"] for r in rows if r.get("active"))
         fec_suffix = f" [{fecs}]" if fecs else ""
         return tr(
-            f"CP OFF + SWaP ({grp_txt}){fec_suffix}{dtc_suffix}",
-            f"CP OFF + SWaP ({grp_txt}){fec_suffix}{dtc_suffix}",
+            "can.ars4b.cp_off_swap_grp_txt_fec_suffix",
+            grp_txt=grp_txt,
+            fec_suffix=fec_suffix,
+            dtc_suffix=dtc_suffix,
         )
     if cp_p:
-        return tr(f"только CP OFF{dtc_suffix}", f"CP OFF only{dtc_suffix}")
+        return tr("can.ars4b.cp_off_only_dtc_suffix", dtc_suffix=dtc_suffix)
     if sw_p:
-        return tr(f"только SWaP ({grp_txt}){dtc_suffix}", f"SWaP only ({grp_txt}){dtc_suffix}")
+        return tr("can.ars4b.swap_only_grp_txt_dtc_suffix", grp_txt=grp_txt, dtc_suffix=dtc_suffix)
     if dtc_p:
-        return tr("подавление CP-ошибок", "CP DTC suppression")
+        return tr("can.ars4b.cp_dtc_suppression")
     if patch_state.get("xcp_gate_state") == "patched":
-        return tr("открыт XCP (51CC)", "XCP gate unlocked (51CC)")
+        return tr("can.ars4b.xcp_gate_unlocked_51cc")
     if int(patch_state.get("patched_sites") or 0) == 0:
-        return tr("заводской сток (без патча)", "factory stock (unpatched)")
+        return tr("can.ars4b.factory_stock_unpatched")
     return tr(
-        f"частичный патч ({patch_state.get('patched_sites', 0)}/{patch_state.get('total_sites', 8)})",
-        f"partial patch ({patch_state.get('patched_sites', 0)}/{patch_state.get('total_sites', 8)})",
+        "can.ars4b.partial_patch_patched_sites_total_sites",
+        patched_sites=patch_state.get('patched_sites', 0),
+        total_sites=patch_state.get('total_sites', 8),
     )
 
 
@@ -293,83 +291,52 @@ def _validate_flash_driver_inputs(driver_image: bytes, check_payload: bytes) -> 
     """Reject uncompressed `DB_30ERASEPROGRROUTI.bin` (812 B) or truncated `CheckMemory` payloads before VFBL/erase."""
     if not driver_image:
         raise ValueError(
-            tr(
-                "Пустой файл драйвера флеши DB_30",
-                "Empty DB_30 flash driver image",
-            )
+            tr("can.ars4b.empty_db_30_flash_driver_image")
         )
     is_uncompressed_db30 = hashlib.sha256(driver_image).hexdigest() == ARS4B_DB30_RAW_SHA256 or (
         len(driver_image) == ARS4B_DB30_UNCOMPRESSED_SIZE and driver_image[:4] != b"\x00\x01\x00\x00"
     )
     if is_uncompressed_db30:
         raise ValueError(
-            tr(
-                "Передан распакованный 812-байтовый DB_30ERASEPROGRROUTI.bin; VFBL RequestDownload (34 A0 41 30) "
-                "требует A0-сжатый поток DB_30 (DB_30ERASEPROGRROUTI.raw / drv_stream.bin, 688 байт, или контейнер .odx)",
-                "An uncompressed 812-byte DB_30ERASEPROGRROUTI.bin was provided; VFBL RequestDownload (34 A0 41 30) "
-                "requires the A0-compressed DB_30 stream (DB_30ERASEPROGRROUTI.raw / drv_stream.bin, 688 bytes, or an .odx container)",
-            )
+            tr("can.ars4b.uncompressed_812_byte_db_30eraseprogrrouti_bin_was")
         )
     if not check_payload:
         raise ValueError(
-            tr(
-                "Пустой payload CheckMemory (31 01 02 02): требуется 132 байта (128 Б подпись RSA-1024 + 4 Б FW-CHECKSUM CRC-32)",
-                "Empty CheckMemory (31 01 02 02) payload: expected 132 bytes (128 B RSA-1024 signature + 4 B FW-CHECKSUM CRC-32)",
-            )
+            tr("can.ars4b.empty_checkmemory_31_01_02_02_payload")
         )
     if len(check_payload) == 128:
         raise ValueError(
-            tr(
-                "В payload CheckMemory (128 байт) отсутствует 4-байтовый хвост FW-CHECKSUM CRC-32: "
-                "требуется 132 байта (128 Б подпись RSA-1024 + 4 Б CRC-32)",
-                "The 128-byte CheckMemory payload is missing its 4-byte FW-CHECKSUM CRC-32 trailer: "
-                "expected 132 bytes (128 B RSA-1024 signature + 4 B CRC-32)",
-            )
+            tr("can.ars4b.128_byte_checkmemory_payload_missing_its_4")
         )
 
 
 def _validate_flash_app_image(image: bytes) -> None:
     """Validate an ARS4B application binary before entering VFBL or erasing flash segment `0x50`."""
     if not image:
-        raise ValueError(tr("Пустой образ приложения ARS4B", "Empty ARS4B application image"))
+        raise ValueError(tr("can.ars4b.empty_ars4b_application_image"))
     lead = bytes(image[:64]).lstrip(b"\xef\xbb\xbf \t\r\n")
     if lead.startswith(b":") and len(lead) >= 11 and all(b in _HEX_ASCII for b in lead[1:11]):
         raise ValueError(
-            tr(
-                "Передан текстовый файл Intel HEX (:), а требуется сырой бинарный образ приложения ARS4B (.bin)",
-                "An ASCII Intel HEX (:) file was provided; a raw binary ARS4B application image (.bin) is required",
-            )
+            tr("can.ars4b.ascii_intel_hex_file_was_provided_raw")
         )
     if lead[:2] in (b"S0", b"S1", b"S2", b"S3") and len(lead) >= 10 and all(b in _HEX_ASCII for b in lead[2:10]):
         raise ValueError(
-            tr(
-                "Передан текстовый файл Motorola S-record (S0..S3), а требуется сырой бинарный образ приложения ARS4B (.bin)",
-                "An ASCII Motorola S-record (S0..S3) file was provided; a raw binary ARS4B application image (.bin) is required",
-            )
+            tr("can.ars4b.ascii_motorola_s_record_s0_s3_file")
         )
     desc = parse_descriptor(image)
     if not desc.valid or desc.base != ARS4B_APP_BASE:
         raise ValueError(
-            tr(
-                "Некорректный дескриптор блока приложения ARS4B (ожидается база 0x00FC0000) — стирание отменено",
-                "Invalid ARS4B application block descriptor (expected base 0x00FC0000) — erase aborted",
-            )
+            tr("can.ars4b.invalid_ars4b_application_block_descriptor_expected")
         )
     crc_offset = ARS4B_APP_CRC_FIELD - desc.base
     if crc_offset < 0 or crc_offset + 4 > len(image):
         raise ValueError(
-            tr(
-                "Образ приложения ARS4B слишком короткий для поля CRC-32",
-                "The ARS4B application image is too short for its CRC-32 field",
-            )
+            tr("can.ars4b.ars4b_application_image_too_short_its_crc")
         )
     stored, calc = verify_block_crc(image, crc_offset)
     if stored != calc:
         raise ValueError(
-            tr(
-                f"Контрольная сумма CRC-32 образа приложения не совпадает (0x{calc:08X} != 0x{stored:08X}) — стирание отменено",
-                f"Application image CRC-32 mismatch (0x{calc:08X} != 0x{stored:08X}) — erase aborted",
-            )
+            tr("can.ars4b.application_image_crc_32_mismatch_0x_calc", calc=f'{calc:08X}', stored=f'{stored:08X}')
         )
 
 
@@ -561,10 +528,10 @@ class Ars4bCanLink(J533CanLink):
                     detail = f" ({refusal})" if refusal else ""
                     raise TimeoutError(
                         tr(
-                            f"Адаптер D-PDU не смог открыть аппаратный канал UDS ISO-TP для радара ARS4B "
-                            f"(0x{self.UDS_TX_ID:03X} → 0x{self.UDS_RX_ID:03X}){detail}.",
-                            f"D-PDU adapter could not open a hardware UDS ISO-TP link for ARS4B radar "
-                            f"(0x{self.UDS_TX_ID:03X} → 0x{self.UDS_RX_ID:03X}){detail}.",
+                            "can.ars4b.d_pdu_adapter_could_not_open_hardware",
+                            uds_tx_id=f'{self.UDS_TX_ID:03X}',
+                            uds_rx_id=f'{self.UDS_RX_ID:03X}',
+                            detail=detail,
                         )
                     )
                 return super().request_uds(
@@ -632,7 +599,7 @@ class Ars4bCanLink(J533CanLink):
         """Application `27 03` -> `27 04` with `key = seed + 0x4E87`."""
         seed_resp = self.uds(b"\x27\x03", 0x67, timeout=2.0)
         if len(seed_resp) < 6:
-            raise RuntimeError(tr("Короткий ответ на 27 03", "Short answer to 27 03"))
+            raise RuntimeError(tr("can.ars4b.short_answer_27_03"))
         seed = int.from_bytes(seed_resp[2:6], "big")
         self.uds(bytes([0x27, 0x04]) + app_security_key(seed).to_bytes(4, "big"), 0x67, timeout=2.0)
 
@@ -640,7 +607,7 @@ class Ars4bCanLink(J533CanLink):
         """Bootloader `27 11` -> `27 12` through the SA2 script VM."""
         seed_resp = self.uds(b"\x27\x11", 0x67, timeout=2.0)
         if len(seed_resp) < 6:
-            raise RuntimeError(tr("Короткий ответ на 27 11", "Short answer to 27 11"))
+            raise RuntimeError(tr("can.ars4b.short_answer_27_11"))
         seed = int.from_bytes(seed_resp[2:6], "big")
         self.uds(bytes([0x27, 0x12]) + vfbl_sa2_key(seed).to_bytes(4, "big"), 0x67, timeout=2.0)
 
@@ -663,7 +630,7 @@ class Ars4bCanLink(J533CanLink):
         """Send one XCP CTO (padded to 8 bytes) and return the DTO."""
         raw = bytes(payload)
         if len(raw) > 8:
-            raise ValueError(tr("XCP CTO не длиннее 8 байт", "An XCP CTO is at most 8 bytes"))
+            raise ValueError(tr("can.ars4b.xcp_cto_most_8_bytes"))
         recycle = getattr(self, "_maybe_recycle_tx", None)
         if callable(recycle):
             recycle()
@@ -675,16 +642,13 @@ class Ars4bCanLink(J533CanLink):
         msg = self.receive_frame(self.xcp_rx_id, timeout=eff_timeout)
         data = bytes(msg.data)
         if not data:
-            raise TimeoutError(tr("Пустой XCP DTO", "Empty XCP DTO"))
+            raise TimeoutError(tr("can.ars4b.empty_xcp_dto"))
         if data[0] == 0xFE:
             raise RuntimeError(
-                tr(
-                    f"XCP {raw.hex()} вернул ошибку 0x{data[1]:02X}",
-                    f"XCP {raw.hex()} returned error 0x{data[1]:02X}",
-                )
+                tr("can.ars4b.xcp_raw_returned_error_0x_data", raw=raw.hex(), data=f'{data[1]:02X}')
             )
         if data[0] != 0xFF:
-            raise RuntimeError(tr(f"Неожиданный XCP DTO {data.hex()}", f"Unexpected XCP DTO {data.hex()}"))
+            raise RuntimeError(tr("can.ars4b.unexpected_xcp_dto_data", data=data.hex()))
         return data
 
     def xcp_connect(self, *, timeout: float = 1.5) -> bytes:
@@ -696,16 +660,16 @@ class Ars4bCanLink(J533CanLink):
     def xcp_short_upload(self, address: int, count: int, *, timeout: float = 2.0) -> bytes:
         """Application read: `F4 <count> 00 00 <addr>`, up to 7 bytes per frame."""
         if not 1 <= count <= 7:
-            raise ValueError(tr("SHORT_UPLOAD: 1..7 байт", "SHORT_UPLOAD: 1..7 bytes"))
+            raise ValueError(tr("can.ars4b.short_upload_1_7_bytes"))
         resp = self.xcp_request(bytes([0xF4, count, 0x00, 0x00]) + int(address).to_bytes(4, "big"), timeout=timeout)
         if len(resp) < 1 + count:
-            raise RuntimeError(tr("Короткий ответ SHORT_UPLOAD", "Short SHORT_UPLOAD answer"))
+            raise RuntimeError(tr("can.ars4b.short_short_upload_answer"))
         return resp[1 : 1 + count]
 
     def xcp_upload(self, address: int, count: int, *, timeout: float = 3.0) -> bytes:
         """Block read: `SET_MTA` + `F5 <count>`, assembled from the DTO stream (`1..255` bytes)."""
         if not 1 <= count <= 255:
-            raise ValueError(tr("UPLOAD: 1..255 байт", "UPLOAD: 1..255 bytes"))
+            raise ValueError(tr("can.ars4b.upload_1_255_bytes"))
         eff_timeout = (
             max(self._xcp_timeout(timeout), 3.5)
             if (callable(getattr(self, "_is_dpdu_bus", None)) and self._is_dpdu_bus() and not self._is_fake_bus())
@@ -727,17 +691,14 @@ class Ars4bCanLink(J533CanLink):
                     if data[:1] == b"\xfe":
                         err_code = data[1] if len(data) > 1 else 0
                         raise RuntimeError(
-                            tr(
-                                f"XCP UPLOAD вернул ошибку 0x{err_code:02X}",
-                                f"XCP UPLOAD returned error 0x{err_code:02X}",
-                            )
+                            tr("can.ars4b.xcp_upload_returned_error_0x_err_code", err_code=f'{err_code:02X}')
                         )
                     if data[:1] == b"\xff":
                         payload.extend(data[1:])
             except (TimeoutError, can.CanOperationError):
                 if getattr(getattr(self, "bus", None), "spent", False) or attempt + 1 >= max_attempts:
                     if len(payload) < count:
-                        raise TimeoutError(tr("UPLOAD: не хватило данных", "UPLOAD: not enough data")) from None
+                        raise TimeoutError(tr("can.ars4b.upload_not_enough_data")) from None
                     raise
                 clear_rx = getattr(getattr(self, "bus", None), "clear_rx_buffer", None)
                 if callable(clear_rx):
@@ -754,7 +715,7 @@ class Ars4bCanLink(J533CanLink):
                 if callable(drain_fn):
                     drain_fn()
                 continue
-        raise TimeoutError(tr("UPLOAD: не хватило данных", "UPLOAD: not enough data"))
+        raise TimeoutError(tr("can.ars4b.upload_not_enough_data"))
 
     def read_memory(
         self,
@@ -768,11 +729,11 @@ class Ars4bCanLink(J533CanLink):
     ) -> bytes:
         """Read `length` bytes over XCP, using 240-byte `UPLOAD (0xF5)` when supported and falling back to 6-byte `SHORT_UPLOAD`."""
         if length < 0:
-            raise ValueError(tr("Длина чтения не может быть отрицательной", "Read length cannot be negative"))
+            raise ValueError(tr("can.ars4b.read_length_cannot_be_negative"))
         if length == 0:
             return b""
         if chunk is not None and int(chunk) <= 0:
-            raise ValueError(tr("Размер чанка должен быть положительным", "Chunk size must be positive"))
+            raise ValueError(tr("can.ars4b.chunk_size_must_be_positive"))
         use_fbl = self.in_fbl if in_fbl is None else bool(in_fbl)
         if use_block_upload is True:
             block_mode = True
@@ -816,10 +777,7 @@ class Ars4bCanLink(J533CanLink):
                             warn_fn = getattr(reporter, "warning", None)
                             if callable(warn_fn):
                                 warn_fn(
-                                    tr(
-                                        "Блочный XCP UPLOAD (0xF5, 240 Б) не поддерживается этим ПО — переключение на SHORT_UPLOAD (6 Б).",
-                                        "Block XCP UPLOAD (0xF5, 240 B) is not supported by this firmware — falling back to SHORT_UPLOAD (6 B).",
-                                    )
+                                    tr("can.ars4b.block_xcp_upload_0xf5_240_b_not")
                                 )
                             drain = getattr(self, "drain_rx", None)
                             if callable(drain):
@@ -877,10 +835,7 @@ class Ars4bCanLink(J533CanLink):
         _rep_call(
             reporter,
             "info",
-            tr(
-                "Перевод радара в сессию программирования VFBL (UDS 10 02 → SA2 27 11/12 → отпечаток 2E F1 5A)…",
-                "Switching radar to VFBL programming session (UDS 10 02 → SA2 27 11/12 → fingerprint 2E F1 5A)…",
-            ),
+            tr("can.ars4b.switching_radar_vfbl_programming_session_uds_10"),
         )
         self._drain_uds_rx()
         if reset_if_in_vfbl:
@@ -942,14 +897,14 @@ class Ars4bCanLink(J533CanLink):
         self.tester_present()
         resp = self.uds(b"\x2e\xf1\x5a" + bytes(9), 0x6E, timeout=4.0)
         if resp[:3] != b"\x6e\xf1\x5a":
-            raise RuntimeError(tr("2E F1 5A отклонён", "2E F1 5A was rejected"))
+            raise RuntimeError(tr("can.ars4b.2e_f1_5a_was_rejected"))
         self.in_fbl = True
         _rep_call(
             reporter,
             "info",
             tr(
-                f"Загрузчик VFBL активен ({'переход из приложения' if in_app else 'радар уже находился в VFBL'}), авторизация SA2 и 2E F1 5A приняты",
-                f"VFBL bootloader active ({'entered from application' if in_app else 'radar was already in VFBL'}), SA2 login and 2E F1 5A accepted",
+                "can.ars4b.vfbl_bootloader_active_app_sa2_login_2e",
+                in_app=(tr("can.ars4b.entered_application") if in_app else tr("can.ars4b.radar_was_already_vfbl")),
             ),
         )
 
@@ -968,13 +923,14 @@ class Ars4bCanLink(J533CanLink):
             reporter,
             "info",
             tr(
-                f"Загрузка подписанного драйвера флеши DB_30 в SRAM ({len(driver_image)} Б A0 → {req_size} Б)…",
-                f"Uploading signed DB_30 flash driver to SRAM ({len(driver_image)} B A0 → {req_size} B)…",
+                "can.ars4b.uploading_signed_db_30_flash_driver_sram",
+                driver_image_count=len(driver_image),
+                req_size=req_size,
             ),
         )
         resp = self.uds(b"\x34\xa0\x41\x30" + req_size.to_bytes(4, "big"), 0x74, timeout=5.0)
         if resp[:1] != b"\x74":
-            raise RuntimeError(tr("RequestDownload драйвера отклонён", "Driver RequestDownload rejected"))
+            raise RuntimeError(tr("can.ars4b.driver_requestdownload_rejected"))
         seq = 1
         off = 0
         while off < len(driver_image):
@@ -987,18 +943,12 @@ class Ars4bCanLink(J533CanLink):
         resp = self.uds(b"\x31\x01\x02\x02" + bytes(check_payload), 0x71, timeout=10.0)
         if resp != b"\x71\x01\x02\x02\x00":
             raise RuntimeError(
-                tr(
-                    f"CheckMemory драйвера отклонён: {resp.hex()}",
-                    f"Driver CheckMemory rejected: {resp.hex()}",
-                )
+                tr("can.ars4b.driver_checkmemory_rejected_resp", resp=resp.hex())
             )
         _rep_call(
             reporter,
             "info",
-            tr(
-                "Драйвер флеши DB_30 успешно проверен подписью RSA-1024 (CheckMemory 71 01 02 02 00)",
-                "DB_30 flash driver RSA-1024 signature verified (CheckMemory 71 01 02 02 00)",
-            ),
+            tr("can.ars4b.db_30_flash_driver_rsa_1024_signature"),
         )
 
     def prepare_erase(self, *, clear_db51: bool = False) -> None:
@@ -1009,18 +959,18 @@ class Ars4bCanLink(J533CanLink):
         if cache and len(cache) >= target_len and all(b == 0 for b in cache[:target_len]):
             return
         if not self.xcp_unlock(ARS4B_XCP_RESOURCE_DOWNLOAD):
-            raise RuntimeError(tr("Не удалось разблокировать XCP DOWNLOAD", "Could not unlock XCP DOWNLOAD"))
+            raise RuntimeError(tr("can.ars4b.could_not_unlock_xcp_download"))
         self.write_ram(ARS4B_RAM_ERASE_CACHE, bytes(target_len))
         after = self.read_memory(ARS4B_RAM_ERASE_CACHE, 2, chunk=2)
         if not after or len(after) < target_len or any(b != 0 for b in after[:target_len]):
-            raise RuntimeError(tr("Кэш стирания не сброшен", "The erase cache was not cleared"))
+            raise RuntimeError(tr("can.ars4b.erase_cache_was_not_cleared"))
 
     def erase_segment(self, segment: int = ARS4B_ERASE_SEGMENT, *, timeout: float = 180.0) -> float:
         """`31 01 FF 00 04 <segment>`; returns the elapsed seconds (8.1 s measured)."""
         started = time.monotonic()
         resp = self.uds(b"\x31\x01\xff\x00\x04" + int(segment).to_bytes(4, "big"), 0x71, timeout=timeout)
         if resp[:4] != b"\x71\x01\xff\x00":
-            raise RuntimeError(tr(f"Стирание отклонено: {resp.hex()}", f"Erase rejected: {resp.hex()}"))
+            raise RuntimeError(tr("can.ars4b.erase_rejected_resp", resp=resp.hex()))
         return time.monotonic() - started
 
     def blank_check(self, sectors: tuple[tuple[int, int], ...] = ARS4B_APP_SECTORS, *, reporter: OperationReporter = NULL_REPORTER) -> list[dict[str, Any]]:
@@ -1034,10 +984,7 @@ class Ars4bCanLink(J533CanLink):
                 results.append({"address": f"0x{address:08X}", "blank": blank, "data": data.hex()})
                 if not blank:
                     raise RuntimeError(
-                        tr(
-                            f"Флешь не пуста по 0x{address:08X}: программировать нельзя",
-                            f"Flash is not blank at 0x{address:08X}: programming is refused",
-                        )
+                        tr("can.ars4b.flash_not_blank_0x_address_programming_refused", address=f'{address:08X}')
                     )
         return results
 
@@ -1059,7 +1006,7 @@ class Ars4bCanLink(J533CanLink):
         double-program the flash.
         """
         if chunk % 8 or base % 8:
-            raise ValueError(tr("Чанк и база кратны 8 байтам", "Chunk and base must be multiples of 8"))
+            raise ValueError(tr("can.ars4b.chunk_base_must_be_multiples_8"))
         rem = len(image) % 8
         padded = bytes(image) + (b"\xff" * (8 - rem) if rem else b"")
         total = len(padded)
@@ -1071,15 +1018,12 @@ class Ars4bCanLink(J533CanLink):
                 state = {}
         if state.get("dirty"):
             raise RuntimeError(
-                tr(
-                    "Состояние записи помечено как грязное — сначала диагностика чтением",
-                    "The write state is marked dirty - run a read-based diagnostic first",
-                )
+                tr("can.ars4b.write_state_marked_dirty_run_read_based")
             )
         offset = int(state.get("off", 0))
         frames = int(state.get("frames", 0))
         if not self.xcp_unlock(ARS4B_XCP_RESOURCE_PGM):
-            raise RuntimeError(tr("Не удалось разблокировать XCP PGM", "Could not unlock XCP PGM"))
+            raise RuntimeError(tr("can.ars4b.could_not_unlock_xcp_pgm"))
         started = time.monotonic()
         while offset < total:
             reporter.check_cancelled()
@@ -1109,8 +1053,9 @@ class Ars4bCanLink(J533CanLink):
                         if bytes(msg.data)[:1] != b"\xff":
                             raise RuntimeError(
                                 tr(
-                                    f"PROGRAM отклонён на 0x{base + offset + pos:08X}: {bytes(msg.data).hex()}",
-                                    f"PROGRAM rejected at 0x{base + offset + pos:08X}: {bytes(msg.data).hex()}",
+                                    "can.ars4b.program_rejected_0x_base_bytes",
+                                    base=f'{base + offset + pos:08X}',
+                                    bytes=bytes(msg.data).hex(),
                                 )
                             )
                     frames += len(batch)
@@ -1121,10 +1066,7 @@ class Ars4bCanLink(J533CanLink):
                     expected_tail = padded[end_off - verify_len : end_off]
                     if self.read_memory(tail, verify_len, chunk=6) != expected_tail:
                         raise RuntimeError(
-                            tr(
-                                f"Сверка хвоста чанка не прошла на 0x{tail:08X}",
-                                f"Chunk tail verification failed at 0x{tail:08X}",
-                            )
+                            tr("can.ars4b.chunk_tail_verification_failed_0x_tail", tail=f'{tail:08X}')
                         )
             except BaseException:
                 if state_path is not None:
@@ -1165,7 +1107,7 @@ class Ars4bCanLink(J533CanLink):
         raw = bytes(image)
         total = len(raw)
         if total <= 0:
-            raise ValueError(tr("Пустой образ приложения", "Empty application image"))
+            raise ValueError(tr("can.ars4b.empty_application_image"))
         info_fn = getattr(reporter, "info", None)
         prog_fn = getattr(reporter, "progress", None)
         hw_uds = False
@@ -1179,8 +1121,9 @@ class Ars4bCanLink(J533CanLink):
                 if rd_resp[:1] != b"\x74":
                     raise RuntimeError(
                         tr(
-                            f"RequestDownload сегмента 0x{segment:02X} отклонён: {rd_resp.hex()}",
-                            f"Segment 0x{segment:02X} RequestDownload rejected: {rd_resp.hex()}",
+                            "can.ars4b.segment_0x_segment_requestdownload_rejected_rd_resp",
+                            segment=f'{segment:02X}',
+                            rd_resp=rd_resp.hex(),
                         )
                     )
                 lfid = (rd_resp[1] >> 4) & 0x0F if len(rd_resp) >= 2 else 0
@@ -1194,12 +1137,11 @@ class Ars4bCanLink(J533CanLink):
                 if callable(info_fn):
                     info_fn(
                         tr(
-                            f"Запись образа по UDS TransferData: {total / 1024:.1f} КиБ ({nblocks} блоков по {eff_block} Б"
-                            + (", аппаратный ISO-TP" if hw_uds else "")
-                            + ")…",
-                            f"Programming image via UDS TransferData: {total / 1024:.1f} KiB ({nblocks} blocks of {eff_block} B"
-                            + (", hardware ISO-TP" if hw_uds else "")
-                            + ")…",
+                            "can.ars4b.programming_image_via_uds_transferdata_total_kib",
+                            total=f'{total / 1024:.1f}',
+                            nblocks=nblocks,
+                            eff_block=eff_block,
+                            hw_uds=(tr("can.ars4b.hardware_iso_tp") if hw_uds else ''),
                         )
                     )
                 started = time.monotonic()
@@ -1224,8 +1166,10 @@ class Ars4bCanLink(J533CanLink):
                             if len(resp) < 2 or resp[0] != 0x76 or resp[1] != seq:
                                 raise RuntimeError(
                                     tr(
-                                        f"TransferData блок {bi + 1}/{nblocks} вернул {resp.hex()}",
-                                        f"TransferData block {bi + 1}/{nblocks} returned {resp.hex()}",
+                                        "can.ars4b.transferdata_block_bi_nblocks_returned_resp",
+                                        bi=bi + 1,
+                                        nblocks=nblocks,
+                                        resp=resp.hex(),
                                     )
                                 )
                             last_exc = None
@@ -1251,10 +1195,14 @@ class Ars4bCanLink(J533CanLink):
                         pct = 100.0 * done / max(total, 1)
                         info_fn(
                             tr(
-                                f"Запись Flash: {done / 1024:.1f} / {total / 1024:.1f} КиБ ({pct:.0f}%) · "
-                                f"блок {bi + 1}/{nblocks} · 0x{base + done:08X} · {kbps:.1f} КиБ/с",
-                                f"Flash write: {done / 1024:.1f} / {total / 1024:.1f} KiB ({pct:.0f}%) · "
-                                f"block {bi + 1}/{nblocks} · 0x{base + done:08X} · {kbps:.1f} KiB/s",
+                                "can.ars4b.flash_write_done_total_kib_pct_block",
+                                done=f'{done / 1024:.1f}',
+                                total=f'{total / 1024:.1f}',
+                                pct=f'{pct:.0f}',
+                                bi=bi + 1,
+                                nblocks=nblocks,
+                                base=f'{base + done:08X}',
+                                kbps=f'{kbps:.1f}',
                             )
                         )
                 self.uds(b"\x37", 0x77, timeout=20.0)
@@ -1282,8 +1230,10 @@ class Ars4bCanLink(J533CanLink):
                 if got != exp:
                     raise RuntimeError(
                         tr(
-                            f"Верификация записи не прошла по адресу 0x{addr:08X} (прочитано {got.hex()}, ожидалось {exp.hex()})",
-                            f"Flash write verification failed at 0x{addr:08X} (read {got.hex()}, expected {exp.hex()})",
+                            "can.ars4b.flash_write_verification_failed_0x_addr_read",
+                            addr=f'{addr:08X}',
+                            got=got.hex(),
+                            exp=exp.hex(),
                         )
                     )
                 verified_rows += 1
@@ -1292,10 +1242,7 @@ class Ars4bCanLink(J533CanLink):
             self.tester_present()
             if callable(info_fn):
                 info_fn(
-                    tr(
-                        f"Контрольная сверка Code Flash по XCP: {verified_rows}/{verified_rows} контрольных окон совпали",
-                        f"XCP Code Flash read-back verification: {verified_rows}/{verified_rows} sample windows matched",
-                    )
+                    tr("can.ars4b.xcp_code_flash_read_back_verification_verified", verified_rows=verified_rows)
                 )
         except BaseException:
             if state_path is not None:
@@ -1326,7 +1273,7 @@ class Ars4bCanLink(J533CanLink):
     def _queue_vfbl_nvm_write(self, payload: bytes, *, block: int) -> None:
         """Fill VFBL NvM job structure at `0x400076A4` so `11 01` flushes `payload` into FEE DataFlash."""
         if not self.xcp_unlock(ARS4B_XCP_RESOURCE_DOWNLOAD):
-            raise RuntimeError(tr("Не удалось разблокировать XCP DOWNLOAD", "Could not unlock XCP DOWNLOAD"))
+            raise RuntimeError(tr("can.ars4b.could_not_unlock_xcp_download"))
         self.write_ram(ARS4B_RAM_NVM_BUFFER, payload)
         fields = ARS4B_NVM_JOB_FIELDS
         self.write_ram(fields["buffer"], int(ARS4B_RAM_NVM_BUFFER).to_bytes(4, "big"))
@@ -1342,7 +1289,7 @@ class Ars4bCanLink(J533CanLink):
     def forge_launch_gate(self, payload: bytes = ARS4B_NVM6_LAUNCH_PAYLOAD, *, block: int = 6) -> None:
         """Queue a data-only NvM write of block 6 (`fee_id = 0x0006`, 16 B) so the VFBL starts the application."""
         if len(payload) != 16:
-            raise ValueError(tr("Блок 6 — 16 байт", "Block 6 is 16 bytes"))
+            raise ValueError(tr("can.ars4b.block_6_16_bytes"))
         self._queue_vfbl_nvm_write(payload, block=block)
 
     def forge_xcp_gate(
@@ -1353,7 +1300,7 @@ class Ars4bCanLink(J533CanLink):
     ) -> None:
         """Queue a VFBL NvM write of Application Block 2 (`fee_id = 0x0004`, 18 B = `0xDCBA...`) to enable XCP on stock series SW."""
         if len(payload) != 18:
-            raise ValueError(tr("Блок 2 (XcpGate) — 18 байт", "Block 2 (XcpGate) is 18 bytes"))
+            raise ValueError(tr("can.ars4b.block_2_xcpgate_18_bytes"))
         self._queue_vfbl_nvm_write(payload, block=block)
 
     # ── State readers ──────────────────────────────────────────────────────
@@ -1477,10 +1424,7 @@ class Ars4bCanLink(J533CanLink):
         _rep_call(
             reporter,
             "info",
-            tr(
-                "Чтение заводского ключа K_NVM (CFlash 0x00F9D3DD) и слотов IKA / GFA / KS_META из DataFlash FEE (0x00808000..0x00817FFF) через загрузчик VFBL…",
-                "Reading factory K_NVM key (CFlash 0x00F9D3DD) and IKA / GFA / KS_META slots from DataFlash FEE (0x00808000..0x00817FFF) via VFBL bootloader…",
-            ),
+            tr("can.ars4b.reading_factory_k_nvm_key_cflash_0x00f9d3dd"),
         )
         hw_ds = self.read_memory(ARS4B_HW_DATASET_ADDR, ARS4B_HW_DATASET_SIZE, in_fbl=True)
         cl0 = self.read_fee_cluster(ARS4B_FEE_CLUSTER0_ADDR)
@@ -1496,12 +1440,7 @@ def _warn_dpdu_29bit_ars4b(reporter: OperationReporter) -> None:
     _rep_call(
         reporter,
         "info",
-        tr(
-            "D-PDU RawMode (VAS 6154 / VNCI): обмен 29-битными кадрами XCP (0x1BFEBA00 → 0x1BFEBA01) активен; "
-            "массовая передача прошивки UDS выполняется через аппаратный ISO-TP.",
-            "D-PDU RawMode (VAS 6154 / VNCI): 29-bit XCP framing (0x1BFEBA00 → 0x1BFEBA01) active; "
-            "bulk UDS firmware download runs over hardware ISO-TP.",
-        ),
+        tr("can.ars4b.d_pdu_rawmode_vas_6154_vnci_29"),
     )
 
 
@@ -1635,12 +1574,7 @@ def _managed_ars4b_link(
     if via_gateway and needs_xcp:
         if not gateway_bridge:
             raise RuntimeError(
-                tr(
-                    "Операции по 29-битному XCP радара ARS4B (чтение памяти, ключей, прошивка) через шлюз требуют "
-                    "шлюз Continental 3Q0 907 530 и адаптер с произвольным raw CAN для RAM-моста ch3 ↔ ch2.",
-                    "29-bit XCP operations on the ARS4B radar (memory read, keys, flashing) through a gateway require "
-                    "a Continental 3Q0 907 530 gateway and an arbitrary raw-CAN adapter for the ch3 ↔ ch2 RAM bridge.",
-                )
+                tr("can.ars4b.29_bit_xcp_operations_ars4b_radar_memory")
             )
         if interface == "dpdu":
             _warn_dpdu_29bit_ars4b(reporter)
@@ -1713,8 +1647,8 @@ def _managed_ars4b_link(
                                 reporter,
                                 "info",
                                 tr(
-                                    f"Радар 13 ARS4B обнаружен на шине шлюза J533 {bridge_bus_label(cand_ch)}.",
-                                    f"13 ARS4B radar detected on J533 sub-bus {bridge_bus_label(cand_ch)}.",
+                                    "can.ars4b.13_ars4b_radar_detected_j533_sub_bus",
+                                    bridge_bus_label=bridge_bus_label(cand_ch),
                                 ),
                             )
                         yield link
@@ -1726,10 +1660,9 @@ def _managed_ars4b_link(
                             reporter,
                             "warning",
                             tr(
-                                f"Радар ARS4B (0x757 → 0x7C1) не ответил на шине {bridge_bus_label(cand_ch)} — "
-                                f"автопоиск на следующей шине J533 ({bridge_bus_label(next_ch)})…",
-                                f"ARS4B radar (0x757 → 0x7C1) did not answer on {bridge_bus_label(cand_ch)} — "
-                                f"probing next J533 sub-bus ({bridge_bus_label(next_ch)})…",
+                                "can.ars4b.ars4b_radar_0x757_0x7c1_did_not_answer",
+                                bridge_bus_label=bridge_bus_label(cand_ch),
+                                bridge_bus_label_2=bridge_bus_label(next_ch),
                             ),
                         )
             if need_next_probe and bus is None:
@@ -1737,12 +1670,7 @@ def _managed_ars4b_link(
 
         tried_lbls = ", ".join(f"ch{c}" for c in cand_channels)
         raise TimeoutError(
-            tr(
-                f"Радар ARS4B (0x757 → 0x7C1) не ответил через RAM-мост шлюза J533 ни на одной подшине ({tried_lbls}). "
-                "Проверьте питание +12 В / KL15 радара и подключение CAN-H / CAN-L к подшине шлюза.",
-                f"ARS4B radar (0x757 → 0x7C1) did not respond through the J533 RAM bridge on any sub-bus ({tried_lbls}). "
-                "Check radar +12 V / KL15 power and CAN-H / CAN-L wiring to the gateway sub-bus.",
-            )
+            tr("can.ars4b.ars4b_radar_0x757_0x7c1_did_not_respond", tried_lbls=tried_lbls)
         )
 
     if needs_xcp and interface == "dpdu":
@@ -1764,10 +1692,10 @@ def _managed_ars4b_link(
                     detail = f" ({refusal})" if refusal else ""
                     raise TimeoutError(
                         tr(
-                            f"Адаптер D-PDU не смог открыть аппаратный канал UDS ISO-TP для радара ARS4B "
-                            f"(0x{link.UDS_TX_ID:03X} → 0x{link.UDS_RX_ID:03X}){detail}.",
-                            f"D-PDU adapter could not open a hardware UDS ISO-TP link for ARS4B radar "
-                            f"(0x{link.UDS_TX_ID:03X} → 0x{link.UDS_RX_ID:03X}){detail}.",
+                            "can.ars4b.d_pdu_adapter_could_not_open_hardware",
+                            uds_tx_id=f'{link.UDS_TX_ID:03X}',
+                            uds_rx_id=f'{link.UDS_RX_ID:03X}',
+                            detail=detail,
                         )
                     )
                 if via_gateway and bus is None and callable(getattr(link, "_is_fake_bus", None)) and not link._is_fake_bus():
@@ -1787,16 +1715,9 @@ class Ars4bXcpLockedError(RuntimeError):
         self.gate_error = gate_error
         super().__init__(
             tr(
-                f"На стоковой серийной (не-X) прошивке {self.sw_version} завод при каждом запуске блокирует XCP "
-                f"маркером NvM 0x2345 одновременно в приложении и в загрузчике VFBL ({gate_error}). "
-                "Чтобы считать ключи IKA/GFA, снять дамп или прошить патч: нажмите «Открыть XCP через X390.odx» "
-                "(ключи IKA/GFA и кодировка в NvM сохраняются) либо используйте «Патч и прошивка из ODX / FRF» "
-                "с авто-разблокировкой через X390.odx.",
-                f"On stock series (non-X) firmware {self.sw_version}, factory startup locks XCP via NvM marker "
-                f"0x2345 in both the application and the VFBL bootloader ({gate_error}). "
-                "To read IKA/GFA keys, dump memory, or flash a patch: click 'Unlock XCP via X390.odx' "
-                "(IKA/GFA keys and coding in NvM are preserved) or use 'Patch & flash from ODX / FRF' "
-                "with automatic X390.odx unlock.",
+                "can.ars4b.stock_series_non_x_firmware_sw_version",
+                sw_version=self.sw_version,
+                gate_error=gate_error,
             )
         )
 
@@ -1858,10 +1779,7 @@ def _leave_vfbl_to_app(link: Any, *, reporter: OperationReporter = NULL_REPORTER
     _rep_call(
         reporter,
         "info",
-        tr(
-            "Возврат радара из загрузчика VFBL в основную прошивку (UDS 11 01)…",
-            "Returning radar from VFBL bootloader to application (UDS 11 01)…",
-        ),
+        tr("can.ars4b.returning_radar_vfbl_bootloader_application_uds_11"),
     )
     sess_fn = getattr(link, "session", None)
     if callable(sess_fn):
@@ -1984,12 +1902,7 @@ def _warn_unverified_ram_layout(state: dict[str, Any], passport: dict[str, Any],
         _rep_call(
             reporter,
             "warning",
-            tr(
-                f"Инвариант IKA (~IKA в блоке RAM {cp_base}) не подтверждён (ПО {sw}): "
-                "неизвестная раскладка RAM, прочитанный IKA нельзя использовать для шифрования ключей.",
-                f"IKA complement invariant (~IKA in RAM block {cp_base}) failed (SW {sw}): "
-                "unrecognized RAM layout; do not use the read IKA to encrypt key containers.",
-            ),
+            tr("can.ars4b.ika_complement_invariant_ika_ram_block_cp", cp_base=cp_base, sw=sw),
         )
 
 
@@ -2000,31 +1913,31 @@ def _log_live_state_summary(state: dict[str, Any], passport: dict[str, Any], rep
     st_src = str(state.get("state_source") or "")
     if st_src == "vfbl_nvm" and cp_act is None:
         cp_txt = tr(
-            f"ключи считаны из VFBL NvM (счётчик KS {state.get('cp_source_counter', '—')})",
-            f"keys decrypted via VFBL NvM (KS counter {state.get('cp_source_counter', '—')})",
+            "can.ars4b.keys_decrypted_via_vfbl_nvm_ks_counter",
+            cp_source_counter=state.get('cp_source_counter', '—'),
         )
     elif st_src == "uds" or cp_cnt is None:
         cp_txt = (
-            tr("АКТИВНА (ошибка U110100)", "ACTIVE (DTC U110100)")
+            tr("can.ars4b.active_dtc_u110100")
             if cp_act
-            else tr("норма (ошибок CP нет)", "OK (no active CP fault)")
+            else tr("can.ars4b.ok_no_active_cp_fault")
         )
     else:
         cp_txt = (
-            tr(f"АКТИВНА (счётчик {cp_cnt})", f"ACTIVE (counter {cp_cnt})")
+            tr("can.ars4b.active_counter_cp_cnt", cp_cnt=cp_cnt)
             if cp_act
-            else tr(f"норма (счётчик {cp_cnt})", f"OK (counter {cp_cnt})")
+            else tr("can.ars4b.ok_counter_cp_cnt", cp_cnt=cp_cnt)
         )
     cf = state.get("code_flash_patch") if isinstance(state.get("code_flash_patch"), dict) else None
     if cf is not None:
         cf_txt = _describe_patch_summary(cf)
     elif state.get("xcp_gate_locked"):
-        cf_txt = tr("заводской сток (51CC закрыт)", "factory stock (51CC locked)")
+        cf_txt = tr("can.ars4b.factory_stock_51cc_locked")
     else:
-        cf_txt = tr("не проверено", "not probed")
+        cf_txt = tr("can.ars4b.not_probed")
     sw_rows = ars4b_describe_swap_table(state.get("swap_table") or [])
     nvm_fecs = [r["code"] for r in sw_rows if r.get("licensed") and int(r.get("level") or 0) > 0]
-    nvm_txt = ", ".join(nvm_fecs) if nvm_fecs else tr("нет активных в NvM", "none active in NvM")
+    nvm_txt = ", ".join(nvm_fecs) if nvm_fecs else tr("can.ars4b.none_active_nvm")
     vcrn = str(state.get("vcrn_hex") or "").strip()
     vcrn_suffix = f" · VCRN {vcrn}" if vcrn else ""
     prof_txt = state.get("sw_profile") or passport.get("sw_version") or "—"
@@ -2032,8 +1945,12 @@ def _log_live_state_summary(state: dict[str, Any], passport: dict[str, Any], rep
         reporter,
         "success",
         tr(
-            f"Состояние радара (профиль {prof_txt}): CP — {cp_txt} · Прошивка — {cf_txt} · FeC в NvM — {nvm_txt}{vcrn_suffix}",
-            f"Radar state (profile {prof_txt}): CP — {cp_txt} · Firmware — {cf_txt} · NvM FeC — {nvm_txt}{vcrn_suffix}",
+            "can.ars4b.radar_state_profile_prof_txt_cp_cp",
+            prof_txt=prof_txt,
+            cp_txt=cp_txt,
+            cf_txt=cf_txt,
+            nvm_txt=nvm_txt,
+            vcrn_suffix=vcrn_suffix,
         ),
     )
 
@@ -2080,7 +1997,7 @@ def can_ars4b_status(
         reporter=reporter,
     ) as link:
         bridged = bool(getattr(link, "via_bridge", False))
-        _rep_call(reporter, "step", 1, 3, tr("Чтение паспорта радара (UDS 22 F187 / F189)", "Reading the radar passport (UDS 22 F187 / F189)"))
+        _rep_call(reporter, "step", 1, 3, tr("can.ars4b.reading_radar_passport_uds_22_f187_f189"))
         try:
             link.session(0x03)
         except UdsNegativeResponse:
@@ -2102,13 +2019,15 @@ def can_ars4b_status(
             reporter,
             "info",
             tr(
-                f"Паспорт радара: {pn_txt} · ПО {sw_txt} · HW {hw_txt} · FAZIT {fazit_txt}"
-                + (" [загрузчик VFBL]" if in_vfbl_boot else ""),
-                f"Radar passport: {pn_txt} · SW {sw_txt} · HW {hw_txt} · FAZIT {fazit_txt}"
-                + (" [VFBL bootloader]" if in_vfbl_boot else ""),
+                "can.ars4b.radar_passport_pn_txt_sw_sw_txt",
+                pn_txt=pn_txt,
+                sw_txt=sw_txt,
+                hw_txt=hw_txt,
+                fazit_txt=fazit_txt,
+                in_vfbl_boot=(tr("can.ars4b.vfbl_bootloader") if in_vfbl_boot else ''),
             ),
         )
-        _rep_call(reporter, "step", 2, 3, tr("Чтение ошибок DTC (UDS 19 02 FF)", "Reading DTCs (UDS 19 02 FF)"))
+        _rep_call(reporter, "step", 2, 3, tr("can.ars4b.reading_dtcs_uds_19_02_ff"))
         from contitool.core import dtc as dtc_mod
 
         if not in_vfbl_boot:
@@ -2143,21 +2062,20 @@ def can_ars4b_status(
             _rep_call(
                 reporter,
                 "info",
-                tr(
-                    "Радар сейчас находится в загрузчике VFBL (0xF186 = 0x02) — опрос DTC пропущен.",
-                    "Radar is currently in the VFBL bootloader (0xF186 = 0x02) — DTC query skipped.",
-                ),
+                tr("can.ars4b.radar_currently_vfbl_bootloader_0xf186_0x02_dtc"),
             )
         elif dtcs:
             reporter.info(
                 tr(
-                    f"Найдено ошибок DTC: {len(dtcs)} (активных: {len(active_dtcs)}, в памяти: {len(stored_dtcs)})",
-                    f"Found {len(dtcs)} DTC fault(s) ({len(active_dtcs)} active, {len(stored_dtcs)} stored)",
+                    "can.ars4b.found_dtcs_count_dtc_fault_s_active",
+                    dtcs_count=len(dtcs),
+                    active_dtcs_count=len(active_dtcs),
+                    stored_dtcs_count=len(stored_dtcs),
                 )
             )
         else:
-            reporter.info(tr("Ошибок DTC в памяти радара нет.", "No DTC faults stored in the radar."))
-        _rep_call(reporter, "step", 3, 3, tr("Чтение состояния CP / SWaP / ключей", "Reading CP / SWaP / key state"))
+            reporter.info(tr("can.ars4b.no_dtc_faults_stored_radar"))
+        _rep_call(reporter, "step", 3, 3, tr("can.ars4b.reading_cp_swap_key_state"))
         can_xcp = _link_can_xcp(link)
         sw_ver = passport.get("sw_version")
         if via_gateway and gateway_bridge and not can_xcp:
@@ -2185,10 +2103,7 @@ def can_ars4b_status(
                                 _rep_call(
                                     reporter,
                                     "info",
-                                    tr(
-                                        f"Стоковое серийное ПО {sw_txt} (не-X): XCP закрыт заводом (0x2345) — статус CP и лицензии SWaP/FeC считаны по UDS (22 3C00 / 3C0A) без перезапуска шлюза.",
-                                        f"Stock series SW {sw_txt} (non-X): XCP is factory-locked (0x2345) — CP state and SWaP/FeC licenses read via UDS (22 3C00 / 3C0A) without rebooting the gateway.",
-                                    ),
+                                    tr("can.ars4b.stock_series_sw_sw_txt_non_x_2", sw_txt=sw_txt),
                                 )
                                 _log_live_state_summary(state, passport, reporter)
                 except Exception as exc:  # noqa: BLE001
@@ -2198,14 +2113,11 @@ def can_ars4b_status(
                         _rep_call(
                             reporter,
                             "warning",
-                            tr(
-                                f"Не удалось открыть шлюз XCP ({exc}) — статус CP и лицензии SWaP/FeC считаны по UDS (22 3C00 / 3C0A).",
-                                f"Could not unlock XCP gate ({exc}) — CP state and SWaP/FeC licenses read via UDS (22 3C00 / 3C0A).",
-                            ),
+                            tr("can.ars4b.could_not_unlock_xcp_gate_exc_cp", exc=exc),
                         )
                         _log_live_state_summary(state, passport, reporter)
                     else:
-                        _rep_call(reporter, "warning", tr(f"Состояние CP/SWaP не прочитано: {exc}", f"CP/SWaP state not read: {exc}"))
+                        _rep_call(reporter, "warning", tr("can.ars4b.cp_swap_state_not_read_exc", exc=exc))
         elif in_vfbl_boot:
             if can_xcp:
                 try:
@@ -2218,15 +2130,12 @@ def can_ars4b_status(
                         _log_live_state_summary(state, passport, reporter)
                 except Exception as exc:  # noqa: BLE001
                     gate_error = str(exc)
-                    _rep_call(reporter, "warning", tr(f"VFBL XCP не ответил: {exc}", f"VFBL XCP did not respond: {exc}"))
+                    _rep_call(reporter, "warning", tr("can.ars4b.vfbl_xcp_did_not_respond_exc", exc=exc))
             else:
                 _rep_call(
                     reporter,
                     "info",
-                    tr(
-                        "Радар в загрузчике VFBL: 29-битный XCP через текущий маршрут недоступен (доступна прошивка .odx / .frf по UDS).",
-                        "Radar is in VFBL bootloader: 29-bit XCP is unavailable on the current route (UDS .odx / .frf flashing is available).",
-                    ),
+                    tr("can.ars4b.radar_vfbl_bootloader_29_bit_xcp_unavailable"),
                 )
         elif not can_xcp:
             uds_state = _read_uds_cp_swap_fallback(
@@ -2240,10 +2149,7 @@ def can_ars4b_status(
                 _rep_call(
                     reporter,
                     "info",
-                    tr(
-                        "Маршрут только по UDS (29-битный XCP недоступен без RAM-моста / RawMode) — статус CP и лицензии SWaP/FeC считаны по UDS (22 3C00 / 3C0A).",
-                        "UDS-only route (29-bit XCP unavailable without RAM bridge / RawMode) — CP state and SWaP/FeC licenses read via UDS (22 3C00 / 3C0A).",
-                    ),
+                    tr("can.ars4b.uds_only_route_29_bit_xcp_unavailable"),
                 )
                 _log_live_state_summary(state, passport, reporter)
         else:
@@ -2269,24 +2175,18 @@ def can_ars4b_status(
                         _rep_call(
                             reporter,
                             "info",
-                            tr(
-                                f"Стоковое серийное ПО {sw_txt} (не-X): XCP закрыт заводом (0x2345) — статус CP и лицензии SWaP/FeC считаны по UDS (22 3C00 / 3C0A).",
-                                f"Stock series SW {sw_txt} (non-X): XCP is factory-locked (0x2345) — CP state and SWaP/FeC licenses read via UDS (22 3C00 / 3C0A).",
-                            ),
+                            tr("can.ars4b.stock_series_sw_sw_txt_non_x", sw_txt=sw_txt),
                         )
                     else:
                         _rep_call(
                             reporter,
                             "warning",
-                            tr(
-                                f"29-битный XCP не ответил ({exc}) — статус CP и лицензии SWaP/FeC считаны по UDS (22 3C00 / 3C0A).",
-                                f"29-bit XCP did not respond ({exc}) — CP state and SWaP/FeC licenses read via UDS (22 3C00 / 3C0A).",
-                            ),
+                            tr("can.ars4b.29_bit_xcp_did_not_respond_exc", exc=exc),
                         )
                     _log_live_state_summary(state, passport, reporter)
                 else:
                     gate_error = str(exc)
-                    _rep_call(reporter, "warning", tr(f"Состояние CP/SWaP не прочитано: {exc}", f"CP/SWaP state not read: {exc}"))
+                    _rep_call(reporter, "warning", tr("can.ars4b.cp_swap_state_not_read_exc", exc=exc))
 
     if need_gateway_bridge_xcp:
         sw_ver = passport.get("sw_version")
@@ -2333,24 +2233,18 @@ def can_ars4b_status(
                     _rep_call(
                         reporter,
                         "info",
-                        tr(
-                            f"Стоковое серийное ПО {sw_txt} (не-X): XCP закрыт заводом (0x2345) — статус CP и лицензии SWaP/FeC считаны по UDS (22 3C00 / 3C0A).",
-                            f"Stock series SW {sw_txt} (non-X): XCP is factory-locked (0x2345) — CP state and SWaP/FeC licenses read via UDS (22 3C00 / 3C0A).",
-                        ),
+                        tr("can.ars4b.stock_series_sw_sw_txt_non_x", sw_txt=sw_txt),
                     )
                 else:
                     _rep_call(
                         reporter,
                         "warning",
-                        tr(
-                            f"29-битный XCP через RAM-мост J533 недоступен ({exc}) — паспорт, DTC и статус CP/SWaP открыты по UDS.",
-                            f"29-bit XCP via J533 RAM bridge unavailable ({exc}) — passport, DTCs, and CP/SWaP state opened via UDS.",
-                        ),
+                        tr("can.ars4b.29_bit_xcp_via_j533_ram_bridge", exc=exc),
                     )
                 _log_live_state_summary(state, passport, reporter)
             else:
                 gate_error = str(exc)
-                _rep_call(reporter, "warning", tr(f"VFBL/XCP через RAM-мост J533 не ответил: {exc}", f"VFBL/XCP via J533 RAM bridge did not respond: {exc}"))
+                _rep_call(reporter, "warning", tr("can.ars4b.vfbl_xcp_via_j533_ram_bridge_did", exc=exc))
     return {
         "ecu": "13_ARS4B",
         "ecu_kind": "ars4b",
@@ -2386,10 +2280,7 @@ def can_ars4b_read_keys(
         _rep_call(
             reporter,
             "info",
-            tr(
-                "Прошивка выбранного инженерного X-ODX по UDS для открытия XCP (ключи IKA/GFA и кодировка в NvM сохраняются)…",
-                "Flashing selected engineering X-ODX over UDS to open XCP (IKA/GFA keys and coding in NvM are preserved)…",
-            ),
+            tr("can.ars4b.flashing_selected_engineering_x_odx_over_uds"),
         )
         can_ars4b_flash_odx(
             port,
@@ -2423,10 +2314,7 @@ def can_ars4b_read_keys(
                 "step",
                 1,
                 2,
-                tr(
-                    "Подключение к радару и открытие XCP (ОЗУ / загрузчик VFBL)",
-                    "Connecting to radar and opening XCP (RAM / VFBL bootloader)",
-                ),
+                tr("can.ars4b.connecting_radar_opening_xcp_ram_vfbl_bootloader"),
             )
             already_vfbl = False
             try:
@@ -2455,10 +2343,7 @@ def can_ars4b_read_keys(
                         "step",
                         2,
                         2,
-                        tr(
-                            "Чтение ключей IKA / GFA и состояния CP / SWaP из ОЗУ",
-                            "Reading IKA / GFA keys and CP / SWaP state from RAM",
-                        ),
+                        tr("can.ars4b.reading_ika_gfa_keys_cp_swap_state"),
                     )
                     cand_state = link.read_keys_state()
                     if cand_state.get("ram_layout_valid", True) or not (
@@ -2472,10 +2357,7 @@ def can_ars4b_read_keys(
                         _rep_call(
                             reporter,
                             "info",
-                            tr(
-                                "Раскладка ОЗУ приложения не совпала — переключение на чтение ключей IKA/GFA напрямую из NvM FEE через загрузчик VFBL…",
-                                "Application RAM layout did not match — switching to direct IKA/GFA decryption from NvM FEE via VFBL bootloader…",
-                            ),
+                            tr("can.ars4b.application_ram_layout_did_not_match_switching"),
                         )
                 except Ars4bXcpLockedError:
                     raise
@@ -2487,7 +2369,7 @@ def can_ars4b_read_keys(
                 if not (_can_use_vfbl_xcp(link) and callable(vfbl_reader)):
                     if app_err is not None:
                         raise app_err
-                    raise RuntimeError(tr("Чтение ключей через VFBL недоступно", "VFBL key reading is unavailable"))
+                    raise RuntimeError(tr("can.ars4b.vfbl_key_reading_unavailable"))
                 gate_txt = getattr(app_err, "gate_error", None) or (str(app_err) if app_err is not None else None)
                 entered_from_app = _enter_vfbl_xcp_session(
                     link,
@@ -2501,10 +2383,7 @@ def can_ars4b_read_keys(
                         "step",
                         2,
                         2,
-                        tr(
-                            "Чтение и расшифровка ключей IKA / GFA из NvM FEE через VFBL",
-                            "Reading and decrypting IKA / GFA keys from NvM FEE via VFBL",
-                        ),
+                        tr("can.ars4b.reading_decrypting_ika_gfa_keys_nvm_fee"),
                     )
                     state = vfbl_reader(sw_version=passport.get("sw_version"), reporter=reporter)
                     if uds_aux is not None:
@@ -2524,10 +2403,7 @@ def can_ars4b_read_keys(
         _rep_call(
             reporter,
             "info",
-            tr(
-                "Стоковая серийная прошивка заблокировала XCP (0x2345) — прошивка инженерного X-ODX по UDS для открытия XCP (ключи IKA/GFA в NvM сохраняются)…",
-                "Stock series firmware locked XCP (0x2345) — flashing engineering X-ODX over UDS to open XCP (IKA/GFA keys in NvM are preserved)…",
-            ),
+            tr("can.ars4b.stock_series_firmware_locked_xcp_0x2345_flashing"),
         )
         can_ars4b_flash_odx(
             port,
@@ -2607,10 +2483,7 @@ def _open_flash_read_xcp(
                     _rep_call(
                         reporter,
                         "info",
-                        tr(
-                            "Приложение поддерживает только 6-байтовый SHORT_UPLOAD — переход в загрузчик VFBL для быстрого чтения по 240 байт…",
-                            "Application supports only 6-byte SHORT_UPLOAD — switching to VFBL bootloader for fast 240-byte block reading…",
-                        ),
+                        tr("can.ars4b.application_supports_only_6_byte_short_upload"),
                     )
                     entered = _enter_vfbl_xcp_session(link, reporter=reporter)
                     return True, entered
@@ -2620,10 +2493,7 @@ def _open_flash_read_xcp(
                     _rep_call(
                         reporter,
                         "info",
-                        tr(
-                            "Блочный UPLOAD (240 Б) недоступен в приложении — переход в загрузчик VFBL для быстрого чтения…",
-                            "Block UPLOAD (240 B) unsupported in application — switching to VFBL bootloader for fast reading…",
-                        ),
+                        tr("can.ars4b.block_upload_240_b_unsupported_application"),
                     )
                     entered = _enter_vfbl_xcp_session(link, reporter=reporter)
                     return True, entered
@@ -2636,7 +2506,7 @@ def _open_flash_read_xcp(
     if not _can_use_vfbl_xcp(link):
         if app_err is not None:
             raise app_err
-        raise RuntimeError(tr("Чтение памяти через VFBL недоступно", "VFBL memory reading is unavailable"))
+        raise RuntimeError(tr("can.ars4b.vfbl_memory_reading_unavailable"))
     gate_txt = getattr(app_err, "gate_error", None) or (str(app_err) if app_err is not None else None)
     entered = _enter_vfbl_xcp_session(link, gate_err=gate_txt, reporter=reporter)
     return True, entered
@@ -2664,14 +2534,14 @@ def can_ars4b_read_memory(
     if address is None or length is None:
         known = {name: (base, size) for name, base, size in ARS4B_READ_REGIONS}
         if region not in known:
-            raise ValueError(tr(f"Неизвестная область {region}", f"Unknown region {region}"))
+            raise ValueError(tr("can.ars4b.unknown_region_region", region=region))
         address, length = known[region]
     overlaps_app = not (address + length <= ARS4B_APP_BASE or address >= 0x01180000)
     if unlock_first and unlock_odx_bytes is not None:
         if overlaps_app:
             raise Ars4bXcpLockedError(
                 None,
-                tr("отказ перезаписывать Application 0x00FC0000 перед его чтением", "refusing to overwrite Application 0x00FC0000 before reading it"),
+                tr("can.ars4b.refusing_overwrite_application_0x00fc0000_before"),
             )
         can_ars4b_flash_odx(
             port,
@@ -2704,10 +2574,7 @@ def can_ars4b_read_memory(
                 "step",
                 1,
                 2,
-                tr(
-                    "Подключение к радару и открытие XCP (приложение / VFBL)",
-                    "Connecting to radar and opening XCP (application / VFBL)",
-                ),
+                tr("can.ars4b.connecting_radar_opening_xcp_application_vfbl"),
             )
             probe_addr = address if (length >= 4096 and address < 0x40000000) else None
             using_vfbl, entered_from_app = _open_flash_read_xcp(
@@ -2717,16 +2584,22 @@ def can_ars4b_read_memory(
                 reporter=reporter,
             )
             try:
-                mode_lbl_ru = "загрузчик VFBL" if using_vfbl else "приложение"
-                mode_lbl_en = "VFBL bootloader" if using_vfbl else "application"
+                mode_label = (
+                    tr("can.ars4b.vfbl_bootloader_2")
+                    if using_vfbl
+                    else tr("can.ars4b.application")
+                )
                 _rep_call(
                     reporter,
                     "info",
                     tr(
-                        f"XCP подключён ({mode_lbl_ru}, {'через RAM-мост J533' if bridged else 'прямой CAN'}): чтение области «{region}» "
-                        f"0x{address:08X}..0x{address + max(length - 1, 0):08X} ({length / 1024:.1f} КиБ)",
-                        f"XCP connected ({mode_lbl_en}, {'via J533 RAM bridge' if bridged else 'direct CAN'}): reading region '{region}' "
-                        f"0x{address:08X}..0x{address + max(length - 1, 0):08X} ({length / 1024:.1f} KiB)",
+                        "can.ars4b.xcp_connected_mode_lbl_bridged_reading_region",
+                        mode_lbl=mode_label,
+                        bridged=(tr("can.ars4b.via_j533_ram_bridge") if bridged else tr("can.ars4b.direct_can")),
+                        region=region,
+                        address=f'{address:08X}',
+                        address_2=f'{address + max(length - 1, 0):08X}',
+                        length=f'{length / 1024:.1f}',
                     ),
                 )
                 _rep_call(
@@ -2735,8 +2608,10 @@ def can_ars4b_read_memory(
                     2,
                     2,
                     tr(
-                        f"Чтение области «{region}» (0x{address:08X}, {length} байт)",
-                        f"Reading region '{region}' (0x{address:08X}, {length} bytes)",
+                        "can.ars4b.reading_region_region_0x_address_length_bytes",
+                        region=region,
+                        address=f'{address:08X}',
+                        length=length,
                     ),
                 )
                 _rep_call(reporter, "reset_stage_timer")
@@ -2748,8 +2623,11 @@ def can_ars4b_read_memory(
                     reporter,
                     "success",
                     tr(
-                        f"Чтение области «{region}» завершено: {length:,} байт за {elapsed:.1f} с ({kbps:.1f} КиБ/с)",
-                        f"Region '{region}' read complete: {length:,} bytes in {elapsed:.1f} s ({kbps:.1f} KiB/s)",
+                        "can.ars4b.region_region_read_complete_length_bytes_elapsed",
+                        region=region,
+                        length=f'{length:,}',
+                        elapsed=f'{elapsed:.1f}',
+                        kbps=f'{kbps:.1f}',
                     ),
                 )
             finally:
@@ -2827,7 +2705,7 @@ def can_ars4b_write_keys(
     written on a physical ARS4B unit yet, so the caller must confirm before running this.
     """
     if new_ika is None and new_gfa is None:
-        raise ValueError(tr("Нечего записывать", "Nothing to write"))
+        raise ValueError(tr("can.ars4b.nothing_write"))
     written: dict[str, Any] = {}
     bridged = False
 
@@ -2841,16 +2719,13 @@ def can_ars4b_write_keys(
             "step",
             cur_w_step,
             total_w_steps,
-            tr("Открытие расширенной сессии радара (UDS 10 03)", "Opening extended radar session (UDS 10 03)"),
+            tr("can.ars4b.opening_extended_radar_session_uds_10_03"),
         )
         link.session(0x03)
         _rep_call(
             reporter,
             "warning",
-            tr(
-                "Запись IKA/GFA на физическом блоке ARS4B не проверялась — только на эмуляторе.",
-                "IKA/GFA writing was verified on the emulator only, not on a physical ARS4B unit.",
-            ),
+            tr("can.ars4b.ika_gfa_writing_was_verified_emulator_only"),
         )
         for did, key, wrapping, key_name in (
             (ARS4B_DID_IKA, new_ika, current_ika, "IKA"),
@@ -2866,10 +2741,7 @@ def can_ars4b_write_keys(
                 "step",
                 cur_w_step,
                 total_w_steps,
-                tr(
-                    f"Запись ключа {key_name} в радар (UDS 2E 0x{did:04X})",
-                    f"Writing {key_name} key to radar (UDS 2E 0x{did:04X})",
-                ),
+                tr("can.ars4b.writing_key_name_key_radar_uds_2e", key_name=key_name, did=f'{did:04X}'),
             )
             container = build_cp_key_container(wrapping, key)
             resp = _write_ars4b_key_container_uds(
@@ -2884,8 +2756,10 @@ def can_ars4b_write_keys(
                 reporter,
                 "success",
                 tr(
-                    f"Контейнер {key_name} (DID 0x{did:04X}, 34 Б) принят радаром: {resp.hex().upper()}",
-                    f"{key_name} container (DID 0x{did:04X}, 34 B) accepted by radar: {resp.hex().upper()}",
+                    "can.ars4b.key_name_container_did_0x_did_34",
+                    key_name=key_name,
+                    did=f'{did:04X}',
+                    resp=resp.hex().upper(),
                 ),
             )
         if reset_after:
@@ -2895,10 +2769,10 @@ def can_ars4b_write_keys(
                 "step",
                 cur_w_step,
                 total_w_steps,
-                tr("Перезагрузка радара (UDS 11 02)", "Rebooting the radar (UDS 11 02)"),
+                tr("can.ars4b.rebooting_radar_uds_11_02"),
             )
             link.uds(b"\x11\x02", 0x51, timeout=5.0, resend=False)
-            _rep_call(reporter, "success", tr("Ключи записаны, радар перезагружен.", "Keys written, radar rebooted."))
+            _rep_call(reporter, "success", tr("can.ars4b.keys_written_radar_rebooted"))
 
     try:
         with _managed_ars4b_link(
@@ -2921,10 +2795,7 @@ def can_ars4b_write_keys(
         _rep_call(
             reporter,
             "info",
-            tr(
-                "Радар вернул 7F 2E 21 (KS_Ready=0) — переключение в режим XCP / RAM-моста J533 для разблокировки KS…",
-                "Radar returned 7F 2E 21 (KS_Ready=0) — upgrading to XCP / J533 RAM bridge to ready KS…",
-            ),
+            tr("can.ars4b.radar_returned_7f_2e_21_ks_ready"),
         )
         with _managed_ars4b_link(
             port,
@@ -3004,8 +2875,9 @@ def _unstick_ars4b_ks_ready_over_xcp(link: Any, *, reporter: OperationReporter =
         reporter,
         "info",
         tr(
-            f"Подсистема ключей KS разблокирована через XCP RAM (0x{init_addr:08X} = 1, профиль {prof.sw_version}).",
-            f"KS key subsystem readied via XCP RAM (0x{init_addr:08X} = 1, profile {prof.sw_version}).",
+            "can.ars4b.ks_key_subsystem_readied_via_xcp_ram",
+            init_addr=f'{init_addr:08X}',
+            sw_version=prof.sw_version,
         ),
     )
     time.sleep(0.15)
@@ -3041,10 +2913,7 @@ def _write_ars4b_key_container_uds(
                     _rep_call(
                         reporter,
                         "warning",
-                        tr(
-                            f"Не удалось разблокировать KS_Ready через XCP RAM: {xcp_exc}",
-                            f"Could not ready KS_Ready via XCP RAM: {xcp_exc}",
-                        ),
+                        tr("can.ars4b.could_not_ready_ks_ready_via_xcp", xcp_exc=xcp_exc),
                     )
             if attempt + 1 >= 5:
                 raise
@@ -3068,10 +2937,7 @@ def _program_signed_datablock_uds(
     chk_payload = bytes(blk["check_payload"])
     if not stream or len(chk_payload) != 132:
         raise ValueError(
-            tr(
-                f"Некорректный подписанный блок {b_name} (требуется непустой поток и 132 Б CheckMemory)",
-                f"Invalid signed datablock {b_name} (expected non-empty stream and 132 B CheckMemory)",
-            )
+            tr("can.ars4b.invalid_signed_datablock_b_name_expected_non", b_name=b_name)
         )
     tp = getattr(link, "tester_present", None)
     with _ars4b_uds_session(link) as hw_uds:
@@ -3080,27 +2946,23 @@ def _program_signed_datablock_uds(
         _rep_call(
             reporter,
             "info",
-            tr(
-                f"Стирание логического блока 0x{b_id:02X} ({b_name}, UDS 31 01 FF 00)…",
-                f"Erasing logical block 0x{b_id:02X} ({b_name}, UDS 31 01 FF 00)…",
-            ),
+            tr("can.ars4b.erasing_logical_block_0x_b_id_b", b_id=f'{b_id:02X}', b_name=b_name),
         )
         t_er = time.monotonic()
         er_resp = link.uds(b"\x31\x01\xff\x00\x04" + b_id.to_bytes(4, "big"), 0x71, timeout=180.0)
         if er_resp[:4] != b"\x71\x01\xff\x00" or (len(er_resp) >= 5 and er_resp[4] != 0x00):
             raise RuntimeError(
-                tr(
-                    f"Стирание блока 0x{b_id:02X} отклонено: {er_resp.hex()}",
-                    f"Erase of block 0x{b_id:02X} rejected: {er_resp.hex()}",
-                )
+                tr("can.ars4b.erase_block_0x_b_id_rejected_er", b_id=f'{b_id:02X}', er_resp=er_resp.hex())
             )
         erase_sec = round(time.monotonic() - t_er, 2)
         _rep_call(
             reporter,
             "info",
             tr(
-                f"Блок 0x{b_id:02X} ({b_name}) стёрт за {erase_sec:.1f} с",
-                f"Block 0x{b_id:02X} ({b_name}) erased in {erase_sec:.1f} s",
+                "can.ars4b.block_0x_b_id_b_name_erased",
+                b_id=f'{b_id:02X}',
+                b_name=b_name,
+                erase_sec=f'{erase_sec:.1f}',
             ),
         )
         if callable(tp):
@@ -3123,10 +2985,7 @@ def _program_signed_datablock_uds(
             )
         if rd_resp[:1] != b"\x74":
             raise RuntimeError(
-                tr(
-                    f"RequestDownload для {b_name} отклонён: {rd_resp.hex()}",
-                    f"RequestDownload for {b_name} rejected: {rd_resp.hex()}",
-                )
+                tr("can.ars4b.requestdownload_b_name_rejected_rd_resp", b_name=b_name, rd_resp=rd_resp.hex())
             )
         lfid = (rd_resp[1] >> 4) & 0x0F if len(rd_resp) >= 2 else 0
         max_block_len = (
@@ -3141,12 +3000,13 @@ def _program_signed_datablock_uds(
             reporter,
             "info",
             tr(
-                f"Передача {b_name}: {total / 1024:.1f} КиБ сжатого потока ({nblocks} блоков по {eff_block} Б → {usize / 1024:.1f} КиБ"
-                + (", аппаратный ISO-TP" if hw_uds else "")
-                + ")…",
-                f"Streaming {b_name}: {total / 1024:.1f} KiB compressed ({nblocks} blocks of {eff_block} B → {usize / 1024:.1f} KiB"
-                + (", hardware ISO-TP" if hw_uds else "")
-                + ")…",
+                "can.ars4b.streaming_b_name_total_kib_compressed_nblocks",
+                b_name=b_name,
+                total=f'{total / 1024:.1f}',
+                nblocks=nblocks,
+                eff_block=eff_block,
+                usize=f'{usize / 1024:.1f}',
+                hw_uds=(tr("can.ars4b.hardware_iso_tp") if hw_uds else ''),
             ),
         )
         t_wr = time.monotonic()
@@ -3169,8 +3029,11 @@ def _program_signed_datablock_uds(
                     if len(resp) < 2 or resp[0] != 0x76 or resp[1] != seq:
                         raise RuntimeError(
                             tr(
-                                f"{b_name}: блок {bi + 1}/{nblocks} вернул {resp.hex()}",
-                                f"{b_name}: block {bi + 1}/{nblocks} returned {resp.hex()}",
+                                "can.ars4b.b_name_block_bi_nblocks_returned_resp",
+                                b_name=b_name,
+                                bi=bi + 1,
+                                nblocks=nblocks,
+                                resp=resp.hex(),
                             )
                         )
                     break
@@ -3188,8 +3051,14 @@ def _program_signed_datablock_uds(
                     reporter,
                     "info",
                     tr(
-                        f"{b_name}: {done / 1024:.1f} / {total / 1024:.1f} КиБ ({pct:.0f}%) · блок {bi + 1}/{nblocks} · {kbps:.1f} КиБ/с",
-                        f"{b_name}: {done / 1024:.1f} / {total / 1024:.1f} KiB ({pct:.0f}%) · block {bi + 1}/{nblocks} · {kbps:.1f} KiB/s",
+                        "can.ars4b.b_name_done_total_kib_pct_block",
+                        b_name=b_name,
+                        done=f'{done / 1024:.1f}',
+                        total=f'{total / 1024:.1f}',
+                        pct=f'{pct:.0f}',
+                        bi=bi + 1,
+                        nblocks=nblocks,
+                        kbps=f'{kbps:.1f}',
                     ),
                 )
         link.uds(b"\x37", 0x77, timeout=25.0)
@@ -3198,19 +3067,13 @@ def _program_signed_datablock_uds(
         chk_resp = link.uds(b"\x31\x01\x02\x02" + chk_payload, 0x71, timeout=90.0)
     if chk_resp != b"\x71\x01\x02\x02\x00":
         raise RuntimeError(
-            tr(
-                f"Проверка RSA-1024 / CRC-32 (CheckMemory) для {b_name} отклонена: {chk_resp.hex()}",
-                f"RSA-1024 / CRC-32 CheckMemory for {b_name} rejected: {chk_resp.hex()}",
-            )
+            tr("can.ars4b.rsa_1024_crc_32_checkmemory_b_name", b_name=b_name, chk_resp=chk_resp.hex())
         )
     wr_elapsed = round(time.monotonic() - t_wr, 1)
     _rep_call(
         reporter,
         "success",
-        tr(
-            f"Блок {b_name} записан за {wr_elapsed:.1f} с и подтверждён подписью RSA-1024 (CheckMemory OK)",
-            f"Block {b_name} programmed in {wr_elapsed:.1f} s and RSA-1024 verified (CheckMemory OK)",
-        ),
+        tr("can.ars4b.block_b_name_programmed_wr_elapsed_s", b_name=b_name, wr_elapsed=f'{wr_elapsed:.1f}'),
     )
     return {
         "name": b_name,
@@ -3251,7 +3114,7 @@ def can_ars4b_flash_odx(
         if flash_db51 or int(b["block_id"]) != 0x51
     ]
     if not blocks:
-        raise ValueError(tr("В ODX/FRF нет блоков для прошивки", "No datablocks selected for flashing in ODX/FRF"))
+        raise ValueError(tr("can.ars4b.no_datablocks_selected_flashing_odx_frf"))
     if session_dir is not None:
         session_dir.mkdir(parents=True, exist_ok=True)
     state_path = (session_dir / "flash_state.json") if session_dir is not None else None
@@ -3290,10 +3153,7 @@ def can_ars4b_flash_odx(
                     "step",
                     1,
                     total_steps,
-                    tr(
-                        "Вход в загрузчик VFBL и загрузка драйвера DB_30 (UDS 10 02 / 34 A0)",
-                        "Entering VFBL bootloader and uploading DB_30 driver (UDS 10 02 / 34 A0)",
-                    ),
+                    tr("can.ars4b.entering_vfbl_bootloader_uploading_db_30_driver"),
                 )
                 try:
                     link.enter_vfbl(reset_if_in_vfbl=True, reporter=reporter)
@@ -3319,8 +3179,11 @@ def can_ars4b_flash_odx(
                         b_idx,
                         total_steps,
                         tr(
-                            f"Стирание и запись блока {b_name} (0x{b_id:02X}, {len(stream) / 1024:.1f} → {usize / 1024:.1f} КиБ)",
-                            f"Erasing and programming {b_name} (0x{b_id:02X}, {len(stream) / 1024:.1f} → {usize / 1024:.1f} KiB)",
+                            "can.ars4b.erasing_programming_b_name_0x_b_id",
+                            b_name=b_name,
+                            b_id=f'{b_id:02X}',
+                            stream_count=f'{len(stream) / 1024:.1f}',
+                            usize=f'{usize / 1024:.1f}',
                         ),
                     )
                     with reporter.uninterruptible():
@@ -3338,18 +3201,15 @@ def can_ars4b_flash_odx(
                     "step",
                     total_steps,
                     total_steps,
-                    tr(
-                        "Проверка зависимостей (31 01 FF 01), перезагрузка и запуск приложения",
-                        "Checking dependencies (31 01 FF 01), rebooting and verifying boot",
-                    ),
+                    tr("can.ars4b.checking_dependencies_31_01_ff_01_rebooting"),
                 )
                 with reporter.uninterruptible():
                     dep_resp = link.uds(b"\x31\x01\xff\x01", 0x71, timeout=60.0)
                     if dep_resp[:4] != b"\x71\x01\xff\x01" or (len(dep_resp) >= 5 and dep_resp[4] != 0x00):
                         raise RuntimeError(
                             tr(
-                                f"CheckProgrammingDependencies (31 01 FF 01) отклонён: {dep_resp.hex()}",
-                                f"CheckProgrammingDependencies (31 01 FF 01) rejected: {dep_resp.hex()}",
+                                "can.ars4b.checkprogrammingdependencies_31_01_ff_01_rejected",
+                                dep_resp=dep_resp.hex(),
                             )
                         )
                     result["programming_dependencies"] = dep_resp.hex()
@@ -3361,10 +3221,7 @@ def can_ars4b_flash_odx(
                 _rep_call(
                     reporter,
                     "info",
-                    tr(
-                        "Зависимости блоков подтверждены (71 01 FF 01 00) — перезагрузка радара (UDS 11 01)…",
-                        "Programming dependencies verified (71 01 FF 01 00) — rebooting radar (UDS 11 01)…",
-                    ),
+                    tr("can.ars4b.programming_dependencies_verified_71_01_ff_01"),
                 )
                 with contextlib.suppress(Exception):
                     link.uds(b"\x11\x01", 0x51, timeout=5.0, resend=False)
@@ -3407,10 +3264,10 @@ def can_ars4b_flash_odx(
             reporter,
             "success",
             tr(
-                f"Контейнер {pkg['emem']} успешно прошит по UDS! Радар запустил приложение ПО {booted_sw or pkg['sw_version'] or '—'}"
-                + (" (шлюз XCP 51CC открыт)." if xcp_armed else "."),
-                f"Container {pkg['emem']} flashed via UDS! Radar booted application SW {booted_sw or pkg['sw_version'] or '—'}"
-                + (" (XCP gate 51CC armed)." if xcp_armed else "."),
+                "can.ars4b.container_emem_flashed_via_uds_radar_booted",
+                emem=pkg['emem'],
+                booted_sw=booted_sw or pkg['sw_version'] or '—',
+                xcp_armed=(tr("can.ars4b.xcp_gate_51cc_armed") if xcp_armed else '.'),
             ),
         )
     return result
@@ -3458,10 +3315,7 @@ def can_ars4b_flash_app(
     if db51_block is not None:
         if not db51_block.get("stream") or len(bytes(db51_block.get("check_payload") or b"")) != 132:
             raise ValueError(
-                tr(
-                    "Некорректный калибровочный блок DB_51 (требуется сжатый поток и 132 Б подписи RSA-1024 CheckMemory)",
-                    "Invalid DB_51 calibration block (expected compressed stream and 132 B RSA-1024 CheckMemory signature)",
-                )
+                tr("can.ars4b.invalid_db_51_calibration_block_expected_compressed")
             )
     state_path = (session_dir / "flash_state.json") if session_dir is not None else None
     if session_dir is not None:
@@ -3497,10 +3351,7 @@ def can_ars4b_flash_app(
                 "step",
                 1,
                 total_steps,
-                tr(
-                    "Вход в загрузчик VFBL и загрузка драйвера DB_30 (UDS 10 02 / 34 A0)",
-                    "Entering VFBL bootloader and uploading DB_30 driver (UDS 10 02 / 34 A0)",
-                ),
+                tr("can.ars4b.entering_vfbl_bootloader_uploading_db_30_driver"),
             )
             link.enter_vfbl(reporter=reporter)
             link.upload_flash_driver(
@@ -3520,7 +3371,7 @@ def can_ars4b_flash_app(
             except TimeoutError as exc:
                 raise Ars4bXcpLockedError(
                     getattr(link, "_sw_version", None),
-                    tr("нет ответа VFBL XCP 0x1BFEBA01", "no VFBL XCP 0x1BFEBA01 response"),
+                    tr("can.ars4b.no_vfbl_xcp_0x1bfeba01_response"),
                 ) from exc
             if callable(tp):
                 tp()
@@ -3547,8 +3398,9 @@ def can_ars4b_flash_app(
                     step_cur,
                     total_steps,
                     tr(
-                        f"Стирание и запись калибровок {db51_name} (0x51, DataFlash 0x00800000, {db51_usize / 1024:.1f} КиБ)",
-                        f"Erasing and programming calibration {db51_name} (0x51, DataFlash 0x00800000, {db51_usize / 1024:.1f} KiB)",
+                        "can.ars4b.erasing_programming_calibration_db51_name_0x51",
+                        db51_name=db51_name,
+                        db51_usize=f'{db51_usize / 1024:.1f}',
                     ),
                 )
                 with reporter.uninterruptible():
@@ -3568,13 +3420,10 @@ def can_ars4b_flash_app(
                 "step",
                 step_cur,
                 total_steps,
-                tr(
-                    "Стирание флеши и проверка пустоты (0x00FC0000, сегмент 0x50)",
-                    "Erasing flash and blank-checking sectors (0x00FC0000, segment 0x50)",
-                ),
+                tr("can.ars4b.erasing_flash_blank_checking_sectors_0x00fc0000"),
             )
             step_cur += 1
-            _rep_call(reporter, "info", tr("Стирание сегмента приложения 0x50 (UDS 31 01 FF 00)…", "Erasing application segment 0x50 (UDS 31 01 FF 00)…"))
+            _rep_call(reporter, "info", tr("can.ars4b.erasing_application_segment_0x50_uds_31_01"))
             with reporter.uninterruptible():
                 flash_erased = True
                 result["erase_seconds"] = round(link.erase_segment(), 2)
@@ -3584,18 +3433,15 @@ def can_ars4b_flash_app(
                 reporter,
                 "info",
                 tr(
-                    f"Сегмент 0x50 стёрт за {result['erase_seconds']:.1f} с — проверка пустоты 10 секторов по XCP…",
-                    f"Segment 0x50 erased in {result['erase_seconds']:.1f} s — blank-checking 10 sectors over XCP…",
+                    "can.ars4b.segment_0x50_erased_erase_seconds_s_blank",
+                    erase_seconds=f"{result['erase_seconds']:.1f}",
                 ),
             )
             result["blank"] = link.blank_check(reporter=reporter)
             _rep_call(
                 reporter,
                 "info",
-                tr(
-                    f"Проверка пустоты пройдена: {len(result['blank'])}/{len(result['blank'])} контрольных окон чистые (0xFF)",
-                    f"Blank check passed: {len(result['blank'])}/{len(result['blank'])} sector windows are erased (0xFF)",
-                ),
+                tr("can.ars4b.blank_check_passed_blank_count_blank_count", blank_count=len(result['blank'])),
             )
             if callable(tp):
                 tp()
@@ -3607,8 +3453,8 @@ def can_ars4b_flash_app(
                 step_cur,
                 total_steps,
                 tr(
-                    f"Запись прошивки в радар и сверка (0x00FC0000, {len(image) / 1024:.1f} КиБ)",
-                    f"Programming firmware and verifying flash (0x00FC0000, {len(image) / 1024:.1f} KiB)",
+                    "can.ars4b.programming_firmware_verifying_flash_0x00fc0000",
+                    image_count=f'{len(image) / 1024:.1f}',
                 ),
             )
             step_cur += 1
@@ -3630,10 +3476,7 @@ def can_ars4b_flash_app(
                 "step",
                 step_cur,
                 total_steps,
-                tr(
-                    "Открытие гейта запуска и перезагрузка радара (UDS 11 01)",
-                    "Opening launch gate and rebooting radar (UDS 11 01)",
-                ),
+                tr("can.ars4b.opening_launch_gate_rebooting_radar_uds_11"),
             )
             if ensure_launch_gate:
                 # Return cleanly to VFBL Default Session 10 01 before queuing NvM block 6 (proven nvm6_reset sequence).
@@ -3642,11 +3485,11 @@ def can_ars4b_flash_app(
                     with contextlib.suppress(Exception):
                         sess_fn(0x01, timeout=5.0)
                     time.sleep(0.25)
-                _rep_call(reporter, "info", tr("Открытие гейта запуска приложения (запись NvM блока 6 в RAM)…", "Opening application launch gate (queuing NvM block 6 in RAM)…"))
+                _rep_call(reporter, "info", tr("can.ars4b.opening_application_launch_gate_queuing_nvm_block"))
                 link.xcp_connect()
                 link.forge_launch_gate()
                 result["launch_gate"] = "queued"
-            _rep_call(reporter, "info", tr("Перезагрузка радара в основную прошивку (UDS 11 01)…", "Rebooting radar into application (UDS 11 01)…"))
+            _rep_call(reporter, "info", tr("can.ars4b.rebooting_radar_into_application_uds_11_01"))
             link.uds(b"\x11\x01", 0x51, timeout=5.0, resend=False)
             with contextlib.suppress(AttributeError):
                 link.in_fbl = False
@@ -3684,16 +3527,17 @@ def can_ars4b_flash_app(
         prog_stats = result.get("program") or {}
         wr_sec = prog_stats.get("elapsed_sec", 0.0)
         wr_kbps = float(prog_stats.get("bytes_per_sec", 0.0)) / 1024.0
-        db51_note_ru = " (включая калибровки DB_51)" if has_db51 else ""
-        db51_note_en = " (including DB_51 calibration)" if has_db51 else ""
+        db51_note = (tr("can.ars4b.including_db_51_calibration") if has_db51 else '')
         _rep_call(
             reporter,
             "success",
             tr(
-                f"Прошивка успешно завершена{db51_note_ru}: записано {len(image) / 1024:.1f} КиБ за {wr_sec} с ({wr_kbps:.1f} КиБ/с), "
-                f"состояние образа — {_describe_patch_summary(result.get('patch_state'))}, радар перезагружен.",
-                f"Flashing complete{db51_note_en}: wrote {len(image) / 1024:.1f} KiB in {wr_sec} s ({wr_kbps:.1f} KiB/s), "
-                f"image state — {_describe_patch_summary(result.get('patch_state'))}, radar rebooted.",
+                "can.ars4b.flashing_complete_db51_note_wrote_image_count",
+                db51_note=db51_note,
+                image_count=f'{len(image) / 1024:.1f}',
+                wr_sec=wr_sec,
+                wr_kbps=f'{wr_kbps:.1f}',
+                describe_patch_summary=_describe_patch_summary(result.get('patch_state')),
             ),
         )
     return result
@@ -3756,10 +3600,7 @@ def can_ars4b_patch_and_flash_image(
         "step",
         1,
         total_steps,
-        tr(
-            "Подготовка патча CP / SWaP / XCP и пересчёт CRC-32 (0x010002B8)",
-            "Preparing CP / SWaP / XCP patch and recalculating CRC-32 (0x010002B8)",
-        ),
+        tr("can.ars4b.preparing_cp_swap_xcp_patch_recalculating_crc"),
     )
     patched, report = apply_app_patch(
         app_bytes,
@@ -3785,20 +3626,14 @@ def can_ars4b_patch_and_flash_image(
         reporter,
         "success",
         tr(
-            f"Патч подготовлен (профиль ПО {report.get('sw_profile', '—')}): {_describe_patch_summary(patched_inspect)}, "
-            f"CRC-32 0x{int(report['crc32_calculated'], 16):08X}"
-            + (
-                f" · калибровки {eff_db51.get('name', 'DB_51')} будут прошиты в паре (без ошибки B200087)"
-                if eff_db51 is not None
-                else ""
-            ),
-            f"Patch prepared (SW profile {report.get('sw_profile', '—')}): {_describe_patch_summary(patched_inspect)}, "
-            f"CRC-32 0x{int(report['crc32_calculated'], 16):08X}"
-            + (
-                f" · matching {eff_db51.get('name', 'DB_51')} calibration will be flashed alongside (prevents B200087)"
-                if eff_db51 is not None
-                else ""
-            ),
+            "can.ars4b.patch_prepared_sw_profile_sw_profile_describe",
+            sw_profile=report.get('sw_profile', '—'),
+            describe_patch_summary=_describe_patch_summary(patched_inspect),
+            crc32_calculated=f"{int(report['crc32_calculated'], 16):08X}",
+            state=(tr(
+                "can.ars4b.matching_name_calibration_will_be_flashed_alongside",
+                name=eff_db51.get('name', 'DB_51'),
+            ) if eff_db51 is not None else ''),
         ),
     )
     flash_rep: Any = _StepOffsetReporter(reporter, 1, total_steps)
@@ -3807,10 +3642,7 @@ def can_ars4b_patch_and_flash_image(
         _rep_call(
             reporter,
             "info",
-            tr(
-                "Шаг открытия XCP: прошивка выбранного инженерного X-ODX по UDS перед записью пропатченного серийного ПО…",
-                "XCP unlock step: flashing selected engineering X-ODX over UDS before programming patched series SW…",
-            ),
+            tr("can.ars4b.xcp_unlock_step_flashing_selected_engineering_x"),
         )
         unlock_report = can_ars4b_flash_odx(
             port,
@@ -3849,10 +3681,7 @@ def can_ars4b_patch_and_flash_image(
         _rep_call(
             reporter,
             "info",
-            tr(
-                "XCP в VFBL закрыт заводским маркером 0x2345 — автоматическое открытие XCP через инженерный X-ODX по UDS…",
-                "VFBL XCP is locked by factory marker 0x2345 — automatically unlocking XCP via engineering X-ODX over UDS…",
-            ),
+            tr("can.ars4b.vfbl_xcp_locked_factory_marker_0x2345_automatically"),
         )
         unlock_report = can_ars4b_flash_odx(
             port,
@@ -3965,15 +3794,21 @@ def _read_resumable(
         pct = 100.0 * start_offset / max(length, 1)
         info_fn(
             tr(
-                f"{tag}докачка с оффсета {start_offset / 1024:.1f} КиБ из {length / 1024:.1f} КиБ ({pct:.1f}%, 0x{address + start_offset:08X})",
-                f"{tag}resuming from {start_offset / 1024:.1f} KiB of {length / 1024:.1f} KiB ({pct:.1f}%, 0x{address + start_offset:08X})",
+                "can.ars4b.tag_resuming_start_offset_kib_length_kib",
+                tag=tag,
+                start_offset=f'{start_offset / 1024:.1f}',
+                length=f'{length / 1024:.1f}',
+                pct=f'{pct:.1f}',
+                address=f'{address + start_offset:08X}',
             )
         )
     elif start_offset >= length and callable(info_fn):
         info_fn(
             tr(
-                f"{tag}уже полностью считано ({length / 1024:.1f} КиБ в {out_path.name})",
-                f"{tag}already completely read ({length / 1024:.1f} KiB in {out_path.name})",
+                "can.ars4b.tag_already_completely_read_length_kib_out",
+                tag=tag,
+                length=f'{length / 1024:.1f}',
+                out_path_name=out_path.name,
             )
         )
     if callable(prog_fn):
@@ -4007,8 +3842,13 @@ def _read_resumable(
                 pct = 100.0 * offset / max(length, 1)
                 info_fn(
                     tr(
-                        f"{tag}{offset / 1024:.1f} / {length / 1024:.1f} КиБ ({pct:.0f}%) · 0x{address + offset:08X} · {kbps:.1f} КиБ/с",
-                        f"{tag}{offset / 1024:.1f} / {length / 1024:.1f} KiB ({pct:.0f}%) · 0x{address + offset:08X} · {kbps:.1f} KiB/s",
+                        "can.ars4b.tag_offset_length_kib_pct_0x_address",
+                        tag=tag,
+                        offset=f'{offset / 1024:.1f}',
+                        length=f'{length / 1024:.1f}',
+                        pct=f'{pct:.0f}',
+                        address=f'{address + offset:08X}',
+                        kbps=f'{kbps:.1f}',
                     )
                 )
                 while next_milestone <= offset:
@@ -4060,10 +3900,9 @@ def can_ars4b_read_app(
         if callable(info_fn):
             info_fn(
                 tr(
-                    f"Открытие XCP-сессии для чтения флеши ({'через VFBL' if via_vfbl else 'приложение / авто-VFBL'}, "
-                    f"{'RAM-мост J533' if bridged else 'прямой CAN'})…",
-                    f"Opening XCP session for flash read ({'via VFBL' if via_vfbl else 'application / auto-VFBL'}, "
-                    f"{'J533 RAM bridge' if bridged else 'direct CAN'})…",
+                    "can.ars4b.opening_xcp_session_flash_read_via_vfbl",
+                    via_vfbl=(tr("can.ars4b.via_vfbl") if via_vfbl else tr("can.ars4b.application_auto_vfbl")),
+                    bridged=(tr("can.ars4b.j533_ram_bridge") if bridged else tr("can.ars4b.direct_can")),
                 )
             )
         using_vfbl, entered_from_app = _open_flash_read_xcp(
@@ -4078,10 +3917,7 @@ def can_ars4b_read_app(
             descriptor = parse_descriptor(head, offset=0)
             if not descriptor.valid:
                 raise RuntimeError(
-                    tr(
-                        "Дескриптор блока не найден — это не образ приложения ARS4B",
-                        "Block descriptor not found - this is not an ARS4B application image",
-                    )
+                    tr("can.ars4b.block_descriptor_not_found_not_ars4b_application")
                 )
             result["descriptor"] = {
                 "base": f"0x{descriptor.base:08X}",
@@ -4090,16 +3926,19 @@ def can_ars4b_read_app(
                 "crc32": f"0x{descriptor.crc:08X}",
             }
             if callable(info_fn):
-                mode_note_ru = "загрузчик VFBL" if using_vfbl else "приложение"
-                mode_note_en = "VFBL bootloader" if using_vfbl else "application"
+                mode_note = (
+                    tr("can.ars4b.vfbl_bootloader_2")
+                    if using_vfbl
+                    else tr("can.ars4b.application")
+                )
                 info_fn(
                     tr(
-                        f"Дескриптор приложения: 0x{descriptor.base:08X}..0x{descriptor.end:08X} "
-                        f"({descriptor.length / 1024:.1f} КиБ, эталонный CRC-32 0x{descriptor.crc:08X}), "
-                        f"режим чтения: {mode_note_ru} (XCP UPLOAD 0xF5, 240 Б/запрос)",
-                        f"Application descriptor: 0x{descriptor.base:08X}..0x{descriptor.end:08X} "
-                        f"({descriptor.length / 1024:.1f} KiB, expected CRC-32 0x{descriptor.crc:08X}), "
-                        f"read mode: {mode_note_en} (XCP UPLOAD 0xF5, 240 B/req)",
+                        "can.ars4b.application_descriptor_0x_base_0x_end_length",
+                        base=f'{descriptor.base:08X}',
+                        end=f'{descriptor.end:08X}',
+                        length=f'{descriptor.length / 1024:.1f}',
+                        crc=f'{descriptor.crc:08X}',
+                        mode_note=mode_note,
                     )
                 )
             total_steps = 2 if with_dflash else 1
@@ -4109,8 +3948,9 @@ def can_ars4b_read_app(
                 1,
                 total_steps,
                 tr(
-                    f"Чтение приложения (0x{descriptor.base:08X}, {descriptor.length / 1024:.1f} КиБ)",
-                    f"Reading the application (0x{descriptor.base:08X}, {descriptor.length / 1024:.1f} KiB)",
+                    "can.ars4b.reading_application_0x_base_length_kib",
+                    base=f'{descriptor.base:08X}',
+                    length=f'{descriptor.length / 1024:.1f}',
                 ),
             )
             result["app"] = _read_resumable(
@@ -4129,8 +3969,9 @@ def can_ars4b_read_app(
                     2,
                     total_steps,
                     tr(
-                        f"Чтение DataFlash (0x{ARS4B_DFLASH_ADDR:08X}, {ARS4B_DFLASH_SIZE // 1024} КиБ)",
-                        f"Reading DataFlash (0x{ARS4B_DFLASH_ADDR:08X}, {ARS4B_DFLASH_SIZE // 1024} KiB)",
+                        "can.ars4b.reading_dataflash_0x_ars4b_dflash_addr_ars4b",
+                        ars4b_dflash_addr=f'{ARS4B_DFLASH_ADDR:08X}',
+                        ars4b_dflash_size=ARS4B_DFLASH_SIZE // 1024,
                     ),
                 )
                 result["dflash"] = _read_resumable(
@@ -4159,8 +4000,12 @@ def can_ars4b_read_app(
         reporter,
         "success" if result["crc32_ok"] else "warning",
         tr(
-            f"Дамп app.bin проверен (профиль ПО {prof_name}): CRC-32 0x{calculated:08X} (эталон 0x{stored:08X}) — {verdict} · Состояние: {patch_desc}",
-            f"Verified app.bin dump (SW profile {prof_name}): CRC-32 0x{calculated:08X} (descriptor 0x{stored:08X}) — {verdict} · State: {patch_desc}",
+            "can.ars4b.verified_app_bin_dump_sw_profile_prof",
+            prof_name=prof_name,
+            calculated=f'{calculated:08X}',
+            stored=f'{stored:08X}',
+            verdict=verdict,
+            patch_desc=patch_desc,
         ),
     )
     return result
@@ -4216,16 +4061,18 @@ def can_ars4b_read_patch_flash(
                             1,
                             total_steps,
                             tr(
-                                f"Использование готового бэкапа приложения (0x{desc.base:08X}, {len(existing_bytes) / 1024:.1f} КиБ)",
-                                f"Reusing verified application backup (0x{desc.base:08X}, {len(existing_bytes) / 1024:.1f} KiB)",
+                                "can.ars4b.reusing_verified_application_backup_0x_base",
+                                base=f'{desc.base:08X}',
+                                existing_bytes_count=f'{len(existing_bytes) / 1024:.1f}',
                             ),
                         )
                         _rep_call(
                             reporter,
                             "info",
                             tr(
-                                f"Найден готовый проверенный дамп {existing_app_path.name} (CRC-32 0x{calc_crc:08X} — OK), повторное чтение пропущено",
-                                f"Found verified existing dump {existing_app_path.name} (CRC-32 0x{calc_crc:08X} — OK), skipping re-read",
+                                "can.ars4b.found_verified_existing_dump_existing_app_path",
+                                existing_app_path_name=existing_app_path.name,
+                                calc_crc=f'{calc_crc:08X}',
                             ),
                         )
                         if with_dflash:
@@ -4235,18 +4082,16 @@ def can_ars4b_read_patch_flash(
                                 "step",
                                 2,
                                 total_steps,
-                                tr(
-                                    "Проверка бэкапа DataFlash (0x00800000)",
-                                    "Checking DataFlash backup (0x00800000)",
-                                ),
+                                tr("can.ars4b.checking_dataflash_backup_0x00800000"),
                             )
                             if dflash_file.is_file():
                                 _rep_call(
                                     reporter,
                                     "info",
                                     tr(
-                                        f"Бэкап DataFlash уже сохранён ({dflash_file.name}, {dflash_file.stat().st_size / 1024:.1f} КиБ)",
-                                        f"DataFlash backup already saved ({dflash_file.name}, {dflash_file.stat().st_size / 1024:.1f} KiB)",
+                                        "can.ars4b.dataflash_backup_already_saved_dflash_file_name",
+                                        dflash_file_name=dflash_file.name,
+                                        st_size=f'{dflash_file.stat().st_size / 1024:.1f}',
                                     ),
                                 )
                         read = {
@@ -4282,10 +4127,9 @@ def can_ars4b_read_patch_flash(
     if not read.get("crc32_ok"):
         raise RuntimeError(
             tr(
-                f"Считанный образ приложения не прошёл проверку CRC-32 "
-                f"({read.get('crc32_calculated')} != {read.get('crc32_stored')}) — патч и прошивка отменены",
-                f"The read application image failed CRC-32 verification "
-                f"({read.get('crc32_calculated')} != {read.get('crc32_stored')}) — patching and flashing aborted",
+                "can.ars4b.read_application_image_failed_crc_32_verification",
+                crc32_calculated=read.get('crc32_calculated'),
+                crc32_stored=read.get('crc32_stored'),
             )
         )
     _rep_call(
@@ -4293,10 +4137,7 @@ def can_ars4b_read_patch_flash(
         "step",
         patch_step,
         total_steps,
-        tr(
-            "Применение патча CP / SWaP и пересчёт CRC-32 (0x010002B8)",
-            "Applying CP / SWaP patch and recalculating CRC-32 (0x010002B8)",
-        ),
+        tr("can.ars4b.applying_cp_swap_patch_recalculating_crc_32"),
     )
     app_bytes = Path(read["app"]["file"]).read_bytes()
     patched, report = apply_app_patch(
@@ -4314,10 +4155,11 @@ def can_ars4b_read_patch_flash(
         reporter,
         "success",
         tr(
-            f"Патч применён (профиль ПО {report.get('sw_profile', '—')}): {_describe_patch_summary(patched_inspect)}, "
-            f"CRC-32 0x{int(report['crc32_calculated'], 16):08X} сохранён в {patched_path.name}",
-            f"Patch applied (SW profile {report.get('sw_profile', '—')}): {_describe_patch_summary(patched_inspect)}, "
-            f"CRC-32 0x{int(report['crc32_calculated'], 16):08X} saved to {patched_path.name}",
+            "can.ars4b.patch_applied_sw_profile_sw_profile_describe",
+            sw_profile=report.get('sw_profile', '—'),
+            describe_patch_summary=_describe_patch_summary(patched_inspect),
+            crc32_calculated=f"{int(report['crc32_calculated'], 16):08X}",
+            patched_path_name=patched_path.name,
         ),
     )
     flash_rep: Any = _StepOffsetReporter(reporter, patch_step, total_steps)

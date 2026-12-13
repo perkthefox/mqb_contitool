@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import os
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import QLocale, QSettings, Qt
 from PySide6.QtGui import QGuiApplication
@@ -12,34 +12,32 @@ from PySide6.QtWidgets import QApplication
 
 from contitool import __version__
 from contitool.can import dpdu
+from contitool.gui.language import LANGUAGE_SETTING as _LANG_SETTING
+from contitool.gui.language import QtTranslations, save_ui_lang
 from contitool.gui.main_window import MainWindow
 from contitool.gui.theme import apply_theme, build_app_icon
 from contitool.i18n import lang_from_locale, normalize_lang_code, set_lang
 
-_LANG_SETTING = "ui/language"
+__all__ = ["create_window", "detect_gui_system_lang", "resolve_startup_lang", "run_gui", "save_ui_lang"]
+
 _APP: QApplication | None = None
+_QT_TRANSLATIONS: QtTranslations | None = None
 
 
 def detect_gui_system_lang() -> str:
-    """Detect OS UI language via Qt's `QLocale.system()`: Russian -> `'ru'`, all other languages -> `'en'`."""
+    """Use the first installed language that matches the OS preferences."""
     loc = QLocale.system()
     ui_langs = list(loc.uiLanguages() or ())
-    if ui_langs:
-        return lang_from_locale(ui_langs[0])
+    for language in ui_langs:
+        if match := normalize_lang_code(language):
+            return match
     if loc.language() == QLocale.Language.Russian:
         return "ru"
     return lang_from_locale(loc.name())
 
 
-def save_ui_lang(lang: str) -> str:
-    """Switch active UI language and remember the user's explicit preference in `QSettings`."""
-    chosen = set_lang(lang)
-    QSettings().setValue(_LANG_SETTING, chosen)
-    return chosen
-
-
 def resolve_startup_lang(*, explicit_lang: str | None = None) -> str:
-    """Resolve initial GUI language: CLI/env override -> saved preference -> OS system locale (RU vs EN)."""
+    """Check CLI/environment overrides, saved selection, then OS language preferences."""
     for candidate in (explicit_lang, os.environ.get("CONTI_CP_LANG")):
         norm = normalize_lang_code(candidate)
         if norm:
@@ -51,7 +49,7 @@ def resolve_startup_lang(*, explicit_lang: str | None = None) -> str:
 
 
 def _ensure_app() -> QApplication:
-    global _APP
+    global _APP, _QT_TRANSLATIONS
     app = QApplication.instance()
     if app is None:
         QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
@@ -64,6 +62,9 @@ def _ensure_app() -> QApplication:
     app.setApplicationVersion(__version__)
     app.setOrganizationName("PerkTheFox")
     app.setWindowIcon(build_app_icon())
+    if _QT_TRANSLATIONS is None or _QT_TRANSLATIONS.app is not app:
+        _QT_TRANSLATIONS = QtTranslations(app)
+    _QT_TRANSLATIONS.bind()
     apply_theme(app)
     return app
 

@@ -25,34 +25,15 @@ def build_read_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         warn = Callout("err")
         if blocker == "gateway":
             warn.label.setText(
-                tr(
-                    "<b>Чтение памяти уровня 8 через этот шлюз недоступно.</b> "
-                    "Для прозрачного RAM-моста требуется шлюз Continental 3Q0 907 530 и адаптер с произвольным "
-                    "raw CAN (CANable / SLCAN / candleLight или VNCI, принимающий в RawMode все идентификаторы), "
-                    "либо прямое подключение к CAN приборной панели (T18).",
-                    "<b>Level-8 memory access is unavailable through this gateway.</b> "
-                    "Transparent RAM-bridging requires a Continental 3Q0 907 530 gateway and an adapter with "
-                    "arbitrary raw CAN (CANable / SLCAN / candleLight, or a VNCI whose RawMode receives every "
-                    "identifier), or a direct connection to the cluster CAN bus (T18).",
-                )
+                tr("ui.cluster.memory.level_8_memory_access_unavailable_through_gateway")
             )
         elif screen.document.via_gateway:
             warn.label.setText(
-                tr(
-                    f"<b>Выбран адаптер «{iface}».</b> Для чтения приборной панели через шлюз J533 нужен адаптер "
-                    "с произвольным raw CAN (CANable / SLCAN / candleLight или VAS 6154 / VNCI).",
-                    f"<b>Adapter “{iface}” is selected.</b> Reading this instrument cluster through the J533 gateway "
-                    "requires an adapter with arbitrary raw CAN (CANable / SLCAN / candleLight, or a VAS 6154 / VNCI).",
-                )
+                tr("ui.cluster.memory.adapter_iface_selected_reading_instrument_cluster", iface=iface)
             )
         else:
             warn.label.setText(
-                tr(
-                    f"<b>Выбран адаптер «{iface}».</b> Для чтения приборной панели требуется нативный CAN-адаптер "
-                    "(CANable / SLCAN / candleLight).",
-                    f"<b>Adapter “{iface}” is selected.</b> Reading this instrument cluster requires a native CAN adapter "
-                    "(CANable / SLCAN / candleLight).",
-                )
+                tr("ui.cluster.memory.adapter_iface_selected_reading_instrument_cluster_2", iface=iface)
             )
         lay.addWidget(warn)
 
@@ -63,24 +44,17 @@ def build_read_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
     if screen.document.source == "can" and not screen._is_kombi_mode() and not live_f189:
         sec_rec = Section()
         sec_rec.set_text(
-            tr("Восстановление панели из бэкапа DataFlash", "Cluster recovery from DataFlash backup"),
-            tr(
-                "На подключённой панели отсутствует идентификация DataFlash (DID F189 / F187). "
-                "Выберите сохранённый исходный Dflash.bin (64 КБ): ContiTool автоматически определит версию ПО "
-                "из бэкапа и восстановит все виртуальные блоки EEL.",
-                "DataFlash identification (DID F189 / F187) is missing on the connected cluster. "
-                "Select your saved original Dflash.bin (64 KB): ContiTool will detect the SW profile from the backup "
-                "and restore all EEL virtual blocks.",
-            ),
+            tr("ui.cluster.memory.cluster_recovery_dataflash_backup"),
+            tr("ui.cluster.memory.dataflash_identification_did_f189_f187_missing"),
         )
         rec_row = QHBoxLayout()
         rec_row.setSpacing(12)
-        lbl_prof = QLabel(tr("Профиль ПО:", "SW profile:"))
+        lbl_prof = QLabel(tr("common.sw_profile"))
         lbl_prof.setObjectName("FieldLabel")
         cmb_prof = QComboBox()
         cmb_prof.setObjectName("RecProfileCombo")
         cmb_prof.addItem(
-            tr("Авто (из файла бэкапа / автоподбор)", "Auto (from backup file / auto-probe)"),
+            tr("ui.cluster.memory.auto_backup_file_auto_probe"),
             None,
         )
         for p_key, p_cfg in FPKE_PROFILES.items():
@@ -95,7 +69,7 @@ def build_read_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         rec_row.addWidget(cmb_prof, 1)
         sec_rec.body.addLayout(rec_row)
         btn_rec = button(
-            tr("Восстановить из бэкапа…", "Recover from backup…"),
+            tr("ui.cluster.memory.recover_backup"),
             "PrimaryBtn",
             slot=screen.restore_dflash_from_file,
         )
@@ -112,17 +86,14 @@ def build_read_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
 def add_write_section(screen: FpkeScreen, lay: QVBoxLayout, *, busy: bool, native_ok: bool) -> None:
     write = Section()
     write.set_text(
-        tr("Запись и восстановление", "Write and restore"),
-        tr(
-            "Эти команды изменяют память блока. Проверьте номер блока и сохраните исходный дамп.",
-            "These actions change ECU memory. Check the part number and save the original dump first.",
-        ),
+        tr("ui.cluster.memory.write_restore"),
+        tr("ui.cluster.memory.these_actions_change_ecu_memory_check_part"),
     )
     current = button(
-        tr("Записать текущий дамп в блок…", "Write current dump to ECU…"), slot=screen.write_dflash_to_ecu
+        tr("ui.cluster.memory.write_current_dump_ecu"), slot=screen.write_dflash_to_ecu
     )
     current.setEnabled(not busy and native_ok and screen.document.dflash_info is not None)
-    restore = button(tr("Восстановить из файла…", "Restore from file…"), slot=screen.restore_dflash_from_file)
+    restore = button(tr("ui.cluster.memory.restore_file"), slot=screen.restore_dflash_from_file)
     restore.setEnabled(not busy and native_ok)
     write.add_footer(current, restore)
     screen._secondary_section(lay, "write", write)
@@ -131,27 +102,19 @@ def add_write_section(screen: FpkeScreen, lay: QVBoxLayout, *, busy: bool, nativ
 def _add_full_read(screen: FpkeScreen, lay: QVBoxLayout, *, busy: bool, native_ok: bool) -> None:
     sec_full = Section()
     sec_full.set_text(
-        tr("Что включить в копию", "What to include in the backup"),
-        tr(
-            "DataFlash (64 КБ) и Extra Area (256 Б) входят в копию всегда. Отметьте дополнительные области. Чтение не изменяет блок.",
-            "DataFlash (64 KB) and Extra Area (256 B) are always included. Select any other areas you need. Reading leaves the ECU unchanged.",
-        ),
+        tr("ui.cluster.memory.what_include_backup"),
+        tr("ui.cluster.memory.dataflash_64_kb_extra_area_256_b"),
     )
     if screen.document.via_gateway and native_ok:
         gw_badge = status_readout(
             tr(
-                f"Через шлюз J533 (RAM-мост ch{screen.document.gateway_channel})",
-                f"Via J533 gateway (RAM-Bridge ch{screen.document.gateway_channel})",
+                "ui.cluster.navigation.via_j533_gateway_ram_bridge_ch_gateway",
+                gateway_channel=screen.document.gateway_channel,
             ),
             "ok",
         )
         gw_badge.setToolTip(
-            tr(
-                "На время чтения или записи памяти шлюз J533 автоматически переводится в прозрачный двунаправленный "
-                "CAN-мост (Diagnosis CAN ↔ Komfort CAN), а по завершении возвращается в штатный режим.",
-                "During memory read or write, the J533 gateway automatically acts as a transparent bidirectional "
-                "CAN bridge (Diagnosis CAN ↔ Komfort CAN) and returns to Application mode on completion.",
-            )
+            tr("ui.cluster.memory.during_memory_read_write_j533_gateway_automatically")
         )
         sec_full.head.addWidget(gw_badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
@@ -159,19 +122,19 @@ def _add_full_read(screen: FpkeScreen, lay: QVBoxLayout, *, busy: bool, native_o
     opts.setHorizontalSpacing(24)
     opts.setVerticalSpacing(6)
 
-    chk_stream = QCheckBox(tr("Ускоренное чтение по CAN", "Fast CAN streaming"))
+    chk_stream = QCheckBox(tr("ui.cluster.memory.fast_can_streaming"))
     chk_stream.setChecked(screen.options.stream)
     chk_stream.toggled.connect(lambda v: setattr(screen.options, "stream", bool(v)))
 
-    chk_uf = QCheckBox(tr("Uflash (32 КБ)", "Uflash (32 KB)"))
+    chk_uf = QCheckBox(tr("ui.cluster.memory.uflash_32_kb"))
     chk_uf.setChecked(screen.options.uflash)
     chk_uf.toggled.connect(lambda v: setattr(screen.options, "uflash", bool(v)))
 
-    chk_bf = QCheckBox(tr("Bflash (96 КБ)", "Bflash (96 KB)"))
+    chk_bf = QCheckBox(tr("ui.cluster.memory.bflash_96_kb"))
     chk_bf.setChecked(screen.options.bflash)
     chk_bf.toggled.connect(lambda v: setattr(screen.options, "bflash", bool(v)))
 
-    chk_cf = QCheckBox(tr("CodeFlash (2 МБ)", "CodeFlash (2 MB)"))
+    chk_cf = QCheckBox(tr("ui.cluster.memory.codeflash_2_mb"))
     chk_cf.setChecked(screen.options.cflash)
     chk_cf.toggled.connect(lambda v: setattr(screen.options, "cflash", bool(v)))
 
@@ -183,7 +146,7 @@ def _add_full_read(screen: FpkeScreen, lay: QVBoxLayout, *, busy: bool, native_o
     sec_full.body.addLayout(opts)
 
     btn_full = button(
-        tr("Считать блок", "Read the ECU"),
+        tr("common.read_ecu"),
         "PrimaryBtn",
         slot=screen._run_full_read,
     )
@@ -194,25 +157,25 @@ def _add_full_read(screen: FpkeScreen, lay: QVBoxLayout, *, busy: bool, native_o
 
 def _add_region_list(screen: FpkeScreen, lay: QVBoxLayout, *, busy: bool, native_ok: bool) -> None:
     sec_ind = Section()
-    sec_ind.set_text(tr("Считать отдельную область памяти", "Read a single memory area"))
+    sec_ind.set_text(tr("common.read_single_memory_area"))
     btn_df = button(
-        tr("DataFlash (64 КБ)", "DataFlash (64 KB)"),
+        tr("ui.cluster.memory.dataflash_64_kb"),
         slot=lambda: screen._run_region_read("dflash", use_stream=False),
     )
     btn_ex = button(
-        tr("Extra Area (256 Б)", "Extra Area (256 B)"),
+        tr("ui.cluster.memory.extra_area_256_b"),
         slot=lambda: screen._run_region_read("extra", use_stream=False),
     )
     btn_uf = button(
-        tr("Uflash (32 КБ)", "Uflash (32 KB)"),
+        tr("ui.cluster.memory.uflash_32_kb"),
         slot=lambda: screen._run_region_read("uflash", use_stream=screen.options.stream),
     )
     btn_bf = button(
-        tr("Bflash (96 КБ)", "Bflash (96 KB)"),
+        tr("ui.cluster.memory.bflash_96_kb"),
         slot=lambda: screen._run_region_read("bflash", use_stream=screen.options.stream),
     )
     btn_cf = button(
-        tr("CodeFlash (2 МБ)", "CodeFlash (2 MB)"),
+        tr("ui.cluster.memory.codeflash_2_mb"),
         slot=lambda: screen._run_region_read("cflash", use_stream=screen.options.stream),
     )
     for b in (btn_df, btn_ex, btn_uf, btn_bf, btn_cf):

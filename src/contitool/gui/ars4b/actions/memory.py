@@ -36,21 +36,15 @@ def read_memory(screen: Ars4bScreen, *, read_memory_task: Callable[..., Any]) ->
     if (screen.draft.addr.strip() and address is None) or (screen.draft.len.strip() and length is None):
         QMessageBox.warning(
             screen,
-            tr("Некорректное окно чтения", "Invalid read window"),
-            tr(
-                "Адрес и длина должны быть числами в HEX (например 0x00800000 и 0x10000).",
-                "The address and length must be HEX numbers (e.g. 0x00800000 and 0x10000).",
-            ),
+            tr("ui.ars4b.memory.invalid_read_window"),
+            tr("ui.ars4b.memory.address_length_must_be_hex_numbers_e"),
         )
         return
     if (address is None) != (length is None):
         QMessageBox.warning(
             screen,
-            tr("Некорректное окно чтения", "Invalid read window"),
-            tr(
-                "Адрес и длина задаются вместе: либо оба поля пустые, либо оба заполнены.",
-                "Address and length go together: either leave both blank or fill both in.",
-            ),
+            tr("ui.ars4b.memory.invalid_read_window"),
+            tr("ui.ars4b.memory.address_length_go_together_either_leave_both"),
         )
         return
     overlaps_app = (
@@ -75,8 +69,7 @@ def read_memory(screen: Ars4bScreen, *, read_memory_task: Callable[..., Any]) ->
             Ars4bUnlockXcpDialog(
                 unlock_x_name=x_path.name,
                 current_sw=cur_sw,
-                target_action_ru=f"чтение области «{region}»",
-                target_action_en=f"reading memory region '{region}'",
+                target_action=tr("ui.ars4b.memory.reading_memory_region_region", region=region),
                 part_number=screen.part_number,
                 via_gateway=screen._via_gateway,
                 parent=screen,
@@ -86,7 +79,7 @@ def read_memory(screen: Ars4bScreen, *, read_memory_task: Callable[..., Any]) ->
         try:
             unlock_bytes = x_path.read_bytes()
         except OSError as exc:
-            QMessageBox.warning(screen, tr("Ошибка чтения файла", "File read error"), str(exc))
+            QMessageBox.warning(screen, tr("common.file_read_error"), str(exc))
             return
 
     s_dir = screen._ars4b_session_dir(f"ars4b_{region}", dumps=True)
@@ -115,7 +108,7 @@ def read_memory(screen: Ars4bScreen, *, read_memory_task: Callable[..., Any]) ->
         )
 
     screen.runner.run_task(
-        tr(f"Чтение памяти радара ARS4B ({region})", f"Reading the ARS4B radar memory ({region})"),
+        tr("ui.ars4b.memory.reading_ars4b_radar_memory_region", region=region),
         task,
         on_success=lambda res, g=gen: _on_memory_read(screen, res, expected_gen=g),
     )
@@ -132,7 +125,7 @@ def _on_memory_read(screen: Ars4bScreen, res: dict[str, Any], *, expected_gen: i
         p = Path(str(path))
         if p.is_file():
             _remember_recent(p.parent)
-        screen.note.emit(tr(f"Дамп сохранён в: {p}", f"Dump saved to: {p}"))
+        screen.note.emit(tr("ui.ars4b.memory.dump_saved_p", p=p))
     screen.refresh()
     screen.changed.emit()
 
@@ -151,26 +144,8 @@ def _warn_locked_series_app_read(screen: Ars4bScreen) -> None:
     sw_now = str(screen.session.passport.get("sw_version") or screen.session.status.get("sw_profile") or "ARS4B")
     QMessageBox.information(
         screen,
-        tr(
-            "Стоковое серийное (не-X) ПО: чтение Application закрыто",
-            "Stock series (non-X) SW: Application read is locked",
-        ),
-        tr(
-            f"На стоковой серийной (не-X) прошивке {sw_now} XCP закрыт заводом (маркер 0x2345) одновременно и в "
-            "приложении, и в загрузчике VFBL (FbL).\n\n"
-            "• Прошивка инженерного X390.odx открывает XCP и позволяет считать ключи IKA/GFA и DataFlash (NvM), "
-            "однако заменяет раздел Application (0x00FC0000) на X390 — поэтому считать оригинальный Application "
-            "с непатченого серийного блока по CAN нельзя (берите его из заводского файла .odx / .frf).\n"
-            "• Чтобы считать ключи IKA/GFA или DataFlash — нажмите «Открыть XCP через X-ODX и считать IKA/GFA…».\n"
-            "• Чтобы пропатчить CP OFF + SWaP на серийном ПО — нажмите «Патч и прошивка из ODX / FRF…».",
-            f"On stock series (non-X) firmware {sw_now}, XCP is factory-locked (marker 0x2345) in both the "
-            "application and the VFBL (FbL) bootloader.\n\n"
-            "• Flashing engineering X390.odx unlocks XCP so you can read IKA/GFA keys and DataFlash (NvM), "
-            "but replaces Application (0x00FC0000) with X390 — so stock non-X Application cannot be dumped over "
-            "CAN (unpack it from a signed .odx / .frf file instead).\n"
-            "• To read IKA/GFA keys or DataFlash — click 'Unlock XCP via X-ODX & read IKA/GFA…'.\n"
-            "• To patch CP OFF + SWaP onto series SW — click 'Patch & flash from ODX / FRF…'.",
-        ),
+        tr("ui.ars4b.memory.stock_series_non_x_sw_application_read"),
+        tr("ui.ars4b.memory.stock_series_non_x_firmware_sw_now", sw_now=sw_now),
     )
 
 
@@ -203,12 +178,7 @@ def read_app(screen: Ars4bScreen, *, with_dflash: bool | None = None, read_app_t
         )
 
     screen.runner.run_task(
-        tr(
-            "Чтение приложения и DataFlash радара ARS4B" if eff_dflash else "Чтение приложения радара ARS4B",
-            "Reading the ARS4B radar application and DataFlash"
-            if eff_dflash
-            else "Reading the ARS4B radar application",
-        ),
+        (tr("ui.ars4b.memory.reading_ars4b_radar_application_dataflash") if eff_dflash else tr("ui.ars4b.memory.reading_ars4b_radar_application")),
         task,
         on_success=lambda res, g=gen: _on_app_read(screen, res, expected_gen=g),
     )
@@ -228,10 +198,10 @@ def _on_app_read(screen: Ars4bScreen, res: dict[str, Any], *, expected_gen: int 
                 screen.session.app_image_path = p
             _remember_recent(p.parent)
     screen.note.emit(
-        tr("Приложение радара считано и проверено по CRC-32.", "Radar application read and verified by CRC-32.")
+        tr("ui.ars4b.memory.radar_application_read_verified_crc_32")
     )
     screen._show_text_dialog(
-        tr("Отчёт: чтение приложения ARS4B", "Report: ARS4B application read"),
+        tr("ui.ars4b.memory.report_ars4b_application_read"),
         format_read(res),
     )
     screen.refresh()

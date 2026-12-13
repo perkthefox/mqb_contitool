@@ -18,15 +18,12 @@ class RestoreDialog(Dialog):
     def __init__(self, parent: QWidget | None = None, start_dir: str = "") -> None:
         super().__init__(
             parent,
-            tr("Восстановление шлюза J533", "Restore J533 gateway"),
-            tr(
-                "Выберите файлы резервной копии этого шлюза. ContiTool определит тип каждого файла по содержимому.",
-                "Choose the backup files from this gateway. ContiTool identifies each file by its contents.",
-            ),
+            tr("ui.dialog.restore.restore_j533_gateway"),
+            tr("ui.dialog.restore.choose_backup_files_gateway_contitool_identifies"),
         )
         self.files: dict[str, Path] = {}
         self._dir = start_dir
-        self.body.addWidget(button(tr("Выбрать файлы копии…", "Choose backup files…"), slot=self._pick), 0, Qt.AlignmentFlag.AlignLeft)
+        self.body.addWidget(button(tr("ui.dialog.restore.choose_backup_files"), slot=self._pick), 0, Qt.AlignmentFlag.AlignLeft)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
@@ -50,18 +47,11 @@ class RestoreDialog(Dialog):
 
         note = Callout("warn")
         note.label.setText(
-            tr(
-                "• Перед записью ContiTool сверит <b>FAZIT</b> и <b>VCRN</b>. Копия от другого блока не подойдёт.<br>"
-                "• Записываются только отличающиеся блоки памяти, после чего выполняется проверка чтением.<br>"
-                "• Не отключайте питание +12 В (Pin 1 и 14) до завершения операции.",
-                "• <b>FAZIT</b> and <b>VCRN</b> are verified first — a backup from another ECU is rejected.<br>"
-                "• Only changed blocks are written, followed by readback verification.<br>"
-                "• Keep +12 V power (Pin 1 and 14) stable until finished.",
-            )
+            tr("ui.dialog.restore.fazit_vcrn_verified_first_backup_another_ecu")
         )
         self.body.addWidget(note)
 
-        self.ok = button(tr("Записать в шлюз", "Write to gateway"), "PrimaryBtn", slot=self.accept)
+        self.ok = button(tr("ui.dialog.restore.write_gateway"), "PrimaryBtn", slot=self.accept)
         self._refresh()  # before finish(): the dialog is sized without the hidden hints
         self.finish(ok=self.ok)
 
@@ -86,7 +76,7 @@ class RestoreDialog(Dialog):
             self.files[kind] = p
             self.boxes[kind].setChecked(True)
         self.lbl_rejected.setText(
-            tr(f"Эти файлы не подходят для восстановления шлюза: {', '.join(rejected)}", f"Skipped incompatible gateway files: {', '.join(rejected)}")
+            tr("ui.dialog.restore.skipped_incompatible_gateway_files_items", items=', '.join(rejected))
         )
         self.lbl_rejected.setVisible(bool(rejected))
         self._refresh()
@@ -94,7 +84,7 @@ class RestoreDialog(Dialog):
 
     def _pick(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
-            self, tr("Файлы бэкапа", "Backup files"), self._dir, tr("Дампы (*.bin);;Все файлы (*)", "Dumps (*.bin);;All files (*)")
+            self, tr("ui.dialog.restore.backup_files"), self._dir, tr("ui.dialog.restore.dumps_bin_all_files")
         )
         if paths:
             self._dir = str(Path(paths[0]).parent)
@@ -104,7 +94,7 @@ class RestoreDialog(Dialog):
         for kind, box in self.boxes.items():
             p = self.files.get(kind)
             box.setEnabled(p is not None)
-            self._paths[kind].setText(str(p) if p else tr("не выбран", "not chosen"))
+            self._paths[kind].setText(str(p) if p else tr("ui.dialog.restore.not_chosen"))
         if self.files:
             cf, df = self.files.get("cflash"), self.files.get("dflash")
             ident = backup_identity(cf.read_bytes() if cf else None, df.read_bytes() if df else None)

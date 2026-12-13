@@ -220,10 +220,7 @@ def _resolve_bcm_session_dir(
             return new_session(r_path, bcm_unit_folder_name(passport, profile), kind, dumps=dumps)
         except OSError as exc:
             reporter.warning(
-                tr(
-                    f"Не удалось создать папку сессии 09 BCM ({exc}) — продолжение без автосохранения отчёта.",
-                    f"Could not create 09 BCM session folder ({exc}) — continuing without report auto-save.",
-                )
+                tr("can.bcm.could_not_create_09_bcm_session_folder", exc=exc)
             )
             return None
     return None
@@ -390,10 +387,7 @@ def save_bcm_session_report(
     result["report_txt_path"] = str(txt_path)
     result["report_json_path"] = str(json_path)
     reporter.info(
-        tr(
-            f"Отчёт 09 BCM сохранён: {txt_path}",
-            f"09 BCM report saved: {txt_path}",
-        )
+        tr("can.bcm.09_bcm_report_saved_txt_path", txt_path=txt_path)
     )
     return {
         "session_dir": str(s_dir),
@@ -414,10 +408,7 @@ def _try_save_bcm_session_report(
         save_bcm_session_report(result, session_dir, reporter=reporter)
     except OSError as exc:
         reporter.warning(
-            tr(
-                f"Не удалось сохранить отчёт 09 BCM на диск ({exc}).",
-                f"Could not save 09 BCM report to disk ({exc}).",
-            )
+            tr("can.bcm.could_not_save_09_bcm_report_disk", exc=exc)
         )
 
 
@@ -579,10 +570,10 @@ class BcmCanLink(J533CanLink):
                     detail = f" ({refusal})" if refusal else ""
                     raise TimeoutError(
                         tr(
-                            f"Адаптер D-PDU не смог открыть аппаратный канал UDS ISO-TP для 09 BCM "
-                            f"(0x{self.UDS_TX_ID:03X} → 0x{self.UDS_RX_ID:03X}){detail}.",
-                            f"D-PDU adapter could not open a hardware UDS ISO-TP link for 09 BCM "
-                            f"(0x{self.UDS_TX_ID:03X} → 0x{self.UDS_RX_ID:03X}){detail}.",
+                            "can.bcm.d_pdu_adapter_could_not_open_hardware",
+                            uds_tx_id=f'{self.UDS_TX_ID:03X}',
+                            uds_rx_id=f'{self.UDS_RX_ID:03X}',
+                            detail=detail,
                         )
                     )
                 return super().request_uds(
@@ -667,8 +658,9 @@ class BcmCanLink(J533CanLink):
             if rem_overall <= 0:
                 raise TimeoutError(
                     tr(
-                        f"Истёк общий таймаут ответа WFS Ch 3 (0x{BCM_WFS_RX_ID:08X}) после {pending_count} ответов 0x78",
-                        f"Exceeded overall WFS Ch 3 deadline (0x{BCM_WFS_RX_ID:08X}) after {pending_count} pending (0x78) replies",
+                        "can.bcm.exceeded_overall_wfs_ch_3_deadline_0x",
+                        bcm_wfs_rx_id=f'{BCM_WFS_RX_ID:08X}',
+                        pending_count=pending_count,
                     )
                 )
             resp = self.receive_isotp_channel(BCM_WFS_TX_ID, BCM_WFS_RX_ID, timeout=min(wait, rem_overall))
@@ -681,8 +673,8 @@ class BcmCanLink(J533CanLink):
                     if pending_count > max_pending_retries:
                         raise TimeoutError(
                             tr(
-                                f"Превышен лимит повторов ResponsePending (0x78) от 09 BCM по WFS Ch 3 ({pending_count} подряд)",
-                                f"Exceeded WFS Ch 3 ResponsePending (0x78) retry limit from 09 BCM ({pending_count} consecutive replies)",
+                                "can.bcm.exceeded_wfs_ch_3_responsepending_0x78_retry",
+                                pending_count=pending_count,
                             )
                         )
                     wait = max(timeout, P2_STAR_WAIT)
@@ -752,10 +744,7 @@ class BcmCanLink(J533CanLink):
                 except TRANSPORT_ERRORS as exc:
                     last_exc = exc
         raise RuntimeError(
-            tr(
-                f"Агент XCP BCM не ответил (проверены 0x1BFC7600 и 0x1BFC6C00): {last_exc}",
-                f"BCM XCP agent did not respond (probed 0x1BFC7600 and 0x1BFC6C00): {last_exc}",
-            )
+            tr("can.bcm.bcm_xcp_agent_did_not_respond_probed", last_exc=last_exc)
         )
 
     def xcp_read_memory(self, address: int, size: int, *, timeout: float = 1.0) -> bytes:
@@ -806,12 +795,7 @@ class BcmCanLink(J533CanLink):
 
 def _warn_dpdu_29bit_bcm(reporter: OperationReporter) -> None:
     reporter.warning(
-        tr(
-            "29-битный режим D-PDU RawMode для XCP / WFS канала 3 блока 09 BCM не проверен на реальном оборудовании; "
-            "рекомендуется нативный CAN-адаптер (CANable / gs_usb / PCAN / SocketCAN).",
-            "29-bit D-PDU RawMode for 09 BCM XCP / WFS Channel 3 is unverified on hardware; "
-            "a native CAN adapter (CANable / gs_usb / PCAN / SocketCAN) is recommended.",
-        )
+        tr("can.bcm.29_bit_d_pdu_rawmode_09_bcm")
     )
 
 
@@ -848,10 +832,10 @@ def _managed_bcm_session(
                         detail = f" ({refusal})" if refusal else ""
                         raise TimeoutError(
                             tr(
-                                f"Адаптер D-PDU не смог открыть аппаратный канал UDS ISO-TP для 09 BCM "
-                                f"(0x{link.UDS_TX_ID:03X} → 0x{link.UDS_RX_ID:03X}){detail}.",
-                                f"D-PDU adapter could not open a hardware UDS ISO-TP link for 09 BCM "
-                                f"(0x{link.UDS_TX_ID:03X} → 0x{link.UDS_RX_ID:03X}){detail}.",
+                                "can.bcm.d_pdu_adapter_could_not_open_hardware",
+                                uds_tx_id=f'{link.UDS_TX_ID:03X}',
+                                uds_rx_id=f'{link.UDS_RX_ID:03X}',
+                                detail=detail,
                             )
                         )
                     if not via_gateway and not link._hw_uds:
@@ -865,16 +849,7 @@ def _managed_bcm_session(
 
     if not gateway_bridge:
         raise RuntimeError(
-            tr(
-                "Для работы с 29-битными протоколами BCM (XCP / WFS канал 3) через шлюз требуется шлюз "
-                "Continental 3Q0 907 530 и адаптер с произвольным raw CAN (CANable / SLCAN / candleLight или "
-                "VAS 6154 / VNCI, принимающий в RawMode все идентификаторы) для запуска прозрачного RAM-моста "
-                "ch3 ↔ ch0 — либо прямое подключение к шине CAN Komfort.",
-                "Working with 29-bit BCM protocols (XCP / WFS Channel 3) through a gateway requires a Continental "
-                "3Q0 907 530 gateway and an adapter with arbitrary raw CAN (CANable / SLCAN / candleLight, or a "
-                "VAS 6154 / VNCI whose RawMode receives every identifier) for the transparent ch3 ↔ ch0 RAM bridge "
-                "— or a direct connection to the Komfort CAN bus.",
-            )
+            tr("can.bcm.working_29_bit_bcm_protocols_xcp_wfs")
         )
 
     if interface == "dpdu":
@@ -1080,36 +1055,19 @@ def _require_verified_bcm_profile(
         pn = passport.get("part_number") or "—"
         sw = passport.get("sw_version") or "—"
         raise RuntimeError(
-            tr(
-                f"Блок 09 BCM {pn} (ПО {sw}) производства Bosch (EV_BCMBOSCHMQB), а не Continental: "
-                "чтение ключей через Continental XCP / Job 3 неприменимо.",
-                f"09 BCM unit {pn} (SW {sw}) is manufactured by Bosch (EV_BCMBOSCHMQB), not Continental: "
-                "Continental XCP / Job 3 key extraction is not applicable.",
-            )
+            tr("can.bcm.09_bcm_unit_pn_sw_sw_manufactured", pn=pn, sw=sw)
         )
     if sw_profile:
         return
     if not passport:
         raise RuntimeError(
-            tr(
-                "Блок 09 BCM (0x70E / 0x778) не ответил на запросы паспорта UDS — операции XCP/WFS отменены.",
-                "09 BCM (0x70E / 0x778) did not answer UDS passport requests — XCP/WFS operations aborted.",
-            )
+            tr("can.bcm.09_bcm_0x70e_0x778_did_not_answer_2")
         )
     if not profile.get("matched", True):
         pn = passport.get("part_number") or "—"
         sw = passport.get("sw_version") or "—"
         raise RuntimeError(
-            tr(
-                f"Блок 09 BCM {pn} (ПО {sw}) официально не поддерживается для чтения ключей через XCP / Job 3: "
-                "проверены только ПО 0112, 0137, 0173, 0175, 0212, 0273, 0312 и 0511. "
-                "Чтение ключей отменено, чтобы не стереть радиоключи FFB в DFLASH. "
-                "По UDS доступны чтение статуса, ошибок DTC и запись IKA/GFA (2E 00BE / 00BD).",
-                f"Unsupported 09 BCM firmware ({pn}, SW {sw}) for XCP/Job 3 key extraction: only "
-                "SW 0112, 0137, 0173, 0175, 0212, 0273, 0312, and 0511 are officially verified. "
-                "Key extraction aborted to prevent erasing FFB remote keys in DFLASH. "
-                "Standard UDS status, DTCs, and IKA/GFA writes (2E 00BE / 00BD) remain available.",
-            )
+            tr("can.bcm.unsupported_09_bcm_firmware_pn_sw_sw", pn=pn, sw=sw)
         )
 
 
@@ -1254,34 +1212,28 @@ def _restore_bcm_ffb_after_read(
     if len(k_ffb) != 16:
         if populated_slots:
             reporter.warning(
-                tr(
-                    f"Не удалось прочитать NvM 0x02 (K_ffb) перед чтением GFA — авто-восстановление {len(populated_slots)} "
-                    f"радиоключей FFB пропущено; при необходимости адаптируйте их заново.",
-                    f"Could not read NvM 0x02 (K_ffb) before GFA read — skipped auto-restore of {len(populated_slots)} "
-                    f"FFB key(s); re-adapt them if needed.",
-                )
+                tr("can.bcm.could_not_read_nvm_0x02_k_ffb", populated_slots_count=len(populated_slots))
             )
         return False
 
     zero_dec = bcm_aes128_ecb_decrypt(gfa_working, bytes(16))
     if k_ffb in (b"\xff" * 16, zero_dec):
-        reason_ru = "FF×16 (пусто)" if k_ffb == b"\xff" * 16 else "AES_DEC(GFA, 00×16) (уже затёрт)"
-        reason_en = "FF×16 (blank)" if k_ffb == b"\xff" * 16 else "AES_DEC(GFA, 00×16) (already wiped)"
+        reason_label = (
+            tr("can.bcm.ff_16_blank")
+            if k_ffb == b'\xff' * 16
+            else tr("can.bcm.aes_dec_gfa_00_16_already_wiped")
+        )
         if populated_slots:
             reporter.warning(
                 tr(
-                    f"Резервная копия NvM 0x02 (K_ffb) недействительна ({reason_ru}) — авто-восстановление "
-                    f"{len(populated_slots)} радиоключей FFB пропущено, чтобы не записать повреждённый секрет.",
-                    f"Backed-up NvM 0x02 (K_ffb) is invalid ({reason_en}) — skipped auto-restore of "
-                    f"{len(populated_slots)} FFB key(s) to avoid writing a corrupted secret.",
+                    "can.bcm.backed_up_nvm_0x02_k_ffb_invalid",
+                    reason=reason_label,
+                    populated_slots_count=len(populated_slots),
                 )
             )
         else:
             reporter.warning(
-                tr(
-                    f"Резервная копия NvM 0x02 (K_ffb) недействительна ({reason_ru}) — восстановление K_ffb пропущено.",
-                    f"Backed-up NvM 0x02 (K_ffb) is invalid ({reason_en}) — skipped K_ffb restore.",
-                )
+                tr("can.bcm.backed_up_nvm_0x02_k_ffb_invalid_2", reason=reason_label)
             )
         return False
     if not populated_slots and k_ffb == bytes(16):
@@ -1296,10 +1248,7 @@ def _restore_bcm_ffb_after_read(
     resp1 = link.request_wfs(pdu_80_01, expected_first_byte=0xC0, timeout=3.0)
     if resp1[:2] != b"\xc0\x01":
         reporter.warning(
-            tr(
-                f"Восстановление K_ffb (80 01) отклонено BCM: {resp1.hex().upper()}",
-                f"K_ffb restore (80 01) rejected by BCM: {resp1.hex().upper()}",
-            )
+            tr("can.bcm.k_ffb_restore_80_01_rejected_bcm", resp1=resp1.hex().upper())
         )
         return False
 
@@ -1343,29 +1292,20 @@ def _restore_bcm_ffb_after_read(
                     raise
         if resp2[:2] != b"\xc0\x02":
             reporter.warning(
-                tr(
-                    f"Восстановление слотов FFB (80 02) отклонено BCM: {resp2.hex().upper()}",
-                    f"FFB key slot restore (80 02) rejected by BCM: {resp2.hex().upper()}",
-                )
+                tr("can.bcm.ffb_key_slot_restore_80_02_rejected", resp2=resp2.hex().upper())
             )
             return False
         if not _is_in_memory_bus(link):
             time.sleep(0.15)
         reporter.info(
-            tr(
-                f"Сохранены и восстановлены обученные радиоключи FFB ({len(entries)} шт.) и секрет K_ffb (NvM 0x02)",
-                f"Preserved and restored {len(entries)} learned FFB key(s) and K_ffb secret (NvM 0x02)",
-            )
+            tr("can.bcm.preserved_restored_entries_count_learned_ffb_key", entries_count=len(entries))
         )
         return True
 
     if not _is_in_memory_bus(link):
         time.sleep(0.10)
     reporter.info(
-        tr(
-            "Восстановлен секрет радиоканала K_ffb (NvM 0x02) после чтения GFA",
-            "Restored FFB channel secret K_ffb (NvM 0x02) after GFA read",
-        )
+        tr("can.bcm.restored_ffb_channel_secret_k_ffb_nvm")
     )
     return True
 
@@ -1429,8 +1369,9 @@ def _read_bcm_job3_target_in_session(
     if armed_state[0] != 3:
         raise RuntimeError(
             tr(
-                f"Стадия 1 не взвела Crypto Job 3 @ 0x{job3_state_addr:08X} (состояние: {armed_state.hex()})",
-                f"Stage 1 did not arm Crypto Job 3 @ 0x{job3_state_addr:08X} (state: {armed_state.hex()})",
+                "can.bcm.stage_1_did_not_arm_crypto_job",
+                job3_state_addr=f'{job3_state_addr:08X}',
+                armed_state=armed_state.hex(),
             )
         )
 
@@ -1494,12 +1435,12 @@ def _read_bcm_job3_target_in_session(
     if not stage2_verified:
         raise RuntimeError(
             tr(
-                f"Стадия 2 не записала дескриптор Crypto Job 3 в queue0 @ 0x{queue_base_addr:08X} "
-                f"(получено: {q0_actual.hex() or '—'}, ожидалось: {expected_q0.hex()}, "
-                f"состояние @ 0x{job3_state_addr:08X}: {st2_actual.hex() or '—'})",
-                f"Stage 2 did not load Crypto Job 3 descriptor into queue0 @ 0x{queue_base_addr:08X} "
-                f"(got: {q0_actual.hex() or '—'}, expected: {expected_q0.hex()}, "
-                f"state @ 0x{job3_state_addr:08X}: {st2_actual.hex() or '—'})",
+                "can.bcm.stage_2_did_not_load_crypto_job",
+                queue_base_addr=f'{queue_base_addr:08X}',
+                q0_actual=q0_actual.hex() or '—',
+                expected_q0=expected_q0.hex(),
+                job3_state_addr=f'{job3_state_addr:08X}',
+                st2_actual=st2_actual.hex() or '—',
             )
         )
 
@@ -1583,8 +1524,10 @@ def _read_bcm_job3_target_in_session(
         diag_summary = ", ".join(diag_parts)
         raise RuntimeError(
             tr(
-                f"Планировщик Crypto Job 3 не завершился (состояние @ 0x{job3_state_addr:08X}: {final_state.hex()}; {diag_summary})",
-                f"Crypto Job 3 scheduler did not complete (state @ 0x{job3_state_addr:08X}: {final_state.hex()}; {diag_summary})",
+                "can.bcm.crypto_job_3_scheduler_did_not_complete",
+                job3_state_addr=f'{job3_state_addr:08X}',
+                final_state=final_state.hex(),
+                diag_summary=diag_summary,
             )
         )
 
@@ -1620,12 +1563,7 @@ def _require_ffb_slots_backed_up(ffb_backup: dict[str, Any]) -> None:
     learned = (ffb_backup.get("status_before") or {}).get("ffb_learned_count")
     if isinstance(learned, int) and learned > 0 and not ffb_backup.get("populated_slots"):
         raise RuntimeError(
-            tr(
-                f"DID 0x1983 сообщает о {learned} обученных радиоключах FFB, но их слоты (NvM 0x05..0x19 / XCP) "
-                "не удалось прочитать в резервную копию — операция WFS 80 01 отменена, чтобы не стереть ключи FFB.",
-                f"DID 0x1983 reports {learned} learned FFB key(s), but their slots (NvM 0x05..0x19 / XCP) "
-                "could not be backed up — WFS 80 01 aborted to prevent erasing learned FFB keys.",
-            )
+            tr("can.bcm.did_0x1983_reports_learned_learned_ffb_key", learned=learned)
         )
 
 
@@ -1646,10 +1584,10 @@ def _persist_ffb_backup(
     k_ffb_masked = _mask_key_hex(k_ffb) if len(k_ffb) == 16 else "—"
     reporter.can_log(
         tr(
-            f"Резервная копия FFB перед WFS 80 01: K_ffb={k_ffb_masked}, "
-            f"частота=0x{int(backup.get('freq_code', 0x03)):02X}, слоты=[{slot_summary}]",
-            f"FFB pre-wipe backup before WFS 80 01: K_ffb={k_ffb_masked}, "
-            f"freq=0x{int(backup.get('freq_code', 0x03)):02X}, slots=[{slot_summary}]",
+            "can.bcm.ffb_pre_wipe_backup_before_wfs_80",
+            k_ffb_masked=k_ffb_masked,
+            freq_code=f"{int(backup.get('freq_code', 3)):02X}",
+            slot_summary=slot_summary,
         )
     )
     if output_dir is not None:
@@ -1666,10 +1604,7 @@ def _persist_ffb_backup(
             )
         except OSError as exc:
             reporter.warning(
-                tr(
-                    f"Не удалось сохранить резервную копию FFB на диск перед WFS 80 01 ({exc}).",
-                    f"Could not save pre-wipe FFB backup to disk before WFS 80 01 ({exc}).",
-                )
+                tr("can.bcm.could_not_save_pre_wipe_ffb_backup", exc=exc)
             )
 
 
@@ -1744,12 +1679,7 @@ def _read_bcm_keys_in_session(
     # Restore clean working IKA in SRAM from NvM so repeated reads and subsequent 2E 00BE/00BD writes are deterministic.
     if not _hard_reset_and_wait_bcm(link, profile=profile):
         reporter.warning(
-            tr(
-                "Предупреждение: блок 09 BCM не подтвердил HardReset (11 01) после чтения IKA — рабочее ОЗУ могло остаться "
-                "изменённым. Перед записью 2E 00BE/00BD выключите/включите зажигание или переподключите питание.",
-                "Warning: 09 BCM did not confirm HardReset (11 01) after IKA read — working SRAM may still be modified. "
-                "Cycle ignition or bench power before writing 2E 00BE/00BD.",
-            )
+            tr("can.bcm.warning_09_bcm_did_not_confirm_hardreset")
         )
 
     # Restore pre-existing K_ffb & learned FFB remote keys that `80 01` cleared in DFLASH.
@@ -1758,18 +1688,15 @@ def _read_bcm_keys_in_session(
             _restore_bcm_ffb_after_read(link, gfa_working, ffb_backup, reporter=reporter)
         except Exception as exc:
             reporter.warning(
-                tr(
-                    f"Не удалось автоматически восстановить ключи FFB ({exc}); K_ffb={_mask_key_hex(k_ffb_hex)}",
-                    f"Could not auto-restore FFB keys ({exc}); K_ffb={_mask_key_hex(k_ffb_hex)}",
-                )
+                tr("can.bcm.could_not_auto_restore_ffb_keys_exc", exc=exc, mask_key_hex=_mask_key_hex(k_ffb_hex))
             )
 
     reporter.info(
         tr(
-            f"BCM IKA: {_mask_key_hex(ika_pass['plaintext_hex'])} | GFA: {_mask_key_hex(gfa_working)}"
-            + (f" | K_ffb: {_mask_key_hex(k_ffb_hex)}" if k_ffb_hex else ""),
-            f"BCM IKA: {_mask_key_hex(ika_pass['plaintext_hex'])} | GFA: {_mask_key_hex(gfa_working)}"
-            + (f" | K_ffb: {_mask_key_hex(k_ffb_hex)}" if k_ffb_hex else ""),
+            "can.bcm.bcm_ika_mask_key_hex_gfa_mask",
+            mask_key_hex=_mask_key_hex(ika_pass['plaintext_hex']),
+            mask_key_hex_2=_mask_key_hex(gfa_working),
+            k_ffb_hex=f' | K_ffb: {_mask_key_hex(k_ffb_hex)}' if k_ffb_hex else '',
         )
     )
     return {
@@ -1815,10 +1742,7 @@ def can_bcm_read_all(
             can_xcp = False
             pre_keys_warning = str(exc)
             reporter.warning(
-                tr(
-                    f"Авто-чтение IKA/GFA через XCP пропущено (мост J533 не запускался): {exc}",
-                    f"Auto IKA/GFA read via XCP skipped (J533 bridge not launched): {exc}",
-                )
+                tr("can.bcm.auto_ika_gfa_read_via_xcp_skipped", exc=exc)
             )
     total_steps = 4 if can_xcp else 3
     with _managed_bcm_session(
@@ -1836,15 +1760,12 @@ def can_bcm_read_all(
         reporter.step(
             1,
             total_steps,
-            tr("Чтение паспорта 09 BCM (UDS 0x70E / 0x778)", "Reading 09 BCM passport (UDS 0x70E / 0x778)"),
+            tr("can.bcm.reading_09_bcm_passport_uds_0x70e_0x778"),
         )
         passport = _read_bcm_passport_in_session(link)
         if not passport:
             raise RuntimeError(
-                tr(
-                    "Блок 09 BCM (0x70E / 0x778) не ответил на запросы UDS.",
-                    "09 BCM (0x70E / 0x778) did not respond to UDS requests.",
-                )
+                tr("can.bcm.09_bcm_0x70e_0x778_did_not_respond")
             )
         profile = bcm_detect_profile(passport, sw_profile=sw_profile)
         sup = bcm_support_info(passport, sw_profile=sw_profile)
@@ -1854,17 +1775,14 @@ def can_bcm_read_all(
         reporter.step(
             2,
             total_steps,
-            tr(
-                "Чтение статуса защиты компонентов и слотов радиоключей FFB (DID 0x0A65 / 0x1983, NvM 0x05..0x19)",
-                "Reading Component Protection status & FFB remote key slots (DID 0x0A65 / 0x1983, NvM 0x05..0x19)",
-            ),
+            tr("can.bcm.reading_component_protection_status_ffb_remote_key"),
         )
         status = _read_bcm_status_in_session(link, include_nvm_slots=True, profile=profile)
 
         reporter.step(
             3,
             total_steps,
-            tr("Чтение и расшифровка ошибок DTC (UDS 19 02)", "Reading and decoding DTCs (UDS 19 02)"),
+            tr("can.bcm.reading_decoding_dtcs_uds_19_02"),
         )
         dtcs: list[dict[str, Any]] = []
         dtc_warning = ""
@@ -1872,7 +1790,7 @@ def can_bcm_read_all(
             dtcs = _read_bcm_dtcs_in_session(link)
         except Exception as exc:
             dtc_warning = str(exc)
-            reporter.warning(tr(f"Чтение DTC не удалось: {exc}", f"DTC read failed: {exc}"))
+            reporter.warning(tr("can.bcm.dtc_read_failed_exc", exc=exc))
 
         eff_session_dir = _resolve_bcm_session_dir(
             passport,
@@ -1892,7 +1810,7 @@ def can_bcm_read_all(
             reporter.step(
                 4,
                 total_steps,
-                tr("Чтение ключей IKA + GFA (WFS Ch 3 + XCP)", "Reading IKA + GFA keys (WFS Ch 3 + XCP)"),
+                tr("can.bcm.reading_ika_gfa_keys_wfs_ch_3"),
             )
             try:
                 _require_verified_bcm_profile(passport, profile, sw_profile=sw_profile)
@@ -1909,10 +1827,7 @@ def can_bcm_read_all(
             except Exception as exc:
                 keys_warning = str(exc)
                 reporter.warning(
-                    tr(
-                        f"Авто-чтение IKA/GFA через XCP пропущено: {exc}",
-                        f"Auto IKA/GFA read via XCP skipped: {exc}",
-                    )
+                    tr("can.bcm.auto_ika_gfa_read_via_xcp_skipped_2", exc=exc)
                 )
 
         result: dict[str, Any] = {
@@ -1974,24 +1889,20 @@ def _read_bcm_gfa_in_session(
         gfa_working = kffb_pass["gfa_working"]
         if not _hard_reset_and_wait_bcm(link, profile=profile):
             reporter.warning(
-                tr(
-                    "Предупреждение: блок 09 BCM не подтвердил HardReset (11 01) после чтения K_ffb.",
-                    "Warning: 09 BCM did not confirm HardReset (11 01) after K_ffb read.",
-                )
+                tr("can.bcm.warning_09_bcm_did_not_confirm_hardreset_2")
             )
         try:
             _restore_bcm_ffb_after_read(link, gfa_working, ffb_backup, reporter=reporter)
         except Exception as exc:
             reporter.warning(
-                tr(
-                    f"Не удалось автоматически восстановить ключи FFB ({exc}); K_ffb={_mask_key_hex(k_ffb_hex)}",
-                    f"Could not auto-restore FFB keys ({exc}); K_ffb={_mask_key_hex(k_ffb_hex)}",
-                )
+                tr("can.bcm.could_not_auto_restore_ffb_keys_exc", exc=exc, mask_key_hex=_mask_key_hex(k_ffb_hex))
             )
         reporter.info(
             tr(
-                f"BCM GFA считан (профиль {profile['id']}): {_mask_key_hex(gfa_working)} | K_ffb: {_mask_key_hex(k_ffb_hex)}",
-                f"BCM GFA read (profile {profile['id']}): {_mask_key_hex(gfa_working)} | K_ffb: {_mask_key_hex(k_ffb_hex)}",
+                "can.bcm.bcm_gfa_read_profile_id_mask_key_2",
+                id=profile['id'],
+                mask_key_hex=_mask_key_hex(gfa_working),
+                mask_key_hex_2=_mask_key_hex(k_ffb_hex),
             )
         )
         return {
@@ -2018,8 +1929,10 @@ def _read_bcm_gfa_in_session(
     if gfa_raw in (bytes(16), b"\xff" * 16):
         raise RuntimeError(
             tr(
-                f"Буфер GFA @ 0x{int(profile['gfa_aes_buf']):08X} пуст ({gfa_raw.hex()}). Проверьте профиль ПО ({profile['id']}).",
-                f"GFA buffer @ 0x{int(profile['gfa_aes_buf']):08X} is empty ({gfa_raw.hex()}). Verify firmware profile ({profile['id']}).",
+                "can.bcm.gfa_buffer_0x_gfa_aes_buf_empty",
+                gfa_aes_buf=f"{int(profile['gfa_aes_buf']):08X}",
+                gfa_raw=gfa_raw.hex(),
+                id=profile['id'],
             )
         )
     gfa_working = bcm_gfa_raw_to_working(gfa_raw)
@@ -2028,16 +1941,10 @@ def _read_bcm_gfa_in_session(
             _restore_bcm_ffb_after_read(link, gfa_working, ffb_backup, reporter=reporter)
         except Exception as exc:
             reporter.warning(
-                tr(
-                    f"Не удалось автоматически восстановить ключи FFB ({exc}); K_ffb={_mask_key_hex(k_ffb_hex)}",
-                    f"Could not auto-restore FFB keys ({exc}); K_ffb={_mask_key_hex(k_ffb_hex)}",
-                )
+                tr("can.bcm.could_not_auto_restore_ffb_keys_exc", exc=exc, mask_key_hex=_mask_key_hex(k_ffb_hex))
             )
     reporter.info(
-        tr(
-            f"BCM GFA считан (профиль {profile['id']}): {_mask_key_hex(gfa_working)}",
-            f"BCM GFA read (profile {profile['id']}): {_mask_key_hex(gfa_working)}",
-        )
+        tr("can.bcm.bcm_gfa_read_profile_id_mask_key", id=profile['id'], mask_key_hex=_mask_key_hex(gfa_working))
     )
     return {
         "gfa_working_hex": gfa_working.hex(),
@@ -2079,18 +1986,12 @@ def can_bcm_status(
         reporter.step(
             1,
             2,
-            tr(
-                "Чтение паспорта 09 BCM (UDS 0x70E / 0x778)",
-                "Reading 09 BCM passport (UDS 0x70E / 0x778)",
-            ),
+            tr("can.bcm.reading_09_bcm_passport_uds_0x70e_0x778"),
         )
         passport = _read_bcm_passport_in_session(link)
         if not passport:
             raise RuntimeError(
-                tr(
-                    "Блок 09 BCM (0x70E / 0x778) не ответил на запросы UDS.",
-                    "09 BCM (0x70E / 0x778) did not respond to UDS requests.",
-                )
+                tr("can.bcm.09_bcm_0x70e_0x778_did_not_respond")
             )
         profile = bcm_detect_profile(passport, sw_profile=sw_profile)
         sup = bcm_support_info(passport, sw_profile=sw_profile)
@@ -2099,10 +2000,7 @@ def can_bcm_status(
         reporter.step(
             2,
             2,
-            tr(
-                "Чтение статуса защиты компонентов (KS) и радиоканала FFB",
-                "Reading Component Protection (KS) and FFB remote key status",
-            ),
+            tr("can.bcm.reading_component_protection_ks_ffb_remote_key"),
         )
         status = _read_bcm_status_in_session(link, include_nvm_slots=include_nvm_slots, profile=profile)
         result: dict[str, Any] = {
@@ -2173,16 +2071,7 @@ def _verify_bcm_reachable_on_bridge(link: BcmCanLink, gateway_channel: int) -> N
     if _enter_bcm_diagnostic_session(link, 0x03, timeout=1.5):
         return
     raise RuntimeError(
-        tr(
-            f"Блок 09 BCM (0x70E → 0x778) не ответил через прозрачный RAM-мост J533 на шине ch{gateway_channel} "
-            "(Komfort CAN). Проверьте подключение BCM к шине Komfort CAN шлюза (T20 Pin 5 CAN-L / Pin 15 CAN-H), "
-            "питание +12 В (KL30 + KL15) и прохождение raw CAN через адаптер (при работе через VAS 6154 / D-PDU "
-            "попробуйте нативный CAN-адаптер CANable / candleLight).",
-            f"09 BCM (0x70E → 0x778) did not answer through the J533 transparent RAM bridge on ch{gateway_channel} "
-            "(Komfort CAN). Check BCM wiring to the gateway Komfort CAN bus (T20 Pin 5 CAN-L / Pin 15 CAN-H), "
-            "+12 V power (KL30 + KL15), and raw CAN pass-through on your adapter (if using VAS 6154 / D-PDU, "
-            "try a native CAN adapter such as CANable / candleLight).",
-        )
+        tr("can.bcm.09_bcm_0x70e_0x778_did_not_answer", gateway_channel=gateway_channel)
     )
 
 
@@ -2218,16 +2107,7 @@ def _request_bcm_cp_challenge(
     assert last_exc is not None
     if last_exc.nrc == 0x21:
         raise RuntimeError(
-            tr(
-                f"Блок 09 BCM отклонил запрос вызова KS (22 02 F9) с кодом 7F 22 21 (busyRepeatRequest) "
-                f"после {attempts} попыток — криптоподсистема KS/WFS занята (например, после адаптации радиоключей "
-                "FFB по WFS Ch 3 или при отсутствии зажигания KL15). Выполните сброс BCM (11 01 или переподключите "
-                "питание +12 В на 5–10 с) и повторите запись ключей.",
-                f"09 BCM rejected KS challenge request (22 02 F9) with 7F 22 21 (busyRepeatRequest) "
-                f"after {attempts} attempts — the KS/WFS crypto subsystem is busy (e.g., after WFS Ch 3 FFB remote "
-                "key adaptation or without KL15 ignition). Reset BCM (11 01 or power-cycle +12 V for 5–10 s) and "
-                "retry writing keys.",
-            )
+            tr("can.bcm.09_bcm_rejected_ks_challenge_request_22", attempts=attempts)
         ) from last_exc
     raise last_exc
 
@@ -2272,10 +2152,7 @@ def can_bcm_read_gfa(
         reporter.step(
             1,
             2,
-            tr(
-                "Идентификация 09 BCM и подключение к агенту XCP",
-                "Identifying 09 BCM and connecting to XCP agent",
-            ),
+            tr("can.bcm.identifying_09_bcm_connecting_xcp_agent"),
         )
         passport = pre_passport or _read_bcm_passport_in_session(link)
         profile = bcm_detect_profile(passport, sw_profile=sw_profile)
@@ -2295,10 +2172,7 @@ def can_bcm_read_gfa(
         reporter.step(
             2,
             2,
-            tr(
-                "Чтение группового ключа GFA (WFS Job 5 + XCP SHORT_UPLOAD)",
-                "Reading GFA group key (WFS Job 5 + XCP SHORT_UPLOAD)",
-            ),
+            tr("can.bcm.reading_gfa_group_key_wfs_job_5"),
         )
         gfa_info = _read_bcm_gfa_in_session(link, profile, output_dir=eff_session_dir, reporter=reporter)
         status = _read_bcm_status_in_session(link, include_nvm_slots=True, profile=profile)
@@ -2358,10 +2232,7 @@ def can_bcm_read_keys(
         reporter.step(
             1,
             2,
-            tr(
-                "Идентификация 09 BCM и подключение к агенту XCP",
-                "Identifying 09 BCM and connecting to XCP agent",
-            ),
+            tr("can.bcm.identifying_09_bcm_connecting_xcp_agent"),
         )
         passport = pre_passport or _read_bcm_passport_in_session(link)
         profile = bcm_detect_profile(passport, sw_profile=sw_profile)
@@ -2383,10 +2254,7 @@ def can_bcm_read_keys(
         reporter.step(
             2,
             2,
-            tr(
-                "Чтение IKA + GFA (WFS Ch 3 + XCP) и восстановление ОЗУ",
-                "Reading IKA + GFA (WFS Ch 3 + XCP) and restoring SRAM",
-            ),
+            tr("can.bcm.reading_ika_gfa_wfs_ch_3_xcp"),
         )
         key_info = _read_bcm_keys_in_session(link, profile, output_dir=eff_session_dir, reporter=reporter)
         status = _read_bcm_status_in_session(link, include_nvm_slots=True, profile=profile)
@@ -2413,10 +2281,7 @@ def can_bcm_read_keys(
                 result["output_path"] = str(out_file)
             except OSError as exc:
                 reporter.warning(
-                    tr(
-                        f"Ключи 09 BCM считаны, но не удалось записать bcm_keys.json ({exc}).",
-                        f"09 BCM keys read, but could not write bcm_keys.json ({exc}).",
-                    )
+                    tr("can.bcm.09_bcm_keys_read_but_could_not", exc=exc)
                 )
         return result
 
@@ -2473,10 +2338,7 @@ def can_bcm_write_keys(
         reporter.step(
             step_idx,
             total_steps,
-            tr(
-                "Идентификация 09 BCM перед записью ключей CP (KS)",
-                "Identifying 09 BCM before writing CP (KS) keys",
-            ),
+            tr("can.bcm.identifying_09_bcm_before_writing_cp_ks"),
         )
         passport = _read_bcm_passport_in_session(link)
         active_ika = cur_ika_bytes
@@ -2490,10 +2352,7 @@ def can_bcm_write_keys(
             reporter.step(
                 step_idx,
                 total_steps,
-                tr(
-                    "Запрос вызова 22 02F9 и запись индивидуального ключа IKA (2E 00BE)",
-                    "Requesting 22 02F9 challenge and writing individual key IKA (2E 00BE)",
-                ),
+                tr("can.bcm.requesting_22_02f9_challenge_writing_individual_key"),
             )
             ch_resp = _request_bcm_cp_challenge(link, timeout=3.0)
             challenge_ika_hex = ch_resp[3:].hex()
@@ -2504,10 +2363,7 @@ def can_bcm_write_keys(
             ika_written = True
             active_ika = new_ika_bytes
             reporter.info(
-                tr(
-                    f"Новый IKA успешно принят блоком 09 BCM (6E 00BE): {_mask_key_hex(new_ika_bytes)}",
-                    f"New IKA accepted by 09 BCM (6E 00BE): {_mask_key_hex(new_ika_bytes)}",
-                )
+                tr("can.bcm.new_ika_accepted_09_bcm_6e_00be", mask_key_hex=_mask_key_hex(new_ika_bytes))
             )
 
         if new_gfa_bytes is not None:
@@ -2515,10 +2371,7 @@ def can_bcm_write_keys(
             reporter.step(
                 step_idx,
                 total_steps,
-                tr(
-                    "Запрос вызова 22 02F9 и запись группового ключа GFA (2E 00BD)",
-                    "Requesting 22 02F9 challenge and writing vehicle group key GFA (2E 00BD)",
-                ),
+                tr("can.bcm.requesting_22_02f9_challenge_writing_vehicle_group"),
             )
             try:
                 ch_resp = _request_bcm_cp_challenge(link, timeout=3.0)
@@ -2558,21 +2411,15 @@ def can_bcm_write_keys(
                     _try_save_bcm_session_report(partial_res, partial_dir, reporter=reporter)
                     raise RuntimeError(
                         tr(
-                            f"ВНИМАНИЕ: новый IKA={active_ika.hex().upper()} УЖЕ записан в 09 BCM (2E 00BE), "
-                            f"но запись GFA (2E 00BD) завершилась ошибкой: {exc}. "
-                            f"Сохраните этот новый IKA и используйте его как текущий при повторной записи GFA!",
-                            f"WARNING: new IKA={active_ika.hex().upper()} was ALREADY written to 09 BCM (2E 00BE), "
-                            f"but GFA write (2E 00BD) failed: {exc}. "
-                            f"Keep this new IKA and use it as Current IKA when retrying the GFA write!",
+                            "can.bcm.warning_new_ika_active_ika_was_already",
+                            active_ika=active_ika.hex().upper(),
+                            exc=exc,
                         )
                     ) from exc
                 raise
             gfa_written = True
             reporter.info(
-                tr(
-                    f"Групповой ключ GFA успешно принят блоком 09 BCM (6E 00BD): {_mask_key_hex(new_gfa_bytes)}",
-                    f"Group key GFA accepted by 09 BCM (6E 00BD): {_mask_key_hex(new_gfa_bytes)}",
-                )
+                tr("can.bcm.group_key_gfa_accepted_09_bcm_6e", mask_key_hex=_mask_key_hex(new_gfa_bytes))
             )
 
         reset_ok = False
@@ -2716,10 +2563,7 @@ def can_bcm_adapt_ffb(
         reporter.step(
             1,
             4,
-            tr(
-                "Чтение конфигурации радиоканала 09 BCM (DID 0x0A65 / 0x1983)",
-                "Reading 09 BCM RF configuration (DID 0x0A65 / 0x1983)",
-            ),
+            tr("can.bcm.reading_09_bcm_rf_configuration_did_0x0a65"),
         )
         passport = pre_passport or _read_bcm_passport_in_session(link)
         profile = bcm_detect_profile(passport, sw_profile=sw_profile)
@@ -2732,10 +2576,7 @@ def can_bcm_adapt_ffb(
         else:
             _require_verified_bcm_profile(passport, profile, sw_profile=sw_profile)
             reporter.info(
-                tr(
-                    "Ключ GFA не задан — автоматически считываем GFA из 09 BCM по XCP...",
-                    "GFA key not provided — reading GFA from 09 BCM via XCP automatically...",
-                )
+                tr("can.bcm.gfa_key_not_provided_reading_gfa_09")
             )
             gfa_info = _read_bcm_gfa_in_session(link, profile, preserve_ffb=False, reporter=reporter)
             gfa_bytes = bytes.fromhex(gfa_info["gfa_working_hex"])
@@ -2755,8 +2596,9 @@ def can_bcm_adapt_ffb(
                 if eff_freq != live_bcm_freq:
                     reporter.info(
                         tr(
-                            f"Частота ключа синхронизирована с DID 0x0A65 блока 09 BCM: 0x{live_bcm_freq:02X} ({BCM_FREQUENCIES.get(live_bcm_freq, hex(live_bcm_freq))})",
-                            f"Key frequency synchronized with 09 BCM DID 0x0A65: 0x{live_bcm_freq:02X} ({BCM_FREQUENCIES.get(live_bcm_freq, hex(live_bcm_freq))})",
+                            "can.bcm.key_frequency_synchronized_09_bcm_did_0x0a65",
+                            live_bcm_freq=f'{live_bcm_freq:02X}',
+                            get=BCM_FREQUENCIES.get(live_bcm_freq, hex(live_bcm_freq)),
                         )
                     )
                     eff_freq = live_bcm_freq
@@ -2776,16 +2618,7 @@ def can_bcm_adapt_ffb(
         def _err_wfs_80_02_nrc35(extra_detail: str = "") -> RuntimeError:
             suffix = f" ({extra_detail})" if extra_detail else ""
             return RuntimeError(
-                tr(
-                    f"09 BCM отклонил записи радиоключей 80 02 с кодом 7F 80 02 35 (NRC 0x35 invalidKey — ошибка CRC-32 при расшифровке на стороне BCM){suffix}. "
-                    "Это означает, что ключ GFA, которым был зашифрован шаг 80 01, не совпадает с фактическим ключом GFA внутри 09 BCM "
-                    "(частая причина — донорский BCM или панель приборов 17, либо активная защита компонентов). "
-                    "Очистите поле GFA для авточтения реального GFA из 09 BCM по XCP, либо предварительно синхронизируйте GFA блока 09 BCM с панелью 17 (2E 00BD).",
-                    f"09 BCM rejected 80 02 FFB key records with 7F 80 02 35 (NRC 0x35 invalidKey — CRC-32 decryption mismatch inside BCM){suffix}. "
-                    "This means the GFA key used to encrypt step 80 01 does not match the actual GFA currently stored inside 09 BCM "
-                    "(common with a donor BCM or cluster 17, or active Component Protection). "
-                    "Clear the GFA field to auto-read 09 BCM's actual GFA via XCP, or synchronize 09 BCM GFA to cluster 17 first (2E 00BD).",
-                )
+                tr("can.bcm.09_bcm_rejected_80_02_ffb_key", suffix=suffix)
             )
 
         def _run_wfs_80_01_02(cur_pdu_80_01: bytes) -> tuple[bytes, bytes, int, list[tuple[int, bytes]], bytes]:
@@ -2793,18 +2626,16 @@ def can_bcm_adapt_ffb(
             r_80_01 = link.request_wfs(cur_pdu_80_01, expected_first_byte=0xC0, timeout=3.0)
             if r_80_01[:2] != b"\xc0\x01":
                 raise RuntimeError(
-                    tr(
-                        f"BCM отклонил команду 80 01: получен ответ {r_80_01.hex().upper()} (ожидался C0 01)",
-                        f"BCM rejected 80 01: received {r_80_01.hex().upper()} (expected C0 01)",
-                    )
+                    tr("can.bcm.bcm_rejected_80_01_received_r_80", r_80_01=r_80_01.hex().upper())
                 )
 
             reporter.step(
                 3,
                 4,
                 tr(
-                    f"Шаг 2 WFS Ch 3 (0x17F8140E): передача списка радиоключей 80 02 ({len(norm_entries)} шт., {BCM_FREQUENCIES.get(eff_freq, hex(eff_freq))})",
-                    f"WFS Ch 3 Step 2 (0x17F8140E): sending FFB key records 80 02 ({len(norm_entries)} key(s), {BCM_FREQUENCIES.get(eff_freq, hex(eff_freq))})",
+                    "can.bcm.wfs_ch_3_step_2_0x17f8140e_sending",
+                    norm_entries_count=len(norm_entries),
+                    get=BCM_FREQUENCIES.get(eff_freq, hex(eff_freq)),
                 ),
             )
             try:
@@ -2850,10 +2681,7 @@ def can_bcm_adapt_ffb(
         reporter.step(
             2,
             4,
-            tr(
-                "Шаг 1 WFS Ch 3 (0x17F8140E): передача секрета радиоканала 80 01 || AES_GFA(K_ffb)",
-                "WFS Ch 3 Step 1 (0x17F8140E): sending FFB channel secret 80 01 || AES_GFA(K_ffb)",
-            ),
+            tr("can.bcm.wfs_ch_3_step_1_0x17f8140e_sending"),
         )
         try:
             resp_80_01, resp_80_02, eff_freq, norm_entries, pdu_80_02 = _run_wfs_80_01_02(pdu_80_01)
@@ -2867,10 +2695,7 @@ def can_bcm_adapt_ffb(
             )
             if can_xcp_fallback:
                 reporter.warning(
-                    tr(
-                        "09 BCM отклонил 80 02 с кодом 7F 80 02 35 (указанный GFA не совпадает с GFA внутри 09 BCM) — считываем фактический GFA из 09 BCM по XCP и повторяем 80 01 + 80 02…",
-                        "09 BCM rejected 80 02 with 7F 80 02 35 (provided GFA does not match 09 BCM's stored GFA) — reading actual GFA from 09 BCM via XCP and retrying 80 01 + 80 02…",
-                    )
+                    tr("can.bcm.09_bcm_rejected_80_02_7f_80")
                 )
                 try:
                     gfa_info = _read_bcm_gfa_in_session(link, profile, preserve_ffb=False, reporter=reporter)
@@ -2879,7 +2704,7 @@ def can_bcm_adapt_ffb(
                     raise _err_wfs_80_02_nrc35(str(xcp_exc)) from exc_wfs
                 if actual_bcm_gfa == gfa_bytes:
                     raise _err_wfs_80_02_nrc35(
-                        tr("считанный по XCP GFA совпадает с указанным", "XCP-read GFA matches the provided value")
+                        tr("can.bcm.xcp_read_gfa_matches_provided_value")
                     ) from exc_wfs
                 gfa_bytes = actual_bcm_gfa
                 gfa_source = "bcm_xcp_fallback"
@@ -2889,7 +2714,7 @@ def can_bcm_adapt_ffb(
                 except UdsNegativeResponse as retry_35:
                     if retry_35.nrc == 0x35:
                         raise _err_wfs_80_02_nrc35(
-                            tr("повтор после авточтения GFA из 09 BCM также вернул 7F 80 02 35", "retry after auto-reading 09 BCM GFA also returned 7F 80 02 35")
+                            tr("can.bcm.retry_after_auto_reading_09_bcm_gfa")
                         ) from retry_35
                     raise
             else:
@@ -2897,25 +2722,24 @@ def can_bcm_adapt_ffb(
         if resp_80_02[:2] != b"\xc0\x02":
             raise RuntimeError(
                 tr(
-                    f"BCM отклонил записи ключей 80 02: ответ {resp_80_02.hex().upper()} (ожидался C0 02). Проверьте частоту DID 0x0A65 (0x{eff_freq:02X}) и GFA.",
-                    f"BCM rejected 80 02 key records: received {resp_80_02.hex().upper()} (expected C0 02). Check DID 0x0A65 frequency (0x{eff_freq:02X}) and GFA.",
+                    "can.bcm.bcm_rejected_80_02_key_records_received",
+                    resp_80_02=resp_80_02.hex().upper(),
+                    eff_freq=f'{eff_freq:02X}',
                 )
             )
 
         reporter.step(
             4,
             4,
-            tr(
-                "Проверка сохранённых слотов FFB в 09 BCM (DID 0x1983 и NvM 0x05..0x19)",
-                "Verifying stored FFB key slots in 09 BCM (DID 0x1983 and NvM 0x05..0x19)",
-            ),
+            tr("can.bcm.verifying_stored_ffb_key_slots_09_bcm"),
         )
         time.sleep(0.15)
         status_after = _read_bcm_status_in_session(link, include_nvm_slots=verify_after, profile=profile)
         reporter.info(
             tr(
-                f"Адаптация FFB завершена (C0 01 -> C0 02): записано ключей {len(norm_entries)}, DID 0x1983 = {status_after.get('ffb_1983_hex', '')}",
-                f"FFB adaptation completed (C0 01 -> C0 02): {len(norm_entries)} key(s) written, DID 0x1983 = {status_after.get('ffb_1983_hex', '')}",
+                "can.bcm.ffb_adaptation_completed_c0_01_c0_02",
+                norm_entries_count=len(norm_entries),
+                ffb_1983_hex=status_after.get('ffb_1983_hex', ''),
             )
         )
         result_ffb: dict[str, Any] = {
@@ -2976,12 +2800,7 @@ def can_bcm_adapt_ffb_from_cluster(
     # Verify bridge availability BEFORE reading FPK_E over CAN or any flash write (2E 00BD GFA sync)
     if via_gateway and not gateway_bridge:
         raise RuntimeError(
-            tr(
-                "Адаптация радиоключей FFB (WFS канал 3) через шлюз требует шлюз Continental 3Q0 907 530 и адаптер "
-                "с произвольным raw CAN для RAM-моста ch3 ↔ ch0. Операция остановлена до изменения GFA.",
-                "FFB remote key adaptation (WFS Channel 3) through a gateway requires a Continental 3Q0 907 530 "
-                "gateway and an arbitrary raw-CAN adapter for the ch3 ↔ ch0 RAM bridge. Aborted before modifying GFA.",
-            )
+            tr("can.bcm.ffb_remote_key_adaptation_wfs_channel_3")
         )
 
     dflash_bytes = fpke_dflash
@@ -2996,10 +2815,7 @@ def can_bcm_adapt_ffb_from_cluster(
             close_active_fpke_link()
 
         reporter.info(
-            tr(
-                "Проверка наличия панели приборов 17 FPK_E (0x714 → 0x77E) на шине CAN...",
-                "Checking that 17 FPK_E instrument cluster (0x714 → 0x77E) is connected on the CAN bus...",
-            )
+            tr("can.bcm.checking_17_fpk_e_instrument_cluster_0x714")
         )
         with J533CanLink(port, interface=interface, bus=bus) as probe_link:
             if via_gateway:
@@ -3018,14 +2834,7 @@ def can_bcm_adapt_ffb_from_cluster(
                 )
             if not fpke_ok:
                 raise RuntimeError(
-                    tr(
-                        "Панель приборов 17 FPK_E (0x714 → 0x77E) не обнаружена на шине CAN. "
-                        "Подключите панель приборов к общей шине CAN с блоком 09 BCM — либо загрузите дамп Dflash.bin "
-                        "и используйте кнопку «Адаптировать ключи (80 01 + 80 02)».",
-                        "17 FPK_E instrument cluster (0x714 → 0x77E) was not detected on the CAN bus. "
-                        "Connect the instrument cluster to the CAN bus together with 09 BCM — or load a Dflash.bin dump "
-                        "and click “Adapt keys (80 01 + 80 02)”.",
-                    )
+                    tr("can.bcm.17_fpk_e_instrument_cluster_0x714_0x77e")
                 )
             fpke_ident = _read_ident_dids(
                 probe_link,
@@ -3034,10 +2843,7 @@ def can_bcm_adapt_ffb_from_cluster(
             )
             if fpke_ident and not is_fpke_ident(fpke_ident):
                 raise RuntimeError(
-                    tr(
-                        "На адресе 17 (0x714 → 0x77E) ответила неподдерживаемая панель приборов (ожидается Continental FPK_E).",
-                        "An unsupported instrument cluster answered at address 17 (0x714 → 0x77E; expected Continental FPK_E).",
-                    )
+                    tr("can.bcm.unsupported_instrument_cluster_answered_address_17")
                 )
 
     # Check 09 BCM reachability & RF frequency (DID 0x0A65) over UDS before reading 64 KB DataFlash
@@ -3059,10 +2865,7 @@ def can_bcm_adapt_ffb_from_cluster(
         from contitool.can.fpke import can_fpke_read_region
 
         reporter.info(
-            tr(
-                "Чтение DataFlash (64 КБ) панели приборов 17 FPK_E по шине CAN для извлечения K_c и ключей...",
-                "Reading 17 FPK_E instrument cluster DataFlash (64 KB) over CAN to extract K_c and keys...",
-            )
+            tr("can.bcm.reading_17_fpk_e_instrument_cluster_dataflash")
         )
         cluster_read_report = can_fpke_read_region(
             port,
@@ -3080,10 +2883,7 @@ def can_bcm_adapt_ffb_from_cluster(
     cluster_mat = bcm_extract_cluster_ffb_material(dflash_bytes, fpke_cflash, freq_code=bcm_freq)
     if not cluster_mat.get("kc_hex"):
         raise RuntimeError(
-            tr(
-                "В дампе панели приборов 17 FPK_E отсутствует мастер-ключ иммобилайзера K_c (EEL 0x68).",
-                "Immobilizer master key K_c (EEL 0x68) is missing in the 17 FPK_E cluster DataFlash.",
-            )
+            tr("can.bcm.immobilizer_master_key_k_c_eel_0x68")
         )
 
     # Optionally synchronize BCM GFA to cluster's /1 GFA before FFB adaptation if requested
@@ -3138,10 +2938,7 @@ def can_bcm_adapt_ffb_from_cluster(
 
     if not entries_arg and not keys_arg:
         raise RuntimeError(
-            tr(
-                "В приборной панели 17 FPK_E нет активных обученных ключей (EEL 0x67 / 0x6A пусты).",
-                "17 FPK_E instrument cluster has no active learned keys (EEL 0x67 / 0x6A are empty).",
-            )
+            tr("can.bcm.17_fpk_e_instrument_cluster_has_no")
         )
 
     adapt_res = can_bcm_adapt_ffb(

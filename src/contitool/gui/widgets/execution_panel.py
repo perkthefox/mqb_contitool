@@ -32,7 +32,7 @@ from contitool.gui.widgets.find_bar import FindBar
 from contitool.gui.theme import mono_font, set_tone, ui_font
 from contitool.gui.widgets.page import button, vdivider
 from contitool.gui.worker import OperationRunner
-from contitool.i18n import subscribe_lang_change, tr
+from contitool.i18n import localized, subscribe_lang_change, tr
 from contitool.progress import LogEntry, ProgressSnapshot, StepSnapshot
 
 # Addresses (`@ 0x0000C21C`) and bracketed raw bytes (`(UDS 19 02 FF)`, `(0x6F0)`) — kept in the detailed log only.
@@ -60,7 +60,10 @@ def plain_step(text: str) -> str:
 
 def _duration(sec: float) -> str:
     if sec < 10:
-        return tr(f"{sec:.1f} с".replace(".", ","), f"{sec:.1f} s")
+        return tr(
+            "ui.execution_panel.seconds_s",
+            seconds=localized(f"{sec:.1f}".replace(".", ","), f"{sec:.1f}"),
+        )
     return format_eta(sec)
 
 
@@ -210,31 +213,31 @@ class ExecutionPanel(QFrame):
 
     # ────────────────────────────── text ──────────────────────────────
     def retranslate_ui(self) -> None:
-        self.lbl_title.setText(tr("Журнал операций", "Operation log"))
+        self.lbl_title.setText(tr("common.operation_log"))
         self.find_bar.retranslate_ui()
-        self.btn_short.setText(tr("Кратко", "Summary"))
-        self.btn_full.setText(tr("Подробно", "Detailed"))
-        self.btn_full.setToolTip(tr("Полный технический лог: адреса, UDS, CAN", "Full technical log: addresses, UDS, CAN"))
-        self.btn_open_dir.setText(tr("Открыть папку", "Open folder"))
-        self.btn_copy.setText(tr("Копировать журнал", "Copy log"))
-        self.btn_copy.setToolTip(tr("Скопировать полный журнал, включая технические сообщения", "Copy the complete log, including technical messages"))
-        self.btn_clear.setText(tr("Очистить", "Clear"))
-        self.btn_clear.setToolTip(tr("Очистить журнал в этом окне. Файлы останутся на диске.", "Clear this log view. Saved files stay on disk."))
-        self.btn_hide.setToolTip(tr("Скрыть журнал", "Hide log"))
+        self.btn_short.setText(tr("ui.execution_panel.summary"))
+        self.btn_full.setText(tr("ui.execution_panel.detailed"))
+        self.btn_full.setToolTip(tr("ui.execution_panel.full_technical_log_addresses_uds_can"))
+        self.btn_open_dir.setText(tr("common.open_folder"))
+        self.btn_copy.setText(tr("ui.execution_panel.copy_log"))
+        self.btn_copy.setToolTip(tr("ui.execution_panel.copy_complete_log_including_technical_messages"))
+        self.btn_clear.setText(tr("common.clear_4"))
+        self.btn_clear.setToolTip(tr("ui.execution_panel.clear_log_view_saved_files_stay_disk"))
+        self.btn_hide.setToolTip(tr("ui.execution_panel.hide_log"))
         self.btn_hide.setAccessibleName(self.btn_hide.toolTip())
-        self.btn_toggle_log.setText(tr("Журнал", "Log"))
-        self.btn_toggle_log.setToolTip(tr("Показать или скрыть журнал операций (Ctrl+J)", "Show or hide the operation log (Ctrl+J)"))
-        self.btn_stop.setText(tr("Остановить", "Stop"))
+        self.btn_toggle_log.setText(tr("ui.execution_panel.log"))
+        self.btn_toggle_log.setToolTip(tr("ui.execution_panel.show_hide_operation_log_ctrl_j"))
+        self.btn_stop.setText(tr("common.stop"))
         self._apply_status()
         self._render_short()
 
     def _apply_status(self) -> None:
         labels = {
-            "idle": ("muted", tr("Нет активных операций", "No active operations")),
-            "running": ("info", tr("Выполняется", "Running")),
-            "ok": ("ok", tr("Готово", "Done")),
-            "err": ("err", tr("Ошибка", "Failed")),
-            "cancel": ("warn", tr("Остановлено", "Stopped")),
+            "idle": ("muted", tr("ui.execution_panel.no_active_operations")),
+            "running": ("info", tr("ui.execution_panel.running")),
+            "ok": ("ok", tr("ui.execution_panel.done")),
+            "err": ("err", tr("ui.execution_panel.failed")),
+            "cancel": ("warn", tr("ui.execution_panel.stopped")),
         }
         tone, text = labels[self._state]
         self.lbl_status.setText(text)
@@ -301,7 +304,7 @@ class ExecutionPanel(QFrame):
             if snap.speed_bps > 0:
                 parts.append(f"{snap.speed_bps / 1024.0:.1f} KB/s")
             if snap.eta_sec is not None:
-                parts.append(tr(f"осталось {format_eta(snap.eta_sec)}", f"{format_eta(snap.eta_sec)} left"))
+                parts.append(tr("ui.execution_panel.format_eta_left", format_eta=format_eta(snap.eta_sec)))
         parts.append(format_eta(time.monotonic() - self._started_mono))
         self.lbl_metrics.setToolTip("  ·  ".join(parts))
         if self.status_widget.width() < 1050 and len(parts) > 3:
@@ -345,9 +348,9 @@ class ExecutionPanel(QFrame):
             self._op = None
             self._render_short()
         col, word = {
-            "ok": (theme.OK, tr("Готово", "Done")),
-            "err": (theme.ERR, tr("Ошибка", "Failed")),
-            "cancel": (theme.WARN, tr("Остановлено", "Stopped")),
+            "ok": (theme.OK, tr("ui.execution_panel.done")),
+            "err": (theme.ERR, tr("ui.execution_panel.failed")),
+            "cancel": (theme.WARN, tr("ui.execution_panel.stopped")),
         }[self._state]
         self._full_line(f"<span style='color:{col}'>── {word} ({_duration(elapsed)})</span>")
 
@@ -370,17 +373,14 @@ class ExecutionPanel(QFrame):
         mono = mono_font().family()
         muted, secondary = theme.TEXT_MUTED, theme.TEXT_SECONDARY
         states = {
-            "running": (theme.INFO, tr("выполняется", "running")),
-            "ok": (theme.OK, tr("готово", "done")),
-            "err": (theme.ERR, tr("ошибка", "failed")),
-            "cancel": (theme.WARN, tr("остановлено", "stopped")),
+            "running": (theme.INFO, tr("ui.execution_panel.running_2")),
+            "ok": (theme.OK, tr("ui.execution_panel.done_2")),
+            "err": (theme.ERR, tr("ui.elv.failed")),
+            "cancel": (theme.WARN, tr("ui.execution_panel.stopped_2")),
         }
         if not self._items:
             idle = html.escape(
-                tr(
-                    "Журнал пуст — здесь отображается ход чтения, записи и диагностики.",
-                    "Log is empty — read, write, and diagnostic progress appears here.",
-                )
+                tr("ui.execution_panel.log_empty_read_write_diagnostic_progress_appears")
             )
             self.txt_short.setHtml(f"<div style='color:{muted}; padding-top:2px'>{idle}</div>")
             return

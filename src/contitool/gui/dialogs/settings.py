@@ -19,56 +19,41 @@ class SettingsDialog(Dialog):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(
             parent,
-            tr("Настройки", "Settings"),
-            tr(
-                f"Установлена версия ContiTool {__version__}",
-                f"Installed version: ContiTool {__version__}",
-            ),
+            tr("common.settings_2"),
+            tr("ui.dialog.settings.installed_version_contitool_version", version=__version__),
             width=560,
         )
         self.initial_channel = get_update_channel()
         self.selected_channel = self.initial_channel
         self.check_now_requested = False
 
-        self.animations = QCheckBox(tr("Плавные переходы", "Smooth transitions"))
+        self.animations = QCheckBox(tr("ui.dialog.settings.smooth_transitions"))
         self.animations.setChecked(QSettings().value(motion.SETTING, True, type=bool))
         self.body.addWidget(self.animations)
         if motion.reduced_motion():
             self.animations.setChecked(False)
             self.animations.setEnabled(False)
-            self.body.addWidget(hint(tr(
-                "В системе включено уменьшение движения.",
-                "Reduced motion is enabled in system settings.",
-            )))
+            self.body.addWidget(hint(tr("ui.dialog.settings.reduced_motion_enabled_system_settings")))
 
         sec = Section()
         sec.set_text(
-            tr("Обновления", "Updates"),
-            tr(
-                "Какие версии предлагать при проверке на GitHub?",
-                "Which releases should ContiTool look for on GitHub?",
-            ),
+            tr("ui.dialog.settings.updates"),
+            tr("ui.dialog.settings.which_releases_should_contitool_look_github"),
         )
 
         self._group = QButtonGroup(self)
 
-        self.rb_stable = QRadioButton(tr("Стабильные версии", "Stable releases"))
+        self.rb_stable = QRadioButton(tr("ui.dialog.settings.stable_releases"))
         self._group.addButton(self.rb_stable)
         lbl_stable = hint(
-            tr(
-                "Проверенные версии для повседневной работы.",
-                "Tested releases for everyday use.",
-            )
+            tr("ui.dialog.settings.tested_releases_everyday_use")
         )
         lbl_stable.setContentsMargins(24, 0, 0, 6)
 
-        self.rb_candidate = QRadioButton(tr("Тестовые и стабильные версии", "Preview and stable releases"))
+        self.rb_candidate = QRadioButton(tr("ui.dialog.settings.preview_stable_releases"))
         self._group.addButton(self.rb_candidate)
         lbl_cand = hint(
-            tr(
-                "Новые функции до официального выпуска и стабильные версии после выхода.",
-                "Get early access to new features and stable versions when released.",
-            )
+            tr("ui.dialog.settings.get_early_access_new_features_stable_versions")
         )
         lbl_cand.setContentsMargins(24, 0, 0, 2)
 
@@ -85,12 +70,7 @@ class SettingsDialog(Dialog):
 
         self.warn_candidate = Callout("warn")
         self.warn_candidate.label.setText(
-            tr(
-                "<b>В тестовых версиях возможны ошибки.</b> Работайте на стенде. Перед изменениями сохраните полную резервную копию. "
-                "Вы можете вернуться к стабильным версиям в любой момент.",
-                "<b>Preview versions may contain bugs.</b> Use a bench and make a full backup before making changes. "
-                "You can switch back to stable releases at any time.",
-            )
+            tr("ui.dialog.settings.preview_versions_may_contain_bugs_use_bench")
         )
         self.body.addWidget(self.warn_candidate)
 
@@ -103,11 +83,11 @@ class SettingsDialog(Dialog):
         self._sync_ui()
 
         self.btn_check = button(
-            tr("Сохранить и проверить обновления", "Save and check for updates"),
+            tr("ui.dialog.settings.save_check_updates"),
             "GhostBtn",
             slot=self._save_and_check, symbol="refresh",
         )
-        self.btn_save = button(tr("Сохранить", "Save"), "PrimaryBtn", slot=self._save_only)
+        self.btn_save = button(tr("common.save"), "PrimaryBtn", slot=self._save_only)
         self.finish(self.btn_check, ok=self.btn_save)
 
     def _current_choice(self) -> str:

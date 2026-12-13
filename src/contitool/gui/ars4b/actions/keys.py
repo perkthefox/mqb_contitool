@@ -31,15 +31,10 @@ def unlock_xcp_and_read_keys(screen: Ars4bScreen, *, via_vfbl: bool = False) -> 
         Ars4bUnlockXcpDialog(
             unlock_x_name=x_path.name,
             current_sw=cur_sw,
-            target_action_ru=(
-                "чтение и расшифровка IKA / GFA из NvM FEE через VFBL (FbL)"
+            target_action=(
+                tr("ui.ars4b.keys.reading_decrypting_ika_gfa_nvm_fee_via")
                 if via_vfbl
-                else "чтение ключей IKA / GFA и состояния CP / SWaP"
-            ),
-            target_action_en=(
-                "reading & decrypting IKA / GFA from NvM FEE via VFBL (FbL)"
-                if via_vfbl
-                else "reading IKA / GFA keys and CP / SWaP state"
+                else tr("ui.ars4b.keys.reading_ika_gfa_keys_cp_swap_state")
             ),
             part_number=screen.part_number,
             via_gateway=screen._via_gateway,
@@ -50,7 +45,7 @@ def unlock_xcp_and_read_keys(screen: Ars4bScreen, *, via_vfbl: bool = False) -> 
     try:
         unlock_bytes = x_path.read_bytes()
     except OSError as exc:
-        QMessageBox.warning(screen, tr("Ошибка чтения файла", "File read error"), str(exc))
+        QMessageBox.warning(screen, tr("common.file_read_error"), str(exc))
         return
     screen._start_read_keys_task(via_vfbl=via_vfbl, unlock_odx_bytes=unlock_bytes, unlock_first=True)
 
@@ -102,18 +97,12 @@ def start_read_keys_task(
         )
 
     title = (
-        tr(
-            "Открытие XCP через X-ODX и чтение ключей IKA / GFA",
-            "Unlocking XCP via X-ODX and reading IKA / GFA keys",
-        )
+        tr("ui.ars4b.keys.unlocking_xcp_via_x_odx_reading_ika")
         if unlock_odx_bytes is not None
         else (
-            tr(
-                "Чтение ключей IKA / GFA через загрузчик VFBL (FbL)",
-                "Reading IKA / GFA keys via VFBL (FbL) bootloader",
-            )
+            tr("ui.ars4b.keys.reading_ika_gfa_keys_via_vfbl_fbl")
             if via_vfbl
-            else tr("Чтение ключей и состояния CP / SWaP", "Reading keys and the CP / SWaP state")
+            else tr("ui.ars4b.keys.reading_keys_cp_swap_state")
         )
     )
     screen.runner.run_task(
@@ -145,7 +134,7 @@ def on_keys_read(screen: Ars4bScreen, res: dict[str, Any], *, expected_gen: int 
         if path.is_file():
             _remember_recent(path.parent)
             break
-    screen.note.emit(tr("Ключи и состояние CP / SWaP считаны.", "Keys and the CP / SWaP state were read."))
+    screen.note.emit(tr("ui.ars4b.keys.keys_cp_swap_state_were_read"))
     screen.refresh()
     screen.changed.emit()
 
@@ -154,7 +143,7 @@ def show_keys_result(screen: Ars4bScreen) -> None:
     if not screen.session.keys:
         return
     screen._show_json_dialog(
-        tr("Отчёт: ключи и состояние ARS4B", "Report: ARS4B keys and state"),
+        tr("ui.ars4b.keys.report_ars4b_keys_state"),
         {"passport": screen.session.passport, **screen.session.keys},
     )
 
@@ -177,7 +166,7 @@ def fill_gfa_from_cluster(screen: Ars4bScreen) -> None:
     except (OSError, ValueError) as exc:
         QMessageBox.warning(
             screen,
-            tr("Ошибка чтения дампа 17 FPK_E / Kombi", "17 FPK_E / Kombi dump error"),
+            tr("common.17_fpk_e_kombi_dump_error"),
             str(exc),
         )
         return
@@ -185,10 +174,7 @@ def fill_gfa_from_cluster(screen: Ars4bScreen) -> None:
         QMessageBox.information(
             screen,
             "ContiTool",
-            tr(
-                "Сначала откройте дамп приборной панели 17 FPK_E / Kombi.",
-                "Open a 17 FPK_E / Kombi instrument cluster dump first.",
-            ),
+            tr("ui.ars4b.keys.open_17_fpk_e_kombi_instrument_cluster"),
         )
         return
 
@@ -210,7 +196,7 @@ def fill_gfa_from_cluster(screen: Ars4bScreen) -> None:
         except (OSError, ValueError) as exc:
             QMessageBox.warning(
                 screen,
-                tr("Ошибка чтения дампа 17 FPK_E / Kombi", "17 FPK_E / Kombi dump error"),
+                tr("common.17_fpk_e_kombi_dump_error"),
                 str(exc),
             )
             return
@@ -221,19 +207,13 @@ def fill_gfa_from_cluster(screen: Ars4bScreen) -> None:
         if hasattr(screen, "ed_new_gfa") and _qt_valid(screen.ed_new_gfa):
             screen.ed_new_gfa.setText(screen.draft.new_gfa)
         screen.note.emit(
-            tr(
-                "Подставлен групповой ключ GFA из панели приборов 17 FPK_E.",
-                "Loaded vehicle group key GFA from the 17 FPK_E cluster.",
-            )
+            tr("ui.ars4b.keys.loaded_vehicle_group_key_gfa_17_fpk")
         )
     else:
         QMessageBox.information(
             screen,
             "ContiTool",
-            tr(
-                "В открытом дампе панели приборов 17 не найден групповой ключ GFA (слот /1).",
-                "No vehicle group key GFA (slot /1) was found in the loaded 17 cluster dump.",
-            ),
+            tr("ui.ars4b.keys.no_vehicle_group_key_gfa_slot_1"),
         )
 
 
@@ -262,11 +242,8 @@ def write_keys(
     if not cur_ok:
         QMessageBox.warning(
             screen,
-            tr("Некорректный текущий IKA", "Invalid current IKA"),
-            tr(
-                "Текущий IKA радара должен содержать ровно 32 hex-символа (16 байт) либо быть пустым.",
-                "Current radar IKA must be exactly 32 hex characters (16 bytes) or left blank.",
-            ),
+            tr("common.invalid_current_ika"),
+            tr("common.current_radar_ika_must_be_exactly_32"),
         )
         return
 
@@ -274,11 +251,8 @@ def write_keys(
     if not new_ika_ok:
         QMessageBox.warning(
             screen,
-            tr("Некорректный новый IKA", "Invalid new IKA"),
-            tr(
-                "Новый IKA (DID 0x00BE) должен содержать ровно 32 hex-символа (16 байт).",
-                "New IKA (DID 0x00BE) must be exactly 32 hex characters (16 bytes).",
-            ),
+            tr("common.invalid_new_ika"),
+            tr("common.new_ika_did_0x00be_must_be_exactly"),
         )
         return
 
@@ -286,22 +260,16 @@ def write_keys(
     if not new_gfa_ok:
         QMessageBox.warning(
             screen,
-            tr("Некорректный GFA", "Invalid GFA"),
-            tr(
-                "Целевой групповой ключ GFA (DID 0x00BD) должен содержать ровно 32 hex-символа (16 байт).",
-                "Target vehicle group key GFA (DID 0x00BD) must be exactly 32 hex characters (16 bytes).",
-            ),
+            tr("common.invalid_gfa"),
+            tr("common.target_vehicle_group_key_gfa_did_0x00bd"),
         )
         return
 
     if not new_ika_txt and not new_gfa_txt:
         QMessageBox.warning(
             screen,
-            tr("Ключи не указаны", "No keys specified"),
-            tr(
-                "Укажите новый IKA (00BE) и/или групповой ключ GFA (00BD) для записи.",
-                "Enter a new IKA (00BE) and/or vehicle group key GFA (00BD) to write.",
-            ),
+            tr("common.no_keys_specified"),
+            tr("common.enter_new_ika_00be_vehicle_group_key"),
         )
         return
 
@@ -333,22 +301,12 @@ def write_keys(
             )
             if read.get("ram_layout_valid") is False:
                 raise RuntimeError(
-                    tr(
-                        "Схема ОЗУ этого ПО радара не подтверждена (ram_layout_valid=False): адрес 0x4015508C "
-                        "не проверен как ячейка IKA. Отказ шифровать 2E 00BE/00BD непроверенными байтами ОЗУ — "
-                        "укажите достоверный текущий IKA вручную.",
-                        "The radar's RAM layout is not verified for this SW version (ram_layout_valid=False): "
-                        "0x4015508C is not confirmed as the IKA cell. Refusing to encrypt 2E 00BE/00BD with "
-                        "unverified RAM bytes — enter the known current IKA manually.",
-                    )
+                    tr("ui.ars4b.keys.radars_ram_layout_not_verified_sw_version")
                 )
             ika_hex = str(read.get("ika_hex") or "")
             if not ika_hex:
                 raise RuntimeError(
-                    tr(
-                        "Не удалось считать текущий IKA радара — контейнер ключей нечем зашифровать.",
-                        "Could not read the radar's current IKA — there is no key to encrypt the container with.",
-                    )
+                    tr("ui.ars4b.keys.could_not_read_radars_current_ika_there")
                 )
             current = bytes.fromhex(ika_hex)
         return call_ars4b(
@@ -366,7 +324,7 @@ def write_keys(
         )
 
     screen.runner.run_task(
-        tr("Запись IKA / GFA в радар ARS4B", "Writing IKA / GFA to the ARS4B radar"),
+        tr("ui.ars4b.keys.writing_ika_gfa_ars4b_radar"),
         task,
         on_success=lambda res, g=gen: _on_keys_written(screen, res, expected_gen=g),
     )
@@ -375,7 +333,7 @@ def write_keys(
 def _on_keys_written(screen: Ars4bScreen, res: dict[str, Any], *, expected_gen: int | None = None) -> None:
     if not screen._callback_valid(expected_gen):
         return
-    screen.note.emit(tr("Ключи IKA / GFA записаны в радар ARS4B.", "IKA / GFA keys written to the ARS4B radar."))
-    screen._show_json_dialog(tr("Отчёт: запись ключей", "Report: key write"), res)
+    screen.note.emit(tr("ui.ars4b.keys.ika_gfa_keys_written_ars4b_radar"))
+    screen._show_json_dialog(tr("ui.ars4b.keys.report_key_write"), res)
     screen.refresh()
     screen.changed.emit()

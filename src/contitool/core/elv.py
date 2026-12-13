@@ -31,7 +31,7 @@ from contitool.core.dtc import describe_elv
 from contitool.core.dtc_elv import ELV_DTC_ORDER
 from contitool.core.fpke import analyze_fpke_dflash, fpke_verify_s0_s1
 from contitool.core.kombi import analyze_kombi_dflash, is_kombi_dflash, normalize_kombi_dflash_input
-from contitool.i18n import tr
+from contitool.i18n import localized, source_pair, tr
 
 # ────────────────────────────── CAN IDs & Memory Constants ──────────────────────────────
 
@@ -130,20 +130,20 @@ ELV_TRIPLE_COPY_GROUPS: tuple[tuple[str, tuple[int, int, int]], ...] = (
 )
 
 ELV_MODE_LABELS: dict[int, tuple[str, str]] = {
-    0x01: ("Virgin (новый, Mode 1)", "Virgin (Mode 1)"),
-    0x02: ("Адаптирован (Mode 2)", "Adapted (Mode 2)"),
-    0xFF: ("Заводской (Plant, Mode 0xFF)", "Plant (Mode 0xFF)"),
+    0x01: source_pair("labels.core.elv.virgin_mode_1"),
+    0x02: source_pair("labels.core.elv.adapted_mode_2"),
+    0xFF: source_pair("labels.core.elv.plant_mode_0xff"),
 }
 
 ELV_IDAC_STATE_LABELS: dict[int, tuple[str, str]] = {
-    0x00: ("Не обучен (автообучение)", "Unlearned (auto-learn)"),
-    0x55: ("Первое подтверждение (0x55)", "First challenge seen (0x55)"),
-    0xAA: ("Привязан к приборке (0xAA)", "Locked to cluster (0xAA)"),
+    0x00: source_pair("labels.core.elv.unlearned_auto_learn"),
+    0x55: source_pair("labels.core.elv.first_challenge_seen_0x55"),
+    0xAA: source_pair("labels.core.elv.locked_cluster_0xaa"),
 }
 
 ELV_BOLT_STATE_LABELS: dict[int, tuple[str, str]] = {
-    0xC3: ("Открыт / разблокирован (0xC3)", "Unlocked (0xC3)"),
-    0x5A: ("Закрыт / заблокирован (0x5A)", "Locked (0x5A)"),
+    0xC3: source_pair("labels.core.elv.unlocked_0xc3"),
+    0x5A: source_pair("labels.core.elv.locked_0x5a"),
 }
 
 
@@ -171,10 +171,7 @@ def _norm_hex_bytes(val: bytes | bytearray | memoryview | str, expected_len: int
 def _validate_u8(val: int, label: str) -> int:
     if isinstance(val, bool) or not isinstance(val, int) or not (0 <= val <= 0xFF):
         raise ValueError(
-            tr(
-                f"Параметр {label} должен быть целым числом в диапазоне 0x00..0xFF, получено {val!r}",
-                f"{label} must be an integer in range 0x00..0xFF, got {val!r}",
-            )
+            tr("core.elv.label_must_be_integer_range_0x00_0xff", label=label, val=f'{val!r}')
         )
     return val
 
@@ -182,10 +179,7 @@ def _validate_u8(val: int, label: str) -> int:
 def _validate_u32(val: int, label: str) -> int:
     if isinstance(val, bool) or not isinstance(val, int) or not (0 <= val <= 0xFFFFFFFF):
         raise ValueError(
-            tr(
-                f"Параметр {label} должен быть целым числом в диапазоне 0x00000000..0xFFFFFFFF, получено {val!r}",
-                f"{label} must be an integer in range 0x00000000..0xFFFFFFFF, got {val!r}",
-            )
+            tr("core.elv.label_must_be_integer_range_0x00000000_0xffffffff", label=label, val=f'{val!r}')
         )
     return val
 
@@ -195,65 +189,53 @@ def _norm_vin17(vin: str | bytes) -> bytes:
         raw = bytes(vin)
         if len(raw) != 17:
             raise ValueError(
-                tr(
-                    f"VIN должен состоять ровно из 17 ASCII-символов, получено {len(raw)} ({raw!r})",
-                    f"VIN must be exactly 17 ASCII characters, got {len(raw)} ({raw!r})",
-                )
+                tr("core.elv.vin_must_be_exactly_17_ascii_characters", raw_count=len(raw), raw=f'{raw!r}')
             )
         if any(b < 0x20 or b > 0x7E for b in raw):
             raise ValueError(
-                tr(
-                    f"VIN содержит недопустимые управляющие или не-ASCII байты: {raw!r}",
-                    f"VIN contains invalid control or non-ASCII bytes: {raw!r}",
-                )
+                tr("core.elv.vin_contains_invalid_control_non_ascii_bytes", raw=f'{raw!r}')
             )
         return raw.decode("ascii").upper().encode("ascii")
 
     text = str(vin)
     if any(ord(ch) < 0x20 or ord(ch) > 0x7E for ch in text):
         raise ValueError(
-            tr(
-                f"VIN содержит недопустимые управляющие или не-ASCII символы: {vin!r}",
-                f"VIN contains invalid control or non-ASCII characters: {vin!r}",
-            )
+            tr("core.elv.vin_contains_invalid_control_non_ascii_characters", vin=f'{vin!r}')
         )
     cleaned = text.strip(" ")
     raw = cleaned.encode("ascii", errors="strict")
     if len(raw) != 17:
         raise ValueError(
-            tr(
-                f"VIN должен состоять ровно из 17 ASCII-символов, получено {len(raw)} ({raw!r})",
-                f"VIN must be exactly 17 ASCII characters, got {len(raw)} ({raw!r})",
-            )
+            tr("core.elv.vin_must_be_exactly_17_ascii_characters", raw_count=len(raw), raw=f'{raw!r}')
         )
     return cleaned.upper().encode("ascii")
 
 
 def elv_mode_label(mode: int | None) -> str:
     if mode is None:
-        return tr("Неизвестно", "Unknown")
+        return tr("common.unknown")
     pair = ELV_MODE_LABELS.get(mode & 0xFF)
     if pair is None:
-        return tr(f"Неизвестно (0x{mode & 0xFF:02X})", f"Unknown (0x{mode & 0xFF:02X})")
-    return tr(pair[0], pair[1])
+        return tr("core.elv.unknown_0x_mode", mode=f'{mode & 255:02X}')
+    return localized(pair[0], pair[1])
 
 
 def elv_idac_state_label(state: int | None) -> str:
     if state is None:
-        return tr("Неизвестно", "Unknown")
+        return tr("common.unknown")
     pair = ELV_IDAC_STATE_LABELS.get(state & 0xFF)
     if pair is None:
-        return tr(f"Неизвестно (0x{state & 0xFF:02X})", f"Unknown (0x{state & 0xFF:02X})")
-    return tr(pair[0], pair[1])
+        return tr("core.elv.unknown_0x_state", state=f'{state & 255:02X}')
+    return localized(pair[0], pair[1])
 
 
 def elv_bolt_state_label(state: int | None) -> str:
     if state is None:
-        return tr("Неизвестно", "Unknown")
+        return tr("common.unknown")
     pair = ELV_BOLT_STATE_LABELS.get(state & 0xFF)
     if pair is None:
-        return tr(f"Неизвестно (0x{state & 0xFF:02X})", f"Unknown (0x{state & 0xFF:02X})")
-    return tr(pair[0], pair[1])
+        return tr("core.elv.unknown_0x_state", state=f'{state & 255:02X}')
+    return localized(pair[0], pair[1])
 
 
 # ────────────────────────────── Crypto & Checksums ──────────────────────────────
@@ -411,10 +393,10 @@ def elv_extract_seed10_from_pflash(pflash: bytes | bytearray | memoryview) -> by
     else:
         raise ValueError(
             tr(
-                f"Неподдерживаемый размер PFLASH ELV: {len(buf)} Б "
-                f"(ожидается {ELV_PFLASH_SIZE} Б полного PFLASH или {ELV_PFLASH_SEED_SIZE} Б сектора 0x3FC00..0x3FFFF)",
-                f"Unsupported ELV PFLASH size: {len(buf)} bytes "
-                f"(expected {ELV_PFLASH_SIZE} B full PFLASH or {ELV_PFLASH_SEED_SIZE} B 0x3FC00..0x3FFFF seed sector)",
+                "core.elv.unsupported_elv_pflash_size_buf_count_bytes",
+                buf_count=len(buf),
+                elv_pflash_size=ELV_PFLASH_SIZE,
+                elv_pflash_seed_size=ELV_PFLASH_SEED_SIZE,
             )
         )
     u = ((sector[1] << 8) | sector[0]) % ELV_PFLASH_SEED_MODULO
@@ -1021,7 +1003,7 @@ def elv_parse_dflash(raw: bytes, *, seed10: bytes | str | None = None) -> dict[s
             disp, desc = describe_elv(code)
         else:
             code = dtc_idx
-            disp, desc = f"IDX_{dtc_idx:02X}", tr("Неизвестный индекс DTC", "Unknown DTC index")
+            disp, desc = f"IDX_{dtc_idx:02X}", tr("core.elv.unknown_dtc_index")
         stored_dtcs.append(
             {
                 "slot": slot_i,
@@ -1171,12 +1153,7 @@ def elv_update_dflash_records(
             if ok:
                 return cand_flags, cand_pl[vl - 3 : vl]
         raise ValueError(
-            tr(
-                f"Ни одна копия записи vaddr 0x{va:04X} (включая дублирующие) не прошла проверку CRC-32 — "
-                "невозможно безопасно определить флаги EEH.",
-                f"No CRC-valid reference copy found for vaddr 0x{va:04X} (including siblings) — "
-                "refusing to guess EEH flags.",
-            )
+            tr("core.elv.no_crc_valid_reference_copy_found_vaddr", va=f'{va:04X}')
         )
 
     touched: set[int] = set()
@@ -1222,22 +1199,12 @@ def elv_virginize_dflash(
     dec4 = _select_valid_triple_copy((0x0201, 0x0219, 0x0231), active, eff_seed10)
     if dec4 is None:
         raise ValueError(
-            tr(
-                "Ни одна из 3 копий Block 4 (0x0201 / 0x0219 / 0x0231, IDp/IDac) не прошла проверку CRC-32 — "
-                "операция отменена, чтобы не перезаписать повреждённый IDp во все 3 копии.",
-                "None of the 3 copies of Block 4 (0x0201 / 0x0219 / 0x0231, IDp/IDac) passed CRC-32 verification — "
-                "aborted to avoid sealing a corrupted IDp into all 3 copies.",
-            )
+            tr("core.elv.none_3_copies_block_4_0x0201_0x0219")
         )
     dec34 = _select_valid_triple_copy((0x07D1, 0x0809, 0x0841), active, eff_seed10)
     if dec34 is None:
         raise ValueError(
-            tr(
-                "Ни одна из 3 копий Block 34 (0x07D1 / 0x0809 / 0x0841, WFS5 / K_5) не прошла проверку CRC-32 — "
-                "операция отменена, чтобы не перезаписать повреждённый K_5 во все 3 копии.",
-                "None of the 3 copies of Block 34 (0x07D1 / 0x0809 / 0x0841, WFS5 / K_5) passed CRC-32 verification — "
-                "aborted to avoid sealing a corrupted K_5 key into all 3 copies.",
-            )
+            tr("core.elv.none_3_copies_block_34_0x07d1_0x0809")
         )
 
     k5 = _norm_hex_bytes(virgin_k5, 16, "virgin_k5") if virgin_k5 is not None else dec34[17:33]
@@ -1288,22 +1255,12 @@ def elv_adapt_dflash(
     dec4 = _select_valid_triple_copy((0x0201, 0x0219, 0x0231), active, eff_seed10)
     if dec4 is None:
         raise ValueError(
-            tr(
-                "Ни одна из 3 копий Block 4 (0x0201 / 0x0219 / 0x0231, IDp/IDac) не прошла проверку CRC-32 — "
-                "операция отменена, чтобы не перезаписать повреждённый IDp во все 3 копии.",
-                "None of the 3 copies of Block 4 (0x0201 / 0x0219 / 0x0231, IDp/IDac) passed CRC-32 verification — "
-                "aborted to avoid sealing a corrupted IDp into all 3 copies.",
-            )
+            tr("core.elv.none_3_copies_block_4_0x0201_0x0219")
         )
     dec34 = _select_valid_triple_copy((0x07D1, 0x0809, 0x0841), active, eff_seed10)
     if dec34 is None:
         raise ValueError(
-            tr(
-                "Ни одна из 3 копий Block 34 (0x07D1 / 0x0809 / 0x0841, WFS5 / K_5) не прошла проверку CRC-32 — "
-                "операция отменена, чтобы не перезаписать повреждённый блок WFS5 во все 3 копии.",
-                "None of the 3 copies of Block 34 (0x07D1 / 0x0809 / 0x0841, WFS5 / K_5) passed CRC-32 verification — "
-                "aborted to avoid sealing a corrupted WFS5 block into all 3 copies.",
-            )
+            tr("core.elv.none_3_copies_block_34_0x07d1_0x0809_2")
         )
 
     vin_bytes = _norm_vin17(vin)
@@ -1723,12 +1680,7 @@ def elv_extract_cluster_material(
                 slot_a_hex = str(ver.get("slot_a_hex") or "").upper()
                 slot_a_crc_ok = bool(ver.get("crc_a_ok"))
                 if slot_a_crc_ok is False:
-                    slot_a_warning = tr(
-                        "Контрольная сумма CRC-32 ключа Slot A (K_5) не совпадает с записью EEL 0x68 в дампе FPK_E — "
-                        "адаптация ELV с этим ключом небезопасна.",
-                        "Slot A (K_5) CRC-32 does not match EEL 0x68 in the FPK_E dump — "
-                        "adapting ELV with this key is unsafe.",
-                    )
+                    slot_a_warning = tr("core.elv.slot_k_5_crc_32_does_not")
         except ValueError:
             pass
 
@@ -1840,26 +1792,17 @@ def elv_detect_profile(
 
     if spc_det["variant"] == ELV_VARIANT_SPC560D and not other_vendor:
         if pn and sw:
-            unit_prefix_ru = f"Блок {pn} (ПО {sw}) — "
-            unit_prefix_en = f"Unit {pn} (SW {sw}) — "
+            unit_prefix = tr("core.elv.unit_pn_sw_sw", pn=pn, sw=sw)
         elif pn:
-            unit_prefix_ru = f"Блок {pn} — "
-            unit_prefix_en = f"Unit {pn} — "
+            unit_prefix = tr("core.elv.unit_pn", pn=pn)
         elif sw:
-            unit_prefix_ru = f"Блок (ПО {sw}) — "
-            unit_prefix_en = f"Unit (SW {sw}) — "
+            unit_prefix = tr("core.elv.unit_sw_sw", sw=sw)
         else:
-            unit_prefix_ru = ""
-            unit_prefix_en = ""
+            unit_prefix = ''
         warning_spc = tr(
-            f"{unit_prefix_ru}ST SPC560D ELV (Marquardt {ELV_SPC_ASAM_ODX}): поддерживаются чтение "
-            "64 КБ Data Flash по адресу 0x00800000 (read-dflash-spc), UDS-статус/диагностика и "
-            "UDS-адаптация с явно указанным ключом K_5; чтение 32 КБ V850 по адресу 0xFCFF8000 и "
-            "офлайн-расшифровка записей к этому варианту не относятся.",
-            f"{unit_prefix_en}ST SPC560D ELV (Marquardt {ELV_SPC_ASAM_ODX}): 64 KB Data Flash "
-            "readout at 0x00800000 (read-dflash-spc), UDS status/diagnostics, and UDS adaptation "
-            "with an explicit K_5 key are supported; 32 KB V850 readout at 0xFCFF8000 and offline "
-            "record decryption do not apply.",
+            "core.elv.unit_prefix_st_spc560d_elv_marquardt_elv",
+            unit_prefix=unit_prefix,
+            elv_spc_asam_odx=ELV_SPC_ASAM_ODX,
         )
         return {
             "verified": True,
@@ -1887,14 +1830,14 @@ def elv_detect_profile(
 
     warning: str | None = None
     if not verified:
-        unit_id_ru = f"{pn} (ПО {sw})" if (pn and sw) else (pn or f"ПО {sw}")
-        unit_id_en = f"{pn} (SW {sw})" if (pn and sw) else (pn or f"SW {sw}")
+        unit_id = (
+            tr("common.part_with_version", pn=pn, sw=sw)
+            if pn and sw
+            else pn or tr("common.software_with_version", sw=sw)
+        )
         warning = tr(
-            f"Блок {unit_id_ru} официально не поддерживается. Можно попробовать чтение по UDS и чтение Data Flash "
-            "(32 КБ) — проверена только Marquardt 3Q0 905 861 (ПО 0032); перед записью и тестом загрузчика "
-            "соблюдайте осторожность.",
-            f"Unit {unit_id_en} is not officially supported. You can still try UDS and 32 KB Data Flash reads — "
-            "only Marquardt 3Q0 905 861 (SW 0032) is verified; use caution before writes or bootloader checks.",
+            "core.elv.unit_unit_id_not_officially_supported_you",
+            unit_id=unit_id,
         )
 
     return {

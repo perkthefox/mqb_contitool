@@ -13,12 +13,19 @@ import datetime
 import functools
 import hashlib
 import json
-from pathlib import Path
 import time
+from pathlib import Path
 from typing import Any
 
 import can
 
+from contitool.can.bridge import bridge_bus_ok
+from contitool.can.fpke import (
+    FPKE_KEEPALIVE_PATTERN,
+    FPKE_NATIVE_INTERFACES,
+    FPKE_UDS_RX_ID,
+    FPKE_UDS_TX_ID,
+)
 from contitool.can.payloads import (
     BEACON_ASCII,
     BEACON_PAYLOAD,
@@ -29,15 +36,14 @@ from contitool.can.payloads import (
     EXPECTED_EEPROM_READER_STUB_SHA256,
     EXPECTED_OPBT_READER_STUB_SHA256,
     EXPECTED_RSA_PROBE_SHA256,
+    FBL_TESTER_SERIAL,
     LOADER_RESET_PAYLOAD,
     OPBT_READER_STUB,
     RSA_PROBE_PAYLOAD,
-    FBL_TESTER_SERIAL,
     STAGE1_OVERRUN,
     STAGE1_TOTAL,
     build_cflash_faci_block_payloads,
     build_dflash_faci_payloads,
-    dflash_needs_full_program,
     build_dflash_reader_payload,
     build_fed_reader_payload,
     build_reader_payload,
@@ -45,15 +51,9 @@ from contitool.can.payloads import (
     build_service_loader_uds_steps,
     build_uflash_faci_payloads,
     cflash_block_ranges,
+    dflash_needs_full_program,
     fbl_sa2,
     verify_payload_self_tests,
-)
-from contitool.can.bridge import bridge_bus_ok
-from contitool.can.fpke import (
-    FPKE_KEEPALIVE_PATTERN,
-    FPKE_NATIVE_INTERFACES,
-    FPKE_UDS_RX_ID,
-    FPKE_UDS_TX_ID,
 )
 from contitool.can.transport import (
     LOADER_ERR_FRAMES,
@@ -63,34 +63,20 @@ from contitool.can.transport import (
     UdsNegativeResponse,
     describe_loader_error,
 )
-from contitool.core.bcm import bcm_support_info
-from contitool.core.elv import (
-    ELV_KN_STATUS_ID,
-    ELV_NM_OWN_ID,
-    ELV_NM_WAKE_ID,
-    ELV_NM_WAKE_PAYLOAD,
-    ELV_UDS_EXT_RX_ID,
-    ELV_UDS_EXT_TX_ID,
-    ELV_UDS_RX_ID,
-    ELV_UDS_TX_ID,
-    elv_detect_profile,
-    is_elv_ident,
-)
-from contitool.core.ars4b import ars4b_support_info, is_ars4b_ident
-from contitool.core.fpke import fpke_support_info, is_fpke_ident
-from contitool.core.mrr import mrr_support_info
 from contitool.core.analyzer import (
     FBL_LIBRARY_ID,
     UnrecognisedUflashError,
     analyze_cflash,
     analyze_dflash_swap,
-    fbl_app_valid,
     analyze_uflash,
+    fbl_app_valid,
     find_uflash_rsa_sites,
     split_cflash_or_app,
     validate_dflash_bytes,
     validate_uflash_bytes,
 )
+from contitool.core.ars4b import ars4b_support_info, is_ars4b_ident
+from contitool.core.bcm import bcm_support_info
 from contitool.core.checksums import app_crc
 from contitool.core.constants import (
     APP_BASE,
@@ -121,6 +107,19 @@ from contitool.core.constants import (
     ZDC_DATASET_SPECS,
     ZDC_UDS_UPLOAD_MAP,
 )
+from contitool.core.elv import (
+    ELV_KN_STATUS_ID,
+    ELV_NM_OWN_ID,
+    ELV_NM_WAKE_ID,
+    ELV_NM_WAKE_PAYLOAD,
+    ELV_UDS_EXT_RX_ID,
+    ELV_UDS_EXT_TX_ID,
+    ELV_UDS_RX_ID,
+    ELV_UDS_TX_ID,
+    elv_detect_profile,
+    is_elv_ident,
+)
+from contitool.core.fpke import fpke_support_info, is_fpke_ident
 from contitool.core.frf import FrfImage, frf_ident_problems, frf_signature_problem
 from contitool.core.hw_extra import (
     OPBT_EXTRA_AREA_OFFSET,
@@ -128,6 +127,7 @@ from contitool.core.hw_extra import (
     analyze_opbt,
     is_plausible_opbt_bytes,
 )
+from contitool.core.mrr import mrr_support_info
 from contitool.core.patcher import (
     apply_dflash_swap_fecs,
     apply_engineering_patch,
@@ -143,7 +143,7 @@ from contitool.core.zdc import (
     zdc_crc32_le,
     zdc_ver_ok,
 )
-from contitool.i18n import tr
+from contitool.i18n import localized, source_pair, tr
 from contitool.progress import NULL_REPORTER, OperationCancelledError, OperationReporter
 
 # One native-reader request streams without returning to the loader, and the loader kicks the watchdog only
@@ -251,20 +251,7 @@ def _probe_beacon_in_loader(link: J533CanLink, reporter: OperationReporter) -> s
     return beacon_bytes.decode("ascii")
 
 
-STAGE1_SILENT = (  # (ru, en): the language can change while the app runs
-    "Блок не ответил на этапе 1 входа в заводской RAM-Loader (multi-DID), хотя на предыдущие запросы отвечал. "
-    "Без этого ответа вход не срабатывает, поэтому ключ не отправлялся. Так молчат блоки, в последнем отпечатке "
-    "программирования которых (F15B) ненулевой серийник тестера: прошитые ContiTool до 2.0.1e (01..06) или "
-    "тестером со своим серийником — в том числе ODIS, так что перепрошивка через ODIS этого не лечит. Лечится "
-    "одной перепрошивкой приложения по UDS с нулевым серийником из файла CodeFlash этого блока — ContiTool "
-    "предложит её сам. Если серийник в F15B (ниже) нулевой — сообщите о проблеме и приложите отчёт.",
-    "The ECU did not answer stage 1 of the factory RAM-Loader entry (multi-DID), though it answered the requests "
-    "before it. The entry does not work without that answer, so no key was sent. Gateways whose last programming "
-    "fingerprint (F15B) carries a non-zero tester serial go silent this way: flashed by ContiTool before 2.0.1e "
-    "(01..06) or by a tester with a serial of its own — ODIS included, so a reflash through ODIS does not cure "
-    "it. One reflash of the application over UDS with a zero serial, from this ECU's CodeFlash file, does — "
-    "ContiTool offers it. If the serial in the F15B below is zero, please report it with the archive.",
-)
+STAGE1_SILENT = source_pair("labels.can.workflows.ecu_did_not_answer_stage_1_factory")
 
 
 def _note_silent_stage1(link: J533CanLink, reporter: OperationReporter, info: dict[str, Any]) -> None:
@@ -275,12 +262,7 @@ def _note_silent_stage1(link: J533CanLink, reporter: OperationReporter, info: di
     by the 27 handler itself and by the attempt-delay timer, which only moves 1 -> 2 — a 22 never touches it and
     it does not expire (bench AA Uflash 0x01002F08..0x010031B4). Its short answer stays inside the buffer."""
     info["stage1_response"] = "suppressed"
-    reporter.info(tr(
-        "Блок не ответил на этап 1 — так бывает, если в отпечатке программирования (F15B) записан ненулевой "
-        "серийник тестера. Читаем F15B для отчёта…",
-        "The ECU did not answer stage 1 — this happens when the programming fingerprint (F15B) carries a non-zero "
-        "tester serial. Reading F15B for the report…",
-    ))
+    reporter.info(tr("can.workflows.ecu_did_not_answer_stage_1_happens"))
     try:
         resp = link.request_uds(b"\x22\xf1\x5b", 0x62, timeout=1.0)
     except LINK_ERRORS:
@@ -292,7 +274,7 @@ def _note_silent_stage1(link: J533CanLink, reporter: OperationReporter, info: di
 def _hand_back_after_cancel(link: J533CanLink, reporter: OperationReporter) -> None:
     """Cancelled outside a write (a read, a backup, before the first erase): do not leave the gateway in the
     RAM-loader with no application running. NULL_REPORTER: the user's cancel must not stop this reset too."""
-    reporter.info(tr("Операция отменена — возвращаем шлюз в штатный режим", "Cancelled — returning the gateway to its application"))
+    reporter.info(tr("can.workflows.cancelled_returning_gateway_its_application"))
     with contextlib.suppress(*LINK_ERRORS):
         _reset_to_application(link, allow_fbl=True)
 
@@ -308,10 +290,7 @@ def _hand_back_after_read_error(
     if not active_loader or not return_to_app:
         return
     reporter.info(
-        tr(
-            "Сбой чтения — возвращаем шлюз из RAM-Loader в штатный режим…",
-            "Read failed — returning gateway from RAM-Loader to Application mode…",
-        )
+        tr("can.workflows.read_failed_returning_gateway_ram_loader")
     )
     drain_quiet = getattr(link, "drain_until_quiet", None)
     if callable(drain_quiet):
@@ -356,26 +335,17 @@ class ProgrammingConditionsError(UdsNegativeResponse):
 
     def __init__(self, exc: UdsNegativeResponse, precondition_codes: bytes = b"") -> None:
         self.precondition_codes = bytes(precondition_codes)
-        codes_ru = (
-            f" Коды предусловий 31 01 02 03: {self.precondition_codes.hex(' ').upper()}."
+        code_details = (
+            tr(
+                "can.workflows.precondition_codes_31_01_02_03_precondition",
+                precondition_codes=self.precondition_codes.hex(' ').upper(),
+            )
             if self.precondition_codes
-            else ""
-        )
-        codes_en = (
-            f" Precondition codes from 31 01 02 03: {self.precondition_codes.hex(' ').upper()}."
-            if self.precondition_codes
-            else ""
+            else ''
         )
         msg = tr(
-            f"Шлюз отклонил вход в сессию программирования (10 02 -> 7F 10 22, conditionsNotCorrect).{codes_ru} "
-            "Проверьте питание на столе: +12 В должно быть подано и на контакт 1 (KL30), и на контакт 14 (KL15, "
-            "зажигание), напряжение стабильно 12.5–13.5 В; если блок подключён в автомобиле — зажигание должно "
-            "быть включено, двигатель заглушен, а лучше выполнять работы на снятом блоке на столе. Если условия "
-            "выполнены, а ошибка повторяется — приложите отчёт о проблеме.",
-            f"The gateway refused Programming Session (10 02 -> 7F 10 22, conditionsNotCorrect).{codes_en} "
-            "Check bench power: +12 V must be supplied to both Pin 1 (KL30) and Pin 14 (KL15, ignition) at a "
-            "stable 12.5–13.5 V; if connected in a vehicle, switch ignition ON with the engine stopped (working "
-            "on the bench is strongly recommended). If all conditions are met and this repeats, attach a problem report.",
+            "can.workflows.session_declined",
+            codes=code_details,
         )
         RuntimeError.__init__(self, msg)
         self.sid, self.nrc, self.resp = exc.sid, exc.nrc, exc.resp
@@ -413,8 +383,7 @@ def _fbl_seed(link: J533CanLink, reporter: OperationReporter) -> bytes:
     except RuntimeError as exc:
         if not _is_sa_delay_nrc(exc):
             raise
-    reporter.info(tr("Загрузчик не выдаёт ключ (NRC 0x37) — сбрасываем блок и пробуем ещё раз…",
-                     "The bootloader refuses the seed (NRC 0x37) — resetting the ECU and trying again…"))
+    reporter.info(tr("can.workflows.bootloader_refuses_seed_nrc_0x37_resetting_ecu"))
     with contextlib.suppress(*LINK_ERRORS):
         link.request_uds(b"\x11\x01", 0x51, timeout=1.5, allow_pending=True)
     time.sleep(2.5)
@@ -425,12 +394,7 @@ def _fbl_seed(link: J533CanLink, reporter: OperationReporter) -> bytes:
         if not _is_sa_delay_nrc(exc):
             raise
     reporter.warning(
-        tr(
-            "Загрузчик держит доступ закрытым до выключения питания (NRC 0x37). Выключите питание блока на "
-            "10 секунд и включите снова — операция продолжится сама.",
-            "The bootloader keeps access closed until power is removed (NRC 0x37). Switch the ECU off for "
-            "10 seconds and on again — the operation carries on by itself.",
-        )
+        tr("can.workflows.bootloader_keeps_access_closed_until_power_removed")
     )
     deadline = time.monotonic() + POWER_CYCLE_WAIT
     while time.monotonic() < deadline:
@@ -447,15 +411,10 @@ def _fbl_seed(link: J533CanLink, reporter: OperationReporter) -> bytes:
             if isinstance(exc, UdsNegativeResponse) and exc.sid in (0x10, 0x27):
                 continue  # not switched off yet, or caught while it starts up
             raise
-        reporter.success(tr("Блок снова выдаёт ключ — продолжаем", "The ECU gives a seed again — carrying on"))
+        reporter.success(tr("can.workflows.ecu_gives_seed_again_carrying"))
         return seed
     raise FblKeyLockedError(
-        tr(
-            "Загрузчик так и не выдал ключ (NRC 0x37). Выключите питание блока на 10 секунд, включите и повторите "
-            "операцию.",
-            "The bootloader never gave a seed (NRC 0x37). Switch the ECU off for 10 seconds, on again, and repeat "
-            "the operation.",
-        )
+        tr("can.workflows.bootloader_never_gave_seed_nrc_0x37_switch")
     )
 
 
@@ -467,7 +426,7 @@ def _enter_ram_loader_once(link: J533CanLink, reporter: OperationReporter) -> di
         "flash_commands_sent": False,
     }
     precond_codes = b""
-    reporter.can_log(tr("UDS 10 03 -> Расширенная диагностическая сессия", "UDS 10 03 -> Extended Diagnostic Session"))
+    reporter.can_log(tr("can.workflows.uds_10_03_extended_diagnostic_session"))
     try:
         info["session_1003"] = link.request_uds(b"\x10\x03", 0x50, timeout=2.0).hex()
     except RuntimeError as exc:
@@ -475,13 +434,10 @@ def _enter_ram_loader_once(link: J533CanLink, reporter: OperationReporter) -> di
             raise
         info["already_in_fbl"] = True
         reporter.can_log(
-            tr(
-                "Шлюз уже находится в загрузчике FBL (NRC 0x7E на 10 03) — прямой переход к 10 02",
-                "Gateway is already in FBL bootloader (NRC 0x7E on 10 03) — proceeding directly to 10 02",
-            )
+            tr("can.workflows.gateway_already_fbl_bootloader_nrc_0x7e_10")
         )
     else:
-        reporter.can_log(tr("UDS 27 03 / 27 04 -> Разблокировка предпосылок программирования", "UDS 27 03 / 27 04 -> Precondition SecurityAccess"))
+        reporter.can_log(tr("can.workflows.uds_27_03_27_04_precondition_securityaccess"))
         try:
             info["security_2703"] = link.request_uds(b"\x27\x03", 0x67, timeout=2.0).hex()
         except RuntimeError as exc:
@@ -489,10 +445,7 @@ def _enter_ram_loader_once(link: J533CanLink, reporter: OperationReporter) -> di
                 raise
             info["already_in_fbl"] = True
             reporter.can_log(
-                tr(
-                    "Шлюз находится в загрузчике FBL после сброса (NRC на 27 03) — прямой переход к 10 02",
-                    "Gateway is in FBL bootloader after reset (NRC on 27 03) — proceeding directly to 10 02",
-                )
+                tr("can.workflows.gateway_fbl_bootloader_after_reset_nrc_27")
             )
         else:
             info["security_2704"] = link.request_uds(bytes.fromhex("2704caffe012"), 0x67, timeout=2.0).hex()
@@ -502,11 +455,11 @@ def _enter_ram_loader_once(link: J533CanLink, reporter: OperationReporter) -> di
             if precond_codes:
                 info["precondition_codes"] = precond_codes.hex(" ").upper()
                 reporter.warning(tr(
-                    f"Шлюз сообщил невыполненные предусловия программирования (31 01 02 03): {info['precondition_codes']}",
-                    f"Gateway reported unmet programming preconditions (31 01 02 03): {info['precondition_codes']}",
+                    "can.workflows.preconditions_report",
+                    precondition_codes=info['precondition_codes'],
                 ))
 
-    reporter.can_log(tr("UDS 10 02 -> Переход в загрузчик FBL (Programming Session)", "UDS 10 02 -> Entering FBL Programming Session"))
+    reporter.can_log(tr("can.workflows.uds_10_02_entering_fbl_programming_session"))
     try:
         info["session_1002"] = link.request_uds(b"\x10\x02", 0x50, timeout=5.0, allow_pending=True).hex()
     except UdsNegativeResponse as exc:
@@ -515,7 +468,7 @@ def _enter_ram_loader_once(link: J533CanLink, reporter: OperationReporter) -> di
         raise
     time.sleep(1.0)
 
-    reporter.can_log(tr("UDS 27 11 + multi-DID 0x22 Stage 1/2 -> Подготовка дескриптора 0x0100120E", "UDS 27 11 + multi-DID 0x22 Stage 1/2 -> Staging descriptor 0x0100120E"))
+    reporter.can_log(tr("can.workflows.uds_27_11_multi_did_0x22_stage"))
     with link.no_link_recycle():  # from here to the beacon the entry must not pause for a TX link reopen
         return _stage_and_trigger_loader(link, reporter, info, stage1, stage2, trigger)
 
@@ -535,10 +488,7 @@ def _stage_and_trigger_loader(
         if attempt > 0:
             link.drain_rx(max_frames=64, max_time=0.15)
             reporter.can_log(
-                tr(
-                    f"Повтор Stage 1 ({attempt + 1}/3) после потери кадра ISO-TP CF...",
-                    f"Retrying Stage 1 ({attempt + 1}/3) after dropped ISO-TP CF...",
-                )
+                tr("can.workflows.retrying_stage_1_attempt_3_after_dropped", attempt=attempt + 1)
             )
             info["session_1002_retry"] = link.request_uds(b"\x10\x02", 0x50, timeout=5.0, allow_pending=True).hex()
             time.sleep(0.2)
@@ -557,15 +507,10 @@ def _stage_and_trigger_loader(
             # bootloader takes it as a wrong key and answers 0x37 to `27 11` from then on (see _fbl_seed).
             _note_silent_stage1(link, reporter, info)
             f15b = f" F15B: {info['f15b']}." if "f15b" in info else ""
-            raise Stage1SilentError(tr(*STAGE1_SILENT) + f15b) from None
+            raise Stage1SilentError(localized(*STAGE1_SILENT) + f15b) from None
     if resp1 is None:
         raise RuntimeError(
-            tr(
-                f"Адаптер потерял кадр ISO-TP ConsecutiveFrame при приёме 49-кадрового ответа Stage 1 от J533 ({last_cf_err}). "
-                "Проверьте USB-кабель / буфер адаптера и повторите попытку.",
-                f"CAN adapter dropped an ISO-TP ConsecutiveFrame during the 49-frame J533 Stage 1 response ({last_cf_err}). "
-                "Check the USB cable / adapter buffer and retry.",
-            )
+            tr("can.workflows.can_adapter_dropped_iso_tp_consecutiveframe_during", last_cf_err=last_cf_err)
         ) from last_cf_err
     if len(resp1) != STAGE1_TOTAL or resp1[-3:] != bytes.fromhex("041005"):
         raise RuntimeError(f"Unexpected multi-DID stage 1 response ({len(resp1)} bytes)")
@@ -575,10 +520,7 @@ def _stage_and_trigger_loader(
     info["beacon"] = beacon
     info["loader_ready"] = True
     reporter.success(
-        tr(
-            f"Сервисный RAM-Loader активен и подтверждён маяком: {beacon} (0x6F1)",
-            f"Service RAM-Loader active and confirmed by beacon: {beacon} (0x6F1)",
-        )
+        tr("can.workflows.service_ram_loader_active_confirmed_beacon_beacon", beacon=beacon)
     )
     return info
 
@@ -595,7 +537,7 @@ def _stage2_and_trigger(
     except TimeoutError:
         info["stage2_response"] = "suppressed"
 
-    reporter.can_log(tr("UDS 27 12 Trigger -> Передача управления в заводской RAM-Loader (0x6F0/0x6F1)", "UDS 27 12 Trigger -> Jumping to factory RAM-Loader (0x6F0/0x6F1)"))
+    reporter.can_log(tr("can.workflows.uds_27_12_trigger_jumping_factory_ram"))
     link.send_uds(trigger)
     try:
         trig_resp = link.receive_uds(timeout=0.2)
@@ -607,10 +549,7 @@ def _stage2_and_trigger(
     try:
         return _probe_beacon_in_loader(link, reporter)
     except LINK_ERRORS as exc:
-        raise RuntimeError(tr(
-            f"После триггера UDS 27 12 не удалось подтвердить готовность заводского RAM-Loader: {exc}",
-            f"Factory RAM-Loader readiness check failed after the UDS 27 12 trigger: {exc}",
-        )) from exc
+        raise RuntimeError(tr("can.workflows.factory_ram_loader_readiness_check_failed_after", exc=exc)) from exc
 
 
 def _j2534_wrapper_bus(link: Any) -> Any:
@@ -628,25 +567,17 @@ def _j2534_wrapper_problem(bus: Any) -> str:
     dev = next((d for d in discover_j2534()
                 if any(k in f"{d.name} {d.vendor} {Path(d.dll).stem}".lower() for k in keys)), None)
     head = tr(
-        f"Адаптер «{bus.module_label}» ({bus.module_vendor or '?'}) — не VAS 6154: это драйвер J2534 другого "
-        "производителя, подключённый через драйвер VW D-PDU. Raw CAN через него нет, а из потока памяти доходит "
-        "примерно каждый пятый кадр, поэтому читать и писать память через RAM-Loader так нельзя. Запросы UDS "
-        "через него проходят.",
-        f"Adapter “{bus.module_label}” ({bus.module_vendor or '?'}) is not a VAS 6154: it is another vendor's J2534 "
-        "driver connected through the VW D-PDU driver. It gives no raw CAN, and only about every fifth frame of a "
-        "memory stream gets through, so memory cannot be read or written through the RAM-Loader this way. UDS "
-        "requests do get through.",
+        "can.workflows.adapter_module_label_module_vendor_not_vas",
+        module_label=bus.module_label,
+        module_vendor=bus.module_vendor or '?',
     )
     if dev is not None and dev.usable:
-        tail = tr(f" Выберите в окне «Подключение» адаптер J2534 «{dev.name}» напрямую, без драйвера VW.",
-                  f" Pick the J2534 adapter “{dev.name}” directly in the Connection window, without the VW driver.")
+        tail = tr("can.workflows.pick_j2534_adapter_dev_name_directly_connection", dev_name=dev.name)
     elif dev is not None:
-        tail = tr(f" Его драйвер J2534 «{dev.name}» {dev.bits}-разрядный, а ContiTool работает только с 64-разрядными.",
-                  f" Its J2534 driver “{dev.name}” is {dev.bits}-bit, and ContiTool works only with 64-bit ones.")
+        tail = tr("can.workflows.its_j2534_driver_dev_name_bits_bit", dev_name=dev.name, bits=dev.bits)
     else:
         tail = ""
-    return head + tail + tr(" Для чтения памяти подойдёт CANable, candleLight или VAS 6154 / VNCI с raw CAN.",
-                            " A CANable, candleLight or a VAS 6154 / VNCI with raw CAN can read memory.")
+    return head + tail + tr("can.workflows.canable_candlelight_vas_6154_vnci_raw_can")
 
 
 def _refuse_memory_via_j2534_wrapper(link: Any) -> None:
@@ -657,14 +588,7 @@ def _refuse_memory_via_j2534_wrapper(link: Any) -> None:
     raw_bus = getattr(link, "bus", None)
     nonraw = getattr(raw_bus, "nonraw", None)
     if getattr(raw_bus, "uds_only", False) or (nonraw and 0x6F0 not in nonraw):
-        raise RuntimeError(tr(
-            "Этот адаптер D-PDU работает только по UDS ISO-TP (0x710/0x77A) и не даёт канал заводского RAM-Loader "
-            "(0x6F0/0x6F1): диагностика, прошивка FRF / ODX и запись параметрии по UDS доступны, а для чтения и "
-            "записи дампов памяти нужен CANable, candleLight или совместимый VAS 6154 / VNCI с raw CAN.",
-            "This D-PDU adapter works only over UDS ISO-TP (0x710/0x77A) and provides no factory RAM-Loader channel "
-            "(0x6F0/0x6F1): diagnostics, FRF / ODX flashing, and UDS dataset uploads work, while reading and writing "
-            "memory dumps requires CANable, candleLight, or a compatible VAS 6154 / VNCI with raw CAN.",
-        ))
+        raise RuntimeError(tr("can.workflows.d_pdu_adapter_works_only_over_uds"))
 
 
 def _abort_if_unsupported_ecu(link: J533CanLink) -> None:
@@ -712,17 +636,11 @@ def enter_ram_loader(
         if allow_already_active:
             try:
                 reporter.info(
-                    tr(
-                        "Проверяем, не активен ли уже заводской RAM-Loader (0x6F0)…",
-                        "Checking whether the factory RAM-Loader (0x6F0) is already active…",
-                    )
+                    tr("can.workflows.checking_whether_factory_ram_loader_0x6f0_already")
                 )
                 beacon = _probe_beacon_in_loader(link, reporter)
                 reporter.success(
-                    tr(
-                        f"Заводской RAM-Loader уже активен ({beacon})",
-                        f"Factory RAM-Loader is already active ({beacon})",
-                    )
+                    tr("can.workflows.factory_ram_loader_already_active_beacon", beacon=beacon)
                 )
                 return {
                     "payload_sha256": EXPECTED_BEACON_SHA256,
@@ -734,24 +652,16 @@ def enter_ram_loader(
             except Exception:
                 pass
         reporter.warning(
-            tr(
-                f"Первая попытка входа не удалась ({first_err}) — пробуем восстановить связь перед повтором…",
-                f"Initial entry failed ({first_err}) — trying to restore communication before retrying…",
-            )
+            tr("can.workflows.initial_entry_failed_first_err_trying_restore", first_err=first_err)
         )
         try:
             _reset_to_application(link, reporter=reporter, allow_fbl=True, loader_reset_attempts=1)
         except LINK_ERRORS as recovery_err:
             # Keep the entry failure in the GUI and manifest: the recovery timeout alone hides which step failed.
             raise RuntimeError(tr(
-                f"Вход в заводской RAM-Loader не удался: {first_err}. "
-                f"Автоматическое восстановление связи также не удалось: {recovery_err}. "
-                "Выключите питание шлюза на 10 секунд, включите снова и проверьте идентификацию блока. "
-                "Если связи нет, переподключите адаптер. Приложите отчёт о проблеме, если ошибка повторится.",
-                f"Factory RAM-Loader entry failed: {first_err}. "
-                f"Automatic communication recovery also failed: {recovery_err}. "
-                "Switch the gateway off for 10 seconds, on again, and check ECU identification. "
-                "If communication is still unavailable, reconnect the adapter. Attach a problem report if this repeats.",
+                "can.workflows.factory_ram_loader_entry_failed_first_err",
+                first_err=first_err,
+                recovery_err=recovery_err,
             )) from recovery_err
         try:
             return _enter_ram_loader_once(link, reporter)
@@ -849,26 +759,10 @@ def read_memory_bytes(
     return bytes(out)
 
 
-SLOW_ADAPTER_HINT = (  # (ru, en): the language can change while the app runs
-    "Адаптер теряет кадры, когда блок передаёт память на полной скорости шины. Так ведут себя SLCAN-клоны с "
-    "последовательным портом (CH340 и т. п. на 115200 бод): для UDS их хватает, для чтения памяти — нет. "
-    "Нужен адаптер с прямым USB (CANable, candleLight) или VAS 6154 / VNCI.",
-    "The adapter loses frames while the ECU streams memory at full bus speed. Serial SLCAN clones (CH340 etc. at "
-    "115200 baud) behave like this: fine for UDS, too slow for memory reads. Use a native USB adapter "
-    "(CANable, candleLight) or VAS 6154 / VNCI.",
-)
+SLOW_ADAPTER_HINT = source_pair("labels.can.workflows.adapter_loses_frames_while_ecu_streams_memory")
 
 
-NONRAW_ADAPTER_HINT = (
-    # A VCI without RawMode. Through a wrapped J2534 driver (issue #17) every fifth frame arrived, evenly over the
-    # whole stream, so a shorter read loses the same share; such a link is refused before the RAM-Loader. How a VW
-    # VCI's own plain link copes is not known yet: only that the stream did not come through.
-    "Адаптер не дал raw CAN (RawMode), а через обычный канал D-PDU поток памяти от блока дошёл не целиком. "
-    "Прочитать память этим адаптером не получится. Нужен CANable, candleLight или VAS 6154 / VNCI с raw CAN.",
-    "The adapter refused raw CAN (RawMode), and through the plain D-PDU link the memory stream from the ECU did not "
-    "arrive in full. Memory cannot be read with this adapter. Use a CANable, candleLight or a VAS 6154 / VNCI with "
-    "raw CAN.",
-)
+NONRAW_ADAPTER_HINT = source_pair("labels.can.workflows.adapter_refused_raw_can_rawmode_through_plain")
 
 
 def read_memory_area(
@@ -927,26 +821,34 @@ def read_memory_area(
                 if attempt == AREA_READ_RETRIES:
                     if "stopped after" in str(exc):
                         if link.interface == "slcan":
-                            reporter.error(tr(*SLOW_ADAPTER_HINT))
+                            reporter.error(localized(*SLOW_ADAPTER_HINT))
                         elif getattr(getattr(link, "bus", None), "nonraw", None):
-                            reporter.error(tr(*NONRAW_ADAPTER_HINT))
+                            reporter.error(localized(*NONRAW_ADAPTER_HINT))
                     raise
                 if not in_dflash and max_reads > 1 and _is_rx_overflow(exc):
                     next_reads = max(1, max_reads // 4)
                     reporter.warning(
                         tr(
-                            f"{label}: переполнение буфера приёма @ 0x{addr:08X} ({exc}) — уменьшаем пакет с "
-                            f"{max_reads * 4} до {next_reads * 4} КБ, повтор {attempt + 1}/{AREA_READ_RETRIES}",
-                            f"{label}: RX buffer overflow @ 0x{addr:08X} ({exc}) — reducing burst from "
-                            f"{max_reads * 4} to {next_reads * 4} KB, retry {attempt + 1}/{AREA_READ_RETRIES}",
+                            "can.workflows.label_rx_buffer_overflow_0x_addr_exc",
+                            label=label,
+                            addr=f'{addr:08X}',
+                            exc=exc,
+                            max_reads=max_reads * 4,
+                            next_reads=next_reads * 4,
+                            attempt=attempt + 1,
+                            area_read_retries=AREA_READ_RETRIES,
                         )
                     )
                     max_reads = next_reads
                 else:
                     reporter.warning(
                         tr(
-                            f"{label}: сбой чтения @ 0x{addr:08X} ({exc}) — повтор {attempt + 1}/{AREA_READ_RETRIES}",
-                            f"{label}: read failed @ 0x{addr:08X} ({exc}) — retry {attempt + 1}/{AREA_READ_RETRIES}",
+                            "can.workflows.label_read_failed_0x_addr_exc_retry",
+                            label=label,
+                            addr=f'{addr:08X}',
+                            exc=exc,
+                            attempt=attempt + 1,
+                            area_read_retries=AREA_READ_RETRIES,
                         )
                     )
                 time.sleep(2.5)  # a 64 KB stream lasts ~2.1 s: let a broken one run out before the next sync
@@ -975,8 +877,11 @@ def read_memory_area(
         if offset % (64 * 1024) == 0 or offset == total:
             reporter.can_log(
                 tr(
-                    f"{label}: прочитано {offset:,} / {total:,} байт ({offset * 100.0 / total:.1f}%)",
-                    f"{label}: read {offset:,} / {total:,} bytes ({offset * 100.0 / total:.1f}%)",
+                    "can.workflows.label_read_offset_total_bytes_offset_2",
+                    label=label,
+                    offset=f'{offset:,}',
+                    total=f'{total:,}',
+                    offset_2=f'{offset * 100.0 / total:.1f}',
                 )
             )
 
@@ -999,8 +904,10 @@ def read_memory_area(
         result["first_mismatch_address"] = (start + mismatch) if mismatch is not None else None
     reporter.success(
         tr(
-            f"{label}: чтение завершено ({len(raw):,} Б, SHA-256: {sha[:16]}…)",
-            f"{label}: read complete ({len(raw):,} B, SHA-256: {sha[:16]}…)",
+            "can.workflows.label_read_complete_raw_count_b_sha",
+            label=label,
+            raw_count=f'{len(raw):,}',
+            sha=sha[:16],
         )
     )
     return result
@@ -1027,10 +934,7 @@ def run_rsa_probe(
 
     probe_payload = build_rsa_probe_payload(rsa_fn_vaddr)
     reporter.can_log(
-        tr(
-            f"Запуск RSA-пробника (вызов 0x{rsa_fn_vaddr:08X} на 128 байтах 0xFF)…",
-            f"Running live RSA probe (calling 0x{rsa_fn_vaddr:08X} on 128 bytes of 0xFF)…",
-        )
+        tr("can.workflows.running_live_rsa_probe_calling_0x_rsa", rsa_fn_vaddr=f'{rsa_fn_vaddr:08X}')
     )
     link.send_loader_payload(probe_payload, reporter=reporter)
     _consume_loader_end_frame(link, timeout=5.0, label="RSA probe")
@@ -1113,8 +1017,7 @@ def _probe_app_or_fbl(link: J533CanLink, *, attempts: int, allow_fbl: bool) -> t
         if not allow_fbl:
             # Where FBL is no acceptable landing nothing short of that proof counts: F1DF bit 2 is only the result
             # of a check whose code lies outside the dump, and a clear bit is no evidence the application started.
-            last_err = RuntimeError(tr(f"на 10 03 ответ есть, а на F197/0600 нет — работа приложения не подтверждена ({exc})",
-                                       f"10 03 answered but F197/0600 did not, so the Application is not proven ({exc})"))
+            last_err = RuntimeError(tr("can.workflows.10_03_answered_but_f197_0600_did", exc=exc))
             time.sleep(0.5)
             continue
         # Where landing in FBL is acceptable, a running application mistaken for FBL is the costlier error (the
@@ -1127,7 +1030,7 @@ def _probe_app_or_fbl(link: J533CanLink, *, attempts: int, allow_fbl: bool) -> t
         except LINK_ERRORS:
             pass
         return sess, f1df_val is not None and bool(f1df_val & 0x04)
-    raise RuntimeError(tr(f"Приложение шлюза не запустилось: {last_err}", f"Application did not come up: {last_err}"))
+    raise RuntimeError(tr("can.workflows.application_did_not_come_up_last_err", last_err=last_err))
 
 
 def _return_to_application(
@@ -1146,12 +1049,7 @@ def _return_to_application(
     info = _reset_to_application(link, reporter=reporter, allow_fbl=started_in_fbl)
     if info.get("in_fbl"):
         reporter.warning(
-            tr(
-                "Шлюз был в загрузчике FBL ещё до операции и остаётся в нём: приложение нужно восстановить "
-                "(заливка бэкапа или прошивка через ODIS).",
-                "The gateway was already in its FBL bootloader before this operation and is still there: its "
-                "application has to be restored (write a backup back, or an ODIS flash).",
-            )
+            tr("can.workflows.gateway_was_already_its_fbl_bootloader_before")
         )
     return info
 
@@ -1175,16 +1073,13 @@ def _reset_to_application(
         info["reset_method"] = info.get("reset_method", "uds")
     except LINK_ERRORS:
         reporter.can_log(
-            tr(
-                "Попытка сброса FE FF через заводской RAM-Loader (0x6F0)…",
-                "Trying FE FF MCU reset via factory RAM-Loader (0x6F0)…",
-            )
+            tr("can.workflows.trying_fe_ff_mcu_reset_via_factory")
         )
         info["loader_reset"] = _loader_reset_command(link, attempts=loader_reset_attempts)
         if info["loader_reset"].startswith("sync-error:"):
             reporter.warning(tr(
-                f"Не удалось передать сброс через заводской RAM-Loader: {info['loader_reset']}",
-                f"Factory RAM-Loader reset could not be completed: {info['loader_reset']}",
+                "can.workflows.factory_ram_loader_reset_could_not_be",
+                loader_reset=info['loader_reset'],
             ))
         info["reset_method"] = "factory-loader"
         time.sleep(2.0)
@@ -1199,20 +1094,20 @@ def _reset_to_application(
 
 # Identification the gateway answers in the extended session (checked on 3Q0907530AA / HW 3Q0907530C / SW 5366)
 ECU_IDENT_DIDS: tuple[tuple[int, str, str], ...] = (
-    (0xF187, "Номер детали", "Part number"),
-    (0xF191, "Номер оборудования", "Hardware number"),
-    (0xF189, "Версия ПО", "Software version"),
+    (0xF187, *source_pair("labels.can.fpke.part_number")),
+    (0xF191, *source_pair("labels.can.workflows.hardware_number")),
+    (0xF189, *source_pair("labels.can.workflows.software_version")),
     # Boot software (FBL) identification: the RAM-loader entry is staged inside the FBL, so this is the version
     # that decides whether it works. An ODIS recovery flash can change it without touching F189.
-    (0xF180, "Версия загрузчика", "Boot software version"),
-    (0xF1A3, "Версия оборудования", "Hardware version"),
-    (0xF197, "Система", "System name"),
+    (0xF180, *source_pair("labels.can.workflows.boot_software_version")),
+    (0xF1A3, *source_pair("labels.can.workflows.hardware_version")),
+    (0xF197, *source_pair("labels.can.workflows.system_name")),
     (0xF190, "VIN", "VIN"),
-    (0xF18C, "Серийный номер", "Serial number"),
+    (0xF18C, *source_pair("labels.can.workflows.serial_number")),
     (0xF17C, "FAZIT", "FAZIT"),
-    (0xF19E, "Вариант ODX", "ODX variant"),
-    (0xF1A2, "Версия ODX", "ODX version"),
-    (0x0600, "Кодирование", "Coding"),
+    (0xF19E, *source_pair("labels.can.workflows.odx_variant")),
+    (0xF1A2, *source_pair("labels.can.workflows.odx_version")),
+    (0x0600, *source_pair("labels.can.fpke.coding")),
 )
 
 
@@ -1241,12 +1136,7 @@ def unsupported_ecu_reason(ident: list[dict[str, str]]) -> str | None:
         or (len(sw_ver) == 4 and ((sw_ver.isdigit() and sw_ver[0] in ("1", "4")) or sw_ver.startswith(("1A", "1B", "91"))))
     )
     if is_lear:
-        return tr(
-            "Это шлюз производства Lear на процессоре NXP PowerPC (MPC5607B / MPC5748G). "
-            "ContiTool поддерживает только шлюзы Continental 3Q0 907 530 на базе Renesas RH850/F1L (HW 5xx / SW 5xxx).",
-            "This is a Lear gateway based on NXP PowerPC (MPC5607B / MPC5748G). "
-            "ContiTool only supports Continental 3Q0 907 530 gateways based on Renesas RH850/F1L (HW 5xx / SW 5xxx).",
-        )
+        return tr("can.workflows.lear_gateway_based_nxp_powerpc_mpc5607b_mpc5748g")
 
     # 2. First-generation MQB gateways (5Q0 / 8V0 / 5QE / 8S0, or early HW 2xx / SW 2xxx) on NXP MPC5607B PowerPC
     is_conti_gen1 = (
@@ -1260,25 +1150,12 @@ def unsupported_ecu_reason(ident: list[dict[str, str]]) -> str | None:
         len(sw_ver) == 4 and sw_ver.isdigit() and sw_ver.startswith("2")
     ):
         if is_conti_gen1:
-            return tr(
-                "Это ранний шлюз Continental поколения 5Q0 (HW 2xx / SW 2xxx) на процессоре NXP PowerPC (MPC5607B), "
-                "а не Renesas RH850/F1L. ContiTool поддерживает только поколение 3Q0 907 530 на базе Renesas RH850/F1L (HW 5xx / SW 5xxx).",
-                "This is a first-generation Continental 5Q0 gateway (HW 2xx / SW 2xxx) based on NXP PowerPC (MPC5607B), "
-                "not Renesas RH850/F1L. ContiTool only supports 3Q0 907 530 gateways based on Renesas RH850/F1L (HW 5xx / SW 5xxx).",
-            )
-        return tr(
-            "Это шлюз первого поколения MQB (5Q0 / 8V0) на процессоре NXP PowerPC (MPC5607B), а не Renesas RH850/F1L. "
-            "ContiTool поддерживает только шлюзы Continental 3Q0 907 530 на базе Renesas RH850/F1L (HW 5xx / SW 5xxx).",
-            "This is a first-generation MQB gateway (5Q0 / 8V0) based on NXP PowerPC (MPC5607B), not Renesas RH850/F1L. "
-            "ContiTool only supports Continental 3Q0 907 530 gateways based on Renesas RH850/F1L (HW 5xx / SW 5xxx).",
-        )
+            return tr("can.workflows.first_generation_continental_5q0_gateway_hw_2xx")
+        return tr("can.workflows.first_generation_mqb_gateway_5q0_8v0_based")
 
     # 3. Other VAG gateway/ECU families (e.g. MQB-A0 2Q0 907 530, MQB-Evo 5WA 907 530)
     if any(_is_vag_part_number(p) and not p.startswith(("3Q0", "V03")) for p in (part, hw_part) if p):
-        return tr(
-            "Этот блок не относится к линейке Continental 3Q0 907 530 на процессоре Renesas RH850/F1L и не поддерживается программой.",
-            "This ECU is not a Continental 3Q0 907 530 gateway based on Renesas RH850/F1L and is not supported.",
-        )
+        return tr("can.workflows.ecu_not_continental_3q0_907_530_gateway")
 
     return None
 
@@ -1435,10 +1312,7 @@ def _probe_elv_uds_with_wake(
     can_ext = not getattr(link.bus, "uds_only", False) and not getattr(link.bus, "nonraw", None)
     if _can_send_direct_wake(link, interface, bus=bus):
         reporter.can_log(
-            tr(
-                "ELV (2B) не ответил сразу — отправка NM пробуждения 0x1B000010 и повторный опрос…",
-                "ELV (2B) did not reply immediately — sending 0x1B000010 NM wake and retrying…",
-            )
+            tr("can.workflows.elv_2b_did_not_reply_immediately_sending")
         )
         _send_elv_nm_wake(link)
         with contextlib.suppress(*LINK_ERRORS):
@@ -1448,10 +1322,7 @@ def _probe_elv_uds_with_wake(
             return ok, fbl
         if can_ext:
             reporter.can_log(
-                tr(
-                    "ELV (2B) не ответил на 11-бит 0x731 — попытка 29-битного UDS 0x17FC0231 → 0x17FE0231…",
-                    "ELV (2B) did not reply on 11-bit 0x731 — trying 29-bit UDS 0x17FC0231 → 0x17FE0231…",
-                )
+                tr("can.workflows.elv_2b_did_not_reply_11_bit")
             )
             ok, fbl = _probe_elv_uds_once(
                 link,
@@ -1523,10 +1394,7 @@ def _probe_bcm_uds_with_wake(
     if ok or not _can_send_direct_wake(link, interface, bus=bus):
         return ok, fbl
     reporter.info(
-        tr(
-            "Пробуждение и опрос блока бортовой сети BCM (09, 0x70E → 0x778)…",
-            "Waking and probing Central Electrics BCM (09, 0x70E → 0x778)…",
-        )
+        tr("can.workflows.waking_probing_central_electrics_bcm_09_0x70e")
     )
     for _ in range(3):
         reporter.check_cancelled()
@@ -1570,10 +1438,7 @@ def _probe_fpke_uds_with_wake(
             return True, True
 
     reporter.info(
-        tr(
-            "Пробуждение и опрос приборной панели Kombi / FPK_E (0x714 → 0x77E)…",
-            "Waking and probing Kombi / FPK_E instrument cluster (0x714 → 0x77E)…",
-        )
+        tr("can.workflows.waking_probing_kombi_fpk_e_instrument_cluster")
     )
     # Maintain uninterrupted ~200 ms keepalive cycles for 4.2 s while polling `10 03` inside the 180 ms window
     for cycle in range(21):
@@ -1623,33 +1488,23 @@ def can_identify(
     keep_fpke_alive = False
     with J533CanLink(port, interface=interface, bus=bus) as link:
         if link.interface == "dpdu" and callable(getattr(link.bus, "describe", None)):
-            reporter.info(tr("Модуль D-PDU: ", "D-PDU module: ") + link.bus.describe())
+            reporter.info(tr("common.d_pdu_module") + link.bus.describe())
             if (wrapped := _j2534_wrapper_bus(link)) is not None:
                 result["adapter_warning"] = _j2534_wrapper_problem(wrapped)
                 reporter.warning(result["adapter_warning"])
-        reporter.step(1, 2, tr("Проверка связи с блоком (UDS 10 03)", "Checking the link to the ECU (UDS 10 03)"))
+        reporter.step(1, 2, tr("can.workflows.checking_link_ecu_uds_10_03"))
         if norm_target in ("fpke", "kombi"):
             ok_fpke, in_fbl = _probe_fpke_uds_with_wake(link, bus=bus, interface=interface, reporter=reporter)
             if not ok_fpke:
                 raise RuntimeError(
-                    tr(
-                        "Приборная панель Kombi / FPK_E (0x714 → 0x77E) не отвечает по CAN. Проверьте питание +12 В, массу, "
-                        "линии CAN-H / CAN-L и терминатор 120 Ом.",
-                        "Kombi / FPK_E instrument cluster (0x714 → 0x77E) does not answer on CAN. Check +12 V power, ground, "
-                        "CAN-H / CAN-L lines, and the 120 Ω terminator.",
-                    )
+                    tr("can.workflows.kombi_fpk_e_instrument_cluster_0x714_0x77e")
                 )
             probed_fpke = True
         elif norm_target == "bcm":
             ok_bcm, in_fbl = _probe_bcm_uds_with_wake(link, bus=bus, interface=interface, reporter=reporter)
             if not ok_bcm:
                 raise RuntimeError(
-                    tr(
-                        "Блок бортовой сети BCM (09, 0x70E → 0x778) не отвечает по CAN. Проверьте питание +12 В, массу, "
-                        "линии CAN-H / CAN-L и терминатор 120 Ом.",
-                        "Central Electrics BCM (09, 0x70E → 0x778) does not answer on CAN. Check +12 V power, ground, "
-                        "CAN-H / CAN-L lines, and the 120 Ω terminator.",
-                    )
+                    tr("can.workflows.central_electrics_bcm_09_0x70e_0x778_does")
                 )
             probed_bcm = True
         elif norm_target in ("mrr", "ars4b"):
@@ -1657,24 +1512,14 @@ def can_identify(
             ok_mrr, in_fbl = _probe_mrr_uds_once(link, timeout=0.35 if bus is not None else 0.7)
             if not ok_mrr:
                 raise RuntimeError(
-                    tr(
-                        "Радар адаптивного круиз-контроля 13 ACC (0x757 → 0x7C1) не отвечает по CAN. Проверьте питание +12 В, "
-                        "массу, линии Extended CAN-H / CAN-L и терминатор 120 Ом.",
-                        "Adaptive Cruise Control Radar 13 ACC (0x757 → 0x7C1) does not answer on CAN. Check +12 V power, "
-                        "ground, Extended CAN-H / CAN-L lines, and the 120 Ω terminator.",
-                    )
+                    tr("can.workflows.adaptive_cruise_control_radar_13_acc_0x757")
                 )
             probed_mrr = True
         elif norm_target == "elv":
             ok_elv, in_fbl = _probe_elv_uds_with_wake(link, bus=bus, interface=interface, reporter=reporter)
             if not ok_elv:
                 raise RuntimeError(
-                    tr(
-                        "Блокиратор руля ELV (2B, 0x731 → 0x79B) не отвечает по CAN. Проверьте питание +12 В (Pin 3), "
-                        "массу (Pin 4), линии CAN-H / CAN-L (Pin 1 / Pin 2) и терминатор 120 Ом.",
-                        "Steering column lock ELV (2B, 0x731 → 0x79B) does not answer on CAN. Check +12 V (Pin 3), "
-                        "ground (Pin 4), CAN-H / CAN-L (Pin 1 / Pin 2), and the 120 Ω terminator.",
-                    )
+                    tr("can.workflows.steering_column_lock_elv_2b_0x731_0x79b")
                 )
             probed_elv = True
         elif norm_target == "j533":
@@ -1690,21 +1535,13 @@ def can_identify(
                     in_fbl = True
                 elif isinstance(exc, UdsNegativeResponse) and exc.sid == 0x10 and exc.nrc == 0x22:
                     reporter.can_log(
-                        tr(
-                            "Шлюз J533 отклонил 10 03 (NRC 0x22 — условия не выполнены, например выключено зажигание или работает двигатель) — переход к сессии по умолчанию 10 01.",
-                            "J533 gateway refused 10 03 (NRC 0x22 — conditionsNotCorrect, e.g. KL15 off or engine running) — falling back to default session 10 01.",
-                        )
+                        tr("can.workflows.j533_gateway_refused_10_03_nrc_0x22")
                     )
                     with contextlib.suppress(*LINK_ERRORS):
                         link.request_uds(b"\x10\x01", 0x50, timeout=0.6)
                 else:
                     raise RuntimeError(
-                        tr(
-                            f"Шлюз J533 (19, 0x710 → 0x77A) не отвечает на запросы UDS ({exc}). Проверьте питание +12 В, "
-                            "массу, линии CAN-H / CAN-L (шлюз T20: Pin 19 и Pin 9) и что включён CAN-терминатор 120 Ом (см. «Справка»).",
-                            f"J533 gateway (19, 0x710 → 0x77A) does not answer UDS requests ({exc}). Check +12 V, ground, "
-                            "CAN-H / CAN-L (gateway T20: Pin 19 and Pin 9), and that 120 Ω CAN termination is on (see “Help”).",
-                        )
+                        tr("can.workflows.j533_gateway_19_0x710_0x77a_does_not", exc=exc)
                     ) from exc
         else:
             link.UDS_TX_ID = J533CanLink.UDS_TX_ID
@@ -1719,10 +1556,7 @@ def can_identify(
                     in_fbl = True
                 elif isinstance(exc, UdsNegativeResponse) and exc.sid == 0x10 and exc.nrc == 0x22:
                     reporter.can_log(
-                        tr(
-                            "Шлюз J533 отклонил 10 03 (NRC 0x22 — условия не выполнены, например выключено зажигание или работает двигатель) — переход к сессии по умолчанию 10 01.",
-                            "J533 gateway refused 10 03 (NRC 0x22 — conditionsNotCorrect, e.g. KL15 off or engine running) — falling back to default session 10 01.",
-                        )
+                        tr("can.workflows.j533_gateway_refused_10_03_nrc_0x22")
                     )
                     with contextlib.suppress(*LINK_ERRORS):
                         link.request_uds(b"\x10\x01", 0x50, timeout=0.6)
@@ -1780,16 +1614,12 @@ def can_identify(
                                             link.UDS_FC_PAD = J533CanLink.UDS_FC_PAD
                                             raise RuntimeError(
                                                 tr(
-                                                    f"Блок не отвечает на базовые диагностические запросы UDS ({exc}). Проверьте питание +12 В, "
-                                                    "массу, линии CAN-H / CAN-L (шлюз T20: Pin 19 и Pin 9; панель приборов T18: Pin 18 и Pin 17; BCM: 0x70E; радар ACC: 0x757; ELV T4: Pin 1 и Pin 2) "
-                                                    "и что включён CAN-терминатор 120 Ом (см. «Справка»).",
-                                                    f"The ECU does not answer basic UDS diagnostic requests ({exc}). Check +12 V, ground, "
-                                                    "CAN-H / CAN-L (gateway T20: Pin 19 and Pin 9; cluster T18: Pin 18 and Pin 17; BCM: 0x70E; ACC radar: 0x757; ELV T4: Pin 1 and Pin 2) "
-                                                    "and that 120 Ω CAN termination is on (see “Help”).",
+                                                    "can.workflows.ecu_does_not_answer_basic_uds_diagnostic",
+                                                    exc=exc,
                                                 )
                                             ) from exc
         result["responding"] = True
-        reporter.step(2, 2, tr("Чтение идентификации блока", "Reading the ECU identification"))
+        reporter.step(2, 2, tr("can.workflows.reading_ecu_identification"))
         send_fpke_ka = probed_fpke and _can_send_direct_wake(link, interface, bus=bus)
         for did, ru, en in ECU_IDENT_DIDS:
             if send_fpke_ka:
@@ -1805,7 +1635,7 @@ def can_identify(
             text = raw.rstrip(b"\x00 ").decode("latin-1")
             value = text.strip() if text and all(32 <= ord(ch) < 127 for ch in text) else raw.hex().upper()
             result["ident"].append({"did": f"{did:04X}", "label_ru": ru, "label_en": en, "value": value})
-            reporter.info(f"{did:04X} {tr(ru, en)}: {value}")
+            reporter.info(f"{did:04X} {localized(ru, en)}: {value}")
 
         direct_raw_ok = (
             bridge_bus_ok(interface, link.bus)
@@ -1819,14 +1649,7 @@ def can_identify(
             result["uds_rx_id"] = f"0x{BCM_UDS_RX_ID:03X}"
             if not direct_raw_ok:
                 result["capabilities"] = ["uds", "dtc", "terminal"]
-                result["memory_unavailable_reason"] = tr(
-                    "Работа с 29-битными протоколами BCM (XCP / WFS канал 3) требует адаптер с произвольным raw CAN "
-                    "(CANable / SLCAN / candleLight или VAS 6154 / VNCI с полным RawMode). "
-                    "По UDS доступны паспорт, статус, DTC и запись IKA/GFA.",
-                    "29-bit BCM protocols (XCP / WFS Channel 3) require an adapter with arbitrary raw CAN "
-                    "(CANable / SLCAN / candleLight, or a VAS 6154 / VNCI with full RawMode). "
-                    "UDS passport, status, DTCs, and IKA/GFA writes remain available.",
-                )
+                result["memory_unavailable_reason"] = tr("can.workflows.29_bit_bcm_protocols_xcp_wfs_channel")
             else:
                 result["capabilities"] = ["uds", "memory", "dtc", "terminal"]
             sup = bcm_support_info(result["ident"])
@@ -1846,23 +1669,9 @@ def can_identify(
             if not direct_raw_ok:
                 result["capabilities"] = ["uds", "dtc", "terminal"]
                 result["memory_unavailable_reason"] = (
-                    tr(
-                        "Работа с 29-битным XCP радара Continental ARS4B (0x1BFEBA00/01) требует адаптер с "
-                        "произвольным raw CAN (CANable / SLCAN / candleLight или VAS 6154 / VNCI с полным RawMode). "
-                        "По UDS доступны чтение паспорта, ошибок DTC и запись IKA/GFA.",
-                        "29-bit Continental ARS4B radar XCP operations (0x1BFEBA00/01) require an adapter with "
-                        "arbitrary raw CAN (CANable / SLCAN / candleLight, or a VAS 6154 / VNCI with full RawMode). "
-                        "UDS passport, DTCs, and IKA/GFA writes remain available.",
-                    )
+                    tr("can.workflows.29_bit_continental_ars4b_radar_xcp_operations")
                     if is_ars4b
-                    else tr(
-                        "Работа с 29-битным XCP радара 13 ACC (0x1BFEBA00/01) требует адаптер с произвольным raw CAN "
-                        "(CANable / SLCAN / candleLight или VAS 6154 / VNCI с полным RawMode). "
-                        "По UDS доступны чтение паспорта, статуса, ошибок DTC и запись IKA/GFA.",
-                        "29-bit 13 ACC radar XCP operations (0x1BFEBA00/01) require an adapter with arbitrary raw CAN "
-                        "(CANable / SLCAN / candleLight, or a VAS 6154 / VNCI with full RawMode). "
-                        "UDS passport, status, DTCs, and IKA/GFA writes remain available.",
-                    )
+                    else tr("can.workflows.29_bit_13_acc_radar_xcp_operations")
                 )
             else:
                 result["capabilities"] = ["uds", "memory", "dtc", "terminal"]
@@ -1882,14 +1691,7 @@ def can_identify(
             result["uds_rx_id"] = f"0x{elv_rx:03X}"
             if not direct_raw_ok:
                 result["capabilities"] = ["uds", "dtc", "terminal"]
-                result["memory_unavailable_reason"] = tr(
-                    "Чтение 32 КБ Data Flash ELV (29-бит 0x1BFD8A0B/0A) требует адаптер с произвольным raw CAN "
-                    "(CANable / SLCAN / candleLight или VAS 6154 / VNCI с полным RawMode). "
-                    "По UDS доступны паспорт, статус, DTC и адаптация 2E 02E2 (при известном K_5).",
-                    "Reading 32 KB ELV Data Flash (29-bit 0x1BFD8A0B/0A) requires an adapter with arbitrary raw CAN "
-                    "(CANable / SLCAN / candleLight, or a VAS 6154 / VNCI with full RawMode). "
-                    "UDS passport, status, DTCs, and 2E 02E2 adaptation (with known K_5) remain available.",
-                )
+                result["memory_unavailable_reason"] = tr("can.workflows.reading_32_kb_elv_data_flash_29")
             else:
                 result["capabilities"] = ["uds", "memory", "dtc", "terminal"]
             sup = elv_detect_profile(result["ident"])
@@ -1910,12 +1712,7 @@ def can_identify(
                 result["support_warning"] = sup["warning"]
                 result["support_warning_tone"] = sup["tone"]
             if not (direct_raw_ok or interface == "j2534"):
-                kombi_unsupported = tr(
-                    "Прямое подключение к Kombi VDD на столе требует адаптер с raw CAN (CANable / SLCAN / candleLight, "
-                    "VAS 6154 / VNCI с RawMode или J2534) для удержания KL15; через шлюз J533 работает любой адаптер UDS.",
-                    "Direct bench access to Kombi VDD requires a raw-CAN adapter (CANable / SLCAN / candleLight, "
-                    "VAS 6154 / VNCI with RawMode, or J2534) for KL15 keepalive; behind a J533 gateway any UDS adapter works.",
-                )
+                kombi_unsupported = tr("can.ecus.direct_bench_access_kombi_vdd_requires_raw")
                 result["unsupported"] = kombi_unsupported
                 reporter.warning(kombi_unsupported)
             else:
@@ -1933,14 +1730,7 @@ def can_identify(
                 result["support_warning"] = sup["warning"]
                 result["support_warning_tone"] = sup["tone"]
             if interface not in FPKE_NATIVE_INTERFACES:
-                fpke_unsupported = tr(
-                    "Прямое подключение к FPK_E без шлюза J533 требует нативный CAN-адаптер (CANable / SLCAN / candleLight): "
-                    "поток уровня 8 (0.35 мс/кадр) не укладывается в тайминги D-PDU / J2534. "
-                    "С VAS 6154 / VNCI подключите панель через шлюз 19 J533 (RAM-мост BURST-GO).",
-                    "Direct FPK_E operations without a J533 gateway require a native CAN adapter "
-                    "(CANable / SLCAN / candleLight): the 0.35 ms/frame level-8 stream exceeds D-PDU / J2534 pacing. "
-                    "With VAS 6154 / VNCI, connect through a 19 J533 gateway (RAM-bridge BURST-GO).",
-                )
+                fpke_unsupported = tr("can.workflows.direct_fpk_e_operations_without_j533_gateway")
                 result["unsupported"] = fpke_unsupported
                 reporter.warning(fpke_unsupported)
             else:
@@ -1972,10 +1762,7 @@ def can_identify(
             if in_fbl:
                 result["in_fbl"] = True
                 reporter.warning(
-                    tr(
-                        "Блок отвечает из загрузчика FBL — основная прошивка сейчас не запущена.",
-                        "The ECU answered from the FBL bootloader — the main application is not running.",
-                    )
+                    tr("can.workflows.ecu_answered_fbl_bootloader_main_application_not")
                 )
     if keep_fpke_alive:
         with contextlib.suppress(Exception):
@@ -2001,7 +1788,7 @@ def can_swap_status(
 ) -> dict[str, Any]:
     """Which SWaP features the gateway itself reports as active (UDS 22 3C 00). Read-only."""
     with J533CanLink(port, interface=interface, bus=bus) as link:
-        reporter.step(1, 1, tr("Чтение состояния функций SWaP (UDS 22 3C 00)", "Reading SWaP feature states (UDS 22 3C 00)"))
+        reporter.step(1, 1, tr("can.workflows.reading_swap_feature_states_uds_22_3c"))
         link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
         features: list[dict[str, int]] = []
         for attempt in range(5):
@@ -2014,7 +1801,7 @@ def can_swap_status(
                 raise
             if len(raw) % 5:
                 raise RuntimeError(
-                    tr(f"Неожиданный ответ 22 3C 00: {raw.hex().upper()}", f"Unexpected 22 3C 00 answer: {raw.hex().upper()}")
+                    tr("can.workflows.unexpected_22_3c_00_answer_raw", raw=raw.hex().upper())
                 )
             features = [
                 {"fsid": int.from_bytes(raw[i : i + 4], "big"), "status": raw[i + 4]}
@@ -2051,27 +1838,27 @@ def can_health_check(
     }
     with J533CanLink(port, interface=interface, log_path=out_dir / "can.jsonl") as link:
         try:
-            reporter.step(1, total_steps, tr("Перевод шлюза в штатный режим и сессию 10 03", "Resetting gateway into normal Application mode (10 03)"))
+            reporter.step(1, total_steps, tr("can.workflows.resetting_gateway_into_normal_application_mode_10"))
             reporter.progress(15, 100)
             result.update(_reset_to_application(link, reporter=reporter))
 
-            reporter.step(2, total_steps, tr("Проверка связи с приложением (TesterPresent 3E 00)", "Verifying Application communication (TesterPresent 3E 00)"))
+            reporter.step(2, total_steps, tr("can.workflows.verifying_application_communication_testerpresent"))
             result["tester_present"] = link.request_uds(b"\x3e\x00", 0x7E, timeout=2.0).hex()
             result["application_communication_ok"] = True
             reporter.progress(50, 100)
-            reporter.success(tr("Штатное приложение шлюза J533 на связи (50 03 / 7E 00)!", "Gateway Application is alive and responding (50 03 / 7E 00)!"))
+            reporter.success(tr("can.workflows.gateway_application_alive_responding_50_03_7e"))
 
             step_idx = 3
             if clear_dtc:
-                reporter.step(3, total_steps, tr("Очистка регистра ошибок DTC (UDS 14 FF FF FF)", "Clearing Diagnostic Trouble Codes (UDS 14 FF FF FF)"))
+                reporter.step(3, total_steps, tr("can.workflows.clearing_diagnostic_trouble_codes_uds_14_ff"))
                 result["clear_dtc_response"] = link.request_uds(
                     bytes.fromhex("14ffffff"), 0x54, timeout=5.0, allow_pending=True
                 ).hex()
                 time.sleep(0.5)
-                reporter.info(tr("Команда очистки DTC выполнена успешно (0x54)", "ClearDiagnosticInformation accepted (0x54)"))
+                reporter.info(tr("can.workflows.cleardiagnosticinformation_accepted_0x54"))
                 step_idx = 4
 
-            reporter.step(step_idx, total_steps, tr("Чтение регистра ошибок DTC (UDS 19 02 FF)", "Reading Diagnostic Trouble Codes (UDS 19 02 FF)"))
+            reporter.step(step_idx, total_steps, tr("can.workflows.reading_diagnostic_trouble_codes_uds_19_02"))
             try:
                 resp = link.request_uds(bytes.fromhex("1902ff"), 0x59, timeout=3.0)
                 result["dtc_supported"] = True
@@ -2091,8 +1878,9 @@ def can_health_check(
                 active_cnt = sum(1 for r in dtc_list if int(r["status"], 16) & 0x09)
                 reporter.success(
                     tr(
-                        f"Прочитано записей DTC: {len(dtc_list)} (активных/подтверждённых: {active_cnt})",
-                        f"Read {len(dtc_list)} DTC records (active/confirmed: {active_cnt})",
+                        "can.workflows.read_dtc_list_count_dtc_records_active",
+                        dtc_list_count=len(dtc_list),
+                        active_cnt=active_cnt,
                     )
                 )
             except RuntimeError as dtc_err:
@@ -2132,13 +1920,15 @@ def can_verify(
     with J533CanLink(port, interface=interface, log_path=out_dir / "can.jsonl") as link:
         try:
             if not no_enter:
-                reporter.step(1, total_steps, tr("Вход в заводской RAM-Loader по Diagnosis CAN (без стирания/записи)", "Entering factory RAM-Loader over Diagnosis CAN (read-only)"))
+                reporter.step(1, total_steps, tr(
+                    "can.workflows.entering_factory_ram_loader_over_diagnosis_can_2",
+                ))
                 report["loader_session"] = enter_ram_loader(link, reporter=reporter)
             else:
-                reporter.step(1, total_steps, tr("Проверка активного заводского RAM-Loader (0x6F0)", "Checking active factory RAM-Loader (0x6F0)"))
+                reporter.step(1, total_steps, tr("can.workflows.checking_active_factory_ram_loader_0x6f0"))
                 report["beacon"] = _probe_beacon_in_loader(link, reporter)
 
-            reporter.step(2, total_steps, tr("Вычитывание загрузчика Uflash (32 КБ @ 0x01000000)", "Reading Uflash bootloader (32 KB @ 0x01000000)"))
+            reporter.step(2, total_steps, tr("can.workflows.reading_uflash_bootloader_32_kb_0x01000000"))
             uf_path = out_dir / "Uflash.bin"
             uf_read = read_memory_area(
                 link,
@@ -2159,10 +1949,7 @@ def can_verify(
             reporter.step(
                 3,
                 total_steps,
-                tr(
-                    f"Запуск живого RSA-пробника в RAM (0x{probe_addr:08X})",
-                    f"Running live RSA verification probe in RAM (0x{probe_addr:08X})",
-                ),
+                tr("can.workflows.running_live_rsa_verification_probe_ram_0x", probe_addr=f'{probe_addr:08X}'),
             )
             if uf_info.signature_found:
                 rsa_res = run_rsa_probe(link, uflash_bytes=uf_bytes, reporter=reporter)
@@ -2170,30 +1957,26 @@ def can_verify(
                 report["rsa_status"] = rsa_res["rsa_status"]
                 if rsa_res["rsa_status"] == 0:
                     reporter.success(
-                        tr(
-                            "Статус загрузчика: ИНЖЕНЕРНЫЙ RSA-FREE FBL АКТИВЕН (rsa_status = 0)",
-                            "Bootloader status: ENGINEERING RSA-FREE FBL ACTIVE (rsa_status = 0)",
-                        )
+                        tr("can.workflows.bootloader_status_engineering_rsa_free_fbl_active")
                     )
                 else:
                     reporter.info(
                         tr(
-                            f"Статус загрузчика: Заводская проверка RSA-1024 АКТИВНА (rsa_status = {rsa_res['rsa_status']})",
-                            f"Bootloader status: Stock RSA-1024 check is ACTIVE (rsa_status = {rsa_res['rsa_status']})",
+                            "can.workflows.bootloader_status_stock_rsa_1024_check_active",
+                            rsa_status=rsa_res['rsa_status'],
                         )
                     )
             else:
                 reporter.warning(
-                    tr(
-                        "Неизвестная сборка загрузчика FBL — пропуск живого RSA-пробника.",
-                        "Unrecognised FBL build — skipping live RSA probe.",
-                    )
+                    tr("can.workflows.unrecognised_fbl_build_skipping_live_rsa_probe")
                 )
                 report["rsa_probe"] = {"skipped": True, "reason": "unrecognised_fbl"}
                 report["rsa_status"] = None
 
             if return_to_app:
-                reporter.step(4, total_steps, tr("Возврат шлюза в штатный рабочий режим (10 03)", "Returning gateway to normal Application mode (10 03)"))
+                reporter.step(4, total_steps, tr(
+                    "can.workflows.returning_gateway_normal_application_mode_10_03",
+                ))
                 report["return_to_app"] = _return_to_application(link, report.get("loader_session"), reporter=reporter)
 
             report["complete"] = True
@@ -2221,16 +2004,7 @@ class UflashProtectedError(RuntimeError):
 
 def _uflash_protected_message(detail: str = "") -> str:
     suffix = f" [{detail}]" if detail else ""
-    return tr(
-        "Загрузчик Uflash (0x01000000) в этом блоке аппаратно защищён от перезаписи на заводе (OTP) — "
-        f"загрузчик не изменён.{suffix} Для адаптации IKA/CP, Engineering Mode, ключей SWaP или заливки бэкапа "
-        "отдельная активация инженерного загрузчика не требуется: нажмите «Записать в блок», и ContiTool запишет "
-        "изменённые блоки CodeFlash напрямую через FACI.",
-        "The Uflash bootloader (0x01000000) on this ECU is permanently write-protected by factory hardware OTP — "
-        f"the bootloader is untouched.{suffix} Separate engineering bootloader activation is not needed for IKA/CP "
-        "adaptation, Engineering Mode, SWaP keys, or backup restore: click “Write to ECU” and ContiTool will program "
-        "the modified CodeFlash blocks directly via FACI.",
-    )
+    return tr("can.workflows.uflash_bootloader_0x01000000_ecu_permanently_write", suffix=suffix)
 
 
 def probe_extra_area_protection(
@@ -2303,10 +2077,7 @@ def read_opbt_in_loader(
     reporter.reset_stage_timer()
     reporter.progress(0, OPBT_SIZE, unit="B", detail="Opbt.bin")
     reporter.can_log(
-        tr(
-            "Чтение Extra Area / OPBT0..OPBT8 (0xFF300070..0xFF300093) через переключение BFASELR в RAM…",
-            "Reading Extra Area / OPBT0..OPBT8 (0xFF300070..0xFF300093) via RAM BFASELR switch…",
-        )
+        tr("can.workflows.reading_extra_area_opbt0_opbt8_0xff300070")
     )
     link.send_loader_payload(OPBT_READER_STUB, reporter=reporter)
     _consume_loader_end_frame(link, timeout=5.0, label="OPBT reader")
@@ -2317,8 +2088,9 @@ def read_opbt_in_loader(
     if status != 1 or bfaselr_final != 0:
         raise RuntimeError(
             tr(
-                f"Апплет чтения OPBT вернул ошибку (status={status}, BFASELR={bfaselr_final})",
-                f"OPBT reader applet reported failure (status={status}, BFASELR={bfaselr_final})",
+                "can.workflows.opbt_reader_applet_reported_failure_status_status",
+                status=status,
+                bfaselr_final=bfaselr_final,
             )
         )
 
@@ -2332,8 +2104,8 @@ def read_opbt_in_loader(
     if not is_plausible_opbt_bytes(opbt_bytes):
         raise RuntimeError(
             tr(
-                f"Прочитанные слова OPBT не прошли проверку достоверности RH850/F1L (OPBT0=0x{int.from_bytes(opbt_bytes[:4], 'little'):08X})",
-                f"Read OPBT words failed RH850/F1L plausibility check (OPBT0=0x{int.from_bytes(opbt_bytes[:4], 'little'):08X})",
+                "can.workflows.read_opbt_words_failed_rh850_f1l_plausibility",
+                from_bytes=f"{int.from_bytes(opbt_bytes[:4], 'little'):08X}",
             )
         )
 
@@ -2358,10 +2130,10 @@ def read_opbt_in_loader(
     reporter.progress(OPBT_SIZE, OPBT_SIZE, unit="B", detail="Opbt.bin")
     reporter.success(
         tr(
-            f"Opbt.bin: чтение завершено ({len(opbt_bytes)} Б, OPBT0=0x{oinfo.opbt0:08X}, "
-            f"OPBT8={'0x' + format(oinfo.opbt8, '08X') if oinfo.opbt8 is not None else '—'})",
-            f"Opbt.bin: read complete ({len(opbt_bytes)} B, OPBT0=0x{oinfo.opbt0:08X}, "
-            f"OPBT8={'0x' + format(oinfo.opbt8, '08X') if oinfo.opbt8 is not None else '—'})",
+            "can.workflows.opbt_bin_read_complete_opbt_bytes_count",
+            opbt_bytes_count=len(opbt_bytes),
+            opbt0=f'{oinfo.opbt0:08X}',
+            state='0x' + format(oinfo.opbt8, '08X') if oinfo.opbt8 is not None else '—',
         )
     )
     return {
@@ -2400,10 +2172,7 @@ def read_eeprom_in_loader(
         output_path.unlink()
 
     reporter.can_log(
-        tr(
-            "Запуск апплета чтения внешней SPI EEPROM ST M95640 (8 КБ, CSIH1 Mode 0, P10.11 CS#) в ОЗУ…",
-            "Running ST M95640 external SPI EEPROM reader applet (8 KB, CSIH1 Mode 0, P10.11 CS#) in RAM…",
-        )
+        tr("can.workflows.running_st_m95640_external_spi_eeprom_reader")
     )
     link.send_loader_payload(EEPROM_M95640_READER_STUB, reporter=reporter)
     _consume_loader_end_frame(link, timeout=8.0, label="M95640 EEPROM reader")
@@ -2414,8 +2183,9 @@ def read_eeprom_in_loader(
     if status != 1 or bytes_read != EEPROM_SIZE:
         raise RuntimeError(
             tr(
-                f"Апплет чтения M95640 по шине CSIH1 завершился с ошибкой (status={status}, прочитано={bytes_read} Б)",
-                f"CSIH1 M95640 reader applet failed (status={status}, bytes_read={bytes_read} B)",
+                "can.workflows.csih1_m95640_reader_applet_failed_status_status",
+                status=status,
+                bytes_read=bytes_read,
             )
         )
 
@@ -2431,10 +2201,7 @@ def read_eeprom_in_loader(
     if ee_bytes == b"\x00" * EEPROM_SIZE:
         output_path.unlink(missing_ok=True)
         raise RuntimeError(
-            tr(
-                "Линия MISO внешней EEPROM M95640 вернула только 0x00 (микросхема не отвечает по SPI)",
-                "M95640 external EEPROM MISO line returned all 0x00 bytes (SPI device did not respond)",
-            )
+            tr("can.workflows.m95640_external_eeprom_miso_line_returned_all")
         )
 
     einfo = analyze_eeprom(ee_bytes, cflash_bytes, rdsr=rdsr_val)
@@ -2500,10 +2267,10 @@ def can_backup(
     with J533CanLink(port, interface=interface, log_path=out_dir / "can.jsonl") as link:
         try:
             if not no_enter:
-                reporter.step(1, total_steps, tr("Вход в заводской RAM-Loader по CAN (режим только чтение)", "Entering factory RAM-Loader over CAN (read-only mode)"))
+                reporter.step(1, total_steps, tr("can.workflows.entering_factory_ram_loader_over_can_read"))
                 manifest["loader_session"] = enter_ram_loader(link, reporter=reporter)
             else:
-                reporter.step(1, total_steps, tr("Проверка активного RAM-Loader (0x6F0)", "Checking active RAM-Loader (0x6F0)"))
+                reporter.step(1, total_steps, tr("can.workflows.checking_active_ram_loader_0x6f0"))
                 manifest["beacon"] = _probe_beacon_in_loader(link, reporter)
 
             cflash_cache: bytes | None = None
@@ -2515,8 +2282,11 @@ def can_backup(
                         idx,
                         total_steps,
                         tr(
-                            f"Чтение {fname} ({size_kb:,} КБ: 0x{start_addr:08X}..0x{end_addr - 1:08X})",
-                            f"Reading {fname} ({size_kb:,} KB: 0x{start_addr:08X}..0x{end_addr - 1:08X})",
+                            "can.workflows.reading_fname_size_kb_kb_0x_start",
+                            fname=fname,
+                            size_kb=f'{size_kb:,}',
+                            start_addr=f'{start_addr:08X}',
+                            end_addr=f'{end_addr - 1:08X}',
                         ),
                     )
                     file_path = out_dir / fname
@@ -2536,9 +2306,9 @@ def can_backup(
                 fname = extra_names[area_key]
                 file_path = out_dir / fname
                 step_title = (
-                    tr("Чтение Opbt.bin (36 Б: OPBT0..OPBT8 @ 0xFF300070)", "Reading Opbt.bin (36 B: OPBT0..OPBT8 @ 0xFF300070)")
+                    tr("can.workflows.reading_opbt_bin_36_b_opbt0_opbt8")
                     if area_key == "opbt"
-                    else tr("Чтение внешней EEPROM M95640 (8 КБ по SPI CSIH1)", "Reading external M95640 EEPROM (8 KB via SPI CSIH1)")
+                    else tr("can.workflows.reading_external_m95640_eeprom_8_kb_via")
                 )
                 reporter.step(idx, total_steps, step_title)
                 try:
@@ -2557,15 +2327,9 @@ def can_backup(
                     with contextlib.suppress(*LINK_ERRORS):
                         link.drain_rx(max_frames=100_000)
                     warn_msg = (
-                        tr(
-                            f"ContiTool не смог прочитать OPBT (опционные байты RH850): {exc}. Основной бэкап продолжен.",
-                            f"ContiTool could not read OPBT (RH850 Option Bytes): {exc}. Main backup continues.",
-                        )
+                        tr("can.workflows.contitool_could_not_read_opbt_rh850_option", exc=exc)
                         if area_key == "opbt"
-                        else tr(
-                            f"ContiTool не смог прочитать внешнюю EEPROM M95640: {exc}. Основной бэкап продолжен.",
-                            f"ContiTool could not read external M95640 EEPROM: {exc}. Main backup continues.",
-                        )
+                        else tr("can.workflows.contitool_could_not_read_external_m95640_eeprom", exc=exc)
                     )
                     reporter.warning(warn_msg)
                     manifest.setdefault("warnings", []).append(warn_msg)
@@ -2595,16 +2359,13 @@ def can_backup(
                 }
 
             if return_to_app:
-                reporter.step(total_steps, total_steps, tr("Возврат шлюза в штатный режим после бэкапа", "Returning gateway to normal Application mode"))
+                reporter.step(total_steps, total_steps, tr("can.workflows.returning_gateway_normal_application_mode"))
                 manifest["return_to_app"] = _return_to_application(link, manifest.get("loader_session"), reporter=reporter)
 
             manifest["complete"] = True
             reporter.progress(100, 100)
             reporter.success(
-                tr(
-                    f"Полный бэкап сохранён в папку: {out_dir}",
-                    f"Full backup saved to folder: {out_dir}",
-                )
+                tr("can.workflows.full_backup_saved_folder_out_dir", out_dir=out_dir)
             )
             return manifest
         except OperationCancelledError:
@@ -2648,17 +2409,19 @@ def can_read_opbt(
     with J533CanLink(port, interface=interface, log_path=out_dir / "can.jsonl") as link:
         try:
             if not no_enter:
-                reporter.step(1, total_steps, tr("Вход в заводской RAM-Loader по CAN (чтение OPBT)", "Entering factory RAM-Loader over CAN (OPBT read)"))
+                reporter.step(1, total_steps, tr("can.workflows.entering_factory_ram_loader_over_can_opbt"))
                 report["loader_session"] = enter_ram_loader(link, reporter=reporter)
             else:
-                reporter.step(1, total_steps, tr("Проверка активного RAM-Loader (0x6F0)", "Checking active RAM-Loader (0x6F0)"))
+                reporter.step(1, total_steps, tr("can.workflows.checking_active_ram_loader_0x6f0"))
                 report["beacon"] = _probe_beacon_in_loader(link, reporter)
 
-            reporter.step(2, total_steps, tr("Чтение опционных байтов OPBT0..OPBT8 (36 Б)", "Reading Option Bytes OPBT0..OPBT8 (36 B)"))
+            reporter.step(2, total_steps, tr("can.workflows.reading_option_bytes_opbt0_opbt8_36_b"))
             report["opbt"] = read_opbt_in_loader(link, output_file, reporter=reporter)
 
             if return_to_app:
-                reporter.step(3, total_steps, tr("Возврат шлюза в штатный режим (10 03)", "Returning gateway to normal Application mode (10 03)"))
+                reporter.step(3, total_steps, tr(
+                    "can.workflows.returning_gateway_normal_application_mode_10_03_2",
+                ))
                 report["return_to_app"] = _return_to_application(link, report.get("loader_session"), reporter=reporter)
 
             report["complete"] = True
@@ -2706,13 +2469,13 @@ def can_read_eeprom(
     with J533CanLink(port, interface=interface, log_path=out_dir / "can.jsonl") as link:
         try:
             if not no_enter:
-                reporter.step(1, total_steps, tr("Вход в заводской RAM-Loader по CAN (чтение M95640 EEPROM)", "Entering factory RAM-Loader over CAN (M95640 EEPROM read)"))
+                reporter.step(1, total_steps, tr("can.workflows.entering_factory_ram_loader_over_can_m95640"))
                 report["loader_session"] = enter_ram_loader(link, reporter=reporter)
             else:
-                reporter.step(1, total_steps, tr("Проверка активного RAM-Loader (0x6F0)", "Checking active RAM-Loader (0x6F0)"))
+                reporter.step(1, total_steps, tr("can.workflows.checking_active_ram_loader_0x6f0"))
                 report["beacon"] = _probe_beacon_in_loader(link, reporter)
 
-            reporter.step(2, total_steps, tr("Чтение внешней SPI EEPROM ST M95640 (8 КБ)", "Reading external ST M95640 SPI EEPROM (8 KB)"))
+            reporter.step(2, total_steps, tr("can.workflows.reading_external_st_m95640_spi_eeprom_8"))
             report["eeprom"] = read_eeprom_in_loader(
                 link,
                 output_file,
@@ -2721,7 +2484,9 @@ def can_read_eeprom(
             )
 
             if return_to_app:
-                reporter.step(3, total_steps, tr("Возврат шлюза в штатный режим (10 03)", "Returning gateway to normal Application mode (10 03)"))
+                reporter.step(3, total_steps, tr(
+                    "can.workflows.returning_gateway_normal_application_mode_10_03_2",
+                ))
                 report["return_to_app"] = _return_to_application(link, report.get("loader_session"), reporter=reporter)
 
             report["complete"] = True
@@ -2777,18 +2542,20 @@ def can_read_memory(
     with J533CanLink(port, interface=interface, log_path=out_dir / "can.jsonl") as link:
         try:
             if not no_enter:
-                reporter.step(1, total_steps, tr("Вход в заводской RAM-Loader по CAN (чтение памяти)", "Entering factory RAM-Loader over CAN (memory read)"))
+                reporter.step(1, total_steps, tr("can.workflows.entering_factory_ram_loader_over_can_memory"))
                 report["loader_session"] = enter_ram_loader(link, reporter=reporter)
             else:
-                reporter.step(1, total_steps, tr("Проверка активного RAM-Loader (0x6F0)", "Checking active RAM-Loader (0x6F0)"))
+                reporter.step(1, total_steps, tr("can.workflows.checking_active_ram_loader_0x6f0"))
                 report["beacon"] = _probe_beacon_in_loader(link, reporter)
 
             reporter.step(
                 2,
                 total_steps,
                 tr(
-                    f"Чтение памяти 0x{address:08X}..0x{address + length - 1:08X} ({length:,} Б)",
-                    f"Reading memory 0x{address:08X}..0x{address + length - 1:08X} ({length:,} B)",
+                    "can.workflows.reading_memory_0x_address_0x_address_2",
+                    address=f'{address:08X}',
+                    address_2=f'{address + length - 1:08X}',
+                    length=f'{length:,}',
                 ),
             )
             if output_file.exists():
@@ -2813,13 +2580,17 @@ def can_read_memory(
             report["sha256"] = _digest(raw)
             reporter.success(
                 tr(
-                    f"Прочитано {len(raw):,} Б -> {output_file} (SHA-256: {report['sha256'][:16]}…)",
-                    f"Read {len(raw):,} B -> {output_file} (SHA-256: {report['sha256'][:16]}…)",
+                    "can.workflows.read_raw_count_b_output_file_sha",
+                    raw_count=f'{len(raw):,}',
+                    output_file=output_file,
+                    sha256=report['sha256'][:16],
                 )
             )
 
             if return_to_app:
-                reporter.step(3, total_steps, tr("Возврат шлюза в штатный режим (10 03)", "Returning gateway to normal Application mode (10 03)"))
+                reporter.step(3, total_steps, tr(
+                    "can.workflows.returning_gateway_normal_application_mode_10_03_2",
+                ))
                 report["return_to_app"] = _return_to_application(link, report.get("loader_session"), reporter=reporter)
 
             report["complete"] = True
@@ -2869,8 +2640,11 @@ def _execute_faci_payloads(
                 suffix = f" ({detail})" if detail else ""
                 reporter.warning(
                     tr(
-                        f"{pkt_label}: загрузчик сбросил приём пакета ({resp_frame.hex()}{suffix}) до запуска FACI — повтор ({pkt_try + 2}/3)…",
-                        f"{pkt_label}: loader aborted packet transfer ({resp_frame.hex()}{suffix}) before FACI execution — retrying ({pkt_try + 2}/3)…",
+                        "can.workflows.pkt_label_loader_aborted_packet_transfer_resp",
+                        pkt_label=pkt_label,
+                        resp_frame=resp_frame.hex(),
+                        suffix=suffix,
+                        pkt_try=pkt_try + 2,
                     )
                 )
                 continue
@@ -2923,8 +2697,12 @@ def _execute_faci_payloads(
                 )
             raise RuntimeError(
                 tr(
-                    f"{pkt_label}: ошибка FACI: marker={marker}, FSTATR=0x{fstatr:08X}, last_offset=0x{last_offset:08X}{diag_suffix}",
-                    f"{pkt_label} FACI status error: marker={marker}, FSTATR=0x{fstatr:08X}, last_offset=0x{last_offset:08X}{diag_suffix}",
+                    "can.workflows.pkt_label_faci_status_error_marker_marker",
+                    pkt_label=pkt_label,
+                    marker=marker,
+                    fstatr=f'{fstatr:08X}',
+                    last_offset=f'{last_offset:08X}',
+                    diag_suffix=diag_suffix,
                 )
             )
     return packets_log
@@ -2956,10 +2734,10 @@ def can_write_uflash(
 
     with J533CanLink(port, interface=interface, log_path=out_dir / "can.jsonl") as link:
         try:
-            reporter.step(1, total_steps, tr("Вход в заводской RAM-Loader по Diagnosis CAN", "Entering factory RAM-Loader over Diagnosis CAN"))
+            reporter.step(1, total_steps, tr("can.workflows.entering_factory_ram_loader_over_diagnosis_can"))
             result["loader_session"] = enter_ram_loader(link, reporter=reporter)
 
-            reporter.step(2, total_steps, tr("Чтение текущего загрузчика Uflash из блока (32 КБ)", "Reading current physical Uflash from gateway (32 KB)"))
+            reporter.step(2, total_steps, tr("can.workflows.reading_current_physical_uflash_gateway_32_kb"))
             backup_dir = out_dir / "backup"
             backup_dir.mkdir(parents=True, exist_ok=True)
             cur_uf_path = backup_dir / "Uflash_before.bin"
@@ -3008,10 +2786,7 @@ def can_write_uflash(
             diffs = [i for i in range(UFLASH_SIZE) if current_uf[i] != candidate[i]]
             if not raw_image and any(not (cmp_off <= i < cmp_off + 4) for i in diffs):
                 raise RuntimeError(
-                    tr(
-                        f"Входной файл Uflash не принадлежит этому шлюзу (отличается за пределами +0x{cmp_off:04X})! Запись заблокирована.",
-                        f"Input Uflash does not match physical Uflash outside +0x{cmp_off:04X}! Write refused for safety.",
-                    )
+                    tr("can.workflows.input_uflash_does_not_match_physical_uflash", cmp_off=f'{cmp_off:04X}')
                 )
 
             cand_path = out_dir / ("Uflash_stock_candidate.bin" if restore_stock else "Uflash_engineering_candidate.bin")
@@ -3022,10 +2797,7 @@ def can_write_uflash(
 
             if current_uf == candidate:
                 reporter.success(
-                    tr(
-                        "Нужная версия Uflash уже прошита в блоке — повторное стирание не требуется!",
-                        "Target Uflash image is already programmed in gateway — skipping erase/write!",
-                    )
+                    tr("can.workflows.target_uflash_image_already_programmed_gateway")
                 )
                 result["already_matching"] = True
                 result["step3_skipped_backup"] = True
@@ -3050,7 +2822,9 @@ def can_write_uflash(
                                 custom_flid = id_bytes
 
                 if not skip_full_backup:
-                    reporter.step(3, total_steps, tr("Обязательный полный бэкап Cflash + Dflash перед стиранием Uflash", "Mandatory full Cflash + Dflash backup before erasing Uflash"))
+                    reporter.step(3, total_steps, tr(
+                        "can.workflows.mandatory_full_cflash_dflash_backup_before_erasing",
+                    ))
                     read_memory_area(
                         link,
                         CFLASH_ADDR_START,
@@ -3068,7 +2842,7 @@ def can_write_uflash(
                         reporter=reporter,
                     )
                 else:
-                    reporter.step(3, total_steps, tr("Полное чтение блока уже есть — остальные области не читаются", "A complete read of this ECU is on file — the other areas are not read again"))
+                    reporter.step(3, total_steps, tr("can.workflows.complete_read_ecu_file_other_areas_not"))
 
                 payloads, pages = build_uflash_faci_payloads(candidate, flid_16b=custom_flid)
                 result["payload_sha256"] = _digest(payloads[0])
@@ -3079,8 +2853,9 @@ def can_write_uflash(
                     4,
                     total_steps,
                     tr(
-                        f"Запись Uflash через FACI в RAM ({pages} стр. = {pages * 256:,} Б) — НЕ ОТКЛЮЧАЙТЕ ПИТАНИЕ!",
-                        f"FACI Uflash programming in RAM ({pages} pages = {pages * 256:,} B) — DO NOT CUT POWER!",
+                        "can.workflows.faci_uflash_programming_ram_pages_pages_pages",
+                        pages=pages,
+                        pages_2=f'{pages * 256:,}',
                     ),
                 )
                 result["flash_commands_sent"] = True
@@ -3126,12 +2901,12 @@ def can_write_uflash(
                     raise
                 reporter.success(
                     tr(
-                        f"Запись FACI завершена штатно (marker=1, FSTATR=0x{result['fstatr']:04X})",
-                        f"FACI programming completed cleanly (marker=1, FSTATR=0x{result['fstatr']:04X})",
+                        "can.workflows.faci_programming_completed_cleanly_marker_1_fstatr",
+                        fstatr=f"{result['fstatr']:04X}",
                     )
                 )
 
-            reporter.step(5, total_steps, tr("Контрольное побайтовое вычитывание Uflash (32 КБ) и RSA-пробник", "Full 32 KB Uflash readback verification & RSA probe"))
+            reporter.step(5, total_steps, tr("can.workflows.full_32_kb_uflash_readback_verification_rsa"))
             rb_path = out_dir / "Uflash_readback.bin"
             rb = read_memory_area(
                 link,
@@ -3158,7 +2933,7 @@ def can_write_uflash(
                 result["rsa_probe"] = {"skipped": True, "reason": "unrecognised_fbl"}
 
             if return_to_app:
-                reporter.step(6, total_steps, tr("Перезапуск шлюза и проверка штатного режима (10 03 / 3E 00)", "Resetting gateway & verifying normal Application communication"))
+                reporter.step(6, total_steps, tr("can.workflows.resetting_gateway_verifying_normal_application"))
                 result["return_to_app"] = _return_to_application(
                     link, result.get("loader_session"), reporter=reporter
                 )
@@ -3167,11 +2942,9 @@ def can_write_uflash(
             result["complete"] = True
             reporter.progress(100, 100)
             if result.get("already_matching"):
-                reporter.success(tr("Загрузчик Uflash не менялся: в блоке уже нужная версия, сверка совпала",
-                                    "Uflash bootloader left as is: the gateway already had this version, readback matches"))
+                reporter.success(tr("can.workflows.uflash_bootloader_left_as_gateway_already_had"))
             else:
-                reporter.success(tr("Загрузчик Uflash успешно прошит и побайтово верифицирован!",
-                                    "Uflash bootloader successfully programmed and verified byte-for-byte!"))
+                reporter.success(tr("can.workflows.uflash_bootloader_successfully_programmed_verified"))
             return result
         except OperationCancelledError:
             _hand_back_after_cancel(link, reporter)
@@ -3199,12 +2972,7 @@ def _validate_dflash_candidate_blank_state(raw_cand: bytes) -> None:
             noisy_cp_slots += 1
     if noisy_cp_slots >= 2:
         raise ValueError(
-            tr(
-                "Образ DataFlash содержит шум стёртых ячеек RV40F вместо FF..FF (старый дамп, вычитанный по шине CPU "
-                "без аппаратного Blank Check 0x71). Снимите свежий бэкап DataFlash перед записью!",
-                "Candidate DataFlash contains RV40F erased-cell read noise instead of FF..FF (legacy CPU-bus dump "
-                "captured without hardware Blank Check 0x71). Read a fresh DataFlash backup before writing!",
-            )
+            tr("can.workflows.candidate_dataflash_contains_rv40f_erased_cell_read")
         )
 
 
@@ -3253,15 +3021,16 @@ def can_write_dflash(
     if len(raw_cand) != DFLASH_SIZE:
         raise ValueError(
             tr(
-                f"Ожидается полный 64-КБ образ DataFlash ({DFLASH_SIZE:,} байт), получено {len(raw_cand):,} байт",
-                f"Expected full 64 KB DataFlash image ({DFLASH_SIZE:,} bytes), got {len(raw_cand):,} bytes",
+                "can.workflows.expected_full_64_kb_dataflash_image_dflash",
+                dflash_size=f'{DFLASH_SIZE:,}',
+                raw_cand_count=f'{len(raw_cand):,}',
             )
         )
     if not allow_icus_tail and raw_cand[DFLASH_ICUS_RESERVED_OFFSET:] != b"\xff" * (DFLASH_SIZE - DFLASH_ICUS_RESERVED_OFFSET):
         raise ValueError(
             tr(
-                f"Хвостовая область DataFlash 0x{DFLASH_ICUS_RESERVED_OFFSET:04X}..0xFFFF защищена аппаратно под ключи ICUSB и должна оставаться FF..FF",
-                f"DataFlash tail 0x{DFLASH_ICUS_RESERVED_OFFSET:04X}..0xFFFF is hardware-guarded for ICUSB keys and must remain FF..FF",
+                "can.workflows.dataflash_tail_0x_dflash_icus_reserved_offset",
+                dflash_icus_reserved_offset=f'{DFLASH_ICUS_RESERVED_OFFSET:04X}',
             )
         )
     _validate_dflash_candidate_blank_state(raw_cand)
@@ -3278,13 +3047,13 @@ def can_write_dflash(
     with J533CanLink(port, interface=interface, log_path=out_dir / "can.jsonl") as link:
         try:
             if not no_enter:
-                reporter.step(1, total_steps, tr("Вход в заводской RAM-Loader по Diagnosis CAN", "Entering factory RAM-Loader over Diagnosis CAN"))
+                reporter.step(1, total_steps, tr("can.workflows.entering_factory_ram_loader_over_diagnosis_can"))
                 result["loader_session"] = enter_ram_loader(link, reporter=reporter)
             else:
-                reporter.step(1, total_steps, tr("Проверка активного RAM-Loader (0x6F0)", "Checking active RAM-Loader (0x6F0)"))
+                reporter.step(1, total_steps, tr("can.workflows.checking_active_ram_loader_0x6f0"))
                 result["beacon"] = _probe_beacon_in_loader(link, reporter)
 
-            reporter.step(2, total_steps, tr("Чтение текущего образа DataFlash из блока (64 КБ)", "Reading current physical DataFlash from gateway (64 KB)"))
+            reporter.step(2, total_steps, tr("can.workflows.reading_current_physical_dataflash_gateway_64_kb"))
             backup_dir = out_dir / "backup"
             backup_dir.mkdir(parents=True, exist_ok=True)
             cur_df_path = backup_dir / "Dflash_before.bin"
@@ -3300,10 +3069,7 @@ def can_write_dflash(
             result["before_dflash_sha256"] = _digest(current_df)
             if expected_before_dflash is not None and current_df != expected_before_dflash:
                 raise RuntimeError(
-                    tr(
-                        "Исходный файл DataFlash не совпадает с фактическим дампом в шлюзе! Запись остановлена для защиты данных.",
-                        "Input base DataFlash differs from physical gateway DataFlash! Write refused for safety.",
-                    )
+                    tr("can.workflows.input_base_dataflash_differs_physical_gateway")
                 )
 
             if base_dflash is not None:  # an edited copy of a backup: write the edits, keep what the ECU changed since
@@ -3311,17 +3077,13 @@ def can_write_dflash(
                 result["kept_ecu_blocks"] = [f"0x{off:04X}" for off in kept]
                 if conflicts:
                     raise RuntimeError(tr(
-                        "После бэкапа блок сам изменил те же блоки DataFlash, что и вы: "
-                        f"{', '.join(f'0x{o:04X}' for o in conflicts)}. Запись остановлена до первой команды стирания: "
-                        "снимите свежий бэкап и внесите правки в него.",
-                        "Since the backup the ECU itself changed the same DataFlash blocks you edited: "
-                        f"{', '.join(f'0x{o:04X}' for o in conflicts)}. Write stopped before any erase command: "
-                        "take a fresh backup and make your edits on it.",
+                        "can.workflows.since_backup_ecu_itself_changed_same_dataflash",
+                        items=', '.join(f'0x{o:04X}' for o in conflicts),
                     ))
                 if kept:
                     reporter.info(tr(
-                        f"Блок сам изменил после бэкапа {', '.join(result['kept_ecu_blocks'])} — эти блоки остаются как в блоке.",
-                        f"The ECU changed {', '.join(result['kept_ecu_blocks'])} itself since the backup — these stay as the ECU has them.",
+                        "can.workflows.ecu_changed_items_itself_since_backup_these",
+                        items=', '.join(result['kept_ecu_blocks']),
                     ))
 
             tail = slice(DFLASH_ICUS_RESERVED_OFFSET, DFLASH_SIZE)
@@ -3330,10 +3092,8 @@ def can_write_dflash(
                 # every block was written. Read with the blank-check reader the tail is FF on every unit read so far.
                 raise RuntimeError(
                     tr(
-                        f"В защищённой области DataFlash 0x{DFLASH_ICUS_RESERVED_OFFSET:04X}..0xFFFF этого блока есть данные "
-                        "(ключи ICU-S), а образ ожидает там FF. Запись остановлена до первой команды стирания.",
-                        f"This ECU holds data (ICU-S keys) in the protected DataFlash area 0x{DFLASH_ICUS_RESERVED_OFFSET:04X}..0xFFFF "
-                        "while the image expects FF there. Write stopped before any erase command.",
+                        "can.workflows.ecu_holds_data_icu_s_keys_protected",
+                        dflash_icus_reserved_offset=f'{DFLASH_ICUS_RESERVED_OFFSET:04X}',
                     )
                 )
 
@@ -3357,15 +3117,14 @@ def can_write_dflash(
 
             if not blocks_to_write:
                 reporter.success(
-                    tr(
-                        "Целевой образ DataFlash уже полностью совпадает с памятью шлюза — перезапись не требуется!",
-                        "Candidate DataFlash already matches physical gateway memory — skipping erase/write!",
-                    )
+                    tr("can.workflows.candidate_dataflash_already_matches_physical")
                 )
                 result["already_matching"] = True
             else:
                 if not skip_full_backup:
-                    reporter.step(3, total_steps, tr("Обязательный полный бэкап Cflash + Uflash перед записью DataFlash", "Mandatory full Cflash + Uflash backup before writing DataFlash"))
+                    reporter.step(3, total_steps, tr(
+                        "can.workflows.mandatory_full_cflash_uflash_backup_before_writing",
+                    ))
                     read_memory_area(
                         link,
                         CFLASH_ADDR_START,
@@ -3383,7 +3142,7 @@ def can_write_dflash(
                         reporter=reporter,
                     )
                 else:
-                    reporter.step(3, total_steps, tr("Полное чтение блока уже есть — остальные области не читаются", "A complete read of this ECU is on file — the other areas are not read again"))
+                    reporter.step(3, total_steps, tr("can.workflows.complete_read_ecu_file_other_areas_not"))
 
                 selfid_16b = _resolve_live_selfid(
                     link,
@@ -3401,8 +3160,9 @@ def can_write_dflash(
                     4,
                     total_steps,
                     tr(
-                        f"Запись DataFlash через FACI ({len(blocks_to_write)} бл. × 64 Б = {len(blocks_to_write) * 64:,} Б) — НЕ ОТКЛЮЧАЙТЕ ПИТАНИЕ!",
-                        f"Programming DataFlash via FACI ({len(blocks_to_write)} × 64 B = {len(blocks_to_write) * 64:,} B) — DO NOT CUT POWER!",
+                        "can.workflows.programming_dataflash_via_faci_blocks_write_count",
+                        blocks_to_write_count=len(blocks_to_write),
+                        blocks_to_write_count_2=f'{len(blocks_to_write) * 64:,}',
                     ),
                 )
                 result["flash_commands_sent"] = True
@@ -3420,12 +3180,13 @@ def can_write_dflash(
                     result["write_performed"] = True
                 reporter.success(
                     tr(
-                        f"Блоки DataFlash успешно записаны через FACI ({len(blocks_to_write)} бл., FSTATR=0x{result['fstatr']:04X})",
-                        f"DataFlash blocks programmed cleanly via FACI ({len(blocks_to_write)} blocks, FSTATR=0x{result['fstatr']:04X})",
+                        "can.workflows.dataflash_blocks_programmed_cleanly_via_faci_blocks",
+                        blocks_to_write_count=len(blocks_to_write),
+                        fstatr=f"{result['fstatr']:04X}",
                     )
                 )
 
-            reporter.step(5, total_steps, tr("Контрольное побайтовое вычитывание всех 64 КБ DataFlash", "Full 64 KB DataFlash readback verification"))
+            reporter.step(5, total_steps, tr("can.workflows.full_64_kb_dataflash_readback_verification"))
             rb_path = out_dir / "Dflash_readback.bin"
             rb = read_memory_area(
                 link,
@@ -3440,8 +3201,8 @@ def can_write_dflash(
             if not rb.get("reference_match"):
                 raise RuntimeError(
                     tr(
-                        f"Сверка DataFlash не совпала по адресу {rb.get('first_mismatch_address')!r}",
-                        f"DataFlash readback mismatch at {rb.get('first_mismatch_address')!r}",
+                        "can.workflows.dataflash_readback_mismatch_first_mismatch_address",
+                        first_mismatch_address=f"{rb.get('first_mismatch_address')!r}",
                     )
                 )
 
@@ -3449,7 +3210,7 @@ def can_write_dflash(
             written = [idx for idx, _c, off, sz, *_ in ZDC_DATASET_SPECS if current_df[off : off + sz] != raw_cand[off : off + sz]]
             result["zdc_blocks_written"] = written
             if return_to_app:
-                reporter.step(6, total_steps, tr("Перезапуск шлюза и проверка штатного режима (10 03 / 3E 00)", "Resetting gateway & verifying normal Application communication"))
+                reporter.step(6, total_steps, tr("can.workflows.resetting_gateway_verifying_normal_application"))
                 result["return_to_app"] = _return_to_application(
                     link, result.get("loader_session"), reporter=reporter
                 )
@@ -3460,10 +3221,7 @@ def can_write_dflash(
             result["complete"] = True
             reporter.progress(100, 100)
             reporter.success(
-                tr(
-                    "DataFlash (64 КБ) успешно записан по CAN и побайтово верифицирован!",
-                    "DataFlash (64 KB) successfully programmed over CAN and verified byte-for-byte!",
-                )
+                tr("can.workflows.dataflash_64_kb_successfully_programmed_over_can")
             )
             return result
         except OperationCancelledError:
@@ -3509,14 +3267,12 @@ def _sync_coding_for_zdc(link: J533CanLink, written_df: bytes, blocks: list[int]
     want = sync_gateway_coding_for_zdc(written_df, coding, blocks=blocks)
     info["before"] = coding.hex().upper()
     if want == coding:
-        reporter.info(tr("Кодировка 0x0600 уже согласована с записанными датасетами",
-                         "Coding 0x0600 already matches the written datasets"))
+        reporter.info(tr("can.workflows.coding_0x0600_already_matches_written_datasets"))
         return info
     changes = ", ".join(
-        f"байт {i}: {coding[i]:02X} -> {want[i]:02X}" for i in range(len(want)) if want[i] != coding[i]
-    )
-    changes_en = ", ".join(
-        f"byte {i}: {coding[i]:02X} -> {want[i]:02X}" for i in range(len(want)) if want[i] != coding[i]
+        tr("common.byte_change", index=i, before=f"{coding[i]:02X}", after=f"{want[i]:02X}")
+        for i in range(len(want))
+        if want[i] != coding[i]
     )
     try:
         _uds_write_workshop_fingerprint(link)
@@ -3527,15 +3283,16 @@ def _sync_coding_for_zdc(link: J533CanLink, written_df: bytes, blocks: list[int]
     except LINK_ERRORS as exc:
         info["error"] = str(exc)
         reporter.warning(tr(
-            f"DataFlash записан, но кодировку 0x0600 записать не удалось ({exc}). Без неё датасеты не используются — "
-            f"измените кодировку вручную: {changes}.",
-            f"DataFlash is written, but coding 0x0600 could not be written ({exc}). Without it the datasets are not "
-            f"used — change the coding by hand: {changes_en}.",
+            "can.workflows.dataflash_written_but_coding_0x0600_could_not",
+            exc=exc,
+            changes=changes,
         ))
         return info
     info["after"] = want.hex().upper()
-    reporter.success(tr(f"Кодировка 0x0600 согласована с датасетами ({changes})",
-                        f"Coding 0x0600 aligned with the datasets ({changes_en})"))
+    reporter.success(tr(
+        "can.workflows.coding_0x0600_aligned_datasets_changes",
+        changes=changes,
+    ))
     info["restart"] = _reset_to_application(link, reporter=reporter)
     return info
 
@@ -3555,8 +3312,8 @@ def _enter_fbl_uds_programming(link: J533CanLink, reporter: OperationReporter, *
         precond_codes = _precondition_codes(precond_resp)
         if precond_codes:
             reporter.warning(tr(
-                f"Шлюз сообщил невыполненные предусловия программирования (31 01 02 03): {precond_codes.hex(' ').upper()}",
-                f"Gateway reported unmet programming preconditions (31 01 02 03): {precond_codes.hex(' ').upper()}",
+                "can.workflows.preconditions_unmet",
+                precond_codes=precond_codes.hex(' ').upper(),
             ))
     except RuntimeError as exc:
         # The preconditions are best effort, as in the hardware-verified 2.0.1c: in FBL they are refused by design
@@ -3564,7 +3321,7 @@ def _enter_fbl_uds_programming(link: J533CanLink, reporter: OperationReporter, *
         # have to stop the entry. Whether programming may start is the answer to `10 02` below. Transport errors
         # are not RuntimeError and still end the operation.
         if not (_is_fbl_session_nrc(exc) or _is_fbl_precondition_nrc(exc)):
-            reporter.can_log(tr(f"Предусловие отклонено ({exc}) — пробуем 10 02", f"Precondition refused ({exc}) — trying 10 02"))
+            reporter.can_log(tr("can.workflows.precondition_refused_exc_trying_10_02", exc=exc))
     try:
         link.request_uds(b"\x10\x02", 0x50, timeout=5.0, allow_pending=True, **kw)
     except UdsNegativeResponse as exc:
@@ -3600,12 +3357,7 @@ def _note_hw_fallback(link: Any, info: dict[str, Any], reporter: OperationReport
     def note(where: str) -> None:
         info["hardware_isotp"] = False
         info["hardware_isotp_fell_back_at"] = where
-        reporter.warning(tr(
-            f"Аппаратный ISO-TP адаптера отказал ({where}) — продолжаем проверенным программным путём "
-            "(медленнее, но надёжно)",
-            f"The adapter's hardware ISO-TP failed ({where}) — continuing on the verified software path "
-            "(slower, but reliable)",
-        ))
+        reporter.warning(tr("can.workflows.adapters_hardware_iso_tp_failed_where_continuing", where=where))
     link.on_hw_fallback = note
 
 
@@ -3641,9 +3393,8 @@ def _program_application_uds(
         info["hardware_isotp"] = bool(hw_uds)
         if not hw_uds and (why := getattr(getattr(link, "bus", None), "uds_refusal", "")):
             info["hardware_isotp_refused"] = why
-            reporter.info(tr(f"Аппаратный ISO-TP адаптера не включился ({why}) — передача идёт программным путём",
-                             f"The adapter's hardware ISO-TP did not come up ({why}) — transferring on the software path"))
-        reporter.can_log(tr("Вход в сессию программирования FBL (10 02) и авторизация SA2 (27 11/12)…", "Entering FBL Programming Session (10 02) & unlocking SA2 (27 11/12)…"))
+            reporter.info(tr("can.workflows.adapters_hardware_iso_tp_did_not_come", why=why))
+        reporter.can_log(tr("can.workflows.entering_fbl_programming_session_10_02_unlocking"))
         _enter_fbl_uds_programming(link, reporter)
         seed_resp = _fbl_seed(link, reporter)
         if len(seed_resp) != 6:
@@ -3665,23 +3416,11 @@ def _program_application_uds(
             # Before the erase, not at 50%: frame by frame a 1.5 MB application is ~220,000 network requests, and
             # every VNCI log so far (three users, issue #18 among them) stops finishing them at ~125,000 and the
             # adapter restarts its service. Reopening the link does not help: the VCI counts per module.
-            raise RuntimeError(tr(
-                "Аппаратный ISO-TP адаптера VAS 6154 / VNCI не работает, а без него запись CodeFlash обрывается на "
-                "середине: адаптер перестаёт отправлять примерно на 125-тысячном кадре. Стирание не начиналось. "
-                "Переподключите адаптер и повторите; если ISO-TP так и не заработает, обновите драйвер D-PDU или "
-                "запишите блок другим адаптером.",
-                "The VAS 6154 / VNCI hardware ISO-TP is not working, and without it a CodeFlash write breaks off "
-                "halfway: the adapter stops sending at around the 125,000th frame. The erase has not started. "
-                "Reconnect the adapter and try again; if ISO-TP still does not work, update the D-PDU driver or "
-                "write the ECU with another adapter.",
-            ))
+            raise RuntimeError(tr("can.workflows.vas_6154_vnci_hardware_iso_tp_not"))
         reporter.check_cancelled()
         with reporter.uninterruptible():
             reporter.can_log(
-                tr(
-                    "Стирание прикладной области CodeFlash (31 01 FF 00 01 01: 0x0000C000..0x0017FFFF)…",
-                    "Erasing Application CodeFlash block (31 01 FF 00 01 01: 0x0000C000..0x0017FFFF)…",
-                )
+                tr("can.workflows.erasing_application_codeflash_block_31_01_ff")
             )
             erase_resp = link.request_uds(bytes.fromhex("3101ff000101"), 0x71, timeout=120.0, allow_pending=True)
             try:
@@ -3721,8 +3460,11 @@ def _program_application_uds(
                         if td_try == 1 or getattr(getattr(link, "bus", None), "spent", False):
                             raise
                         reporter.warning(tr(
-                            f"TransferData: таймаут на блоке {blk_idx + 1}/{total_blocks} (seq 0x{seq:02X}: {exc}) — повтор блока…",
-                            f"TransferData: timeout on block {blk_idx + 1}/{total_blocks} (seq 0x{seq:02X}: {exc}) — retrying block…",
+                            "can.workflows.transferdata_timeout_block_blk_idx_total_blocks",
+                            blk_idx=blk_idx + 1,
+                            total_blocks=total_blocks,
+                            seq=f'{seq:02X}',
+                            exc=exc,
                         ))
                         time.sleep(0.25)
                         with contextlib.suppress(*LINK_ERRORS):
@@ -3739,8 +3481,11 @@ def _program_application_uds(
                 if (blk_idx + 1) % 250 == 0 or done == APP_SIZE:
                     reporter.can_log(
                         tr(
-                            f"TransferData: передано {done:,} / {APP_SIZE:,} Б (блок {blk_idx + 1}/{total_blocks})",
-                            f"TransferData: sent {done:,} / {APP_SIZE:,} B (block {blk_idx + 1}/{total_blocks})",
+                            "can.workflows.transferdata_sent_done_app_size_b_block",
+                            done=f'{done:,}',
+                            app_size=f'{APP_SIZE:,}',
+                            blk_idx=blk_idx + 1,
+                            total_blocks=total_blocks,
                         )
                     )
 
@@ -3756,7 +3501,7 @@ def _program_application_uds(
                 + (128).to_bytes(2, "big")
                 + sig
             )
-            reporter.can_log(tr("Проверка контрольной суммы и подписи в FBL (31 01 02 02)…", "Running FBL CheckMemory (31 01 02 02)…"))
+            reporter.can_log(tr("can.workflows.running_fbl_checkmemory_31_01_02_02"))
             chk_resp = link.request_uds(chk_mem_req, 0x71, timeout=120.0, allow_pending=True)
             try:
                 _routine_ok(chk_resp, "CheckMemory (0202)")
@@ -3764,16 +3509,11 @@ def _program_application_uds(
                 # With the engineering bootloader this always passes; the factory one checks the RSA signature, and
                 # ContiTool has none to give. The application is now invalid, so the ECU stays in its bootloader.
                 raise FblRejectedAppError(
-                    tr(
-                        f"Загрузчик не принял приложение ({chk_resp.hex()}): в блоке заводской загрузчик, ему нужна "
-                        "подпись. Сначала нужен инженерный загрузчик.",
-                        f"The bootloader rejected the application ({chk_resp.hex()}): the ECU has the factory "
-                        "bootloader, which wants a signature. The engineering bootloader is needed first.",
-                    )
+                    tr("can.workflows.bootloader_rejected_application_chk_resp_ecu_has", chk_resp=chk_resp.hex())
                 ) from exc
             info["check_memory_response"] = chk_resp.hex()
 
-            reporter.can_log(tr("Проверка зависимостей и запись маркера присутствия (31 01 FF 01)…", "Running CheckProgrammingDependencies (31 01 FF 01)…"))
+            reporter.can_log(tr("can.workflows.running_checkprogrammingdependencies_31_01_ff_01"))
             dep_resp = link.request_uds(bytes.fromhex("3101ff01"), 0x71, timeout=60.0, allow_pending=True)
             _routine_ok(dep_resp, "CheckProgrammingDependencies (FF01)")
             info["dependencies_response"] = dep_resp.hex()
@@ -3806,8 +3546,14 @@ def _program_cflash_blocks_in_loader(
         size_kb = (end - start) // 1024
         reporter.can_log(
             tr(
-                f"FACI CodeFlash блок #{blk_idx} ({pos}/{total}): 0x{start:06X}..0x{end - 1:06X} ({size_kb} КБ, пакетов: {len(payloads)})",
-                f"FACI CodeFlash block #{blk_idx} ({pos}/{total}): 0x{start:06X}..0x{end - 1:06X} ({size_kb} KB, packets: {len(payloads)})",
+                "can.workflows.faci_codeflash_block_blk_idx_pos_total",
+                blk_idx=blk_idx,
+                pos=pos,
+                total=total,
+                start=f'{start:06X}',
+                end=f'{end - 1:06X}',
+                size_kb=size_kb,
+                payloads_count=len(payloads),
             )
         )
         pkt_logs = _execute_faci_payloads(
@@ -3845,12 +3591,9 @@ def _fbl_record_writable(image: bytes, reporter: OperationReporter) -> bool:
     if image[FBL_RECORD_STATUS] == 0x00:
         return True
     reporter.warning(tr(
-        f"В образе запись загрузчика о программировании отмечена как незавершённая (0x{FBL_RECORD_STATUS:04X} = "
-        f"0x{image[FBL_RECORD_STATUS]:02X}) — её не пишем, иначе блок останется в загрузчике. Остаётся запись, "
-        "которую сделал загрузчик при этой прошивке.",
-        f"The image's FBL programming record is marked unfinished (0x{FBL_RECORD_STATUS:04X} = "
-        f"0x{image[FBL_RECORD_STATUS]:02X}) — not written, or the ECU would stay in its bootloader. The record the "
-        "bootloader made during this download stays.",
+        "can.workflows.images_fbl_programming_record_marked_unfinished_0x",
+        fbl_record_status=f'{FBL_RECORD_STATUS:04X}',
+        image=f'{image[FBL_RECORD_STATUS]:02X}',
     ))
     return False
 
@@ -3896,8 +3639,9 @@ def can_write_cflash(
     if not ignore_input_crc and stored_crc != calc_crc:
         raise RuntimeError(
             tr(
-                f"Не совпадает App CRC-16 @ 0x0000C21C (в файле 0x{stored_crc:04X}, расчёт 0x{calc_crc:04X})! Прошивка отменена.",
-                f"Application CRC-16 mismatch @ 0x0000C21C (stored 0x{stored_crc:04X}, calculated 0x{calc_crc:04X})! Flash aborted.",
+                "can.workflows.application_crc_16_mismatch_0x0000c21c_stored_0x",
+                stored_crc=f'{stored_crc:04X}',
+                calc_crc=f'{calc_crc:04X}',
             )
         )
 
@@ -3914,12 +3658,7 @@ def can_write_cflash(
         # would cost the `27 11` the programming needs (see _fbl_seed). The FBL takes the application over UDS
         # first; with it running, the regular path below writes the rest (boot area, the FBL's record in block 4)
         # through the RAM-loader and reads everything back — entered from a live application, which is safe.
-        reporter.warning(tr(
-            "Блок в загрузчике FBL, приложение не работает: сначала прошиваем приложение по UDS, затем, когда оно "
-            "заработает, — загрузочную область через RAM-Loader и сверку.",
-            "The ECU is in its FBL bootloader with no running application: the application goes in over UDS "
-            "first; once it runs, the boot area through the RAM-loader, then the readback.",
-        ))
+        reporter.warning(tr("can.workflows.ecu_its_fbl_bootloader_no_running_application"))
         result["flash_commands_sent"] = True
         try:
             result["uds_first"] = _restore_app_over_uds(
@@ -3936,12 +3675,7 @@ def can_write_cflash(
             result["raw_faci"] = True
             result["uds_first_erase_failed"] = str(erase_exc)
             reporter.warning(
-                tr(
-                    f"Загрузчик FBL отклонил стирание EraseMemory ({erase_exc}) — "
-                    "восстанавливаем CodeFlash напрямую через FACI в RAM-Loader.",
-                    f"The FBL bootloader rejected EraseMemory ({erase_exc}) — "
-                    "restoring CodeFlash directly via FACI in RAM-Loader.",
-                )
+                tr("can.workflows.fbl_bootloader_rejected_erasememory_erase_exc", erase_exc=erase_exc)
             )
         except Exception as outer_exc:
             result["error"] = str(outer_exc)
@@ -3950,7 +3684,7 @@ def can_write_cflash(
 
     with J533CanLink(port, interface=interface, log_path=out_dir / "can.jsonl") as link:
         try:
-            reporter.step(1, total_steps, tr("Вход в RAM-Loader и проверка загрузчика (RSA Probe)", "Entering RAM-Loader & probing bootloader state"))
+            reporter.step(1, total_steps, tr("can.workflows.entering_ram_loader_probing_bootloader_state"))
             result["loader_session"] = enter_ram_loader(link, reporter=reporter)
             if raw_faci:
                 rsa_res = {"skipped": True, "reason": "raw_faci"}
@@ -3962,9 +3696,11 @@ def can_write_cflash(
             backup_dir.mkdir(parents=True, exist_ok=True)
             if not skip_backup or not prefix or not expected_before_cflash:
                 if skip_backup:  # the full backup is taken already; CodeFlash is still read to compare against
-                    reporter.step(2, total_steps, tr("Чтение текущего CodeFlash (1.5 МБ) для сравнения", "Reading the current CodeFlash (1.5 MB) to compare"))
+                    reporter.step(2, total_steps, tr("can.workflows.reading_current_codeflash_1_5_mb_compare"))
                 else:
-                    reporter.step(2, total_steps, tr("Обязательный полный бэкап Cflash + Uflash + Dflash перед прошивкой", "Mandatory full Cflash + Uflash + Dflash backup before flashing"))
+                    reporter.step(2, total_steps, tr(
+                        "can.workflows.mandatory_full_cflash_uflash_dflash_backup_before",
+                    ))
                 cf_before_path = backup_dir / "Cflash_before.bin"
                 read_memory_area(
                     link,
@@ -3994,15 +3730,12 @@ def can_write_cflash(
                 physical_before = cf_before_path.read_bytes()
                 if expected_before_cflash is not None and physical_before != expected_before_cflash:
                     raise RuntimeError(
-                        tr(
-                            "Исходный файл CodeFlash не совпадает с фактическим дампом в шлюзе! Запись остановлена для защиты блока.",
-                            "Input base CodeFlash differs from physical gateway CodeFlash! Write refused for safety.",
-                        )
+                        tr("can.workflows.input_base_codeflash_differs_physical_gateway")
                     )
                 if not prefix:
                     prefix = physical_before[:APP_BASE]
             else:
-                reporter.step(2, total_steps, tr("Проверка бэкапа текущей сессии", "Checking current session backup"))
+                reporter.step(2, total_steps, tr("can.workflows.checking_current_session_backup"))
                 physical_before = expected_before_cflash
 
             live_selfid = physical_before[SELFID_OFFSET : SELFID_OFFSET + SELFID_SIZE]
@@ -4015,10 +3748,7 @@ def can_write_cflash(
             expected_full[0xC100:0xC104] = b"\xff\xff\xff\xff"
             if preserve_selfid and expected_full[SELFID_OFFSET : SELFID_OFFSET + SELFID_SIZE] != live_selfid:
                 reporter.warning(
-                    tr(
-                        "В образе отличался 16-байтный SELFID @ 0x0000AB00 — автоматически сохранён родной SELFID процессора.",
-                        "Candidate had a different 16-byte SELFID @ 0x0000AB00 — automatically preserved target MCU's native SELFID.",
-                    )
+                    tr("can.workflows.candidate_had_different_16_byte_selfid_0x0000ab00")
                 )
                 expected_full[SELFID_OFFSET : SELFID_OFFSET + SELFID_SIZE] = live_selfid
                 result["selfid_preserved"] = True
@@ -4048,22 +3778,15 @@ def can_write_cflash(
                 result["raw_faci_reason"] = "idcode_mismatch"
                 reporter.warning(
                     tr(
-                        f"IDCODE процессора в Extra Area ({faci_selfid.hex().upper()}) отличается от SELFID в "
-                        f"CodeFlash+0xAB00 ({live_selfid.hex().upper()}) — штатное стирание FBL по UDS "
-                        "(31 01 FF 00) не пройдёт проверку IDST; переключаемся на прямую запись изменённых блоков "
-                        "CodeFlash через FACI.",
-                        f"The MCU's Extra Area IDCODE ({faci_selfid.hex().upper()}) differs from CodeFlash+0xAB00 "
-                        f"SELFID ({live_selfid.hex().upper()}) — FBL UDS EraseMemory (31 01 FF 00) cannot "
-                        "authenticate IDST; switching to direct FACI programming of modified CodeFlash blocks.",
+                        "can.workflows.mcus_extra_area_idcode_faci_selfid_differs",
+                        faci_selfid=faci_selfid.hex().upper(),
+                        live_selfid=live_selfid.hex().upper(),
                     )
                 )
 
             if not changed_blocks:
                 reporter.success(
-                    tr(
-                        "Подготовленный образ CodeFlash уже идентичен прошивке в шлюзе — перезапись не требуется!",
-                        "Candidate CodeFlash already matches physical gateway firmware — skipping flash!",
-                    )
+                    tr("can.workflows.candidate_codeflash_already_matches_physical")
                 )
                 result["already_matching"] = True
             elif use_raw_faci:
@@ -4071,8 +3794,8 @@ def can_write_cflash(
                     3,
                     total_steps,
                     tr(
-                        f"Прямая запись изменённых блоков CodeFlash через FACI ({len(changed_blocks)} бл.) — НЕ ОТКЛЮЧАЙТЕ ПИТАНИЕ!",
-                        f"Direct FACI programming of changed CodeFlash blocks ({len(changed_blocks)} blocks) — DO NOT CUT POWER!",
+                        "can.workflows.direct_faci_programming_changed_codeflash_blocks",
+                        changed_blocks_count=len(changed_blocks),
                     ),
                 )
                 result["flash_commands_sent"] = True
@@ -4084,8 +3807,8 @@ def can_write_cflash(
                         flid_16b=faci_selfid,
                         reporter=reporter,
                     )
-                reporter.step(4, total_steps, tr("Прямая запись FACI завершена — переход к верификации", "Direct FACI write complete — proceeding to readback"))
-                reporter.step(5, total_steps, tr("Побайтовая сверка всех 1.5 МБ CodeFlash", "Verifying full 1.5 MB CodeFlash readback"))
+                reporter.step(4, total_steps, tr("can.workflows.direct_faci_write_complete_proceeding_readback"))
+                reporter.step(5, total_steps, tr("can.workflows.verifying_full_1_5_mb_codeflash_readback"))
                 rb_path = out_dir / "Cflash_readback.bin"
                 rb = read_memory_area(
                     link,
@@ -4107,12 +3830,7 @@ def can_write_cflash(
             else:
                 if app_blocks and rsa_res["rsa_status"] != 0 and signature_128b is None:
                     raise RuntimeError(
-                        tr(
-                            "В загрузчике Uflash активна заводская проверка RSA-1024 (rsa_status != 0)! "
-                            "Сначала активируйте инженерный Uflash, подпишите прошивку или укажите --raw-faci.",
-                            "Stock RSA-1024 check is active in Uflash (rsa_status != 0)! "
-                            "Unlock Engineering Uflash first, provide a valid signature, or use --raw-faci.",
-                        )
+                        tr("can.workflows.stock_rsa_1024_check_active_uflash_rsa")
                     )
 
                 # Block 4 holds the FBL's own programming record (counter 0x800C, date 0x801A, status 0x8023, checksum
@@ -4126,8 +3844,8 @@ def can_write_cflash(
                             3,
                             total_steps,
                             tr(
-                                f"Запись области загрузчика CodeFlash через FACI (блоки {boot_now}) — НЕ ОТКЛЮЧАЙТЕ ПИТАНИЕ!",
-                                f"Programming CodeFlash boot blocks via FACI (blocks {boot_now}) — DO NOT CUT POWER!",
+                                "can.workflows.programming_codeflash_boot_blocks_via_faci_blocks",
+                                boot_now=boot_now,
                             ),
                         )
                         result["flash_commands_sent"] = True
@@ -4139,17 +3857,14 @@ def can_write_cflash(
                             reporter=reporter,
                         )
                     else:
-                        reporter.step(3, total_steps, tr("Область загрузчика 0x000000..0x00BFFF без изменений", "Boot region 0x000000..0x00BFFF unchanged"))
+                        reporter.step(3, total_steps, tr("can.workflows.boot_region_0x000000_0x00bfff_unchanged"))
 
                     if app_blocks:
                         _reset_to_application(link, reporter=reporter, allow_fbl=True)
                         reporter.step(
                             4,
                             total_steps,
-                            tr(
-                                "Прошивка прикладной области CodeFlash (1 523 200 Б) по штатному UDS — НЕ ОТКЛЮЧАЙТЕ ПИТАНИЕ!",
-                                "Programming Application CodeFlash (1,523,200 B) via UDS — DO NOT DISCONNECT POWER!",
-                            ),
+                            tr("can.workflows.programming_application_codeflash_1_523_200_b"),
                         )
                         result["flash_commands_sent"] = True
                         try:
@@ -4164,10 +3879,8 @@ def can_write_cflash(
                             result["uds_fallback_faci"] = True
                             reporter.warning(
                                 tr(
-                                    f"Загрузчик FBL отклонил стирание EraseMemory ({erase_exc}) — "
-                                    "переходим на прямую запись изменённых блоков CodeFlash через FACI в RAM-Loader.",
-                                    f"The FBL bootloader rejected EraseMemory ({erase_exc}) — "
-                                    "falling back to direct FACI programming of modified CodeFlash blocks in RAM-Loader.",
+                                    "can.workflows.fbl_bootloader_rejected_erasememory_erase_exc_2",
+                                    erase_exc=erase_exc,
                                 )
                             )
                             with contextlib.suppress(*LINK_ERRORS):
@@ -4176,10 +3889,7 @@ def can_write_cflash(
                             reporter.step(
                                 5,
                                 total_steps,
-                                tr(
-                                    "Повторный вход в RAM-Loader, запись через FACI и побайтовая сверка всех 1.5 МБ CodeFlash",
-                                    "Re-entering RAM-Loader, direct FACI write & full 1.5 MB CodeFlash readback",
-                                ),
+                                tr("can.workflows.re_entering_ram_loader_direct_faci_write"),
                             )
                             enter_ram_loader(link, allow_already_active=False, reporter=reporter)
                             b4_live = read_memory_bytes(link, 0x8000, 0x30)
@@ -4219,17 +3929,16 @@ def can_write_cflash(
                                     reporter=reporter,
                                 )
                         else:
-                            reporter.step(5, total_steps, tr("Повторный вход в RAM-Loader и побайтовая сверка всех 1.5 МБ CodeFlash", "Re-entering RAM-Loader & verifying full 1.5 MB CodeFlash readback"))
+                            reporter.step(5, total_steps, tr("can.workflows.re_entering_ram_loader_verifying_full_1"))
                             enter_ram_loader(link, reporter=reporter)
                             if record_after:
-                                reporter.can_log(tr("Запись загрузчика о программировании (блок 4) — из образа, после UDS",
-                                                    "The FBL's programming record (block 4) — from the image, after UDS"))
+                                reporter.can_log(tr("can.workflows.fbls_programming_record_block_4_image_after"))
                                 result["fbl_record_faci"] = _program_cflash_blocks_in_loader(
                                     link, bytes(expected_full), [FBL_RECORD_BLOCK], flid_16b=faci_selfid, reporter=reporter
                                 )
                     else:
-                        reporter.step(4, total_steps, tr("Прикладная область 0x00C200..0x17FFFF без изменений — UDS перезапись не требуется", "Application area 0x00C200..0x17FFFF unchanged — skipping UDS reflash"))
-                        reporter.step(5, total_steps, tr("Побайтовая сверка всех 1.5 МБ CodeFlash", "Verifying full 1.5 MB CodeFlash readback"))
+                        reporter.step(4, total_steps, tr("can.workflows.application_area_0x00c200_0x17ffff_unchanged"))
+                        reporter.step(5, total_steps, tr("can.workflows.verifying_full_1_5_mb_codeflash_readback"))
 
                 rb_path = out_dir / "Cflash_readback.bin"
                 rb = read_memory_area(
@@ -4262,24 +3971,22 @@ def can_write_cflash(
                     if actual != bytes(expected_cmp):
                         result["fbl_validity_words"] = actual[FBL_META_START : FBL_META_START + 4].hex() + "/" + actual[0xC100:0xC104].hex()
                         reporter.info(
-                            tr(
-                                "Загрузчик сам выставил флаг действительности приложения (0xC000/0xC100) — остальное совпало побайтово",
-                                "The bootloader set its own application-valid flag (0xC000/0xC100) — everything else matches byte for byte",
-                            )
+                            tr("can.workflows.bootloader_set_its_own_application_valid_flag")
                         )
 
             if return_to_app:
-                reporter.step(6, total_steps, tr("Запуск шлюза и финальная диагностика приложения (10 03 / 3E 00)", "Restarting gateway & running post-flash Application health check"))
+                reporter.step(6, total_steps, tr(
+                    "can.workflows.restarting_gateway_running_post_flash_application",
+                ))
                 result["post_health"] = _reset_to_application(link, reporter=reporter)
                 result["tester_present"] = link.request_uds(b"\x3e\x00", 0x7E, timeout=2.0).hex()
 
             result["complete"] = True
             reporter.progress(100, 100)
             if result.get("already_matching"):
-                reporter.success(tr("CodeFlash не менялся: в блоке уже этот образ", "CodeFlash left as is: the ECU already holds this image"))
+                reporter.success(tr("can.workflows.codeflash_left_as_ecu_already_holds_image"))
             else:
-                reporter.success(tr("CodeFlash успешно прошит и побайтово верифицирован по всем 1.5 МБ!",
-                                    "CodeFlash programmed and verified byte-for-byte across all 1.5 MB!"))
+                reporter.success(tr("can.workflows.codeflash_programmed_verified_byte_byte_across_all"))
             return result
         except OperationCancelledError:
             _hand_back_after_cancel(link, reporter)
@@ -4336,24 +4043,15 @@ def backup_owner_problems(ecu: dict[str, str], backup: dict[str, str | None], wr
                 matched = True
             else:
                 problems.append(
-                    tr(
-                        f"{name} в бэкапе {theirs}, а в блоке {mine} — бэкап снят с другого блока",
-                        f"the backup has {name} {theirs} but the ECU has {mine} — it was taken from another ECU",
-                    )
+                    tr("can.workflows.backup_has_name_theirs_but_ecu_has", name=name, theirs=theirs, mine=mine)
                 )
         elif mine and theirs == "" and kind in writes:
             problems.append(
-                tr(
-                    f"в бэкапе нет {name}, а в блоке он есть ({mine}) — запись стёрла бы его",
-                    f"the backup has no {name} but the ECU has one ({mine}) — writing it would erase it",
-                )
+                tr("can.workflows.backup_has_no_name_but_ecu_has", name=name, mine=mine)
             )
     if not matched and not problems:
         problems.append(
-            tr(
-                "нельзя убедиться, что бэкап снят с этого блока: ни FAZIT, ни VCRN не с чем сравнить",
-                "cannot confirm the backup was taken from this ECU: neither FAZIT nor VCRN can be compared",
-            )
+            tr("can.workflows.cannot_confirm_backup_was_taken_ecu_neither")
         )
     return problems
 
@@ -4386,7 +4084,7 @@ def can_restore_backup(
     cf_chunk = FAZIT_OFFSET & ~(READ_CHUNK_BYTES - 1)
     df_chunk = DFLASH_SWAP_NVM_OFF & ~(READ_CHUNK_BYTES - 1)
     with J533CanLink(port, interface=interface, log_path=own_dir / "can.jsonl") as link:
-        reporter.step(1, 1, tr("Проверка, что бэкап снят с этого блока (FAZIT и VCRN)", "Checking the backup was taken from this ECU (FAZIT and VCRN)"))
+        reporter.step(1, 1, tr("can.workflows.checking_backup_was_taken_ecu_fazit_vcrn"))
         # FAZIT comes over UDS: `22 F17C` is in the bootloader's own DID table too, so this works on a gateway
         # stuck in FBL — without a RAM-loader entry, after which such a gateway refuses `27 11` (see _fbl_seed).
         # A gateway restored *because* it is stuck there has no application until CodeFlash is written, and
@@ -4422,10 +4120,10 @@ def can_restore_backup(
             if in_loader:  # nothing follows, so hand the gateway back rather than leave it in the RAM-loader
                 with contextlib.suppress(*LINK_ERRORS):
                     _reset_to_application(link, reporter=reporter, allow_fbl=True)
-            raise RuntimeError(tr("Бэкап не записан: ", "The backup was not written: ") + "; ".join(problems))
+            raise RuntimeError(tr("can.workflows.backup_was_not_written") + "; ".join(problems))
         # If the RAM-loader had to be entered, it is deliberately left running: the write that follows recognises
         # it by its beacon instead of staging another entry and its `27 11`.
-    reporter.success(tr("Бэкап снят с этого блока — записываем", "The backup belongs to this ECU — writing it"))
+    reporter.success(tr("can.workflows.backup_belongs_ecu_writing_it"))
 
     did_backup = False
     try:
@@ -4458,10 +4156,7 @@ def can_restore_backup(
                     use_raw_faci = True
                     result["uflash_engineering_skipped"] = str(uf_exc)
                     reporter.warning(
-                        tr(
-                            f"Загрузчик Uflash не может быть изменён ({uf_exc}) — восстанавливаем CodeFlash напрямую через FACI.",
-                            f"The Uflash bootloader cannot be modified ({uf_exc}) — restoring CodeFlash directly via FACI.",
-                        )
+                        tr("can.workflows.uflash_bootloader_cannot_be_modified_uf_exc_2", uf_exc=uf_exc)
                     )
                 result["cflash"] = can_write_cflash(
                     port, files["cflash"], raw_faci=use_raw_faci, interface=interface, session_dir=out_dir / "cflash_retry",
@@ -4480,10 +4175,7 @@ def can_restore_backup(
                 use_raw_faci = True
                 result["uflash_engineering_skipped"] = str(uf_exc)
                 reporter.warning(
-                    tr(
-                        f"Загрузчик Uflash не может быть изменён ({uf_exc}) — восстанавливаем CodeFlash напрямую через FACI.",
-                        f"The Uflash bootloader cannot be modified ({uf_exc}) — restoring CodeFlash directly via FACI.",
-                    )
+                    tr("can.workflows.uflash_bootloader_cannot_be_modified_uf_exc_2", uf_exc=uf_exc)
                 )
             result["cflash"] = can_write_cflash(
                 port, files["cflash"], raw_faci=use_raw_faci, interface=interface, session_dir=out_dir / "cflash",
@@ -4505,12 +4197,7 @@ def can_restore_backup(
             # Deliberately not put back: with the factory bootloader a half-written application could not be
             # programmed again over UDS. The engineering one lets the user simply repeat the restore.
             reporter.warning(
-                tr(
-                    "В блоке оставлен инженерный загрузчик: с ним заливку можно повторить. После удачной заливки "
-                    "вернётся прежний загрузчик.",
-                    "The engineering bootloader stays in the ECU so the restore can be repeated. A successful restore "
-                    "puts the previous bootloader back.",
-                )
+                tr("can.workflows.engineering_bootloader_stays_ecu_so_restore_can")
             )
         _write_json(own_dir / "owner.json", result)
         raise
@@ -4519,7 +4206,7 @@ def can_restore_backup(
     uflash = files.get("uflash") if "uflash" in writes else None
     if uflash is None and eng.get("write_performed"):
         uflash = out_dir / "uflash_eng" / "backup" / "Uflash_before.bin"
-        reporter.info(tr("Возвращаем загрузчик, который был в блоке до заливки", "Putting back the bootloader the ECU had before"))
+        reporter.info(tr("can.workflows.putting_back_bootloader_ecu_had_before"))
     if uflash is not None:
         result["uflash"] = can_write_uflash(
             port,
@@ -4564,11 +4251,13 @@ def _restore_app_over_uds(
     _prefix, app = split_cflash_or_app(image)
     stored, calc = app_crc(app)
     if stored != calc:
-        raise RuntimeError(tr(f"В бэкапе повреждено приложение: CRC-16 0x{stored:04X} != 0x{calc:04X}",
-                              f"The backup's application is damaged: CRC-16 0x{stored:04X} != 0x{calc:04X}"))
+        raise RuntimeError(tr(
+            "can.workflows.backups_application_damaged_crc_16_0x_stored",
+            stored=f'{stored:04X}',
+            calc=f'{calc:04X}',
+        ))
     out_dir.mkdir(parents=True, exist_ok=True)
-    reporter.step(1, 1, tr("Прошивка приложения CodeFlash по UDS через загрузчик FBL — НЕ ОТКЛЮЧАЙТЕ ПИТАНИЕ!",
-                           "Programming the CodeFlash application over UDS through the FBL — DO NOT CUT POWER!"))
+    reporter.step(1, 1, tr("can.workflows.programming_codeflash_application_over_uds_through"))
     with J533CanLink(port, interface=interface, log_path=out_dir / "can.jsonl") as link:
         try:
             _probe_app_or_fbl(link, attempts=1, allow_fbl=True)
@@ -4595,23 +4284,18 @@ def can_cure_fbl_fingerprint(
     gateway stuck in its bootloader takes over. Bench 2026-11-09: silent with serial 01..06, answered after this."""
     out_dir = session_dir or default_session_dir(None, "fingerprint")
     out_dir.mkdir(parents=True, exist_ok=True)
-    reporter.step(1, 1, tr("Проверка, что CodeFlash снят с этого блока (FAZIT)", "Checking the CodeFlash was taken from this ECU (FAZIT)"))
+    reporter.step(1, 1, tr("can.workflows.checking_codeflash_was_taken_ecu_fazit"))
     with J533CanLink(port, interface=interface, log_path=out_dir / "owner.jsonl") as link:
         fazit, _in_fbl = _ecu_fazit_over_uds(link)
     backup = backup_identity(cflash_file.read_bytes(), None)
     problems = backup_owner_problems({"fazit": fazit, "vcrn": ""}, backup, {"cflash"})
     if problems:
-        raise RuntimeError(tr("Приложение не записано: ", "The application was not written: ") + "; ".join(problems))
+        raise RuntimeError(tr("can.workflows.application_was_not_written") + "; ".join(problems))
     result: dict[str, Any] = {"session_dir": str(out_dir), "fazit": fazit}
     try:
         result["uds"] = _restore_app_over_uds(port, cflash_file, interface, out_dir / "uds", reporter)
     except FblRejectedAppError:
-        reporter.warning(tr(
-            "В блоке заводской загрузчик: приложение без подписи он не принял. Отпечаток уже исправлен, и вход в "
-            "RAM-Loader снова работает — восстанавливаем блок через инженерный загрузчик.",
-            "The ECU has the factory bootloader, which refused the unsigned application. The fingerprint is fixed "
-            "already and the RAM-Loader entry works again — restoring the ECU through the engineering bootloader.",
-        ))
+        reporter.warning(tr("can.workflows.ecu_has_factory_bootloader_which_refused_unsigned"))
         result["restore"] = can_restore_backup(port, {"cflash": cflash_file}, ["cflash"], interface=interface,
                                                session_dir=out_dir / "restore", factory_fbl=True, reporter=reporter)
         return result
@@ -4619,12 +4303,10 @@ def can_cure_fbl_fingerprint(
     with J533CanLink(port, interface=interface, log_path=out_dir / "after.jsonl") as link:
         _sess, in_fbl = _probe_app_or_fbl(link, attempts=5, allow_fbl=True)
         if in_fbl:
-            raise RuntimeError(tr("Приложение записано, но блок остался в загрузчике FBL",
-                                  "The application is written, but the ECU stayed in its FBL bootloader"))
+            raise RuntimeError(tr("can.workflows.application_written_but_ecu_stayed_its_fbl"))
         link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
         result["f15b"] = link.request_uds(b"\x22\xf1\x5b", 0x62, timeout=2.0)[3:].hex(" ").upper()
-    reporter.success(tr(f"Отпечаток исправлен (F15B: {result['f15b']}) — вход в RAM-Loader снова доступен",
-                        f"Fingerprint fixed (F15B: {result['f15b']}) — the RAM-Loader entry is available again"))
+    reporter.success(tr("can.workflows.fingerprint_fixed_f15b_f15b_ram_loader_entry", f15b=result['f15b']))
     return result
 
 
@@ -4670,54 +4352,41 @@ def can_flash_frf(
     result: dict[str, Any] = {"session_dir": str(out_dir), "frf": frf.name, "frf_version": frf.sw_version}
     try:
         with J533CanLink(port, interface=interface, log_path=out_dir / "can.jsonl") as link, _uds_session(link):
-            reporter.step(1, 3, tr("Идентификация блока (F187 / F189 / F191 / F1A3)", "Identifying the ECU (F187 / F189 / F191 / F1A3)"))
+            reporter.step(1, 3, tr("can.workflows.identifying_ecu_f187_f189_f191_f1a3"))
             result["before"] = ecu = _read_ident_dids(link)
             hard, soft = frf_ident_problems(frf, ecu)
             result["ident_problems"] = hard + soft
             if hard or (soft and not allow_unlisted):
-                raise RuntimeError(tr(f"{frf.kind} не для этого блока: ", f"The {frf.kind} is not for this ECU: ") + "; ".join(hard + soft))
-            reporter.step(2, 3, tr(f"Прошивка {frf.name} по UDS — НЕ ОТКЛЮЧАЙТЕ ПИТАНИЕ!",
-                                   f"Flashing {frf.name} over UDS — DO NOT CUT POWER!"))
+                raise RuntimeError(tr("can.workflows.kind_not_ecu", kind=frf.kind) + "; ".join(hard + soft))
+            reporter.step(2, 3, tr("can.workflows.flashing_frf_name_over_uds_do_not", frf_name=frf.name))
             try:
                 result["uds"] = _program_application_uds(link, frf.app, signature_128b=frf.signature, reporter=reporter)
             except FblEraseFailedError as exc:
                 raise FblEraseFailedError(tr(
-                    f"Загрузчик FBL отклонил команду стирания памяти ({exc}). Код в блоке не стёрт — проверьте "
-                    "напряжение питания +12 В (12,5–13,8 В), соответствие версии загрузчика Uflash текущей прошивке "
-                    "или запишите прошивку через «Залить бэкап…».",
-                    f"The FBL bootloader rejected EraseMemory ({exc}). Application Flash was NOT erased — check "
-                    "+12 V supply voltage (12.5–13.8 V), verify that the Uflash bootloader matches this firmware, "
-                    "or program the image via “Write backup…”.",
+                    "can.workflows.fbl_bootloader_rejected_erasememory_exc_application",
+                    exc=exc,
                 )) from exc
             except FblRejectedAppError as exc:
                 raise FblRejectedAppError(tr(
-                    f"Загрузчик не принял приложение из {frf.kind} с его подписью. Приложение стёрто, блок остался в "
-                    "загрузчике FBL — восстановите его «Залить бэкап…» (CodeFlash этого блока) или прошейте подходящий "
-                    "FRF / ODX.",
-                    f"The bootloader refused the {frf.kind} application with its signature. The application is erased and "
-                    "the ECU stays in its FBL bootloader — restore it with \"Write backup…\" (this ECU's CodeFlash) or "
-                    "flash a matching FRF / ODX.",
+                    "can.workflows.bootloader_refused_kind_application_its_signature",
+                    kind=frf.kind,
                 )) from exc
         time.sleep(3.0)  # the reset that ends the programming
         with J533CanLink(port, interface=interface, log_path=out_dir / "after.jsonl") as link, _uds_session(link):
-            reporter.step(3, 3, tr("Проверка: приложение запущено, новая версия", "Checking: application running, new version"))
+            reporter.step(3, 3, tr("can.workflows.checking_application_running_new_version"))
             _s, in_fbl = _probe_app_or_fbl(link, attempts=5, allow_fbl=True)
             if in_fbl:
-                raise RuntimeError(tr(f"{frf.kind} записан, но блок остался в загрузчике FBL",
-                                      f"The {frf.kind} is written, but the ECU stayed in its FBL bootloader"))
+                raise RuntimeError(tr("can.workflows.kind_written_but_ecu_stayed_its_fbl", kind=frf.kind))
             result["after"] = after = _read_ident_dids(link)
         old_v, new_v = ecu.get("F189", "?"), after.get("F189", frf.sw_version)
-        reporter.success(tr(f"{frf.kind} записан: ПО {old_v} → {new_v}, приложение запущено",
-                            f"{frf.kind} written: software {old_v} → {new_v}, application running"))
+        reporter.success(tr(
+            "can.workflows.kind_written_software_old_v_new_v",
+            kind=frf.kind,
+            old_v=old_v,
+            new_v=new_v,
+        ))
         if old_v != new_v:
-            reporter.warning(tr(
-                "Версия ПО сменилась: параметрия ZDC должна соответствовать новой прошивке, иначе возможна ошибка "
-                "000601 «недостоверный блок данных». Загрузите датасет под эту версию («Импорт файла ODIS» → "
-                "«Записать параметрию по CAN»).",
-                "The software version changed: the ZDC datasets must suit the new firmware, or DTC 000601 "
-                "(implausible dataset) may follow. Upload the dataset for this version (\"Import ODIS file\" → "
-                "\"Write datasets over CAN\").",
-            ))
+            reporter.warning(tr("can.workflows.software_version_changed_zdc_datasets_must_suit"))
         result["complete"] = True
         return result
     except Exception as exc:
@@ -4742,18 +4411,13 @@ def _finish_restore(
     CodeFlash, or if it was running before; a gateway that was stuck in its bootloader and got no CodeFlash
     cannot, and landing in the bootloader is then the expected end, not an error."""
     must_run = "cflash" in writes or not app_was_down
-    reporter.step(1, 1, tr("Перезапуск шлюза после заливки", "Restarting the gateway after the restore"))
+    reporter.step(1, 1, tr("can.workflows.restarting_gateway_after_restore"))
     (out_dir / "finish").mkdir(parents=True, exist_ok=True)
     with J533CanLink(port, interface=interface, log_path=out_dir / "finish" / "can.jsonl") as link:
         info = _reset_to_application(link, reporter=reporter, allow_fbl=not must_run)
     if info.get("in_fbl"):
         reporter.warning(
-            tr(
-                "Блок остался в загрузчике FBL: CodeFlash в этой заливке не записывался, а приложения в блоке нет. "
-                "Чтобы блок запустился, залейте CodeFlash.",
-                "The ECU stays in its FBL bootloader: this restore did not write CodeFlash and the ECU has no "
-                "application. Restore CodeFlash for it to start.",
-            )
+            tr("can.workflows.ecu_stays_its_fbl_bootloader_restore_did")
         )
     return info
 
@@ -4791,10 +4455,7 @@ def can_turnkey_read_patch_flash(
     }
 
     reporter.info(
-        tr(
-            "═══ ШАГ A: ПОЛНЫЙ БЭКАП ШЛЮЗА (Cflash + Uflash + Dflash) ═══",
-            "═══ PHASE A: FULL GATEWAY BACKUP (Cflash + Uflash + Dflash) ═══",
-        )
+        tr("can.workflows.phase_full_gateway_backup_cflash_uflash_dflash")
     )
     try:
         bkp = can_backup(
@@ -4815,10 +4476,7 @@ def can_turnkey_read_patch_flash(
         use_raw_faci = False
         if unlock_engineering_uflash or need_cflash:
             reporter.info(
-                tr(
-                    "═══ ШАГ B: РАЗБЛОКИРОВКА ИНЖЕНЕРНОГО ЗАГРУЗЧИКА UFLASH ═══",
-                    "═══ PHASE B: UNLOCKING ENGINEERING RSA-FREE UFLASH ═══",
-                )
+                tr("can.workflows.phase_b_unlocking_engineering_rsa_free_uflash")
             )
             try:
                 uf_res = can_write_uflash(
@@ -4839,18 +4497,12 @@ def can_turnkey_read_patch_flash(
                 use_raw_faci = True
                 summary["uflash_unlock_skipped"] = str(uf_exc)
                 reporter.warning(
-                    tr(
-                        f"Загрузчик Uflash не может быть изменён ({uf_exc}) — записываем CodeFlash напрямую через FACI.",
-                        f"The Uflash bootloader cannot be modified ({uf_exc}) — programming CodeFlash directly via FACI.",
-                    )
+                    tr("can.workflows.uflash_bootloader_cannot_be_modified_uf_exc", uf_exc=uf_exc)
                 )
 
         if cp_updates:
             reporter.info(
-                tr(
-                    "═══ ШАГ B2: ЗАПИСЬ КЛЮЧЕЙ IKA В DATAFLASH ЧЕРЕЗ FACI ═══",
-                    "═══ PHASE B2: WRITING IKA KEYS TO DATAFLASH VIA FACI ═══",
-                )
+                tr("can.workflows.phase_b2_writing_ika_keys_dataflash_via")
             )
             mod_df, _ = write_dflash_slots(orig_df, cp_updates, reporter=reporter)
             patched_df_path = out_dir / "Dflash_patched.bin"
@@ -4871,10 +4523,7 @@ def can_turnkey_read_patch_flash(
 
         if need_cflash:
             reporter.info(
-                tr(
-                    "═══ ШАГ C: ПАТЧИНГ И ПРОШИВКА CODEFLASH ПО CAN ═══",
-                    "═══ PHASE C: PATCHING & FLASHING CODEFLASH OVER CAN ═══",
-                )
+                tr("can.workflows.phase_c_patching_flashing_codeflash_over_can")
             )
             mod_cf = orig_cf
             applied_descriptions: list[str] = []
@@ -4909,10 +4558,7 @@ def can_turnkey_read_patch_flash(
             left_in_loader = False
 
         reporter.info(
-            tr(
-                "═══ ШАГ D: ФИНАЛЬНАЯ ПРОВЕРКА ШЛЮЗА И ОШИБОК DTC ═══",
-                "═══ PHASE D: FINAL GATEWAY HEALTH & DTC CHECK ═══",
-            )
+            tr("can.workflows.phase_d_final_gateway_health_dtc_check")
         )
         hlth = can_health_check(
             port,
@@ -4966,7 +4612,7 @@ def _uds_security_20103(link: J533CanLink, *, reporter: OperationReporter = NULL
     if seed != 0:
         key = (seed + ZDC_SECURITY_ACCESS_PIN) & 0xFFFFFFFF
         link.request_uds(b"\x27\x04" + key.to_bytes(4, "big"), 0x67, timeout=3.0)
-    reporter.can_log(tr("Доступ безопасности 20103 открыт (0x67)", "SecurityAccess 20103 unlocked (0x67)"))
+    reporter.can_log(tr("can.workflows.securityaccess_20103_unlocked_0x67"))
 
 
 def _uds_write_workshop_fingerprint(link: J533CanLink) -> None:
@@ -5019,10 +4665,9 @@ def can_upload_zdc_datasets(
             if not enabled:
                 raise RuntimeError(
                     tr(
-                        f"Прошивка этого шлюза не разрешает загрузку ZDC #{idx} ({code_name}) по UDS. "
-                        "Используйте «Записать DataFlash целиком…».",
-                        f"This gateway's firmware disables UDS download for ZDC #{idx} ({code_name}). "
-                        "Use “Write the whole DataFlash…” instead.",
+                        "can.workflows.gateways_firmware_disables_uds_download_zdc_idx",
+                        idx=idx,
+                        code_name=code_name,
                     )
                 )
         else:
@@ -5037,26 +4682,27 @@ def can_upload_zdc_datasets(
             if len(full_pay) != len(payload) and int.from_bytes(full_pay[-4:], "little") == zdc_crc32_le(full_pay[:-4]):
                 raise RuntimeError(
                     tr(
-                        f"Прошивка этого шлюза принимает ZDC #{idx} ({code_name}) по UDS длиной {uds_len} Б, "
-                        f"а блок в DataFlash собран под формат {len(full_pay)} Б. Запишите DataFlash через RAM-Loader.",
-                        f"This gateway's firmware expects a {uds_len}-byte UDS image for ZDC #{idx} ({code_name}), "
-                        f"whereas DataFlash holds a {len(full_pay)}-byte block. Write DataFlash via RAM-Loader instead.",
+                        "can.workflows.gateways_firmware_expects_uds_len_byte_uds",
+                        idx=idx,
+                        code_name=code_name,
+                        uds_len=uds_len,
+                        full_pay_count=len(full_pay),
                     )
                 )
             raise ValueError(
                 tr(
-                    f"Блок ZDC #{idx} ({spec_names.get(idx, '')}) имеет неверный CRC-32 (0x{crc_st:08X} != 0x{crc_ca:08X}).",
-                    f"ZDC #{idx} ({spec_names.get(idx, '')}) has invalid CRC-32 (0x{crc_st:08X} != 0x{crc_ca:08X}).",
+                    "can.workflows.zdc_idx_get_has_invalid_crc_32",
+                    idx=idx,
+                    get=spec_names.get(idx, ''),
+                    crc_st=f'{crc_st:08X}',
+                    crc_ca=f'{crc_ca:08X}',
                 )
             )
         to_upload.append((idx, code_name, uds_addr, uds_len, payload))
 
     if not to_upload:
         raise ValueError(
-            tr(
-                "В открытом дампе нет заполненных блоков ZDC для загрузки по CAN.",
-                "No populated ZDC blocks found in the loaded DataFlash to upload over CAN.",
-            )
+            tr("can.workflows.no_populated_zdc_blocks_found_loaded_dataflash")
         )
 
     out_dir = session_dir or (default_session_dir(None, "zdc_upload") if bus is None else None)
@@ -5074,7 +4720,7 @@ def can_upload_zdc_datasets(
     try:
         with J533CanLink(port, interface=interface, bus=bus, log_path=log_path) as link, _uds_session(link):
             _note_hw_fallback(link, result, reporter)
-            reporter.step(1, total_steps, tr("Вход в EOL-сессию (UDS 10 40) и авторизация 20103", "Entering EOLSession (UDS 10 40) & SecurityAccess 20103"))
+            reporter.step(1, total_steps, tr("can.workflows.entering_eolsession_uds_10_40_securityaccess_20103"))
             link.request_uds(b"\x10\x40", 0x50, timeout=3.0)
             _uds_security_20103(link, reporter=reporter)
             _uds_write_workshop_fingerprint(link)
@@ -5086,8 +4732,11 @@ def can_upload_zdc_datasets(
                         pos,
                         total_steps,
                         tr(
-                            f"Передача и проверка CRC-32 ZDC #{idx} ({code}, {uds_len} Б -> 0x{uds_addr:08X})",
-                            f"Uploading & verifying CRC-32 for ZDC #{idx} ({code}, {uds_len} B -> 0x{uds_addr:08X})",
+                            "can.workflows.uploading_verifying_crc_32_zdc_idx_code",
+                            idx=idx,
+                            code=code,
+                            uds_len=uds_len,
+                            uds_addr=f'{uds_addr:08X}',
                         ),
                     )
                     req34 = b"\x34\x00\x44" + uds_addr.to_bytes(4, "big") + uds_len.to_bytes(4, "big")
@@ -5097,14 +4746,12 @@ def can_upload_zdc_datasets(
                         if exc.sid == 0x34 and exc.nrc in (0x31, 0x70):
                             raise RuntimeError(
                                 tr(
-                                    f"Прошивка этого шлюза отклонила загрузку ZDC #{idx} ({code}, 0x{uds_addr:08X}, "
-                                    f"{uds_len} Б) по UDS (7F 34 {exc.nrc:02X}) — в этой версии ПО таблица адресов/размеров "
-                                    "ZDC отличается. Прочитайте память блока целиком (чтобы программа взяла таблицу ZDC из "
-                                    "его Cflash.bin) или запишите параметрию через «Записать DataFlash целиком…».",
-                                    f"This gateway's firmware rejected the UDS download of ZDC #{idx} ({code}, "
-                                    f"0x{uds_addr:08X}, {uds_len} B) with 7F 34 {exc.nrc:02X} — its ZDC address/size table "
-                                    "differs from standard. Read the full ECU memory first (so ContiTool takes the ZDC map "
-                                    "from its Cflash.bin) or write the dataset via “Write the whole DataFlash…”.",
+                                    "can.workflows.gateways_firmware_rejected_uds_download_zdc_idx",
+                                    idx=idx,
+                                    code=code,
+                                    uds_addr=f'{uds_addr:08X}',
+                                    uds_len=uds_len,
+                                    nrc=f'{exc.nrc:02X}',
                                 )
                             ) from exc
                         raise
@@ -5135,8 +4782,10 @@ def can_upload_zdc_datasets(
                                 err_hex = r_poll[5:7].hex().upper() if len(r_poll) >= 7 else r_poll.hex().upper()
                                 raise RuntimeError(
                                     tr(
-                                        f"Шлюз отклонил CRC-32 блока ZDC #{idx} ({code}) при проверке 02EF (статус {err_hex})",
-                                        f"Gateway CheckMemory 02EF rejected CRC-32 for ZDC #{idx} ({code}) (status {err_hex})",
+                                        "can.workflows.gateway_checkmemory_02ef_rejected_crc_32_zdc",
+                                        idx=idx,
+                                        code=code,
+                                        err_hex=err_hex,
                                     )
                                 )
                             break
@@ -5145,7 +4794,11 @@ def can_upload_zdc_datasets(
                         raise TimeoutError(f"CheckMemory routine 0x02EF timed out in status 0x01 for ZDC #{idx}")
 
                     result["uploaded_blocks"].append({"idx": idx, "code": code, "uds_addr": f"0x{uds_addr:08X}", "size": uds_len})
-                    reporter.info(tr(f"ZDC #{idx} ({code}) принят, проверен 02EF (FFFF) и сохранён в DataFlash", f"ZDC #{idx} ({code}) accepted, verified by 02EF (FFFF), and committed to DataFlash"))
+                    reporter.info(tr(
+                        "can.workflows.zdc_idx_code_accepted_verified_02ef_ffff",
+                        idx=idx,
+                        code=code,
+                    ))
                     reporter.progress(12 + int(76 * (pos - 1) / len(to_upload)), 100)
 
             if write_passport:
@@ -5157,7 +4810,11 @@ def can_upload_zdc_datasets(
                 reporter.step(
                     len(to_upload) + 2,
                     total_steps,
-                    tr(f"Фиксация паспорта датасета F1A0={pn_str} / F1A1={ver_str}", f"Sealing dataset passport F1A0={pn_str} / F1A1={ver_str}"),
+                    tr(
+                        "can.workflows.sealing_dataset_passport_f1a0_pn_str_f1a1",
+                        pn_str=pn_str,
+                        ver_str=ver_str,
+                    ),
                 )
                 link.request_uds(b"\x2E\xF1\xA0" + pn_str.encode("ascii").ljust(11, b" "), 0x6E, timeout=5.0, allow_pending=True)
                 link.request_uds(b"\x2E\xF1\xA1" + ver_str.encode("ascii"), 0x6E, timeout=5.0, allow_pending=True)
@@ -5169,7 +4826,9 @@ def can_upload_zdc_datasets(
             # Each uploaded block is used only with its enable bit in 0x0600 set; a coding change restarts the gateway.
             result["auto_coding"] = _sync_coding_for_zdc(link, dflash_bytes, [u[0] for u in to_upload], reporter)
             if reset_after and "after" not in result["auto_coding"]:
-                reporter.step(total_steps, total_steps, tr("Перезагрузка шлюза для применения датасета (UDS 11 02)", "Resetting gateway to reload dataset tables (UDS 11 02)"))
+                reporter.step(total_steps, total_steps, tr(
+                    "can.workflows.resetting_gateway_reload_dataset_tables_uds_11",
+                ))
                 try:
                     link.request_uds(b"\x11\x02", 0x51, timeout=2.0, allow_pending=True, resend=False)
                 except LINK_ERRORS:
@@ -5184,8 +4843,8 @@ def can_upload_zdc_datasets(
             reporter.progress(100, 100)
             reporter.success(
                 tr(
-                    f"Параметрия ZDC успешно загружена по CAN (блоков: {len(to_upload)})!",
-                    f"ZDC parameterization uploaded over CAN ({len(to_upload)} block(s))!",
+                    "can.workflows.zdc_parameterization_uploaded_over_can_upload_count",
+                    to_upload_count=len(to_upload),
                 )
             )
         return result
@@ -5218,10 +4877,7 @@ def can_learn_mfl_button(
         reporter.step(
             1,
             2,
-            tr(
-                "Опрос шины LIN рулевого колеса (DID 0x1F07 / 0x1F19)…",
-                "Connecting to steering-wheel LIN monitor (DID 0x1F07 / 0x1F19)…",
-            ),
+            tr("can.workflows.connecting_steering_wheel_lin_monitor_did_0x1f07"),
         )
         link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
 
@@ -5240,10 +4896,7 @@ def can_learn_mfl_button(
         reporter.step(
             2,
             2,
-            tr(
-                "Нажмите желаемую кнопку на руле в течение 12 секунд…",
-                "Press the desired steering-wheel button within 12 seconds…",
-            ),
+            tr("can.workflows.press_desired_steering_wheel_button_within_12"),
         )
 
         # If a button was already held at startup, wait briefly for release first
@@ -5262,11 +4915,13 @@ def can_learn_mfl_button(
                     released = True
             elif kc1 != 0 or kc2 != 0:
                 code = kc1 if kc1 != 0 else kc2
-                ru, en = preset_labels.get(code, (f"Кнопка MFL 0x{code:02X}", f"MFL key 0x{code:02X}"))
+                labels = preset_labels.get(code)
+                ru, en = labels or source_pair("common.mfl_key", code=f"{code:02X}")
                 reporter.success(
                     tr(
-                        f"Поймана кнопка руля: 0x{code:02X} ({ru})",
-                        f"Captured steering-wheel button: 0x{code:02X} ({en})",
+                        "can.workflows.captured_steering_wheel_button_0x_code_value",
+                        code=f'{code:02X}',
+                        value=localized(ru, en) if labels else tr("common.mfl_key", code=f"{code:02X}"),
                     )
                 )
                 return {
@@ -5285,12 +4940,7 @@ def can_learn_mfl_button(
                     gra = link.request_uds(b"\x22\x1F\x19", 0x62, timeout=1.5)[3:]
                     if len(gra) >= 4 and _gra_button_signature(gra) != gra_base_sig:
                         reporter.warning(
-                            tr(
-                                "Обнаружено нажатие кнопки круиз-контроля / Travel Assist (кадр GRA_Neu LIN 0x0F). "
-                                "Эта линия не передаёт MFL_Tastencode в координатор профилей FPA — выберите мультимедийную/функциональную кнопку (Голос, VIEW, Ассистенты, Обогрев).",
-                                "Detected a cruise-control / Travel Assist button press (GRA_Neu LIN 0x0F). "
-                                "This line does not send an MFL_Tastencode to the FPA profile coordinator — choose a media/function key (Voice, VIEW, Assistants, Heater).",
-                            )
+                            tr("can.workflows.detected_cruise_control_travel_assist_button_press")
                         )
                         return {
                             "captured": False,
@@ -5305,7 +4955,7 @@ def can_learn_mfl_button(
             if bus is None:
                 time.sleep(0.06)
 
-    reporter.warning(tr("Время ожидания нажатия кнопки на руле истекло.", "Timed out waiting for a steering-wheel button press."))
+    reporter.warning(tr("can.workflows.timed_out_waiting_steering_wheel_button_press"))
     return {
         "captured": False,
         "keycode": None,
@@ -5345,7 +4995,7 @@ def can_read_gateway_coding(
 ) -> dict[str, Any]:
     """Read 30-byte Gateway Long Coding (`UDS 22 06 00`)."""
     with J533CanLink(port, interface=interface, bus=bus) as link:
-        reporter.step(1, 1, tr("Чтение кодировки шлюза (UDS 22 06 00)", "Reading gateway coding (UDS 22 06 00)"))
+        reporter.step(1, 1, tr("can.workflows.reading_gateway_coding_uds_22_06_00"))
         link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
         raw = link.request_uds(b"\x22\x06\x00", 0x62, timeout=2.0)[3:]
         if len(raw) != 30:
@@ -5364,20 +5014,20 @@ def can_write_gateway_coding(
 ) -> dict[str, Any]:
     """Write and verify 30-byte Gateway Long Coding (`UDS 2E 06 00`) with workshop fingerprint (`F198`/`F199`)."""
     if len(coding30) != 30:
-        raise ValueError(tr(f"Кодировка 0x0600 должна содержать 30 байт, получено {len(coding30)} Б", f"Gateway coding 0x0600 must be 30 bytes, got {len(coding30)} B"))
+        raise ValueError(tr(
+            "can.workflows.gateway_coding_0x0600_must_be_30_bytes",
+            coding30_count=len(coding30),
+        ))
     with J533CanLink(port, interface=interface, bus=bus) as link:
-        reporter.step(1, 2, tr("Запись кодировки шлюза (UDS 2E 06 00)", "Writing gateway coding (UDS 2E 06 00)"))
+        reporter.step(1, 2, tr("can.workflows.writing_gateway_coding_uds_2e_06_00"))
         link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
         _uds_write_workshop_fingerprint(link)
         link.request_uds(b"\x2E\x06\x00" + bytes(coding30), 0x6E, timeout=5.0, allow_pending=True)
-        reporter.step(2, 2, tr("Контрольное чтение кодировки (UDS 22 06 00)", "Verifying gateway coding (UDS 22 06 00)"))
+        reporter.step(2, 2, tr("can.workflows.verifying_gateway_coding_uds_22_06_00"))
         verify = link.request_uds(b"\x22\x06\x00", 0x62, timeout=2.0)[3:]
         if verify != bytes(coding30):
             raise RuntimeError(
-                tr(
-                    f"Проверка кодировки 0x0600 не совпала: {verify.hex().upper()}",
-                    f"Coding 0x0600 readback mismatch: {verify.hex().upper()}",
-                )
+                tr("can.workflows.coding_0x0600_readback_mismatch_verify", verify=verify.hex().upper())
             )
-        reporter.success(tr("Кодировка шлюза 0x0600 записана и проверена!", "Gateway coding 0x0600 written and verified!"))
+        reporter.success(tr("can.workflows.gateway_coding_0x0600_written_verified"))
         return {"coding": verify, "coding_hex": verify.hex().upper()}

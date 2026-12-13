@@ -40,6 +40,7 @@ Drive2 = "https://www.drive2.ru/users/perkthefox/"
 
 [project.scripts]
 contitool = "contitool.cli.main:main"
+contitool-i18n = "contitool.localization.__main__:main"
 
 [project.gui-scripts]
 contitool-gui = "contitool.gui.app:run_gui"
@@ -48,6 +49,7 @@ contitool-gui = "contitool.gui.app:run_gui"
 where = ["src"]
 
 [tool.setuptools.package-data]
+"contitool" = ["locales/*.json"]
 "contitool.gui" = ["assets/*.qss", "assets/*.svg", "assets/*.webp"]
 
 [tool.pytest.ini_options]
