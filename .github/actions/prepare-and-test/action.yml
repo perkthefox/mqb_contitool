@@ -22,16 +22,31 @@ runs:
       if: runner.os == 'Linux'
       shell: bash
       run: |
+        package_installed() {
+          dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'ok installed'
+        }
         missing=()
-        for package in libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1; do
-          if ! dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'ok installed'; then
-            missing+=("$package")
-          fi
+        for package in libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1 fonts-dejavu-core; do
+          package_installed "$package" || missing+=("$package")
         done
-        if (( ${#missing[@]} )); then
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends "${missing[@]}"
+        # QtCore needs GLib even in offscreen mode. The runtime package
+        # changed names with the time64 transition.
+        glib_missing=false
+        if ! package_installed libglib2.0-0t64 && ! package_installed libglib2.0-0; then
+          glib_missing=true
         fi
+        if (( ${#missing[@]} == 0 )) && [[ "$glib_missing" == false ]]; then
+          exit 0
+        fi
+        sudo apt-get update -qq
+        if [[ "$glib_missing" == true ]]; then
+          if apt-cache show libglib2.0-0t64 >/dev/null 2>&1; then
+            missing+=(libglib2.0-0t64)
+          else
+            missing+=(libglib2.0-0)
+          fi
+        fi
+        sudo apt-get install -y --no-install-recommends "${missing[@]}"
 
     - name: Install dependencies
       shell: bash
