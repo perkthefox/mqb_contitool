@@ -601,6 +601,7 @@ class MrrScreen(UnitScreen):
         self._swap_points_table = None
         self._btn_swap_points = None
         self._swap_points_count = 0
+        self._xcp_gate_unsupported = False
 
     def _unit_folder_name(self) -> str:
         hw_pn = str(self._passport.get("hw_part_number") or self._passport.get("part_number") or "")
@@ -659,6 +660,7 @@ class MrrScreen(UnitScreen):
                 "hw_version": ecu.hw_version,
                 "fazit": ecu.fazit,
                 "system_name": ecu.system_name,
+                "asam_odx": ecu.did_value("F19E"),
                 "vin": ecu.vin,
             }
             self._profile = mrr_detect_profile(self._passport)
@@ -813,7 +815,17 @@ class MrrScreen(UnitScreen):
     def _can_enabled(self) -> bool:
         return bool(self.conn.ready and not self.conn.busy_reason() and not self.runner.is_busy)
 
+    def _is_xcp_gate_unsupported(self) -> bool:
+        if getattr(self, "_xcp_gate_unsupported", False):
+            return True
+        pp = getattr(self, "_passport", None)
+        if isinstance(pp, dict) and pp:
+            return mrr_support_info(pp).get("xcp_supported") is False
+        return False
+
     def _xcp_available(self) -> bool:
+        if MrrScreen._is_xcp_gate_unsupported(self):
+            return False
         iface = self.conn.interface or "slcan"
         if self._via_gateway:
             return bool(self._gateway_bridge) and iface in (*BRIDGE_NATIVE_INTERFACES, "dpdu")
@@ -1158,6 +1170,8 @@ class MrrScreen(UnitScreen):
         if "xcp_gate_enabled" in st:
             xg_txt = tr("ui.mrr.open") if st["xcp_gate_enabled"] else tr("ui.mrr.closed")
             xg_tone = "ok" if st["xcp_gate_enabled"] else "muted"
+        elif self._is_xcp_gate_unsupported():
+            xg_txt, xg_tone = tr("ui.mrr.absent"), "warn"
         else:
             xg_txt, xg_tone = "—", "muted"
         self.ledger.addWidget(ledger_row("XcpGate (0902)", xg_txt, xg_tone))
@@ -3096,6 +3110,10 @@ class MrrScreen(UnitScreen):
             self._dflash_fee = dict(res["dflash_fee"])
         if isinstance(res.get("sram_mirrors"), dict) and res["sram_mirrors"]:
             self._sram_mirrors = dict(res["sram_mirrors"])
+        if res.get("xcp_gate_unsupported"):
+            self._xcp_gate_unsupported = True
+        elif res.get("ika_hex") or (isinstance(res.get("status"), dict) and "xcp_gate_enabled" in res["status"]):
+            self._xcp_gate_unsupported = False
 
     def action_smart_poll(self) -> None:
         if self._xcp_available():

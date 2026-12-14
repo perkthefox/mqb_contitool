@@ -213,10 +213,13 @@ class EcuFoundDialog(Dialog):
             via_gw = bool(ident.get("via_gateway", False))
             gw_br = bool(ident.get("gateway_bridge", ident.get("bridge_available", False)))
             caps = set(ident.get("capabilities") or ())
-            xcp_ok = (not via_gw and (conn.interface in BRIDGE_NATIVE_INTERFACES or "memory" in caps)) or (
-                via_gw and gw_br
+            mrr_sup = slave_support_info("mrr", ident.get("ident") or []) or {}
+            xcp_supported = bool(mrr_sup.get("xcp_supported", True))
+            xcp_ok = xcp_supported and (
+                (not via_gw and (conn.interface in BRIDGE_NATIVE_INTERFACES or "memory" in caps))
+                or (via_gw and gw_br)
             )
-            if mem_unavail and not xcp_ok:
+            if mem_unavail and not xcp_ok and mem_unavail != support_warning:
                 info_box = Callout("info")
                 info_box.label.setText(mem_unavail)
                 self.body.addWidget(info_box)

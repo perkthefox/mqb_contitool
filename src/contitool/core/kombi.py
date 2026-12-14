@@ -323,11 +323,15 @@ KOMBI_VERIFIED_PART_NUMBERS: tuple[str, ...] = (
 def kombi_derive_secdata_addresses(
     phys_table_addr: int,
     eel_ids: dict[int, int] | None = None,
+    *,
+    n_blocks: int | None = None,
 ) -> dict[str, Any]:
     """Derive exact V850E2 `.secdata` RAM mirror & LF coil buffer addresses from `.EEL_Data` (`phys_table_addr`, returned by `22 FE30`)."""
     eids = eel_ids or EEL_KOMBI_0310_IDS
-    n_blocks = len(eids)
-    eel_data_sz = 0x26C if n_blocks >= 132 else 0x268
+    eff_n_blocks = int(n_blocks) if (n_blocks is not None and int(n_blocks) > 0) else len(eids)
+    # GHS `.EEL_Data` = 0x164 B state + (eff_n_blocks x u16 physical word offsets), 4-byte aligned:
+    #   130 blocks -> 0x268 (SW 2210), 132 blocks -> 0x26C (SW 0310/0312), 134 blocks -> 0x270 (SW 4191).
+    eel_data_sz = (0x164 + 2 * max(130, eff_n_blocks) + 3) & ~3
     if int(phys_table_addr) >= 0xFEDF0000:
         secdata_base = KOMBI_2220_SECDATA_SCAN_RANGE[0]
     else:
@@ -351,6 +355,28 @@ def kombi_derive_secdata_addresses(
             "ram_fd11_state_addr": secdata_base + 0x8A1,
             "eel68_kessy_payload_offset": 0x3F,
             "secdata_scan_range": (secdata_base, secdata_base + 0x8B8),
+            "secdata_derived": True,
+        }
+    if eff_n_blocks >= 134:
+        # Verified on 3 MB V850E2 SW 4191 (5G1 920 791/A/B, 5G1 920 895/985 B; GHS .secinfo @ 0x12C564..0x12C5F0, .secdata = 0x944 B):
+        # full 126 B EEL 0x0068 RAM mirror at +0x19C..+0x21B shifts EEL 0x0067 (+0x21C), Slot A/B (+0x494/+0x4B4), and S0/flag (+0x56C/+0x5A1).
+        return {
+            "ram_eel_phys_table_addr": int(phys_table_addr),
+            "ram_eel69_addr": secdata_base + 0x100,
+            "ram_odo_mirror_addr": secdata_base + 0x170,
+            "ram_eel65_addr": secdata_base + 0x17C,
+            "ram_eel68_addr": secdata_base + 0x19C,
+            "ram_immo_mode_addr": secdata_base + 0x1E5,
+            "ram_eel67_addr": secdata_base + 0x21C,
+            "ram_slot_a_addr": secdata_base + 0x494,
+            "ram_slot_b_addr": secdata_base + 0x4B4,
+            "ram_recog_state_addr": secdata_base + 0x509,
+            "ram_s0_addr": secdata_base + 0x56C,
+            "ram_slots_flag_addr": secdata_base + 0x5A1,
+            "ram_fd11_state_addr": secdata_base + 0x925,
+            "ram_level_addr": secdata_base + 0x938,
+            "eel68_kessy_payload_offset": 0x4B,
+            "secdata_scan_range": (secdata_base, secdata_base + 0x944),
             "secdata_derived": True,
         }
     return {

@@ -1800,7 +1800,13 @@ def _discover_live_kombi_eel_layout(
     valid_phys = 0xFEDC0000 <= phys_table_addr <= 0xFEDFFFFF
     if valid_phys:
         prof["ram_eel_phys_table_addr"] = phys_table_addr
-        prof.update(kombi_derive_secdata_addresses(phys_table_addr, prof.get("eel_ids")))
+        prof.update(
+            kombi_derive_secdata_addresses(
+                phys_table_addr,
+                prof.get("eel_ids"),
+                n_blocks=n_blocks if 64 <= n_blocks <= 200 else None,
+            )
+        )
         _save_discovered_kombi_layout(link, prof)
     if not (64 <= n_blocks <= 200 and 0x00008000 <= desc_table_addr <= 0x002F0000):
         return
@@ -3895,10 +3901,22 @@ def kombi_extract_live_s0_s1_from_coil(
             "recog_state": last_recog_state,
         }
 
-    # Fast check 0: Check EEL 0x0069 via NvM 0x4E (+ delta) staging reload before touching immo_mode
+    # Fast check 0: Auto-fetch expected CRC-32(Slot A/B) from EEL 0x0068 when not pre-loaded, then check EEL 0x0069 via NvM 0x4E (+ delta)
     with contextlib.suppress(Exception):
         if "nvm_block_delta" not in prof:
             _discover_kombi_nvm_block_delta(link, prof, reporter=reporter)
+        if expected_crc_a_le is None or expected_crc_b_le is None:
+            nvm_68 = _kombi_nvm_block_for_eel(prof, 0x0068)
+            if kombi_nvm_reload_block(link, nvm_68):
+                staged_68 = fpke_read_memory_0x23(link, staging_addr, 75, timeout=2.0)
+                if len(staged_68) >= 0x3E:
+                    live_crc_a = staged_68[0x36:0x3A]
+                    live_crc_b = staged_68[0x3A:0x3E]
+                    if live_crc_a not in (b"\x00" * 4, b"\xff" * 4) and live_crc_b not in (b"\x00" * 4, b"\xff" * 4):
+                        if expected_crc_a_le is None:
+                            expected_crc_a_le = live_crc_a
+                        if expected_crc_b_le is None:
+                            expected_crc_b_le = live_crc_b
         nvm_69 = _kombi_nvm_block_for_eel(prof, 0x0069)
         if kombi_nvm_reload_block(link, nvm_69):
             staged_69 = fpke_read_memory_0x23(link, staging_addr, 32, timeout=2.0)

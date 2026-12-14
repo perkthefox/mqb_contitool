@@ -1376,6 +1376,7 @@ def mrr_support_info(
         return {
             "verified": True,
             "bosch_family": True,
+            "xcp_supported": True,
             "part_number": "",
             "sw_version": "",
             "warning": None,
@@ -1390,6 +1391,7 @@ def mrr_support_info(
         return {
             "verified": True,
             "bosch_family": True,
+            "xcp_supported": True,
             "part_number": pn,
             "sw_version": sw or str(prof.get("sw") or ""),
             "warning": None,
@@ -1408,6 +1410,14 @@ def mrr_support_info(
         or asam.startswith(("EV_ACCBOSCHVW48", "EV_ACCBOSCHVW416", "EV_ACCBOSCHVW372", "EV_ACCMRRBOSCHVW372"))
     )
 
+    is_vw372 = bosch_family and (
+        prof.get("family") == "MRR1Plus"
+        or asam.startswith(("EV_ACCBOSCHVW372", "EV_ACCMRRBOSCHVW372"))
+    )
+    sw_norm = "".join(sw.split())
+    early_vw372_no_xcp = bool(is_vw372 and sw_norm.isdigit() and int(sw_norm) < 400)
+    xcp_supported = bool(bosch_family and not early_vw372_no_xcp)
+
     recs = mrr_recommended_frf_upgrades(p, sw_version=sw, part_number=pn) if bosch_family else []
     disp_sw = str(p.get("sw_version") or p.get("F189") or sw).strip() if alien_platform else sw
     unit_fallback = asam or sys_name or "13 ACC"
@@ -1416,7 +1426,13 @@ def mrr_support_info(
         if pn and disp_sw
         else pn or (tr("common.software_with_version", sw=disp_sw) if disp_sw else unit_fallback)
     )
-    if bosch_family:
+    if early_vw372_no_xcp:
+        warning = tr("core.mrr.unit_early_vw372_no_xcp_gate", unit_id=unit_id)
+        tone = "warn"
+    elif is_vw372:
+        warning = tr("core.mrr.unit_vw372_mrr1plus_read_only_xcp", unit_id=unit_id)
+        tone = "info"
+    elif bosch_family:
         warning = tr(
             "core.mrr.unit_unit_id_not_officially_supported_cp",
             unit_id=unit_id,
@@ -1436,6 +1452,7 @@ def mrr_support_info(
     return {
         "verified": False,
         "bosch_family": bosch_family,
+        "xcp_supported": xcp_supported,
         "part_number": pn,
         "sw_version": sw,
         "warning": warning,

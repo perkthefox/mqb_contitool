@@ -1,5 +1,26 @@
 # Changelog / История изменений
 
+## 2.3.0-rc30 — 2026-12-14
+
+> [!IMPORTANT]
+> **RC30** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC30** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC29
+
+- **Адаптеры `D-PDU` (`VAS 6154 / VNCI`) и запуск операций.** Исправлено исключение `TypeError: LogEntry.__init__() missing 1 required positional argument: 'timestamp'` при старте любой операции с адаптерами `D-PDU` / `VNCI` ([#344](https://github.com/perkthefox/mqb_contitool/issues/344) · [#345](https://github.com/perkthefox/mqb_contitool/issues/345) · [#346](https://github.com/perkthefox/mqb_contitool/issues/346)).
+- **Освобождение сессии `D-PDU` после работы с `17 FPK_E` через шлюз `J533`.** Исправлена утечка соединения `FpkeCanLink` в `_managed_fpke_session`, когда уровень доступа 8 уже был открыт по UDS без запуска RAM-моста: сессия `D-PDU` теперь гарантированно освобождается после завершения или ошибки чтения, устраняя блокировку `The D-PDU adapter is busy with another operation` при последующем опросе `09 BCM` и проверке связи ([#347](https://github.com/perkthefox/mqb_contitool/issues/347) · [#348](https://github.com/perkthefox/mqb_contitool/issues/348) · [#349](https://github.com/perkthefox/mqb_contitool/issues/349)).
+- **Извлечение `S0 / S1` из ОЗУ и обучение ключей на 134-блочных панелях `17 Kombi / AID Gen 1` (`ПО 4191`).** По таблице секций `GHS .secinfo` прошивки `SW 4191` (`5G1 920 791 / A / B`, `5G1 920 895 / 985 B`) уточнены размер `.EEL_Data` (`0x270`) и раскладка `.secdata` (`0x944 Б`: полное 126-байтное зеркало `EEL 0x0068`, смещения `Slot A/B`, `S0 || S1` и `slots_flag`), а также добавлено авточтение `CRC-32(Slot A/B)` из `EEL 0x0068`, если дамп `Dflash.bin` не был открыт заранее ([#342](https://github.com/perkthefox/mqb_contitool/issues/342)).
+- **Ранние радары `13 ACC MRR1Plus` (`EV_ACCMRRBoschVW372` до `ПО 0400`).** Блоки без канала `DID 0x0902 (XcpGate)` в прошивке (например, `5Q0 907 572 D` `ПО 0304`) сразу классифицируются как работающие только по чистому `UDS`, открываются без ошибки `7F 2E 31` и отображают точное пояснение о необходимости обновления ПО радара через ODIS-E до `0400+` для доступа по `XCP` ([#343](https://github.com/perkthefox/mqb_contitool/issues/343)).
+
+### 🇬🇧 Changes since RC29
+
+- **`D-PDU` (`VAS 6154 / VNCI`) Adapters & Operation Start.** Fixed `TypeError: LogEntry.__init__() missing 1 required positional argument: 'timestamp'` raised when starting any GUI operation with a `D-PDU` or `VNCI` adapter selected ([#344](https://github.com/perkthefox/mqb_contitool/issues/344) · [#345](https://github.com/perkthefox/mqb_contitool/issues/345) · [#346](https://github.com/perkthefox/mqb_contitool/issues/346)).
+- **`D-PDU` Session Release after `17 FPK_E` Gateway UDS Operations.** Fixed an `FpkeCanLink` leak in `_managed_fpke_session` when vendor level 8 was already active over `J533` UDS without starting the RAM bridge, preventing `The D-PDU adapter is busy with another operation` on subsequent `09 BCM` operations and connection checks ([#347](https://github.com/perkthefox/mqb_contitool/issues/347) · [#348](https://github.com/perkthefox/mqb_contitool/issues/348) · [#349](https://github.com/perkthefox/mqb_contitool/issues/349)).
+- **RAM `S0 / S1` Extraction & Key Learning on 134-Block `17 Kombi / AID Gen 1` (`SW 4191`).** Added exact `GHS .secinfo` `.EEL_Data` (`0x270`) and `.secdata` (`0x944 B`) offsets for 134-block V850E2 `SW 4191` clusters (`5G1 920 791 / A / B`, `5G1 920 895 / 985 B`) and automatic `CRC-32(Slot A/B)` lookup from `EEL 0x0068` when no `Dflash.bin` dump is pre-loaded ([#342](https://github.com/perkthefox/mqb_contitool/issues/342)).
+- **Early `13 ACC MRR1Plus` Radars (`EV_ACCMRRBoschVW372` prior to `SW 0400`).** Units whose firmware predates `DID 0x0902 (XcpGate)` (such as `5Q0 907 572 D` `SW 0304`) are now classified as pure-`UDS` (`XCP` unavailable), open directly over `UDS` without hitting `7F 2E 31`, and explain that an ODIS-E update to `SW 0400+` is required for `XCP` memory access ([#343](https://github.com/perkthefox/mqb_contitool/issues/343)).
+
 ## 2.3.0-rc29 — 2026-12-14
 
 > [!IMPORTANT]

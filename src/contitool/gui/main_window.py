@@ -585,7 +585,9 @@ class MainWindow(QMainWindow):
     def _on_operation_started(self, title: str = "") -> None:
         self._ensure_console_visible(title)
         if self.conn.ready and self.conn.is_vnci:
-            self.runner.log_added.emit(LogEntry(level="warning", message=tr("common.vnci_instability_warning")))
+            self.runner.log_added.emit(
+                LogEntry(timestamp=time.time(), level="warning", message=tr("common.vnci_instability_warning"))
+            )
 
     # ────────────────────────────── loading ──────────────────────────────
     @staticmethod
@@ -1380,11 +1382,14 @@ class MainWindow(QMainWindow):
         gw_br = bool(ident.get("gateway_bridge", ident.get("bridge_available", False)))
         gw_ch = 2 if ident.get("gateway_channel") is None else int(ident["gateway_channel"])
         caps = set(ident.get("capabilities") or ())
-        # On direct bench CAN, read full XCP keys + DFLASH0 automatically; via a vehicle gateway, open over pure UDS
-        # first (matching 09 BCM) so opening the screen never interrupts other vehicle buses without explicit confirmation.
-        xcp_on_open = (not via_gw) and (iface in BRIDGE_NATIVE_INTERFACES or "memory" in caps)
-
         ident_list = list(ident.get("ident") or [])
+        from contitool.core.mrr import mrr_support_info
+
+        mrr_sup = mrr_support_info(ident_list) if ident_list else {}
+        xcp_supported = bool(mrr_sup.get("xcp_supported", True))
+        # On direct bench CAN, read full XCP keys + DFLASH0 automatically; via a vehicle gateway (or on early VW372
+        # firmware without DID 0x0902 XcpGate), open over pure UDS directly.
+        xcp_on_open = (not via_gw) and xcp_supported and (iface in BRIDGE_NATIVE_INTERFACES or "memory" in caps)
         mrr_unit = unit_of_ident(ident_list)
         if mrr_unit == "unknown":
             vals = {i.get("did"): i.get("value", "") for i in ident_list}
@@ -1414,6 +1419,7 @@ class MainWindow(QMainWindow):
                 except Exception as exc:  # noqa: BLE001
                     if ident.get("officially_supported", True):
                         raise
+                    exc_text = str(exc)
                     rep.warning(
                         tr("ui.main_window.xcp_memory_read_failed_exc_falling_back", exc=exc)
                     )
@@ -1425,6 +1431,9 @@ class MainWindow(QMainWindow):
                         gateway_channel=gw_ch,
                         reporter=rep,
                     )
+                    if "0x0902" in exc_text:
+                        st_res["xcp_gate_unsupported"] = True
+                        st_res["xcp_unavailable_reason"] = exc_text
                     st_res["session_dir"] = str(s_dir)
                     s_dir.mkdir(parents=True, exist_ok=True)
                     (s_dir / "mrr_read_report.json").write_text(

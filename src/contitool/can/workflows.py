@@ -1666,7 +1666,11 @@ def can_identify(
             result["diag_addr"] = "13"
             result["uds_tx_id"] = f"0x{MRR_UDS_TX_ID:03X}"
             result["uds_rx_id"] = f"0x{MRR_UDS_RX_ID:03X}"
-            if not direct_raw_ok:
+            sup = ars4b_support_info(result["ident"]) if is_ars4b else mrr_support_info(result["ident"])
+            if not is_ars4b and sup.get("xcp_supported") is False:
+                result["capabilities"] = ["uds", "dtc", "terminal"]
+                result["memory_unavailable_reason"] = sup["warning"]
+            elif not direct_raw_ok:
                 result["capabilities"] = ["uds", "dtc", "terminal"]
                 result["memory_unavailable_reason"] = (
                     tr("can.workflows.29_bit_continental_ars4b_radar_xcp_operations")
@@ -1675,7 +1679,6 @@ def can_identify(
                 )
             else:
                 result["capabilities"] = ["uds", "memory", "dtc", "terminal"]
-            sup = ars4b_support_info(result["ident"]) if is_ars4b else mrr_support_info(result["ident"])
             result["officially_supported"] = bool(sup["verified"])
             if sup["warning"]:
                 result["support_warning"] = sup["warning"]

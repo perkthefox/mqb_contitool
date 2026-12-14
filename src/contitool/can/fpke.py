@@ -2256,6 +2256,7 @@ def _managed_fpke_session(
     burst_profile: str | None = None
     probe = FpkeCanLink(port, interface=interface, log_path=log_path, bus=bus, via_gateway=True, sw_profile=norm_sw)
     probe._fallback_sw_profile = norm_fb
+    keep_probe_open = False
     try:
         already_l8 = False
         try:
@@ -2266,6 +2267,9 @@ def _managed_fpke_session(
             reporter.info(
                 tr("can.fpke.vendor_level_8_already_active_running_directly")
             )
+            if keep_open:
+                set_active_fpke_link(probe)
+                keep_probe_open = True
             yield probe, False
             return
 
@@ -2282,7 +2286,7 @@ def _managed_fpke_session(
                 )
             )
     finally:
-        if not probe.level8_active:
+        if not keep_probe_open and not probe.is_closed:
             probe.close()
     if gateway_sends_stream and burst_profile is None:
         raise RuntimeError(

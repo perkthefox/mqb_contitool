@@ -580,6 +580,9 @@ def _apply_slave_support(ecu: DiscoveredEcu) -> DiscoveredEcu:
         if ecu.kind in ("fpke", "kombi") and sup.get("non_continental"):
             ecu.capabilities = tuple(cap for cap in ecu.capabilities if cap not in ("memory", "bridge_memory"))
             ecu.memory_unavailable_reason = ecu.support_warning
+        elif ecu.kind == "mrr" and sup.get("xcp_supported") is False:
+            ecu.capabilities = tuple(cap for cap in ecu.capabilities if cap not in ("memory", "bridge_memory"))
+            ecu.memory_unavailable_reason = ecu.support_warning
     return ecu
 
 
