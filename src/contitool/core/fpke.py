@@ -296,12 +296,12 @@ def aes128_ecb_decrypt(key: bytes, ciphertext: bytes) -> bytes:
 # 10-byte ROM constant for `2E 02E1` MAC block (SW 1703 `0x19D1D8`, SW 83A `0x196E68`)
 FPKE_02E1_C10 = bytes.fromhex("01020304050607080910")
 
-# 16-byte ROM constant C16 (FPK_E `0x19DA90`) for FFB radio channel secret: `K_ffb = AES128_ECB_ENC(K_c, C16)`
-FPKE_FFB_C16 = bytes.fromhex("e7ad3585e2f937e81c75df6e47f11a71")
+# 16-byte ROM constant C16 (FPK_E 83A `0x00197720` / V850E2 Kombi 8V0 `0x0020BD50`) for FFB radio channel secret: `K_ffb = AES128_ECB_ENC(K_c, C16)`
+FPKE_FFB_C16 = bytes.fromhex("5837cfd1731411120286804d2facaffe")
 
 
 def fpke_derive_k_ffb(kc: bytes | str) -> bytes:
-    """Derive 16-byte FFB remote key radio-channel secret `K_ffb = AES128_ECB_ENC(K_c, C16)` (`FPK_E` ROM `0x19DA90`)."""
+    """Derive 16-byte FFB remote key radio-channel secret `K_ffb = AES128_ECB_ENC(K_c, C16)` (`FPK_E` ROM `0x00197720`)."""
     if isinstance(kc, (bytes, bytearray, memoryview)):
         raw = bytes(kc)
     else:

@@ -398,7 +398,7 @@ def _add_instrument_fields(
         badge_text="AES_Kc(C16)" if cur_k_ffb else tr("ui.cluster.protection.no_k_c"),
         badge_tone="ok" if cur_k_ffb else "muted",
         trailing=(btn_cp_keys_kffb,),
-        tip="K_ffb = AES128_ECB_ENC(K_c, C16 @ 0x19DA90: e7ad3585e2f937e81c75df6e47f11a71)",
+        tip="K_ffb = AES128_ECB_ENC(K_c, C16 @ 0x197720: 5837cfd1731411120286804d2facaffe)",
     )
     sec_odo.body.addWidget(c_keys_kffb)
     lay.addWidget(sec_odo)

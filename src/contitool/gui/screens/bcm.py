@@ -924,6 +924,14 @@ class BcmScreen(UnitScreen):
                 )
             )
             sec_cfg.body.addWidget(empty_callout)
+        elif (
+            cm.get("kc_hex")
+            and cm.get("keys_source") == "none"
+            and not any(bool(r.get("enabled")) and bool(str(r.get("serial") or "").strip()) for r in self._draft_ffb_rows)
+        ):
+            no_6a_callout = Callout("warn")
+            no_6a_callout.label.setText(tr("ui.bcm.no_uhf_ffb_in_cluster_6a_callout"))
+            sec_cfg.body.addWidget(no_6a_callout)
 
         # 7 key slot rows
         k_grid = QGridLayout()
@@ -971,7 +979,7 @@ class BcmScreen(UnitScreen):
                 if row_data.get("in_bcm"):
                     src_lbl = status_readout(tr("ui.bcm.17_fpk_e_bcm"), "ok")
                 else:
-                    src_lbl = status_readout(tr("ui.bcm.17_fpk_e_eel_0x67"), "info")
+                    src_lbl = status_readout(tr("ui.bcm.17_fpk_e_eel_0x6a"), "info")
             elif src_kind == "bcm":
                 if row_data.get("desynced"):
                     src_lbl = status_readout(tr("ui.bcm.09_bcm_desynced"), "warn")
@@ -1235,6 +1243,9 @@ class BcmScreen(UnitScreen):
     def _set_ffb_row_field(self, idx: int, field: str, value: Any) -> None:
         if 0 <= idx < len(self._draft_ffb_rows):
             self._draft_ffb_rows[idx][field] = value
+            if field == "serial":
+                self._draft_ffb_rows[idx]["source"] = "manual"
+                self._draft_ffb_rows[idx].pop("flags_hex", None)
             self._ffb_drafts_dirty = True
 
     def _on_kc_text_changed(self, txt: str) -> None:
@@ -1268,19 +1279,24 @@ class BcmScreen(UnitScreen):
             self._status.get("ffb_slots"),
             freq_code=int(self._status.get("freq_code", self._draft_ffb_freq)),
         )
+        if not merged_keys and any(
+            r.get("source") == "manual" and bool(str(r.get("serial") or "").strip()) for r in self._draft_ffb_rows
+        ):
+            return
         merged_by_slot = {int(k["slot_number"]): k for k in merged_keys}
-        row_source = "bcm" if merge_origin == "bcm_preserved" else "cluster"
         for idx in range(7):
             mk = merged_by_slot.get(idx + 1)
             if mk is not None:
+                is_bcm_row = merge_origin == "bcm_preserved" or mk.get("source_kind") == "bcm"
                 row_entry: dict[str, Any] = {
                     "enabled": True,
                     "serial": str(mk.get("display_id") or "").upper(),
                     "counter": int(mk.get("rolling_counter", 0)),
-                    "source": row_source,
+                    "source": "bcm" if is_bcm_row else "cluster",
                     "in_bcm": bool(mk.get("in_bcm")),
+                    "flags_hex": str(mk.get("flags_hex") or "000000"),
                 }
-                if merge_origin == "bcm_preserved":
+                if is_bcm_row:
                     row_entry["bcm_synced"] = bool(mk.get("bcm_synced"))
                     row_entry["desynced"] = bool(mk.get("desynced"))
                 self._draft_ffb_rows[idx] = row_entry
@@ -1838,14 +1854,15 @@ class BcmScreen(UnitScreen):
                 return
             if not ser_hex:
                 continue
-            keys_list.append(
-                {
-                    "slot_number": idx,
-                    "serial_id": ser_hex,
-                    "rolling_counter": int(row_data["counter"]),
-                    "freq_code": freq_code,
-                }
-            )
+            key_item: dict[str, Any] = {
+                "slot_number": idx,
+                "serial_id": ser_hex,
+                "rolling_counter": int(row_data["counter"]),
+                "freq_code": freq_code,
+            }
+            if row_data.get("flags_hex"):
+                key_item["flags_hex"] = str(row_data["flags_hex"])
+            keys_list.append(key_item)
 
         if not keys_list:
             QMessageBox.warning(

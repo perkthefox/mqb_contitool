@@ -2535,7 +2535,19 @@ def can_bcm_adapt_ffb(
             else:
                 raise ValueError(f"FFB key #{idx} missing serial_id")
             cnt_val = int(k_item.get("rolling_counter", 0))
-            parsed_key_specs.append((ser_arg, cnt_val))
+            flags_raw = k_item.get("flags")
+            if flags_raw is None and k_item.get("flags_hex"):
+                flags_clean = "".join(str(k_item["flags_hex"]).split()).replace("0x", "").replace("0X", "")
+                if len(flags_clean) != 6:
+                    raise ValueError(f"FFB key #{idx} flags_hex must be 6 hex digits (3 bytes), got {k_item['flags_hex']!r}")
+                flags_raw = bytes.fromhex(flags_clean)
+            if flags_raw is None:
+                flags_b = b"\x00\x00\x00"
+            elif isinstance(flags_raw, (bytes, bytearray, memoryview)) and len(flags_raw) == 3:
+                flags_b = bytes(flags_raw)
+            else:
+                raise ValueError(f"FFB key #{idx} flags must be 3 bytes, got {flags_raw!r}")
+            parsed_key_specs.append((ser_arg, cnt_val, flags_b))
     else:
         raise ValueError("Specify entries, keys, or clear_all=True for can_bcm_adapt_ffb()")
 
@@ -2603,12 +2615,13 @@ def can_bcm_adapt_ffb(
                         )
                     )
                     eff_freq = live_bcm_freq
-            for idx, (ser_arg, cnt_val) in enumerate(parsed_key_specs, start=1):
+            for idx, (ser_arg, cnt_val, flags_b) in enumerate(parsed_key_specs, start=1):
                 cipher = bcm_encrypt_ffb_key_record(
                     k_ffb_bytes,
                     ser_arg,
                     rolling_counter=cnt_val,
                     freq_code=eff_freq,
+                    flags=flags_b,
                 )
                 # BCM 80 02 handler (`0x000C795E` on EA/0511) requires sequential 1..N slot indices in the header nibble.
                 norm_entries.append((idx, cipher))
@@ -2910,6 +2923,63 @@ def can_bcm_adapt_ffb_from_cluster(
             tr("can.bcm.immobilizer_master_key_k_c_eel_0x68")
         )
 
+    merged_keys, keys_origin = bcm_merge_cluster_and_bcm_ffb_keys(
+        cluster_mat,
+        st_res["status"].get("ffb_slots"),
+        freq_code=bcm_freq,
+    )
+    raw_6a_counters_intact = (
+        keys_origin == "cluster_6a"
+        and len(merged_keys) == len(cluster_mat.get("valid_ffb_keys") or [])
+        and all(
+            int(m.get("rolling_counter", 0)) == int(orig.get("rolling_counter", 0))
+            for m, orig in zip(merged_keys, cluster_mat.get("valid_ffb_keys") or [], strict=False)
+        )
+    )
+    if (
+        prefer_raw_eel_6a
+        and keys_origin == "cluster_6a"
+        and raw_6a_counters_intact
+        and cluster_mat.get("raw_6a_matches_freq")
+        and cluster_mat.get("recommended_entries")
+    ):
+        entries_arg: list[tuple[int, bytes | str]] | None = [
+            (int(s), str(c)) for s, c in cluster_mat["recommended_entries"]
+        ]
+        keys_arg: list[dict[str, Any]] | None = None
+    else:
+        entries_arg = None
+        keys_arg = merged_keys
+        if keys_origin == "bcm_preserved":
+            kept_ids = ", ".join(str(k.get("display_id") or "") for k in merged_keys)
+            reporter.info(
+                tr(
+                    "can.bcm.preserving_bcm_ffb_remotes_under_cluster_kffb",
+                    kept_ids=kept_ids,
+                )
+            )
+        elif keys_origin == "cluster_6a_plus_bcm":
+            bcm_ids = ", ".join(str(k.get("display_id") or "") for k in merged_keys if k.get("source_kind") == "bcm")
+            new_ids = ", ".join(str(k.get("display_id") or "") for k in merged_keys if k.get("source_kind") != "bcm")
+            reporter.info(
+                tr(
+                    "can.bcm.merging_bcm_and_cluster_6a_ffb_remotes",
+                    bcm_ids=bcm_ids,
+                    new_ids=new_ids,
+                )
+            )
+
+    if not entries_arg and not keys_arg:
+        active_tp = list(cluster_mat.get("active_transponders") or [])
+        if active_tp:
+            tp_ids = ", ".join(str(t.get("display_id") or "") for t in active_tp if t.get("display_id"))
+            raise RuntimeError(
+                tr("can.bcm.no_uhf_ffb_records_in_6a_or_bcm", tp_ids=tp_ids or "—")
+            )
+        raise RuntimeError(
+            tr("can.bcm.17_fpk_e_instrument_cluster_has_no")
+        )
+
     # Optionally synchronize BCM GFA to cluster's /1 GFA before FFB adaptation if requested
     if sync_bcm_gfa_to_cluster and cluster_mat.get("gfa_hex"):
         sub_keys_dir = (Path(session_dir) / "pre_sync_keys") if _nonempty_path(session_dir) is not None else None
@@ -2950,47 +3020,6 @@ def can_bcm_adapt_ffb_from_cluster(
     else:
         # Use explicit override if provided; otherwise let can_bcm_adapt_ffb read BCM's actual active GFA via XCP
         eff_gfa = gfa_override
-
-    merged_keys, keys_origin = bcm_merge_cluster_and_bcm_ffb_keys(
-        cluster_mat,
-        st_res["status"].get("ffb_slots"),
-        freq_code=bcm_freq,
-    )
-    raw_6a_counters_intact = (
-        keys_origin == "cluster_6a"
-        and len(merged_keys) == len(cluster_mat.get("valid_ffb_keys") or [])
-        and all(
-            int(m.get("rolling_counter", 0)) == int(orig.get("rolling_counter", 0))
-            for m, orig in zip(merged_keys, cluster_mat.get("valid_ffb_keys") or [], strict=False)
-        )
-    )
-    if (
-        prefer_raw_eel_6a
-        and keys_origin == "cluster_6a"
-        and raw_6a_counters_intact
-        and cluster_mat.get("raw_6a_matches_freq")
-        and cluster_mat.get("recommended_entries")
-    ):
-        entries_arg: list[tuple[int, bytes | str]] | None = [
-            (int(s), str(c)) for s, c in cluster_mat["recommended_entries"]
-        ]
-        keys_arg: list[dict[str, Any]] | None = None
-    else:
-        entries_arg = None
-        keys_arg = merged_keys
-        if keys_origin == "bcm_preserved":
-            kept_ids = ", ".join(str(k.get("display_id") or "") for k in merged_keys)
-            reporter.info(
-                tr(
-                    f"В 09 BCM уже записаны отдельные Serial ID радиопультов FFB ({kept_ids}), а в EEL 0x6A приборной панели 17 нет записей ДУ — сохраняем Serial ID пультов BCM под ключом K_ffb приборной панели.",
-                    f"09 BCM already has distinct FFB remote Serial IDs ({kept_ids}) while 17 cluster EEL 0x6A has no RF records — preserving BCM remote Serial IDs under cluster K_ffb.",
-                )
-            )
-
-    if not entries_arg and not keys_arg:
-        raise RuntimeError(
-            tr("can.bcm.17_fpk_e_instrument_cluster_has_no")
-        )
 
     adapt_res = can_bcm_adapt_ffb(
         port,

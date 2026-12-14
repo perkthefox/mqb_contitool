@@ -4946,23 +4946,77 @@ def fpke_finish_coil_key_learning(
     req = build_fpke_02e1_request(0x80, param)
     used_fallback_80_00 = False
     promoted_mode2 = False
+    direct_l8_finalized = False
+
+    def _ensure_l8_for_finish() -> bool:
+        has_l8 = bool(link.level8_active or fpke_check_level8(link) is not None)
+        if not has_l8 and not link.via_gateway:
+            with contextlib.suppress(Exception):
+                fpke_ensure_level8(link, wake_seconds=1.5, reporter=reporter)
+                has_l8 = bool(link.level8_active or fpke_check_level8(link) is not None)
+        return has_l8
 
     def _promote_mode2_if_needed(exc: Exception) -> bool:
         nonlocal promoted_mode2
         if promoted_mode2 or not isinstance(exc, UdsNegativeResponse) or exc.nrc not in (0x7F, 0x22):
             return False
-        if not (link.level8_active or fpke_check_level8(link) is not None):
+        if not _ensure_l8_for_finish():
             return False
         with contextlib.suppress(Exception):
             link.request_uds(b"\x10\x60", 0x50, timeout=2.0)
-            _, r68_base, _ = _detect_fpke_nvm_ram_bases(link)
-            cur_mode = fpke_read_memory_0x23(link, r68_base + 0x49, 1)[0]
-            if cur_mode in (2, 3):
-                fpke_write_memory_0x3d(link, r68_base + 0x49, b"\x05")
-                link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+            r67_base, r68_base, _ = _detect_fpke_nvm_ram_bases(link)
+            changed = False
+            r67_raw = bytearray(fpke_read_memory_0x23(link, r67_base, 37))
+            if len(r67_raw) == 37 and r67_raw != bytearray(b"\xaa" * 37):
+                cur_allowed = r67_raw[0x20]
+                cur_learned = r67_raw[0x21] & 0x0F
+                if 0 < cur_learned < cur_allowed <= 8:
+                    r67_raw[0x20] = cur_learned
+                    fpke_write_memory_0x3d(link, r67_base, bytes(r67_raw))
+                    changed = True
+            r68_tail = bytearray(fpke_read_memory_0x23(link, r68_base + 0x42, 10))
+            if len(r68_tail) == 10 and r68_tail[7] in (2, 3):
+                r68_tail[7] = 0x05
+                fpke_write_memory_0x3d(link, r68_base + 0x42, bytes(r68_tail))
+                changed = True
+            link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+            if changed:
                 promoted_mode2 = True
                 return True
-            link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+        return False
+
+    def _direct_l8_exit_learning_mode() -> bool:
+        """Directly finalize `immo_mode = 1` and wipe `S0/S1` in RAM at Level 8 if `2E 02E1 80 00` is rejected."""
+        nonlocal direct_l8_finalized, kessy_restored
+        if not _ensure_l8_for_finish():
+            return False
+        with contextlib.suppress(Exception):
+            link.request_uds(b"\x10\x60", 0x50, timeout=2.0)
+            r67_base, r68_base, r69_base = _detect_fpke_nvm_ram_bases(link)
+            r67_raw = bytearray(fpke_read_memory_0x23(link, r67_base, 37))
+            if len(r67_raw) == 37 and r67_raw != bytearray(b"\xaa" * 37):
+                cur_learned = r67_raw[0x21] & 0x0F
+                if 0 < cur_learned <= 8 and r67_raw[0x20] != cur_learned:
+                    r67_raw[0x20] = cur_learned
+                    fpke_write_memory_0x3d(link, r67_base, bytes(r67_raw))
+            r68_tail = bytearray(fpke_read_memory_0x23(link, r68_base + 0x42, 10))
+            if len(r68_tail) == 10:
+                if r68_tail[0] in (0xAA, 0xFF):
+                    r68_tail[0] = 0x00
+                else:
+                    r68_tail[0] &= ~0x01  # clear S0/S1 present bit
+                r68_tail[1:7] = b"\x00" * 6
+                r68_tail[7] = 0x01  # immo_mode := 1 (normal mode)
+                if needs_kessy_restore and eff_restore_flags is not None:
+                    cur_b = r68_tail[9]
+                    base_b = 0x00 if cur_b in (0xAA, 0xFF) else (cur_b & 0x3F)
+                    r68_tail[9] = base_b | (eff_restore_flags & 0xC0)
+                    kessy_restored = True
+                fpke_write_memory_0x3d(link, r69_base, b"\xaa" * 32)
+                fpke_write_memory_0x3d(link, r68_base + 0x42, bytes(r68_tail))
+                link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+                direct_l8_finalized = True
+                return True
         return False
 
     try:
@@ -4971,19 +5025,32 @@ def fpke_finish_coil_key_learning(
         if _promote_mode2_if_needed(exc):
             try:
                 link.request_uds(req, 0x6E, timeout=20.0 if sync_channel3 else 8.0)
-            except Exception:
+            except Exception as retry_exc:
                 if not sync_channel3:
-                    raise
-                link.request_uds(build_fpke_02e1_request(0x80, 0x00), 0x6E, timeout=8.0)
-                used_fallback_80_00 = True
+                    if not _direct_l8_exit_learning_mode():
+                        raise retry_exc from exc
+                else:
+                    if not (isinstance(retry_exc, UdsNegativeResponse) and retry_exc.nrc in (0x7F, 0x22)):
+                        reporter.info(tr("common.node_0x0e_bcm_09_did_not_answer"))
+                    try:
+                        link.request_uds(build_fpke_02e1_request(0x80, 0x00), 0x6E, timeout=8.0)
+                        used_fallback_80_00 = True
+                    except Exception:
+                        if not _direct_l8_exit_learning_mode():
+                            raise
         else:
             if not sync_channel3:
-                raise
-            reporter.info(
-                tr("common.node_0x0e_bcm_09_did_not_answer")
-            )
-            link.request_uds(build_fpke_02e1_request(0x80, 0x00), 0x6E, timeout=8.0)
-            used_fallback_80_00 = True
+                if not _direct_l8_exit_learning_mode():
+                    raise
+            else:
+                if not (isinstance(exc, UdsNegativeResponse) and exc.nrc in (0x7F, 0x22)):
+                    reporter.info(tr("common.node_0x0e_bcm_09_did_not_answer"))
+                try:
+                    link.request_uds(build_fpke_02e1_request(0x80, 0x00), 0x6E, timeout=8.0)
+                    used_fallback_80_00 = True
+                except Exception:
+                    if not _direct_l8_exit_learning_mode():
+                        raise
 
     if not needs_kessy_restore or kessy_restored:
         link._saved_coil_key_flags = None
@@ -5006,6 +5073,7 @@ def fpke_finish_coil_key_learning(
         "key_list_crc32": key_crc_hex,
         "used_fallback_80_00": used_fallback_80_00,
         "promoted_mode2": promoted_mode2,
+        "direct_l8_finalized": direct_l8_finalized,
         "kessy_restored": kessy_restored,
         "poll": poll,
     }

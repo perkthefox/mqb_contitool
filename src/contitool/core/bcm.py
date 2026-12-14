@@ -28,7 +28,7 @@ BCM_KS_RX_ID = 0x17FE010E  # 09 BCM (0x0E) -> KS Master (J533) (CanTp Ch 2, 29-b
 
 BCM_SA_ADDEND = 0x7A73  # Application UDS 27 03 / 27 04: key = (seed + 0x7A73) & 0xFFFFFFFF
 
-# ROM derivation constant C16 (FPK_E 0x19DA90) for K_ffb = AES128_ECB_ENC(K_c, C16)
+# ROM derivation constant C16 (FPK_E 0x00197720 / V850E2 Kombi 0x0020BD50) for K_ffb = AES128_ECB_ENC(K_c, C16)
 BCM_FFB_C16 = FPKE_FFB_C16
 
 # ODIS DOP_TEXTTABLERadioFrequ2bit: (DID_0x0A65[0] >> 1) & 0x03
@@ -947,6 +947,10 @@ def bcm_extract_cluster_ffb_material(
     k_ffb_bytes = bcm_derive_k_ffb(kc_bytes) if len(kc_bytes) == 16 else b""
 
     tr_info = info.get("transponder_records") or {}
+    has_queue_count = "queue_count" in tr_info
+    learned_keys = int(tr_info.get("learned_keys", 0))
+    allowed_keys = int(tr_info.get("allowed_keys", 0))
+    queue_count = int(tr_info.get("queue_count", 0))
     key_ids = tr_info.get("key_ids") or []
     raw_6a_entries = tr_info.get("entries") or []
 
@@ -959,16 +963,25 @@ def bcm_extract_cluster_ffb_material(
     for entry in ordered_6a:
         if not entry.get("usable"):
             continue
+        slot_idx = int(entry.get("slot", 0))
+        orig_slot_num = int(entry.get("key_number") or (slot_idx + 1))
+        # WFS Ch 3 80 02 builder (FPK_E 0x00141F9A) sends slots 0..queue_count-1 when queue_count > 0;
+        # when queue_count == 0, ignore stale leftover records whose key_number exceeds learned_keys.
+        if has_queue_count:
+            if queue_count > 0:
+                if not entry.get("within_queue", slot_idx < queue_count):
+                    continue
+            elif learned_keys > 0 and orig_slot_num > learned_keys:
+                continue
         raw_hex = str(entry.get("hex") or "").strip()
         if not raw_hex:
             continue
         if len(usable_raw_6a) >= 7:
             break
-        orig_slot_num = int(entry.get("key_number") or (int(entry.get("slot", 0)) + 1))
         seq_slot_num = len(usable_raw_6a) + 1
         cipher = bytes.fromhex(raw_hex)
         rec_info: dict[str, Any] = {
-            "slot": int(entry.get("slot", 0)),
+            "slot": slot_idx,
             "orig_key_number": orig_slot_num,
             "key_number": seq_slot_num,
             "cipher_hex": cipher.hex(),
@@ -980,8 +993,19 @@ def bcm_extract_cluster_ffb_material(
         decoded_6a.append(rec_info)
         usable_raw_6a.append((seq_slot_num, cipher))
 
+    all_transponder_ids: list[str] = []
+    for kid in key_ids:
+        if not kid.get("present"):
+            continue
+        raw_hex = str(kid.get("hex") or "").strip()
+        if len(raw_hex) != 8:
+            continue
+        raw_id = bytes.fromhex(raw_hex)
+        disp = str(kid.get("display_id") or f"{int.from_bytes(raw_id, 'little'):08X}").upper()
+        if disp not in ("", "00000000", "FFFFFFFF") and disp not in all_transponder_ids:
+            all_transponder_ids.append(disp)
+
     active_transponders: list[dict[str, Any]] = []
-    synthesized_entries: list[tuple[int, bytes]] = []
     for kid in key_ids[:7]:
         if not kid.get("present") or not kid.get("within_learned_count"):
             continue
@@ -991,7 +1015,6 @@ def bcm_extract_cluster_ffb_material(
         seq_slot = len(active_transponders) + 1
         raw_id = bytes.fromhex(raw_hex)
         disp = kid.get("display_id") or f"{int.from_bytes(raw_id, 'little'):08X}"
-        # Prefer rolling counter from decoded EEL 0x6A if matching serial is present
         counter = 0
         for d6a in decoded_6a:
             if d6a.get("display_id") == disp and d6a.get("crc_ok"):
@@ -1006,7 +1029,6 @@ def bcm_extract_cluster_ffb_material(
                 freq_code=freq_code,
             )
             cipher_hex = cipher.hex()
-            synthesized_entries.append((seq_slot, cipher))
         active_transponders.append(
             {
                 "slot_number": seq_slot,
@@ -1018,7 +1040,8 @@ def bcm_extract_cluster_ffb_material(
             }
         )
 
-    # Extract CRC-valid UHF FFB remote records from EEL 0x6A (preferred over EEL 0x67 LF transponder UIDs!)
+    # Extract ONLY CRC-valid UHF FFB remote records from EEL 0x6A.
+    # Never treat EEL 0x67 LF immobilizer transponder UIDs as UHF FFB remote Serial IDs!
     valid_6a_keys: list[dict[str, Any]] = []
     reencrypted_6a_entries: list[tuple[int, bytes]] = []
     for d6a in decoded_6a:
@@ -1046,6 +1069,7 @@ def bcm_extract_cluster_ffb_material(
         valid_6a_keys.append(
             {
                 "slot_number": seq_slot,
+                "orig_key_number": int(d6a.get("orig_key_number") or seq_slot),
                 "serial_id": str(d6a["display_id"]).upper(),
                 "serial_le_hex": ser_le_hex,
                 "display_id": str(d6a["display_id"]).upper(),
@@ -1067,9 +1091,9 @@ def bcm_extract_cluster_ffb_material(
         valid_ffb_keys = valid_6a_keys
         recommended_entries = usable_raw_6a if raw_6a_matches_freq else reencrypted_6a_entries
     else:
-        keys_source = "eel_0x67_transponders" if active_transponders else "none"
-        valid_ffb_keys = active_transponders
-        recommended_entries = synthesized_entries
+        keys_source = "none"
+        valid_ffb_keys = []
+        recommended_entries = []
 
     return {
         "part_number": (info.get("metadata") or {}).get("part_number", ""),
@@ -1079,8 +1103,10 @@ def bcm_extract_cluster_ffb_material(
         "gfa_hex": gfa_bytes.hex(),
         "ika_fpke_hex": ika_fpke_hex if ika_fpke_hex != "ff" * 16 else "",
         "k_ffb_hex": k_ffb_bytes.hex(),
-        "learned_keys": int(tr_info.get("learned_keys", 0)),
-        "allowed_keys": int(tr_info.get("allowed_keys", 0)),
+        "learned_keys": learned_keys,
+        "allowed_keys": allowed_keys,
+        "queue_count": queue_count,
+        "all_transponder_ids": all_transponder_ids,
         "active_transponders": active_transponders,
         "valid_ffb_keys": valid_ffb_keys,
         "keys_source": keys_source,
@@ -1099,14 +1125,16 @@ def bcm_merge_cluster_and_bcm_ffb_keys(
     """Select FFB remote key records when adapting/syncing `09 BCM` with a `17` cluster.
 
     Priority:
-      1. CRC-valid `EEL 0x6A` UHF FFB remote records from the cluster (`source = "cluster_6a"`),
-         advancing rolling counters from BCM if the same remote serial already has a higher counter in BCM.
-      2. When `EEL 0x6A` has NO valid FFB remote records (only `EEL 0x67` LF immobilizer transponder UIDs)
-         AND `09 BCM` already has populated FFB remote slots whose serial IDs are NOT a subset of `EEL 0x67`
-         (e.g. separate/aftermarket UHF remotes whose RF Serial ID differs from the LF transponder UID):
-         preserve `09 BCM`'s existing RF Serial IDs + rolling counters (`source = "bcm_preserved"`) so
-         re-keying `K_ffb` / `GFA` never overwrites working remotes with LF transponder IDs!
-      3. Otherwise fall back to `EEL 0x67` `active_transponders` (`source = "cluster_67"`).
+      1. If `EEL 0x6A` contains a partial Additive Mode 5 queue (`len(valid_6a) < learned_keys` or
+         `orig_key_number > len(valid_6a)`) AND `09 BCM` already stores distinct UHF remotes (excluding
+         any bogus `EEL 0x67` LF transponder UIDs), merge existing `09 BCM` UHF remotes + newly queued
+         `EEL 0x6A` UHF remotes (`source = "cluster_6a_plus_bcm"`).
+      2. Otherwise, if `EEL 0x6A` has CRC-valid UHF FFB remote records, return them (`source = "cluster_6a"`),
+         advancing rolling counters from `09 BCM` when the same remote Serial ID has a higher counter in BCM.
+      3. When `EEL 0x6A` has NO valid UHF remote records and `09 BCM` already stores valid UHF remotes
+         (not `EEL 0x67` LF transponder UIDs), preserve `09 BCM`'s existing UHF Serial IDs + rolling counters
+         (`source = "bcm_preserved"`).
+      4. Otherwise return `([], "none")` — NEVER fall back to `EEL 0x67` LF immobilizer transponder UIDs!
     """
     populated_bcm = sorted(
         [
@@ -1117,14 +1145,110 @@ def bcm_merge_cluster_and_bcm_ffb_keys(
         ],
         key=lambda s: int(s.get("slot", 0)),
     )
-    bcm_by_serial = {str(s["display_id"]).upper(): s for s in populated_bcm}
-    bcm_by_slot = {int(s["slot"]): s for s in populated_bcm if s.get("slot")}
     eff_freq = int(freq_code if freq_code is not None else 0x03) & 0xFF
 
-    if cluster_mat.get("keys_source") == "eel_0x6a" and cluster_mat.get("valid_ffb_keys"):
+    active_tp = list(cluster_mat.get("active_transponders") or [])
+    tp_serials = {
+        str(t.get("display_id") or "").upper()
+        for t in active_tp
+        if str(t.get("display_id") or "").upper() not in ("", "—", "-")
+    } | {
+        str(d).upper()
+        for d in (cluster_mat.get("all_transponder_ids") or [])
+        if str(d).upper() not in ("", "—", "-")
+    }
+    valid_6a = (
+        list(cluster_mat.get("valid_ffb_keys") or [])
+        if cluster_mat.get("keys_source") == "eel_0x6a"
+        else []
+    )
+    valid_6a_serials = {
+        str(k.get("display_id") or k.get("serial_id") or "").upper()
+        for k in valid_6a
+        if str(k.get("display_id") or k.get("serial_id") or "").upper()
+    }
+    bogus_lf_serials = tp_serials - valid_6a_serials
+
+    valid_bcm: list[dict[str, Any]] = []
+    seen_bcm_serials: set[str] = set()
+    for sl in populated_bcm:
+        disp = str(sl["display_id"]).upper()
+        if disp in bogus_lf_serials or disp in seen_bcm_serials:
+            continue
+        seen_bcm_serials.add(disp)
+        valid_bcm.append(sl)
+    bcm_by_serial = {str(s["display_id"]).upper(): s for s in valid_bcm}
+
+    if valid_6a:
+        learned_keys = int(cluster_mat.get("learned_keys") or 0)
+        is_partial_6a = (learned_keys > len(valid_6a)) or (
+            learned_keys == 0 and any(int(k.get("orig_key_number") or 0) > len(valid_6a) for k in valid_6a)
+        )
+        distinct_bcm = [s for s in valid_bcm if str(s["display_id"]).upper() not in valid_6a_serials]
+        if is_partial_6a and distinct_bcm:
+            budget = max(0, 7 - len(valid_6a))
+            if learned_keys > len(valid_6a):
+                budget = min(budget, learned_keys - len(valid_6a))
+            kept_bcm = distinct_bcm[:budget]
+            if kept_bcm:
+                merged_out: list[dict[str, Any]] = []
+                seen_merged: set[str] = set()
+                for sl in kept_bcm:
+                    disp = str(sl["display_id"]).upper()
+                    seen_merged.add(disp)
+                    ser_u32 = int(disp, 16)
+                    merged_out.append(
+                        {
+                            "slot_number": len(merged_out) + 1,
+                            "orig_bcm_slot": int(sl.get("slot", len(merged_out) + 1)),
+                            "serial_id": disp,
+                            "serial_le_hex": ser_u32.to_bytes(4, "little").hex(),
+                            "display_id": disp,
+                            "rolling_counter": int(sl.get("rolling_counter", 0)),
+                            "freq_code": eff_freq,
+                            "flags_hex": "000000",
+                            "source_kind": "bcm",
+                            "in_bcm": True,
+                            "bcm_synced": bool(sl.get("mask_synced")),
+                            "desynced": bool(sl.get("desynced")),
+                        }
+                    )
+                for k in valid_6a:
+                    if len(merged_out) >= 7:
+                        break
+                    disp = str(k.get("display_id") or k.get("serial_id") or "").upper()
+                    if not disp or disp in seen_merged:
+                        continue
+                    seen_merged.add(disp)
+                    cnt = int(k.get("rolling_counter", 0))
+                    b_match = bcm_by_serial.get(disp)
+                    in_bcm = b_match is not None
+                    if b_match is not None and int(b_match.get("rolling_counter", 0)) > cnt:
+                        cnt = int(b_match["rolling_counter"])
+                    item = dict(k)
+                    item.update(
+                        {
+                            "slot_number": len(merged_out) + 1,
+                            "serial_id": disp,
+                            "display_id": disp,
+                            "rolling_counter": cnt,
+                            "freq_code": int(k.get("freq_code", eff_freq)) if freq_code is None else eff_freq,
+                            "source_kind": "cluster_6a",
+                            "in_bcm": in_bcm,
+                        }
+                    )
+                    merged_out.append(item)
+                return merged_out, "cluster_6a_plus_bcm"
+
         out_6a: list[dict[str, Any]] = []
-        for idx, k in enumerate(list(cluster_mat["valid_ffb_keys"])[:7], start=1):
+        seen_6a: set[str] = set()
+        for k in valid_6a:
+            if len(out_6a) >= 7:
+                break
             disp = str(k.get("display_id") or k.get("serial_id") or "").upper()
+            if not disp or disp in seen_6a:
+                continue
+            seen_6a.add(disp)
             cnt = int(k.get("rolling_counter", 0))
             b_match = bcm_by_serial.get(disp)
             in_bcm = b_match is not None
@@ -1133,27 +1257,21 @@ def bcm_merge_cluster_and_bcm_ffb_keys(
             item = dict(k)
             item.update(
                 {
-                    "slot_number": idx,
+                    "slot_number": len(out_6a) + 1,
                     "serial_id": disp,
                     "display_id": disp,
                     "rolling_counter": cnt,
                     "freq_code": int(k.get("freq_code", eff_freq)) if freq_code is None else eff_freq,
+                    "source_kind": "cluster_6a",
                     "in_bcm": in_bcm,
                 }
             )
             out_6a.append(item)
         return out_6a, "cluster_6a"
 
-    active_tp = list(cluster_mat.get("active_transponders") or [])
-    tp_serials = {
-        str(t.get("display_id") or "").upper()
-        for t in active_tp
-        if str(t.get("display_id") or "").upper() not in ("", "—", "-")
-    }
-    bcm_serials = {str(s["display_id"]).upper() for s in populated_bcm}
-    if populated_bcm and not (bcm_serials <= tp_serials):
+    if valid_bcm:
         out_bcm: list[dict[str, Any]] = []
-        for idx, sl in enumerate(populated_bcm[:7], start=1):
+        for idx, sl in enumerate(valid_bcm[:7], start=1):
             disp = str(sl["display_id"]).upper()
             ser_u32 = int(disp, 16)
             out_bcm.append(
@@ -1165,6 +1283,8 @@ def bcm_merge_cluster_and_bcm_ffb_keys(
                     "display_id": disp,
                     "rolling_counter": int(sl.get("rolling_counter", 0)),
                     "freq_code": eff_freq,
+                    "flags_hex": "000000",
+                    "source_kind": "bcm",
                     "in_bcm": True,
                     "bcm_synced": bool(sl.get("mask_synced")),
                     "desynced": bool(sl.get("desynced")),
@@ -1172,27 +1292,7 @@ def bcm_merge_cluster_and_bcm_ffb_keys(
             )
         return out_bcm, "bcm_preserved"
 
-    out_67: list[dict[str, Any]] = []
-    for idx, tp in enumerate(active_tp[:7], start=1):
-        disp = str(tp.get("display_id") or "").upper()
-        cnt = int(tp.get("rolling_counter", 0))
-        b_match = bcm_by_serial.get(disp) or bcm_by_slot.get(idx)
-        in_bcm = bool(b_match and str(b_match.get("display_id") or "").upper() == disp)
-        if in_bcm and b_match is not None and int(b_match.get("rolling_counter", 0)) > cnt:
-            cnt = int(b_match["rolling_counter"])
-        item = dict(tp)
-        item.update(
-            {
-                "slot_number": idx,
-                "serial_id": disp,
-                "display_id": disp,
-                "rolling_counter": cnt,
-                "freq_code": int(tp.get("freq_code", eff_freq)) if freq_code is None else eff_freq,
-                "in_bcm": in_bcm,
-            }
-        )
-        out_67.append(item)
-    return out_67, "cluster_67"
+    return [], "none"
 
 
 # ────────────────────────────── BCM UDS & NvM Status Decoder ──────────────────────────────

@@ -167,11 +167,19 @@ def build_synthetic_fpke_dflash() -> bytes:
     r69 = bytearray(b"\xff" * EEL_83A_IDS[0x69])
     r69[:2] = struct.pack("<H", len(r69))
 
-    # 0x6A (124 B): Transponder queue
-    r6a = bytearray(b"\xff" * EEL_83A_IDS[0x6A])
+    # 0x6A (124 B): Queued UHF FFB remote key records (2 CRC-valid UHF remotes matching queue_count=2)
+    from contitool.core.bcm import bcm_encrypt_ffb_key_record
+    from contitool.core.fpke import fpke_derive_k_ffb
+
+    synth_k_ffb = fpke_derive_k_ffb(r68[0x28:0x38])
+    r6a = bytearray(b"\xaa" * EEL_83A_IDS[0x6A])
     r6a[:2] = struct.pack("<H", len(r6a))
-    r6a[2] = 1
-    r6a[3:19] = bytes.fromhex("0102030405060708090a0b0c0d0e0f10")
+    r6a[2:19] = b"\x01" + bcm_encrypt_ffb_key_record(
+        synth_k_ffb, bytes.fromhex("79112233")[::-1], rolling_counter=120, freq_code=0x02, flags=b"\x06\x00\x00"
+    )
+    r6a[19:36] = b"\x02" + bcm_encrypt_ffb_key_record(
+        synth_k_ffb, bytes.fromhex("79445566")[::-1], rolling_counter=85, freq_code=0x02, flags=b"\x06\x00\x00"
+    )
 
     # 0x6B (84 B): IKA / CP working key /3 (+0x02..0x12) + CP /1 bank 0..3 (+0x12..0x52)
     r6b = bytearray(b"\xff" * EEL_83A_IDS[0x6B])

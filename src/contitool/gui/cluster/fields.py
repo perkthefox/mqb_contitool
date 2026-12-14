@@ -109,7 +109,7 @@ def build_calculator(screen: FpkeScreen, lay: QVBoxLayout, initial_kc: str = "")
         tr("common.radio_channel_key_k_ffb_09_bcm"),
         ed_kffb_out,
         trailing=(btn_cp_kffb_out,),
-        tip="K_ffb = AES128_ECB_ENC(K_c, e7ad3585e2f937e81c75df6e47f11a71)",
+        tip="K_ffb = AES128_ECB_ENC(K_c, 5837cfd1731411120286804d2facaffe)",
     )
 
     def _sync_standalone_kffb(txt: str) -> None:

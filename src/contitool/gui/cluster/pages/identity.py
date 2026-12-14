@@ -283,7 +283,7 @@ def _key_fields(screen: FpkeScreen, sec_immo: Section, by_id: dict[str, Any]) ->
         tr("ui.cluster.identity.radio_key_k_ffb_09_bcm"),
         ed_k_ffb,
         trailing=(btn_copy_k_ffb,),
-        tip="K_ffb = AES128_ECB_ENC(K_c, C16 @ 0x19DA90: e7ad3585e2f937e81c75df6e47f11a71)",
+        tip="K_ffb = AES128_ECB_ENC(K_c, C16 @ 0x197720: 5837cfd1731411120286804d2facaffe)",
     )
 
     def _sync_live_k_ffb(txt: str) -> None:

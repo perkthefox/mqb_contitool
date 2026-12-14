@@ -1,5 +1,24 @@
 # Changelog / История изменений
 
+## 2.3.0-rc31 — 2026-12-15
+
+> [!IMPORTANT]
+> **RC31** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC31** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC30
+
+- **Вычисление радиосекрета `K_ffb` (`AES128_ECB_ENC(K_c, C16)`) для `09 BCM` и расшифровка `EEL 0x006A`.** По образам прошивок `17 FPK_E` (`0x00197720`) и `17 Kombi V850E2` (`0x0020BD50`) исправлена 16-байтная ROM-константа `FPKE_FFB_C16` (`5837cfd1731411120286804d2facaffe`), используемая каналом `WFS Ch 3` (`80 01`) для передачи ключа радиоканала `K_ffb` в `09 BCM` и расшифровки записей радиопультов ДУ из `EEL 0x006A` ([#355](https://github.com/perkthefox/mqb_contitool/issues/355)).
+- **Защита `09 BCM` от записи LF UID транспондеров из `EEL 0x0067` и аддитивное слияние пультов `FFB`.** Устранён ошибочный фоллбэк на LF UID чипов иммобилайзера из `EEL 0x0067` при пустой или очищенной очереди `EEL 0x006A`, добавлена фильтрация ранее ошибочно записанных LF UID из слотов `09 BCM`, а при частичной очереди `EEL 0x006A` после аддитивной привязки ключей (`Mode 5`) существующие радиопульты `09 BCM` автоматически объединяются с новыми пультами из `EEL 0x006A` с сохранением байтов флагов записи ([#355](https://github.com/perkthefox/mqb_contitool/issues/355)).
+- **Завершение аддитивного обучения ключей (`Mode 5`) на `17 FPK_E`.** При досрочном выходе из `Mode 5` (`learned_keys < allowed_keys`, ответ `7F 2E 7F` на `2E 02E1 00 00 80 01 / 80 00`) счётчик `allowed_keys` в ОЗУ автоматически выравнивается по `learned_keys` (с резервным прямым завершением `immo_mode = 1` на уровне 8) без ложного сообщения об отсутствии ответа узла `0x0E (09 BCM)` ([#355](https://github.com/perkthefox/mqb_contitool/issues/355)).
+
+### 🇬🇧 Changes since RC30
+
+- **`09 BCM` Radio Channel Key `K_ffb` (`AES128_ECB_ENC(K_c, C16)`) & `EEL 0x006A` Decryption.** Fixed the 16-byte ROM derivation constant `FPKE_FFB_C16` (`5837cfd1731411120286804d2facaffe`, verified in `17 FPK_E` `0x00197720` and `17 Kombi V850E2` `0x0020BD50`) used by `WFS Channel 3` (`80 01`) to derive `K_ffb` for `09 BCM` and decrypt queued UHF remote records in `EEL 0x006A` ([#355](https://github.com/perkthefox/mqb_contitool/issues/355)).
+- **No `EEL 0x0067` LF Transponder Fallback & Additive `FFB` Remote Merge in `09 BCM`.** Removed the fallback that synthesized `09 BCM` FFB slots from `EEL 0x0067` LF immobilizer transponder UIDs, added automatic filtering of previously written LF UIDs from `09 BCM` slots, and merged existing `09 BCM` UHF remotes with partial `EEL 0x006A` queues produced by `Mode 5` additive key learning while preserving record flags ([#355](https://github.com/perkthefox/mqb_contitool/issues/355)).
+- **`17 FPK_E` Additive Key Learning (`Mode 5`) Early Finish.** When `2E 02E1 00 00 80 01 / 80 00` returns `7F 2E 7F` because `learned_keys < allowed_keys` in `Mode 5`, ContiTool now clamps `allowed_keys` to `learned_keys` in RAM (with a direct Level-8 exit fallback) instead of misreporting a `0x0E (09 BCM)` Channel 3 timeout ([#355](https://github.com/perkthefox/mqb_contitool/issues/355)).
+
 ## 2.3.0-rc30 — 2026-12-14
 
 > [!IMPORTANT]
