@@ -66,13 +66,19 @@ def build_identity_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         )
     else:
         st_lbl = status_readout(tr("ui.cluster.identity.virgin_blank"), "warn")
-    if hasattr(screen, "open_sync_calculator_dialog"):
-        btn_calc = button(
-            tr("Калькулятор S0 / S1 (AKL)", "S0 / S1 Calculator (AKL)"),
+    if hasattr(screen, "export_mqb_immo_file"):
+        btn_mqb_bin = button(
+            tr("Сохранить иммо-дату", "Save Immo Data"),
             "InlineBtn",
-            slot=screen.open_sync_calculator_dialog,
+            slot=screen.export_mqb_immo_file,
         )
-        sec_immo.head.addWidget(btn_calc, 0, Qt.AlignmentFlag.AlignVCenter)
+        btn_mqb_bin.setToolTip(
+            tr(
+                "Сохранить 189-байтный файл иммо-даты приборки (.bin) для VVDI2, Key Tool Plus, Autel и калькуляторов синхры",
+                "Save 189-byte cluster immobilizer data (.bin) for VVDI2, Key Tool Plus, Autel, and sync calculators",
+            )
+        )
+        sec_immo.head.addWidget(btn_mqb_bin, 0, Qt.AlignmentFlag.AlignVCenter)
     sec_immo.head.addWidget(st_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
     if ext_5c:

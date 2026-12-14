@@ -488,7 +488,7 @@ def test_mrr_code_review_hardening_swap_rsa_bypass_wrong_sw_and_frf_guards(tmp_p
     res_dis = can_mrr_patch_swap_rsa_check("", restore_stock=False, bus=bus, session_dir=tmp_path / "live_swap_bypass")
     assert res_dis["cflash_swap_rsa_check"]["state"] == "rsa_disabled"
     exp_sec_base = int(MRR_PROFILES["0682"]["swap_rsa_verify_affected_sectors"][0][0])
-    assert (tmp_path / "live_swap_bypass" / f"backup_sector_0x{exp_sec_base:06x}.bin").is_file()
+    assert (tmp_path / "live_swap_bypass" / f"backup_sector_0x{exp_sec_base:06X}.bin").is_file()
 
     keys_after_dis = can_mrr_read_keys("", bus=bus)
     assert keys_after_dis["cflash_swap_rsa_check"]["state"] == "rsa_disabled"

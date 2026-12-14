@@ -480,35 +480,23 @@ class FpkeScreen(UnitScreen):
                     "InlineBtn",
                     slot=lambda: self.compare_immo_with_file(),
                 )
-                btn_mqb_bin = button(
-                    tr("Сохранить иммо-дату", "Save Immo Data"),
-                    "InlineBtn",
-                    slot=self.export_mqb_immo_file,
-                )
-                btn_mqb_bin.setToolTip(
-                    tr(
-                        "Сохранить 189-байтный файл иммо-даты приборки (.bin) для VVDI2, Key Tool Plus, Autel и калькуляторов синхры",
-                        "Save 189-byte cluster immobilizer data (.bin) for VVDI2, Key Tool Plus, Autel, and sync calculators",
-                    )
-                )
                 btn_immo_json = button(
                     tr("ui.fpke.export_json"),
                     "InlineBtn",
                     slot=self.export_immo_passport,
                 )
                 head_row.addWidget(btn_cmp)
-                head_row.addWidget(btn_mqb_bin)
                 head_row.addWidget(btn_immo_json)
             else:
                 btn_sync_calc = button(
-                    tr("Калькулятор S0 / S1 (AKL)", "S0 / S1 Calculator (AKL)"),
+                    tr("Калькулятор S0 / S1", "S0 / S1 Calculator"),
                     "InlineBtn",
                     slot=self.open_sync_calculator_dialog,
                 )
                 head_row.addWidget(btn_sync_calc)
         elif self._key == "keys":
             btn_sync_calc = button(
-                tr("Калькулятор Sync (AKL)", "Sync Calculator (AKL)"),
+                tr("Калькулятор S0 / S1", "S0 / S1 Calculator"),
                 "InlineBtn",
                 slot=self.open_sync_calculator_dialog,
             )
