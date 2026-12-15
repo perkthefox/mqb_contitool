@@ -926,6 +926,19 @@ def bcm_build_wfs_80_02(entries: list[tuple[int, bytes]]) -> bytes:
     return bytes(out)
 
 
+def _claim_ffb_hw_slot(preferred: int | None, used: set[int]) -> int | None:
+    """Assign a 1-based BCM hardware FFB slot (`1..7`), honoring `preferred` whenever free."""
+    if preferred is not None and 1 <= int(preferred) <= 7 and int(preferred) not in used:
+        slot = int(preferred)
+        used.add(slot)
+        return slot
+    for cand in range(1, 8):
+        if cand not in used:
+            used.add(cand)
+            return cand
+    return None
+
+
 def bcm_extract_cluster_ffb_material(
     fpke_dflash: bytes,
     fpke_cflash: bytes | None = None,
@@ -960,6 +973,7 @@ def bcm_extract_cluster_ffb_material(
         raw_6a_entries,
         key=lambda e: (int(e.get("slot", 0)), int(e.get("key_number") or 0)),
     )
+    used_raw_slots: set[int] = set()
     for entry in ordered_6a:
         if not entry.get("usable"):
             continue
@@ -978,12 +992,14 @@ def bcm_extract_cluster_ffb_material(
             continue
         if len(usable_raw_6a) >= 7:
             break
-        seq_slot_num = len(usable_raw_6a) + 1
+        hw_slot_num = _claim_ffb_hw_slot(orig_slot_num, used_raw_slots)
+        if hw_slot_num is None:
+            break
         cipher = bytes.fromhex(raw_hex)
         rec_info: dict[str, Any] = {
             "slot": slot_idx,
             "orig_key_number": orig_slot_num,
-            "key_number": seq_slot_num,
+            "key_number": hw_slot_num,
             "cipher_hex": cipher.hex(),
         }
         if len(k_ffb_bytes) == 16:
@@ -991,7 +1007,8 @@ def bcm_extract_cluster_ffb_material(
             parsed = bcm_parse_ffb_key_plaintext(plain)
             rec_info.update(parsed)
         decoded_6a.append(rec_info)
-        usable_raw_6a.append((seq_slot_num, cipher))
+        usable_raw_6a.append((hw_slot_num, cipher))
+    usable_raw_6a.sort(key=lambda pair: pair[0])
 
     all_transponder_ids: list[str] = []
     for kid in key_ids:
@@ -1042,12 +1059,19 @@ def bcm_extract_cluster_ffb_material(
 
     # Extract ONLY CRC-valid UHF FFB remote records from EEL 0x6A.
     # Never treat EEL 0x67 LF immobilizer transponder UIDs as UHF FFB remote Serial IDs!
+    # Preserve each key's immobilizer hardware slot `1..7` (`orig_key_number`), because 09 BCM firmware
+    # (`FUN_000b59e0` / `FUN_000b9406`) checks the key number transmitted inside `(rf_frame[0] >> 3) & 7`
+    # against the exact BCM slot `1..7` where that Serial ID is stored.
     valid_6a_keys: list[dict[str, Any]] = []
     reencrypted_6a_entries: list[tuple[int, bytes]] = []
+    used_valid_slots: set[int] = set()
     for d6a in decoded_6a:
         if not d6a.get("crc_ok") or not d6a.get("display_id") or d6a.get("display_id") in ("00000000", "FFFFFFFF"):
             continue
-        seq_slot = len(valid_6a_keys) + 1
+        orig_num = int(d6a.get("orig_key_number") or d6a.get("key_number") or 0)
+        hw_slot = _claim_ffb_hw_slot(orig_num, used_valid_slots)
+        if hw_slot is None:
+            break
         ser_le_hex = str(d6a.get("serial_le_hex") or "")
         ser_le = bytes.fromhex(ser_le_hex)
         cnt_val = int(d6a.get("rolling_counter", 0))
@@ -1064,12 +1088,10 @@ def bcm_extract_cluster_ffb_material(
             )
         else:
             c_bytes = b""
-        if c_bytes:
-            reencrypted_6a_entries.append((seq_slot, c_bytes))
         valid_6a_keys.append(
             {
-                "slot_number": seq_slot,
-                "orig_key_number": int(d6a.get("orig_key_number") or seq_slot),
+                "slot_number": hw_slot,
+                "orig_key_number": orig_num or hw_slot,
                 "serial_id": str(d6a["display_id"]).upper(),
                 "serial_le_hex": ser_le_hex,
                 "display_id": str(d6a["display_id"]).upper(),
@@ -1079,10 +1101,33 @@ def bcm_extract_cluster_ffb_material(
                 "cipher_hex": c_bytes.hex(),
             }
         )
+    valid_6a_keys.sort(key=lambda item: int(item["slot_number"]))
 
-    # Check if ALL usable raw EEL 0x6A entries are CRC-valid and already match target freq_code
+    by_slot_6a = {
+        int(k["slot_number"]): bytes.fromhex(str(k["cipher_hex"]))
+        for k in valid_6a_keys
+        if k.get("cipher_hex")
+    }
+    if by_slot_6a:
+        max_6a_slot = max(by_slot_6a)
+        if len(by_slot_6a) == max_6a_slot:
+            reencrypted_6a_entries = [(s, by_slot_6a[s]) for s in range(1, max_6a_slot + 1)]
+        elif len(k_ffb_bytes) == 16:
+            # Pad unoccupied intermediate slots < max_6a_slot with encrypted Serial=00000000 so WFS 80 02 headers
+            # remain sequential 1..max_6a_slot (avoiding NRC 0x31) while keeping keys in their exact BCM slots.
+            zero_cipher = bcm_encrypt_ffb_key_record(
+                k_ffb_bytes,
+                0,
+                rolling_counter=0,
+                freq_code=freq_code,
+            )
+            reencrypted_6a_entries = [(s, by_slot_6a.get(s, zero_cipher)) for s in range(1, max_6a_slot + 1)]
+
+    # Raw EEL 0x6A entries can be sent verbatim only when contiguous 1..N, CRC-valid, and matching target freq_code
+    is_contiguous_raw_6a = [s for s, _ in usable_raw_6a] == list(range(1, len(usable_raw_6a) + 1))
     raw_6a_matches_freq = bool(
         usable_raw_6a
+        and is_contiguous_raw_6a
         and len(valid_6a_keys) == len(usable_raw_6a)
         and all(d.get("crc_ok") and d.get("freq_code") == freq_code for d in decoded_6a)
     )
@@ -1189,18 +1234,66 @@ def bcm_merge_cluster_and_bcm_ffb_keys(
             budget = max(0, 7 - len(valid_6a))
             if learned_keys > len(valid_6a):
                 budget = min(budget, learned_keys - len(valid_6a))
-            kept_bcm = distinct_bcm[:budget]
+            occupied_6a_slots = {
+                int(k.get("orig_key_number") or k.get("slot_number") or 0)
+                for k in valid_6a
+                if 1 <= int(k.get("orig_key_number") or k.get("slot_number") or 0) <= 7
+            }
+            ordered_distinct_bcm = sorted(
+                distinct_bcm,
+                key=lambda s: (int(s.get("slot", 0)) in occupied_6a_slots, int(s.get("slot", 0))),
+            )
+            kept_bcm = ordered_distinct_bcm[:budget]
             if kept_bcm:
                 merged_out: list[dict[str, Any]] = []
                 seen_merged: set[str] = set()
+                used_merged_slots: set[int] = set()
+                staged_6a: list[dict[str, Any]] = []
+                for k in valid_6a:
+                    if len(staged_6a) >= 7:
+                        break
+                    disp = str(k.get("display_id") or k.get("serial_id") or "").upper()
+                    if not disp or disp in seen_merged:
+                        continue
+                    pref_slot = int(k.get("orig_key_number") or k.get("slot_number") or 0)
+                    hw_slot = _claim_ffb_hw_slot(pref_slot, used_merged_slots)
+                    if hw_slot is None:
+                        break
+                    seen_merged.add(disp)
+                    cnt = int(k.get("rolling_counter", 0))
+                    b_match = bcm_by_serial.get(disp)
+                    in_bcm = b_match is not None
+                    if b_match is not None and int(b_match.get("rolling_counter", 0)) > cnt:
+                        cnt = int(b_match["rolling_counter"])
+                    item = dict(k)
+                    item.update(
+                        {
+                            "slot_number": hw_slot,
+                            "serial_id": disp,
+                            "display_id": disp,
+                            "rolling_counter": cnt,
+                            "freq_code": int(k.get("freq_code", eff_freq)) if freq_code is None else eff_freq,
+                            "source_kind": "cluster_6a",
+                            "in_bcm": in_bcm,
+                        }
+                    )
+                    staged_6a.append(item)
                 for sl in kept_bcm:
+                    if len(merged_out) + len(staged_6a) >= 7:
+                        break
                     disp = str(sl["display_id"]).upper()
+                    if disp in seen_merged:
+                        continue
+                    orig_bcm_slot = int(sl.get("slot", 0))
+                    hw_slot = _claim_ffb_hw_slot(orig_bcm_slot, used_merged_slots)
+                    if hw_slot is None:
+                        break
                     seen_merged.add(disp)
                     ser_u32 = int(disp, 16)
                     merged_out.append(
                         {
-                            "slot_number": len(merged_out) + 1,
-                            "orig_bcm_slot": int(sl.get("slot", len(merged_out) + 1)),
+                            "slot_number": hw_slot,
+                            "orig_bcm_slot": orig_bcm_slot or hw_slot,
                             "serial_id": disp,
                             "serial_le_hex": ser_u32.to_bytes(4, "little").hex(),
                             "display_id": disp,
@@ -1213,41 +1306,23 @@ def bcm_merge_cluster_and_bcm_ffb_keys(
                             "desynced": bool(sl.get("desynced")),
                         }
                     )
-                for k in valid_6a:
-                    if len(merged_out) >= 7:
-                        break
-                    disp = str(k.get("display_id") or k.get("serial_id") or "").upper()
-                    if not disp or disp in seen_merged:
-                        continue
-                    seen_merged.add(disp)
-                    cnt = int(k.get("rolling_counter", 0))
-                    b_match = bcm_by_serial.get(disp)
-                    in_bcm = b_match is not None
-                    if b_match is not None and int(b_match.get("rolling_counter", 0)) > cnt:
-                        cnt = int(b_match["rolling_counter"])
-                    item = dict(k)
-                    item.update(
-                        {
-                            "slot_number": len(merged_out) + 1,
-                            "serial_id": disp,
-                            "display_id": disp,
-                            "rolling_counter": cnt,
-                            "freq_code": int(k.get("freq_code", eff_freq)) if freq_code is None else eff_freq,
-                            "source_kind": "cluster_6a",
-                            "in_bcm": in_bcm,
-                        }
-                    )
-                    merged_out.append(item)
+                merged_out.extend(staged_6a)
+                merged_out.sort(key=lambda item: int(item["slot_number"]))
                 return merged_out, "cluster_6a_plus_bcm"
 
         out_6a: list[dict[str, Any]] = []
         seen_6a: set[str] = set()
+        used_6a_slots: set[int] = set()
         for k in valid_6a:
             if len(out_6a) >= 7:
                 break
             disp = str(k.get("display_id") or k.get("serial_id") or "").upper()
             if not disp or disp in seen_6a:
                 continue
+            pref_slot = int(k.get("orig_key_number") or k.get("slot_number") or 0)
+            hw_slot = _claim_ffb_hw_slot(pref_slot, used_6a_slots)
+            if hw_slot is None:
+                break
             seen_6a.add(disp)
             cnt = int(k.get("rolling_counter", 0))
             b_match = bcm_by_serial.get(disp)
@@ -1257,7 +1332,7 @@ def bcm_merge_cluster_and_bcm_ffb_keys(
             item = dict(k)
             item.update(
                 {
-                    "slot_number": len(out_6a) + 1,
+                    "slot_number": hw_slot,
                     "serial_id": disp,
                     "display_id": disp,
                     "rolling_counter": cnt,
@@ -1267,17 +1342,23 @@ def bcm_merge_cluster_and_bcm_ffb_keys(
                 }
             )
             out_6a.append(item)
+        out_6a.sort(key=lambda item: int(item["slot_number"]))
         return out_6a, "cluster_6a"
 
     if valid_bcm:
         out_bcm: list[dict[str, Any]] = []
+        used_bcm_slots: set[int] = set()
         for idx, sl in enumerate(valid_bcm[:7], start=1):
+            orig_bcm_slot = int(sl.get("slot", idx))
+            hw_slot = _claim_ffb_hw_slot(orig_bcm_slot, used_bcm_slots)
+            if hw_slot is None:
+                break
             disp = str(sl["display_id"]).upper()
             ser_u32 = int(disp, 16)
             out_bcm.append(
                 {
-                    "slot_number": idx,
-                    "orig_bcm_slot": int(sl.get("slot", idx)),
+                    "slot_number": hw_slot,
+                    "orig_bcm_slot": orig_bcm_slot,
                     "serial_id": disp,
                     "serial_le_hex": ser_u32.to_bytes(4, "little").hex(),
                     "display_id": disp,
@@ -1290,6 +1371,7 @@ def bcm_merge_cluster_and_bcm_ffb_keys(
                     "desynced": bool(sl.get("desynced")),
                 }
             )
+        out_bcm.sort(key=lambda item: int(item["slot_number"]))
         return out_bcm, "bcm_preserved"
 
     return [], "none"

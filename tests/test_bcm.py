@@ -443,11 +443,20 @@ class FakeBcmBus:
                 if parsed["freq_code"] != self.freq_code:
                     self._enqueue_isotp(BCM_WFS_RX_ID, b"\x7f\x80\x02\x22")
                     return
-                self.ffb_serials[slot] = bytes.fromhex(parsed["serial_be_hex"])
-                self.ffb_counters[slot] = bytes.fromhex(parsed["counter_be_hex"])
-                self.ffb_sync_states[slot] = 0
-                self.ffb_learned_mask |= 1 << slot
-                self.ffb_synced_mask |= 1 << slot
+                if parsed["serial_be_hex"] in ("00000000", "FFFFFFFF"):
+                    # Matches 09 BCM firmware `FUN_000b675a` (`0x000B6782 -> FUN_000b6426` vs `0x0000DA80`):
+                    # empty/erased Serial clears the slot and clears its bit in `learned_mask`.
+                    self.ffb_serials[slot] = b"\x00" * 4
+                    self.ffb_counters[slot] = b"\x00" * 4
+                    self.ffb_sync_states[slot] = 0
+                    self.ffb_learned_mask &= ~(1 << slot)
+                    self.ffb_synced_mask &= ~(1 << slot)
+                else:
+                    self.ffb_serials[slot] = bytes.fromhex(parsed["serial_be_hex"])
+                    self.ffb_counters[slot] = bytes.fromhex(parsed["counter_be_hex"])
+                    self.ffb_sync_states[slot] = 0
+                    self.ffb_learned_mask |= 1 << slot
+                    self.ffb_synced_mask |= 1 << slot
             self._sync_ffb_ram_mirror()
             self._enqueue_isotp(BCM_WFS_RX_ID, b"\x7f\x80\x02\x78")
             self._enqueue_isotp(BCM_WFS_RX_ID, b"\xc0\x02")
@@ -1231,12 +1240,21 @@ def test_bcm_h15_non_sequential_key_number_normalized(monkeypatch) -> None:
     monkeypatch.setattr(bcm_core_mod, "analyze_fpke_dflash", lambda *_a, **_kw: fake_analysis)
 
     mat = bcm_extract_cluster_ffb_material(b"\x00" * 64, freq_code=0x03)
-    assert mat["raw_6a_matches_freq"] is True
-    assert [s for s, _c in mat["recommended_entries"]] == [1, 2, 3]
-    assert [c for _s, c in mat["recommended_entries"]] == [c1.hex(), c3.hex(), c5.hex()]
+    c_zero = bcm_encrypt_ffb_key_record(k_ffb, 0, rolling_counter=0, freq_code=0x03)
+    assert mat["raw_6a_matches_freq"] is False
+    assert [s for s, _c in mat["recommended_entries"]] == [1, 2, 3, 4, 5]
+    assert [c for _s, c in mat["recommended_entries"]] == [
+        c1.hex(),
+        c_zero.hex(),
+        c3.hex(),
+        c_zero.hex(),
+        c5.hex(),
+    ]
+    assert [k["slot_number"] for k in mat["valid_ffb_keys"]] == [1, 3, 5]
     assert [t["slot_number"] for t in mat["active_transponders"]] == [1, 2]
 
-    # Direct can_bcm_adapt_ffb with non-sequential entries (and an empty entry) must renumber 1..3 and succeed on BCM
+    # Direct can_bcm_adapt_ffb with non-sequential entries (and an empty entry) pads gaps 1..5 (no NRC 0x31)
+    # while keeping keys #1, #3, #5 in exact BCM hardware slots #1, #3, #5!
     bus = FakeBcmBus(profile_id="ea_0511", gfa=gfa, freq_code=0x03)
     res = can_bcm_adapt_ffb(
         "fake",
@@ -1249,8 +1267,13 @@ def test_bcm_h15_non_sequential_key_number_normalized(monkeypatch) -> None:
     )
     assert res["resp_80_02_hex"] == "c002"
     assert res["keys_adapted"] == 3
+    assert res["status_after"]["ffb_learned_count"] == 3
     pop = [s for s in res["status_after"]["ffb_slots"] if s["populated"]]
-    assert [s["display_id"] for s in pop] == ["11223344", "55667788", "99AABBCC"]
+    assert [(s["slot"], s["display_id"]) for s in pop] == [
+        (1, "11223344"),
+        (3, "55667788"),
+        (5, "99AABBCC"),
+    ]
 
 
 def test_bcm_m6b_nvm_03_single_byte_slot_mask_decoded() -> None:
@@ -2534,7 +2557,35 @@ def test_issue_355_real_vehicle_ffb_c16_additive_merge_and_no_lf_fallback(tmp_pa
         freq_code=0x03,
     )
     assert cleaned_origin == "cluster_6a"
-    assert [m["display_id"] for m in cleaned_6a] == ["039D654A", "A5B5D4CE"]
+    assert [(m["slot_number"], m["display_id"]) for m in cleaned_6a] == [
+        (3, "039D654A"),
+        (4, "A5B5D4CE"),
+    ]
+
+    # Adapting those cleaned Mode 5 keys (#3 & #4) into a polluted BCM wipes bogus LF UIDs in slots #1 & #2
+    # while keeping #3 & #4 in exact BCM hardware slots #3 & #4 (with DID 0x1983 learned_count == 2)!
+    bus_polluted_clean = FakeBcmBus(profile_id="dd_0273", ika=init_ika, gfa=gfa_real, freq_code=0x03)
+    for idx, uid_hex in enumerate(lf_uids, start=1):
+        bus_polluted_clean.ffb_serials[idx] = bytes.fromhex(uid_hex)
+        bus_polluted_clean.ffb_counters[idx] = (0).to_bytes(4, "big")
+    bus_polluted_clean.ffb_learned_mask = 0x1E
+    bus_polluted_clean.ffb_synced_mask = 0x00
+    bus_polluted_clean._sync_ffb_ram_mirror()
+    adapt_cleaned = can_bcm_adapt_ffb_from_cluster(
+        "fake",
+        fpke_dflash=df_790a,
+        sync_bcm_gfa_to_cluster=False,
+        interface="slcan",
+        bus=bus_polluted_clean,
+        session_dir=tmp_path / "issue355_cleaned_slots_3_4",
+    )
+    assert adapt_cleaned["keys_adapted"] == 2
+    assert adapt_cleaned["status_after"]["ffb_learned_count"] == 2
+    pop_cleaned = [s for s in adapt_cleaned["status_after"]["ffb_slots"] if s["populated"]]
+    assert [(s["slot"], s["display_id"], s["rolling_counter"]) for s in pop_cleaned] == [
+        (3, "039D654A", 3623),
+        (4, "A5B5D4CE", 3623),
+    ]
 
     recs_790a_no_6a = dict(recs_790a)
     recs_790a_no_6a[0x006A] = struct.pack("<H", 121) + (b"\xaa" * 119)
@@ -2610,6 +2661,83 @@ def test_issue_355_real_vehicle_ffb_c16_additive_merge_and_no_lf_fallback(tmp_pa
         assert fin_res["promoted_mode2"] is True
         assert fin_res["used_fallback_80_00"] is False
         assert fpke_bus.ram[FPKE_83A_RAM_EEL67_ADDR][0x20] == 4
+
+    # 6. NRC 0x22 frequency probe retry on non-contiguous `keys` (#3 & #4 with flags) + _restore_bcm_ffb_after_read slot preservation
+    class No0A65BcmBus(FakeBcmBus):
+        def _handle_uds(self, pdu: bytes) -> None:
+            if pdu[:3] == b"\x22\x0a\x65":
+                self._enqueue_isotp(BCM_UDS_RX_ID, b"\x7f\x22\x31")
+                return
+            super()._handle_uds(pdu)
+
+    bus_no_0a65 = No0A65BcmBus(profile_id="dd_0273", ika=init_ika, gfa=gfa_real, freq_code=0x03)
+    res_nrc22 = can_bcm_adapt_ffb(
+        "fake",
+        gfa=gfa_real,
+        kc=kc_real,
+        keys=[
+            {"slot_number": 3, "serial_id": "039D654A", "rolling_counter": 3623, "flags_hex": "060000"},
+            {"slot_number": 4, "serial_id": "A5B5D4CE", "rolling_counter": 3623, "flags_hex": "060000"},
+        ],
+        freq_code=0x02,  # forces 80 02 NRC 0x22 -> retries and discovers 0x03 while preserving slots #3/#4 and flags!
+        interface="slcan",
+        bus=bus_no_0a65,
+    )
+    assert res_nrc22["freq_code"] == 0x03
+    assert res_nrc22["keys_adapted"] == 2
+    pop_nrc22 = [s for s in res_nrc22["status_after"]["ffb_slots"] if s["populated"]]
+    assert [(s["slot"], s["display_id"], s["rolling_counter"]) for s in pop_nrc22] == [
+        (3, "039D654A", 3623),
+        (4, "A5B5D4CE", 3623),
+    ]
+
+    # Reading BCM keys via Job 3 / Job 5 on a BCM with non-contiguous slots (#1 & #4) restores them to #1 & #4 (not #1 & #2)
+    bus_gap_restore = FakeBcmBus(profile_id="dd_0273", ika=init_ika, gfa=gfa_real, freq_code=0x03)
+    bus_gap_restore.k_ffb = k_ffb_real
+    bus_gap_restore.ffb_serials[1] = bytes.fromhex("7913E013")
+    bus_gap_restore.ffb_counters[1] = (573282).to_bytes(4, "big")
+    bus_gap_restore.ffb_serials[4] = bytes.fromhex("A5B5D4CE")
+    bus_gap_restore.ffb_counters[4] = (3623).to_bytes(4, "big")
+    bus_gap_restore.ffb_learned_mask = (1 << 1) | (1 << 4)
+    bus_gap_restore.ffb_synced_mask = (1 << 1) | (1 << 4)
+    bus_gap_restore._sync_ffb_ram_mirror()
+    rd_gap = can_bcm_read_gfa("fake", interface="slcan", bus=bus_gap_restore)
+    assert rd_gap["gfa_working_hex"] == gfa_real.hex()
+    st_gap = can_bcm_status("fake", interface="slcan", bus=bus_gap_restore)
+    pop_gap = [s for s in st_gap["status"]["ffb_slots"] if s["populated"]]
+    assert [(s["slot"], s["display_id"], s["rolling_counter"]) for s in pop_gap] == [
+        (1, "7913E013", 573282),
+        (4, "A5B5D4CE", 3623),
+    ]
+
+    # 7. BcmScreen must never let a stale BCM `k_ffb_hex` (e.g. rc30 wrong K_ffb) overwrite an active cluster `K_c` -> `K_ffb`
+    stale_kffb = "E4DF00112233445566778899AABBBA70"
+    app2, win2 = create_window()
+    try:
+        scr2 = win2.bcm_screen
+        scr2.open_from_discovered(None)
+        scr2._apply_cluster_material_to_drafts(mat_790a)
+        assert scr2._draft_ffb_kc == kc_real.hex().upper()
+        assert scr2._draft_ffb_kffb == k_ffb_real.hex().upper()
+
+        # Simulate subsequent BCM `Read GFA` / `Read Keys` returning stale BCM `k_ffb_hex`
+        scr2._on_keys_read({"gfa_working_hex": gfa_real.hex(), "k_ffb_hex": stale_kffb})
+        assert scr2._draft_ffb_kc == kc_real.hex().upper()
+        assert scr2._draft_ffb_kffb == k_ffb_real.hex().upper()
+
+        # Also if user edited rows BEFORE cluster Dflash became available in `_cluster_provider`,
+        # `_sync_cluster_material_if_available` still populates missing `K_c` + `K_ffb` without clobbering edited rows!
+        scr2.open_from_discovered(None)
+        scr2._set_ffb_row_field(0, "serial", "7913E013")
+        scr2._set_ffb_row_field(0, "counter", 573282)
+        scr2._cluster_provider = lambda: {"dflash_bytes": df_790a, "cflash_bytes": None}
+        scr2._sync_cluster_material_if_available(silent=True)
+        assert scr2._draft_ffb_kc == kc_real.hex().upper()
+        assert scr2._draft_ffb_kffb == k_ffb_real.hex().upper()
+        assert scr2._draft_ffb_rows[0]["serial"] == "7913E013"
+        assert scr2._draft_ffb_rows[0]["counter"] == 573282
+    finally:
+        win2.close()
 
 
 

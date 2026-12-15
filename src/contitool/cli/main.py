@@ -1915,7 +1915,14 @@ def cmd_bcm(args: argparse.Namespace) -> int:
                 tr("cli.main.manual_bcm_adapt_ffb_requires_least_one")
             )
         for idx, k_spec in enumerate(raw_ffb_keys, start=1):
-            parts = str(k_spec).split(":", 1)
+            spec_str = str(k_spec).strip()
+            if "=" in spec_str:
+                slot_str, spec_body = spec_str.split("=", 1)
+                slot_num = int(slot_str.lstrip("#").strip(), 10)
+            else:
+                slot_num = idx
+                spec_body = spec_str
+            parts = spec_body.split(":", 1)
             ser_hex = parts[0].strip()
             ser_clean = "".join(ser_hex.split()).replace("0x", "").replace("0X", "")
             if len(ser_clean) != 8 or not all(c in "0123456789abcdefABCDEF" for c in ser_clean):
@@ -1933,7 +1940,7 @@ def cmd_bcm(args: argparse.Namespace) -> int:
                 )
             manual_ffb_keys.append(
                 {
-                    "slot_number": idx,
+                    "slot_number": slot_num,
                     "serial_id": ser_hex,
                     "rolling_counter": cnt_val,
                 }

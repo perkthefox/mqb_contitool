@@ -258,6 +258,8 @@ class BcmScreen(UnitScreen):
         self._cluster_material = None
         self._cluster_source_manual = False
         self._ffb_drafts_dirty = False
+        self._kffb_manual_override = False
+        self._updating_kffb_from_kc = False
         self._draft_cur_ika = None
         self._draft_new_ika = ""
         self._draft_new_gfa = None
@@ -827,7 +829,7 @@ class BcmScreen(UnitScreen):
         busy = self.runner.is_busy
         bridge_blocked = self._via_gateway and not self._gateway_bridge
         bridge_tip = self._bridge_blocked_tip() if bridge_blocked else ""
-        if not self._cluster_source_manual and not self._ffb_drafts_dirty and self._cluster_material is None:
+        if not self._cluster_source_manual and self._cluster_material is None:
             self._sync_cluster_material_if_available(silent=True)
         cm = self._cluster_material or {}
         st = self._status
@@ -1238,7 +1240,10 @@ class BcmScreen(UnitScreen):
 
     def _on_ffb_kffb_changed(self, txt: str) -> None:
         self._draft_ffb_kffb = txt
+        if self._updating_kffb_from_kc:
+            return
         self._ffb_drafts_dirty = True
+        self._kffb_manual_override = bool(txt.strip())
 
     def _set_ffb_row_field(self, idx: int, field: str, value: Any) -> None:
         if 0 <= idx < len(self._draft_ffb_rows):
@@ -1251,21 +1256,32 @@ class BcmScreen(UnitScreen):
     def _on_kc_text_changed(self, txt: str) -> None:
         self._draft_ffb_kc = txt
         self._ffb_drafts_dirty = True
+        self._kffb_manual_override = False
         cleaned = "".join(txt.split()).replace("0x", "").replace("0X", "")
         if len(cleaned) == 32:
             try:
                 k_ffb = bcm_derive_k_ffb(bytes.fromhex(cleaned)).hex().upper()
                 self._draft_ffb_kffb = k_ffb
                 if hasattr(self, "ed_ffb_kffb") and _qt_valid(self.ed_ffb_kffb):
-                    self.ed_ffb_kffb.setText(k_ffb)
+                    self._updating_kffb_from_kc = True
+                    try:
+                        self.ed_ffb_kffb.setText(k_ffb)
+                    finally:
+                        self._updating_kffb_from_kc = False
             except ValueError:
                 pass
+
+    def _has_active_kc_draft(self) -> bool:
+        kc_candidate = self._draft_ffb_kc or str((self._cluster_material or {}).get("kc_hex") or "")
+        ok, cleaned = self._parse_hex_field(kc_candidate, 16, allow_empty=False)
+        return bool(ok and cleaned)
 
     def _apply_cluster_material_to_drafts(self, mat: dict[str, Any]) -> None:
         self._cluster_material = mat
         if mat.get("kc_hex"):
             self._draft_ffb_kc = str(mat["kc_hex"]).upper()
-        if mat.get("k_ffb_hex"):
+            self._kffb_manual_override = False
+        if mat.get("k_ffb_hex") and not self._kffb_manual_override:
             self._draft_ffb_kffb = str(mat["k_ffb_hex"]).upper()
         if mat.get("gfa_hex") and not self._gfa_hex:
             cm_gfa = str(mat["gfa_hex"]).upper()
@@ -1345,7 +1361,7 @@ class BcmScreen(UnitScreen):
     def _sync_cluster_material_if_available(self, *, silent: bool = True, force: bool = False) -> None:
         if self._cluster_provider is None:
             return
-        if not force and (self._cluster_source_manual or self._ffb_drafts_dirty):
+        if not force and self._cluster_source_manual:
             return
         cluster_info = self._cluster_provider()
         if not cluster_info or not cluster_info.get("dflash_bytes"):
@@ -1359,13 +1375,23 @@ class BcmScreen(UnitScreen):
         if force:
             self._cluster_source_manual = False
             self._ffb_drafts_dirty = False
+            self._kffb_manual_override = False
         freq = int(self._status.get("freq_code", self._draft_ffb_freq))
         mat = bcm_extract_cluster_ffb_material(
             cluster_info["dflash_bytes"],
             cluster_info.get("cflash_bytes"),
             freq_code=freq,
         )
-        self._apply_cluster_material_to_drafts(mat)
+        if not self._ffb_drafts_dirty or force:
+            self._apply_cluster_material_to_drafts(mat)
+        else:
+            self._cluster_material = mat
+            if not (self._draft_ffb_kc or "").strip() and mat.get("kc_hex"):
+                self._draft_ffb_kc = str(mat["kc_hex"]).upper()
+                if not self._kffb_manual_override and mat.get("k_ffb_hex"):
+                    self._draft_ffb_kffb = str(mat["k_ffb_hex"]).upper()
+            elif not self._kffb_manual_override and not (self._draft_ffb_kffb or "").strip() and mat.get("k_ffb_hex"):
+                self._draft_ffb_kffb = str(mat["k_ffb_hex"]).upper()
         if not silent:
             self.refresh()
 
@@ -1414,6 +1440,7 @@ class BcmScreen(UnitScreen):
             mat = bcm_extract_cluster_ffb_material(raw, freq_code=freq)
             self._cluster_source_manual = True
             self._ffb_drafts_dirty = False
+            self._kffb_manual_override = False
             self._apply_cluster_material_to_drafts(mat)
             self.refresh()
         except Exception as exc:
@@ -1495,7 +1522,7 @@ class BcmScreen(UnitScreen):
                 self._draft_ffb_gfa = self._gfa_hex.upper()
         if res.get("k_ffb_hex"):
             self._k_ffb_hex = str(res["k_ffb_hex"])
-            if not self._ffb_drafts_dirty:
+            if not self._ffb_drafts_dirty and not self._kffb_manual_override and not self._has_active_kc_draft():
                 self._draft_ffb_kffb = self._k_ffb_hex.upper()
         self._sync_ffb_drafts_from_state()
         self._record_session_report(res)
@@ -1618,7 +1645,7 @@ class BcmScreen(UnitScreen):
                 self._draft_ffb_gfa = self._gfa_hex.upper()
         if res.get("k_ffb_hex"):
             self._k_ffb_hex = str(res["k_ffb_hex"])
-            if not self._ffb_drafts_dirty:
+            if not self._ffb_drafts_dirty and not self._kffb_manual_override and not self._has_active_kc_draft():
                 self._draft_ffb_kffb = self._k_ffb_hex.upper()
         self._sync_ffb_drafts_from_state()
         self._record_session_report(res)
@@ -1832,6 +1859,10 @@ class BcmScreen(UnitScreen):
             )
             return
 
+        if kc_txt and not self._kffb_manual_override:
+            kffb_txt = bcm_derive_k_ffb(bytes.fromhex(kc_txt)).hex().upper()
+            self._draft_ffb_kffb = kffb_txt
+
         if not kffb_txt and not kc_txt:
             QMessageBox.warning(
                 self,
@@ -1976,6 +2007,9 @@ class BcmScreen(UnitScreen):
             return
         if self.runner.is_busy:
             return
+        if kc_txt and not self._kffb_manual_override:
+            kffb_clean = bcm_derive_k_ffb(bytes.fromhex(kc_txt)).hex().upper()
+            self._draft_ffb_kffb = kffb_clean
         kffb_txt = kffb_clean or ("" if kc_txt else ("00" * 16))
         port, iface = self.conn.port, self.conn.interface
         out_root = self.conn.out_dir
@@ -2051,6 +2085,7 @@ class BcmScreen(UnitScreen):
         if not self._callback_valid(expected_gen):
             return
         self._ffb_drafts_dirty = False
+        self._kffb_manual_override = False
         if res.get("gfa_hex"):
             self._gfa_hex = str(res["gfa_hex"])
             self._draft_ffb_gfa = self._gfa_hex.upper()

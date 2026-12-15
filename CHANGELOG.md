@@ -1,5 +1,24 @@
 # Changelog / История изменений
 
+## 2.3.0-rc32 — 2026-12-15
+
+> [!IMPORTANT]
+> **RC32** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC32** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC31
+
+- **Точная привязка аппаратных слотов `1..7` радиоключей `FFB` в `09 BCM`.** При адаптации, слиянии `EEL 0x006A` с `09 BCM` и автоматическом восстановлении `FFB` после чтения `IKA/GFA` каждый радиопульт сохраняет свой номер слота иммобилайзера `1..7` (проверяемый прошивкой `09 BCM` по битам `[5:3]` радиопакета), а пустые промежуточные слоты заполняются штатными нулевыми блоками без ошибки `7F 80 02 31`; в CLI `bcm adapt-ffb --ffb-key` добавлен синтаксис `SLOT=SERIAL[:COUNTER]` ([#355](https://github.com/perkthefox/mqb_contitool/issues/355)).
+- **Защита поля `K_ffb` в GUI `09 BCM` и автоподбор частоты при `7F 80 02 22`.** Чтение `GFA` / `IKA` из `09 BCM` больше не перезаписывает вычисленный по `K_c` приборки `17` ключ `K_ffb` устаревшим значением из `NvM 0x02`, а повтор `80 02` при `NRC 0x22` сохраняет номера слотов и байты флагов записей ([#355](https://github.com/perkthefox/mqb_contitool/issues/355)).
+- **Уточнение правил `Rolling Counter` и окна радиозахвата `09 BCM` в интерфейсе.** Во всех локалях обновлены подсказки по сохранению текущего 24-битного счётчика нажатий для б/у ключей (окно захвата `< 360` с одного нажатия, `360..11 159` с двух нажатий одной кнопки, блокировка радио при разнице `>= 11 160`) и проверке брелоков при выключенном зажигании `KL15 OFF` ([#355](https://github.com/perkthefox/mqb_contitool/issues/355)).
+
+### 🇬🇧 Changes since RC31
+
+- **Exact `1..7` Hardware Key-Slot Binding for `09 BCM` `FFB` Remotes.** `FFB` adaptation, `EEL 0x006A` + `09 BCM` merging, and post-`IKA/GFA`-read `FFB` restoration now preserve each key's immobilizer slot `1..7` (matched by `09 BCM` firmware against bits `[5:3]` of incoming RF packets) while padding unoccupied intermediate slots with empty zero-serial records so `WFS 80 02` never triggers `7F 80 02 31`; CLI `bcm adapt-ffb --ffb-key` also accepts `SLOT=SERIAL[:COUNTER]` ([#355](https://github.com/perkthefox/mqb_contitool/issues/355)).
+- **`09 BCM` GUI `K_ffb` Protection & `7F 80 02 22` Frequency Retry Fix.** Reading `GFA` / `IKA` from `09 BCM` no longer overwrites a `K_ffb` derived from an active `17` cluster `K_c` with a stale `NvM 0x02` secret, and `80 02` frequency probing on `NRC 0x22` preserves slot indices and record flags ([#355](https://github.com/perkthefox/mqb_contitool/issues/355)).
+- **Accurate `Rolling Counter` & `09 BCM` RF Capture Window Guidance.** Updated all bundled locales to document preserving stored 24-bit counters on used remotes (`< 360` single-press capture, `360..11,159` two-press same-button resync, `>= 11,160` RF lockout) and testing remotes with ignition `KL15 OFF` ([#355](https://github.com/perkthefox/mqb_contitool/issues/355)).
+
 ## 2.3.0-rc31 — 2026-12-15
 
 > [!IMPORTANT]

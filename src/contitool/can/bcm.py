@@ -55,6 +55,7 @@ from contitool.core.bcm import (
     bcm_gfa_raw_to_working,
     bcm_is_non_continental,
     bcm_merge_cluster_and_bcm_ffb_keys,
+    bcm_parse_ffb_key_plaintext,
     bcm_recover_ika_from_job3,
     bcm_support_info,
 )
@@ -1255,20 +1256,35 @@ def _restore_bcm_ffb_after_read(
 
     if populated_slots:
         def _build_restore_entries(f_code: int) -> list[tuple[int, bytes]]:
-            out_entries: list[tuple[int, bytes]] = []
-            # BCM 80 02 handler (`0x000C795E` on EA/0511) requires sequential 1..N slot indices in the header nibble.
+            by_slot: dict[int, bytes] = {}
+            used_slots: set[int] = set()
             for seq_idx, sl in enumerate(populated_slots[:7], start=1):
+                pref = int(sl.get("slot", seq_idx))
+                hw_slot = pref if (1 <= pref <= 7 and pref not in used_slots) else next(
+                    (c for c in range(1, 8) if c not in used_slots),
+                    seq_idx,
+                )
+                used_slots.add(hw_slot)
                 ser_u32 = int(str(sl["display_id"]), 16)
                 cnt_u32 = int(sl.get("rolling_counter", 0))
-                cipher = bcm_encrypt_ffb_key_record(
+                by_slot[hw_slot] = bcm_encrypt_ffb_key_record(
                     k_ffb,
                     ser_u32,
                     rolling_counter=cnt_u32,
                     freq_code=f_code,
                 )
-                out_entries.append((seq_idx, cipher))
-            return out_entries
+            max_s = max(by_slot)
+            if len(by_slot) == max_s:
+                return [(s, by_slot[s]) for s in range(1, max_s + 1)]
+            zero_blk = bcm_encrypt_ffb_key_record(
+                k_ffb,
+                0,
+                rolling_counter=0,
+                freq_code=f_code,
+            )
+            return [(s, by_slot.get(s, zero_blk)) for s in range(1, max_s + 1)]
 
+        restored_real_count = min(7, len(populated_slots))
         entries = _build_restore_entries(freq_code)
         pdu_80_02 = bcm_build_wfs_80_02(entries)
         try:
@@ -1299,7 +1315,7 @@ def _restore_bcm_ffb_after_read(
         if not _is_in_memory_bus(link):
             time.sleep(0.15)
         reporter.info(
-            tr("can.bcm.preserved_restored_entries_count_learned_ffb_key", entries_count=len(entries))
+            tr("can.bcm.preserved_restored_entries_count_learned_ffb_key", entries_count=restored_real_count)
         )
         return True
 
@@ -2492,13 +2508,16 @@ def can_bcm_adapt_ffb(
     else:
         raise ValueError("Either kc (Immobilizer master key K_c) or k_ffb must be provided for FFB adaptation")
 
-    pre_entries: list[tuple[int, bytes]] = []
-    parsed_key_specs: list[tuple[int | bytes, int]] = []
+    entry_by_slot: dict[int, bytes] = {}
+    key_specs_by_slot: dict[int, tuple[int | bytes, int, bytes]] = {}
+    real_keys_count = 0
     if clear_all:
-        pre_entries = []
+        real_keys_count = 0
     elif entries is not None:
-        # BCM 80 02 handler (`0x000C795E` on EA/0511) requires sequential 1..N slot indices in the header nibble.
-        # Preserve slot order, skip empty entries, and renumber sequentially 1..N so gaps never trigger NRC 0x31.
+        # BCM 80 02 handler (`0x000B8814` on DD/0273, `0x000C795E` on EA/0511) requires sequential 1..N header nibbles,
+        # while UHF RF reception (`0x000B5A02` / `0x000B96D4`) binds each key's immobilizer number `1..7` to its exact
+        # BCM hardware slot `1..7`. Keep valid `1..7` slot positions and pad intermediate empty slots with encrypted
+        # Serial=0x00000000 (`FUN_000b675a` marks 0x00000000/0xFFFFFFFF unlearned in `learned_mask`).
         non_empty = [
             (int(slot_num), c_val)
             for slot_num, c_val in entries
@@ -2506,19 +2525,42 @@ def can_bcm_adapt_ffb(
         ]
         if len(non_empty) > 7:
             raise ValueError(f"BCM supports at most 7 FFB remote key slots, got {len(non_empty)}")
-        for seq_idx, (_slot_num, c_val) in enumerate(non_empty, start=1):
+        used_entry_slots: set[int] = set()
+        for seq_idx, (slot_num, c_val) in enumerate(non_empty, start=1):
             c_bytes = _norm_key_16b(c_val, f"FFB entry #{seq_idx}")
-            pre_entries.append((seq_idx, c_bytes))
+            dec_chk = bcm_parse_ffb_key_plaintext(bcm_aes128_ecb_decrypt(k_ffb_bytes, c_bytes))
+            is_zero_placeholder = bool(
+                dec_chk.get("crc_ok") and dec_chk.get("serial_be_hex") in ("00000000", "FFFFFFFF")
+            )
+            if 1 <= slot_num <= 7 and slot_num not in used_entry_slots:
+                hw_slot = slot_num
+            else:
+                hw_slot = next(c for c in range(1, 8) if c not in used_entry_slots)
+            used_entry_slots.add(hw_slot)
+            entry_by_slot[hw_slot] = c_bytes
+            if not is_zero_placeholder:
+                real_keys_count += 1
     elif keys is not None:
         if len(keys) > 7:
             raise ValueError(f"BCM supports at most 7 FFB remote key slots, got {len(keys)}")
+        used_key_slots: set[int] = set()
         for idx, k_item in enumerate(keys, start=1):
+            raw_sn = k_item.get("slot_number", k_item.get("slot"))
+            if raw_sn is not None:
+                hw_slot = int(raw_sn)
+                if not (1 <= hw_slot <= 7):
+                    raise ValueError(f"FFB key #{idx} slot_number must be 1..7, got {raw_sn!r}")
+                if hw_slot in used_key_slots:
+                    raise ValueError(f"Duplicate FFB key slot_number #{hw_slot}")
+            else:
+                hw_slot = next(c for c in range(1, 8) if c not in used_key_slots)
+            used_key_slots.add(hw_slot)
+
             ser_val = k_item.get("serial_id")
             if isinstance(ser_val, str):
                 ser_clean = "".join(ser_val.split()).replace("0x", "").replace("0X", "")
                 if len(ser_clean) != 8:
                     raise ValueError(f"FFB key #{idx} serial_id must be 8 hex digits, got {ser_val!r}")
-                # Display IDs (e.g. from EEL 0x67) are 32-bit uints; raw_le_hex can also be passed via serial_le_hex
                 ser_arg: int | bytes = int(ser_clean, 16)
             elif "serial_le_hex" in k_item:
                 ser_raw = bytes.fromhex(str(k_item["serial_le_hex"]))
@@ -2547,7 +2589,8 @@ def can_bcm_adapt_ffb(
                 flags_b = bytes(flags_raw)
             else:
                 raise ValueError(f"FFB key #{idx} flags must be 3 bytes, got {flags_raw!r}")
-            parsed_key_specs.append((ser_arg, cnt_val, flags_b))
+            key_specs_by_slot[hw_slot] = (ser_arg, cnt_val, flags_b)
+        real_keys_count = len(key_specs_by_slot)
     else:
         raise ValueError("Specify entries, keys, or clear_all=True for can_bcm_adapt_ffb()")
 
@@ -2595,11 +2638,60 @@ def can_bcm_adapt_ffb(
             gfa_bytes = bytes.fromhex(gfa_info["gfa_working_hex"])
             gfa_source = "bcm_xcp"
 
+        def _build_entries_from_key_specs(f_code: int) -> list[tuple[int, bytes]]:
+            if not key_specs_by_slot:
+                return []
+            max_s = max(key_specs_by_slot)
+            zero_blk = bcm_encrypt_ffb_key_record(
+                k_ffb_bytes,
+                0,
+                rolling_counter=0,
+                freq_code=f_code,
+            )
+            built: list[tuple[int, bytes]] = []
+            for s_num in range(1, max_s + 1):
+                spec = key_specs_by_slot.get(s_num)
+                if spec is None:
+                    built.append((s_num, zero_blk))
+                else:
+                    s_arg, c_arg, fl_b = spec
+                    built.append(
+                        (
+                            s_num,
+                            bcm_encrypt_ffb_key_record(
+                                k_ffb_bytes,
+                                s_arg,
+                                rolling_counter=c_arg,
+                                freq_code=f_code,
+                                flags=fl_b,
+                            ),
+                        )
+                    )
+            return built
+
         norm_entries: list[tuple[int, bytes]] = []
         if clear_all:
             norm_entries = []
         elif entries is not None:
-            norm_entries = list(pre_entries)
+            if entry_by_slot:
+                max_s = max(entry_by_slot)
+                if len(entry_by_slot) == max_s:
+                    norm_entries = [(s_num, entry_by_slot[s_num]) for s_num in range(1, max_s + 1)]
+                else:
+                    first_c = next(iter(entry_by_slot.values()))
+                    dec0 = bcm_parse_ffb_key_plaintext(bcm_aes128_ecb_decrypt(k_ffb_bytes, first_c))
+                    pad_freq = (
+                        int(dec0["freq_code"]) & 0x03
+                        if dec0.get("crc_ok")
+                        else (int(status_before["freq_code"]) & 0x03 if "freq_code" in status_before else (eff_freq & 0x03))
+                    )
+                    zero_blk = bcm_encrypt_ffb_key_record(
+                        k_ffb_bytes,
+                        0,
+                        rolling_counter=0,
+                        freq_code=pad_freq,
+                    )
+                    norm_entries = [(s_num, entry_by_slot.get(s_num, zero_blk)) for s_num in range(1, max_s + 1)]
         elif keys is not None:
             # If the live BCM just reported its DID 0x0A65 frequency in Step 1, prefer the BCM's actual DID 0x0A65
             # frequency code because BCM firmware (`0x000C7998` on EA/0511) rejects any 80 02 record whose P[8]
@@ -2615,16 +2707,7 @@ def can_bcm_adapt_ffb(
                         )
                     )
                     eff_freq = live_bcm_freq
-            for idx, (ser_arg, cnt_val, flags_b) in enumerate(parsed_key_specs, start=1):
-                cipher = bcm_encrypt_ffb_key_record(
-                    k_ffb_bytes,
-                    ser_arg,
-                    rolling_counter=cnt_val,
-                    freq_code=eff_freq,
-                    flags=flags_b,
-                )
-                # BCM 80 02 handler (`0x000C795E` on EA/0511) requires sequential 1..N slot indices in the header nibble.
-                norm_entries.append((idx, cipher))
+            norm_entries = _build_entries_from_key_specs(eff_freq)
 
         pdu_80_01 = bcm_build_wfs_80_01(gfa_bytes, k_ffb_bytes)
         pdu_80_02 = bcm_build_wfs_80_02(norm_entries)
@@ -2648,14 +2731,14 @@ def can_bcm_adapt_ffb(
                 4,
                 tr(
                     "can.bcm.wfs_ch_3_step_2_0x17f8140e_sending",
-                    norm_entries_count=len(norm_entries),
+                    norm_entries_count=real_keys_count,
                     get=BCM_FREQUENCIES.get(eff_freq, hex(eff_freq)),
                 ),
             )
             try:
                 r_80_02 = link.request_wfs(pdu_80_02, expected_first_byte=0xC0, timeout=3.5)
             except UdsNegativeResponse as exc_22:
-                if exc_22.nrc != 0x22 or not parsed_key_specs:
+                if exc_22.nrc != 0x22 or not key_specs_by_slot:
                     raise
                 # NRC 0x22 on `80 02` is exclusively a 2-bit RF frequency code mismatch (`P[8] != (DID_0A65[0] >> 1) & 3`).
                 # Probe remaining 2-bit frequency codes (prioritizing 0x03 = 434.42 MHz).
@@ -2663,18 +2746,7 @@ def can_bcm_adapt_ffb(
                 for cand_freq in (0x03, 0x02, 0x01, 0x00):
                     if cand_freq == eff_freq:
                         continue
-                    cand_entries = [
-                        (
-                            seq_i,
-                            bcm_encrypt_ffb_key_record(
-                                k_ffb_bytes,
-                                s_arg,
-                                rolling_counter=c_arg,
-                                freq_code=cand_freq,
-                            ),
-                        )
-                        for seq_i, (s_arg, c_arg) in enumerate(parsed_key_specs, start=1)
-                    ]
+                    cand_entries = _build_entries_from_key_specs(cand_freq)
                     cand_80_02 = bcm_build_wfs_80_02(cand_entries)
                     try:
                         r_80_01 = link.request_wfs(cur_pdu_80_01, expected_first_byte=0xC0, timeout=3.0)
@@ -2752,7 +2824,7 @@ def can_bcm_adapt_ffb(
         reporter.info(
             tr(
                 "can.bcm.ffb_adaptation_completed_c0_01_c0_02",
-                norm_entries_count=len(norm_entries),
+                norm_entries_count=real_keys_count,
                 ffb_1983_hex=status_after.get('ffb_1983_hex', ''),
             )
         )
@@ -2769,7 +2841,7 @@ def can_bcm_adapt_ffb(
             "k_ffb_hex": k_ffb_bytes.hex(),
             "freq_code": eff_freq,
             "freq_label": BCM_FREQUENCIES.get(eff_freq, f"0x{eff_freq:02X}"),
-            "keys_adapted": len(norm_entries),
+            "keys_adapted": real_keys_count,
             "pdu_80_01_hex": pdu_80_01.hex(),
             "resp_80_01_hex": resp_80_01.hex(),
             "pdu_80_02_hex": pdu_80_02.hex(),
