@@ -2813,5 +2813,99 @@ def test_bcm_gen1_personalized_ika_not_virgin_const_and_post_reset_8001_settle_r
         assert [(s["slot"], s["display_id"], s["rolling_counter"]) for s in pop] == [(1, "774B5B7D", 430677)]
 
 
+def test_bcm_adapt_ffb_from_live_kombi_cluster_over_can_issue_374(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #374: `can_bcm_adapt_ffb_from_cluster(fpke_dflash=None)` on a live `17 Kombi VDD` (`3G0920740C`,
+    `EV_DashBoardVDDMQBAB`, `SW 0310`) calls the real `can_kombi_full_read`, unpacks `report['dflash']['output']`,
+    and adapts FFB keys into `09 BCM` without `include_cflash` / `out_root` / `KeyError('output')` crashes."""
+    import contextlib
+    import struct
+    from contitool.can import kombi as can_kombi_mod
+    from contitool.core.bcm import bcm_aes128_ecb_encrypt, bcm_build_ffb_key_plaintext, bcm_derive_k_ffb
+    from test_kombi import _FakeKombiCanLink, _build_synthetic_kombi_records
+
+    kc = bytes.fromhex("ea046275eea646ef01e6d703f77899db")
+    gfa = bytes.fromhex("e54e0aab8198ebcd8e781cceb0a3b33c")
+    k_ffb = bcm_derive_k_ffb(kc)
+
+    recs = _build_synthetic_kombi_records(
+        part_number="3G0920740C ",
+        sw_version="0310",
+        cs_kc=kc,
+        gfa=gfa,
+    )
+    # Populate 2 valid UHF FFB key records in Kombi EEL 0x006A (freq_code=0x03) + queue_count=2 in 0x0067
+    r67 = bytearray(recs[0x0067])
+    r67[0x22] = 2
+    r67[0x23] = 2
+    r67[0x24:0x27] = bytes([2, 0, 0x8F])
+    recs[0x0067] = bytes(r67)
+
+    rec_6a = bytearray(struct.pack("<H", 121) + (b"\xaa" * 119))
+    for slot_idx, (ser_hex, cnt) in enumerate((("774B5B7D", 14250), ("532B3512", 890))):
+        plain = bcm_build_ffb_key_plaintext(
+            bytes.fromhex(ser_hex)[::-1],
+            rolling_counter=cnt,
+            freq_code=0x03,
+        )
+        cipher = bcm_aes128_ecb_encrypt(k_ffb, plain)
+        off = 2 + slot_idx * 17
+        rec_6a[off : off + 17] = bytes([slot_idx + 1]) + cipher
+    recs[0x006A] = bytes(rec_6a)
+
+    kombi_link = _FakeKombiCanLink(recs)
+
+    @contextlib.contextmanager
+    def _fake_kombi_session(*_a: Any, **_kw: Any) -> Any:
+        yield kombi_link
+
+    monkeypatch.setattr(can_kombi_mod, "_managed_kombi_session", _fake_kombi_session)
+
+    class BcmPlusKombi3G0Bus(FakeBcmBus):
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            if msg.arbitration_id == 0x714:
+                raw = bytes(msg.data)
+                if (raw[0] >> 4) == 0:
+                    pdu = raw[1 : 1 + (raw[0] & 0x0F)]
+                    if pdu == b"\x10\x03":
+                        self._enqueue_isotp(0x77E, b"\x50\x03\x00\x32\x01\xf4")
+                    elif pdu == b"\x22\xf1\x87":
+                        self._enqueue_isotp(0x77E, b"\x62\xf1\x873G0920740C ")
+                    elif pdu == b"\x22\xf1\x91":
+                        self._enqueue_isotp(0x77E, b"\x62\xf1\x913G0920740C ")
+                    elif pdu == b"\x22\xf1\x89":
+                        self._enqueue_isotp(0x77E, b"\x62\xf1\x890310")
+                    elif pdu == b"\x22\xf1\x97":
+                        self._enqueue_isotp(0x77E, b"\x62\xf1\x97KOMBI        ")
+                    elif pdu == b"\x22\xf1\x9e":
+                        self._enqueue_isotp(0x77E, b"\x62\xf1\x9eEV_DashBoardVDDMQBAB\x00")
+                    else:
+                        self._enqueue_isotp(0x77E, bytes([0x7F, pdu[0], 0x31]))
+                return
+            super().send(msg, timeout=timeout)
+
+    bus = BcmPlusKombi3G0Bus(profile_id="ea_0511", gfa=gfa, freq_code=0x03)
+    sess_dir = tmp_path / "issue_374_session"
+    res = can_bcm_adapt_ffb_from_cluster(
+        "fake",
+        fpke_dflash=None,
+        sync_bcm_gfa_to_cluster=True,
+        interface="slcan",
+        bus=bus,
+        session_dir=sess_dir,
+        out_root=tmp_path / "runs",
+    )
+    assert res["keys_adapted"] == 2
+    assert Path(res["cluster_read_output"]).is_file()
+    assert Path(res["cluster_read_output"]).parent == sess_dir / "kombi_read"
+    pop = [s for s in res["status_after"]["ffb_slots"] if s["populated"]]
+    assert [(s["slot"], s["display_id"], s["rolling_counter"]) for s in pop] == [
+        (1, "774B5B7D", 14250),
+        (2, "532B3512", 890),
+    ]
+
+
 
 

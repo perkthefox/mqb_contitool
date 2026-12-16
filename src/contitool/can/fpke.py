@@ -1604,6 +1604,10 @@ class FpkeCanLink:
             while not stop.is_set():
                 if getattr(self.bus, "spent", False):
                     break
+                if self._hw_uds:
+                    if stop.wait(0.05):
+                        break
+                    continue
                 if tick % 2 == 0:
                     with contextlib.suppress(Exception):
                         self.send_frame(FPKE_NM_WAKE_ID, FPKE_NM_WAKE_DATA, extended=True)

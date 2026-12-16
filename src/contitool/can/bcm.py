@@ -3050,6 +3050,8 @@ def can_bcm_adapt_ffb_from_cluster(
 
     dflash_bytes = fpke_dflash
     cluster_read_report: dict[str, Any] | None = None
+    cluster_read_out_path: Path | None = None
+    fpke_ident: list[dict[str, str]] = []
     live_cluster_is_kombi = False
     if dflash_bytes is None:
         from contitool.can.ecus import _probe_uds_1003, _read_ident_dids
@@ -3112,23 +3114,38 @@ def can_bcm_adapt_ffb_from_cluster(
     bcm_freq = int(st_res["status"].get("freq_code", 0x02)) & 0xFF
 
     if dflash_bytes is None:
+        from contitool.can.workflows import default_session_dir
+
         reporter.info(
             tr("can.bcm.reading_17_fpk_e_instrument_cluster_dataflash")
         )
+        sub_cluster_dir: Path | None = None
+        if _nonempty_path(session_dir) is not None:
+            sub_cluster_dir = Path(session_dir) / ("kombi_read" if live_cluster_is_kombi else "fpke_dflash")
+        elif _nonempty_path(out_root) is not None:
+            sub_cluster_dir = default_session_dir(out_root, "kombi_read" if live_cluster_is_kombi else "fpke_dflash")
+
         if live_cluster_is_kombi:
             from contitool.can.kombi import can_kombi_full_read
 
             cluster_read_report = can_kombi_full_read(
                 port,
-                include_cflash=False,
+                read_cflash=False,
                 interface=interface,
+                session_dir=sub_cluster_dir,
+                ident=fpke_ident or None,
                 via_gateway=via_gateway,
+                gateway_bridge=gateway_bridge,
+                gateway_channel=gateway_channel,
                 bus=bus,
-                out_root=out_root,
                 reporter=reporter,
             )
+            kombi_df_info = cluster_read_report.get("dflash")
+            kombi_df_dict = kombi_df_info if isinstance(kombi_df_info, dict) else {}
             out_path = Path(
-                cluster_read_report.get("dflash_output")
+                kombi_df_dict.get("output")
+                or cluster_read_report.get("dflash_output")
+                or kombi_df_dict.get("logical_output")
                 or cluster_read_report.get("eel_logical_output")
                 or cluster_read_report["output"]
             )
@@ -3139,6 +3156,7 @@ def can_bcm_adapt_ffb_from_cluster(
                 port,
                 mode="dflash",
                 interface=interface,
+                session_dir=sub_cluster_dir,
                 via_gateway=via_gateway,
                 gateway_bridge=gateway_bridge,
                 gateway_channel=gateway_channel,
@@ -3146,6 +3164,7 @@ def can_bcm_adapt_ffb_from_cluster(
                 reporter=reporter,
             )
             out_path = Path(cluster_read_report["output"])
+        cluster_read_out_path = out_path
         dflash_bytes = out_path.read_bytes()
 
     cluster_mat = bcm_extract_cluster_ffb_material(dflash_bytes, fpke_cflash, freq_code=bcm_freq)
@@ -3273,5 +3292,9 @@ def can_bcm_adapt_ffb_from_cluster(
     )
     adapt_res["cluster_material"] = cluster_mat
     if cluster_read_report is not None:
-        adapt_res["cluster_read_output"] = cluster_read_report.get("output")
+        adapt_res["cluster_read_output"] = (
+            str(cluster_read_out_path)
+            if cluster_read_out_path is not None
+            else cluster_read_report.get("output")
+        )
     return adapt_res

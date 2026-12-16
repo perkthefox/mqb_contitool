@@ -2235,8 +2235,10 @@ def can_kombi_full_read(
     *,
     interface: str = "slcan",
     session_dir: Path | None = None,
+    out_root: Path | None = None,
     wake_seconds: float = 2.0,
     read_cflash: bool = False,
+    include_cflash: bool | None = None,
     read_physical_dflash: bool = False,
     cflash_bytes: bytes | None = None,
     ident: list[dict[str, str]] | None = None,
@@ -2250,7 +2252,9 @@ def can_kombi_full_read(
     """Complete single-session keyless read of Continental V850E2 `17 Kombi VDD` (`5NA 920 740 B` `SW 0310` / `8V0 920 860 E` `SW 2220`)."""
     from contitool.can.workflows import default_session_dir
 
-    out_dir = session_dir or default_session_dir(None, "kombi_read")
+    if include_cflash is not None:
+        read_cflash = bool(include_cflash)
+    out_dir = session_dir or default_session_dir(out_root, "kombi_read")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     dflash_path = out_dir / "Dflash.bin"
