@@ -35,7 +35,7 @@ jobs:
             os: macos-latest
           - target_name: Linux-x64
             os: ubuntu-latest
-            build_container: python:3.12-slim-bookworm
+            build_container: public.ecr.aws/docker/library/python:3.12-slim-bookworm
 
     steps:
       - uses: actions/checkout@v6
