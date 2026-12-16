@@ -58,14 +58,17 @@ KNOWN_CMDS = frozenset(
      CMD_MESSAGE, CMD_BUS_ERROR, CMD_ERROR}
 ) | frozenset(c | 0x80 for c in (CMD_SYNC, CMD_DEVICE_INFO, CMD_DEVICE_OPEN, CMD_DEVICE_CLOSE, CMD_CHANNEL_CONFIG,
                                  CMD_CHANNEL_OPEN, CMD_MESSAGE, CMD_BUS_ERROR, CMD_ERROR))
-MIN_MSG_PAYLOAD = 20  # 5 x uint32 CAN/CAN-FD message header
-MAX_MSG_PAYLOAD = 84  # 20-byte header + max 64-byte CAN-FD DLC
-MAX_EXT_PAYLOAD = 4096  # upper bound for any future extended command payload
+_MSG_FLAGS_SIZE = struct.Struct("<HH")
+_MSG_HEADER = struct.Struct("<IIIII")
+MIN_MSG_PAYLOAD = _MSG_HEADER.size
+MAX_MSG_PAYLOAD = MIN_MSG_PAYLOAD + 64  # maximum CAN FD data length
 
 MF_EXTID = 0x00000001
 MF_RTR = 0x00000002
 MF_FDF = 0x00000004
 MF_BRS = 0x00000008
+MF_ERROR_FRAME = 0x01000000
+_OPTIONAL_MESSAGE_FLAGS = MF_ERROR_FRAME | MF_FDF | MF_BRS
 MF_BLOCK_TX = 0x30000000  # do not echo the frame we sent back into the RX stream
 MF_RX = 0x10000000
 MF_TX = 0x20000000
@@ -85,6 +88,7 @@ CHANNEL_TYPES = {0x00: "NONE", 0x01: "CAN", 0x02: "CANFD", 0x10: "LIN"}
 
 CANHACKER_VID, CANHACKER_PID = 0x0483, 0x5740  # STM32 virtual COM port of canhacker.ru adapters
 CANHACKER_BAUDRATE = 115_200
+WRITE_TIMEOUT = 1.0
 
 # Applied by `CanHackerBus` when it is opened without an explicit value: the GUI's terminator checkbox keeps these
 # in sync for the running process, so a saved connection opens the channel already terminated.
@@ -95,6 +99,18 @@ _defaults_loaded = False
 
 class CarBusError(can.CanError):
     """The adapter refused a command or did not answer at all."""
+
+
+class CanHackerWriteError(can.CanOperationError):
+    """A serial write may have delivered part or all of a CAN transfer."""
+
+    delivery_uncertain = True
+
+
+class CanHackerOverflowError(can.CanOperationError):
+    """A missing RX frame may have been an acknowledgement. Reopen before any further data transfer."""
+
+    delivery_uncertain = True
 
 
 def _settings_path() -> Path:
@@ -226,10 +242,14 @@ class CanHackerBus(can.BusABC):
         self._pending: dict[int, tuple[threading.Event, int, int, bytes]] = {}
         self._lock = threading.Lock()
         self._wlock = threading.Lock()
-        self._rx_queue: queue.Queue[can.Message] = queue.Queue(maxsize=200_000)
+        self._rx_queue: queue.Queue[can.Message | None] = queue.Queue(maxsize=200_000)
+        self._io_failure: tuple[type[can.CanOperationError], str] | None = None
         self.dropped = 0
         self.bus_errors = 0
         self.last_bus_error = 0
+        self.invalid_frames = 0
+        self.device_errors = 0
+        self.last_device_error_seq: int | None = None
         self.resyncs = 0
         self._stop = threading.Event()
         self._reader: threading.Thread | None = None
@@ -238,7 +258,7 @@ class CanHackerBus(can.BusABC):
         self._ts_anchor: tuple[float, int] | None = None
 
         try:
-            self.ser = serial.Serial(str(channel), baudrate, timeout=0.05)
+            self.ser = serial.Serial(str(channel), baudrate, timeout=0.05, write_timeout=WRITE_TIMEOUT)
         except serial.SerialException:
             with contextlib.suppress(Exception):
                 super().shutdown()
@@ -282,7 +302,7 @@ class CanHackerBus(can.BusABC):
     def _sync(self, attempts: int = 5) -> None:
         for _ in range(attempts):
             self.ser.reset_input_buffer()
-            self.ser.write(bytes((CMD_SYNC, 0, CMD_SYNC, 0)))
+            self._write_serial(bytes((CMD_SYNC, 0, CMD_SYNC, 0)))
             buf = b""
             deadline = time.monotonic() + 0.5
             while time.monotonic() < deadline:
@@ -291,33 +311,78 @@ class CanHackerBus(can.BusABC):
                     return
         raise CarBusError(tr("can.canhacker.no_answer_sync_really_can_hacker_port"))
 
-    def _next_seq(self) -> int:
+    def _next_seq(self, pending: tuple[threading.Event, int, int, bytes] | None = None) -> int:
         with self._lock:
-            self._seq = (self._seq % 255) + 1
-            return self._seq
+            for _ in range(255):
+                self._seq = (self._seq % 255) + 1
+                if self._seq not in self._pending:
+                    if pending is not None:
+                        self._pending[self._seq] = pending
+                    return self._seq
+        raise can.CanOperationError(tr("can.canhacker.command_queue_full"))
 
-    def _write_packet(self, cmd: int, seq: int, flags: int, payload: bytes) -> None:
+    def _check_io(self, *, closing: bool = False) -> None:
+        if self._io_failure is not None:
+            error, detail = self._io_failure
+            raise error(detail)
+        if self._stop.is_set():
+            raise can.CanOperationError(tr("can.canhacker.can_hacker_port_closed"))
+        # Clearing only the Python queue would leave the rest of the response in
+        # the serial driver and parser. Keep processing the DEVICE_CLOSE handshake.
+        if self.dropped and not closing:
+            raise CanHackerOverflowError(tr("can.canhacker.rx_queue_overflow", dropped=self.dropped))
+
+    def _fail_io(self, error: type[can.CanOperationError], detail: str) -> None:
+        """A lost reader or a partial binary packet requires reopening the port."""
+        with self._lock:
+            if self._io_failure is not None:
+                return
+            self._io_failure = (error, detail)
+            for event, *_ in self._pending.values():
+                event.set()
+        self._wake_receiver()
+
+    def _wake_receiver(self) -> None:
+        # A full queue already has something to wake a blocked recv(None).
+        with contextlib.suppress(queue.Full):
+            self._rx_queue.put_nowait(None)
+
+    def _write_serial(self, data: bytes, timeout: float | None = None) -> None:
+        with self._wlock:
+            self._check_io(closing=data[0] == CMD_DEVICE_CLOSE)
+            try:
+                # Changing this value on every frame reconfigures the Windows COM port.
+                limit = WRITE_TIMEOUT if timeout is None else timeout
+                if self.ser.write_timeout != limit:
+                    self.ser.write_timeout = limit
+                written = self.ser.write(data)
+                if written != len(data):
+                    raise serial.SerialTimeoutException(f"{written}/{len(data)} B")
+            except OSError as exc:
+                detail = f"CAN Hacker TX: {type(exc).__name__}: {exc}"
+                self._fail_io(CanHackerWriteError, detail)
+                raise CanHackerWriteError(detail) from exc
+
+    def _write_packet(self, cmd: int, seq: int, flags: int, payload: bytes, timeout: float | None = None) -> None:
         if cmd in EXT_HEADER_CMDS:
             hdr = bytes((cmd, seq)) + struct.pack("<HH", flags, len(payload))
         else:
             if len(payload) > 255:
                 raise ValueError("payload > 255 for a short header")
             hdr = bytes((cmd, seq, flags & 0xFF, len(payload)))
-        with self._wlock:
-            self.ser.write(hdr + payload)
+        self._write_serial(hdr + payload, timeout)
 
     def request(self, cmd: int, flags: int = 0, payload: bytes = b"", timeout: float = 1.0) -> tuple[int, int, bytes]:
-        seq = self._next_seq()
         ev = threading.Event()
-        with self._lock:
-            self._pending[seq] = (ev, 0, 0, b"")
-        self._write_packet(cmd, seq, flags, payload)
-        if not ev.wait(timeout):
+        seq = self._next_seq((ev, cmd, 0, b""))
+        try:
+            self._write_packet(cmd, seq, flags, payload, timeout)
+            if not ev.wait(timeout):
+                raise CarBusError(tr("can.canhacker.timeout_waiting_command_0x_cmd", cmd=f'{cmd:02X}'))
+            self._check_io(closing=cmd == CMD_DEVICE_CLOSE)
+        finally:
             with self._lock:
-                self._pending.pop(seq, None)
-            raise CarBusError(tr("can.canhacker.timeout_waiting_command_0x_cmd", cmd=f'{cmd:02X}'))
-        with self._lock:
-            _ev, r_cmd, r_flags, r_payload = self._pending.pop(seq, (ev, 0, 0, b""))
+                _ev, r_cmd, r_flags, r_payload = self._pending.pop(seq)
         if r_cmd == CMD_ERROR:
             raise CarBusError(tr(
                 "can.canhacker.adapter_returned_error_0x_cmd_r_payload",
@@ -329,7 +394,7 @@ class CanHackerBus(can.BusABC):
     def _reader_loop(self) -> None:
         buf = bytearray()
         try:
-            while not self._stop.is_set():
+            while not self._stop.is_set() and self._io_failure is None:
                 waiting = self.ser.in_waiting
                 chunk = self.ser.read(waiting if waiting > 0 else 1)
                 if chunk:
@@ -337,12 +402,28 @@ class CanHackerBus(can.BusABC):
                 self._parse_packets(buf)
                 if not chunk and not buf:
                     time.sleep(0.001)
-        except (serial.SerialException, OSError, EOFError, TypeError):
-            pass
+        except Exception as exc:  # noqa: BLE001 - forward reader and parser failures to recv/request
+            if not self._stop.is_set():
+                self._fail_io(can.CanOperationError, f"CAN Hacker RX: {type(exc).__name__}: {exc}")
 
     def _parse_packets(self, buf: bytearray) -> None:
         while len(buf) >= 4:
             cmd = buf[0]
+            if cmd == CMD_MESSAGE:
+                if len(buf) < 6:
+                    return
+                flags, dsize = _MSG_FLAGS_SIZE.unpack_from(buf, 2)
+                if not MIN_MSG_PAYLOAD <= dsize <= MAX_MSG_PAYLOAD:
+                    del buf[:1]
+                    self.resyncs += 1
+                    continue
+                total = 6 + dsize
+                if len(buf) < total:
+                    return
+                # The slice owns its bytes. python-can accepts a bytearray directly.
+                self._dispatch(cmd, buf[1], flags, buf[6:total])
+                del buf[:total]
+                continue
             if cmd == CMD_NOP:
                 # Idle NOP frames are strictly `00 00 00 00`; stray 0x00 bytes before a real packet must resync.
                 if buf[1] == 0 and buf[2] == 0 and buf[3] == 0:
@@ -355,50 +436,44 @@ class CanHackerBus(can.BusABC):
                 del buf[:1]
                 self.resyncs += 1
                 continue
-            if cmd in EXT_HEADER_CMDS:
-                if len(buf) < 6:
-                    return
-                seq = buf[1]
-                flags, dsize = struct.unpack_from("<HH", buf, 2)
-                hdr_len = 6
-                if cmd == CMD_MESSAGE and not (MIN_MSG_PAYLOAD <= dsize <= MAX_MSG_PAYLOAD):
-                    del buf[:1]
-                    self.resyncs += 1
-                    continue
-                if dsize > MAX_EXT_PAYLOAD:
-                    del buf[:1]
-                    self.resyncs += 1
-                    continue
-            else:
-                seq, flags, dsize = buf[1], buf[2], buf[3]
-                hdr_len = 4
-                if cmd == CMD_BUS_ERROR and dsize != 4:
-                    del buf[:1]
-                    self.resyncs += 1
-                    continue
-            total = hdr_len + dsize
+            seq, flags, dsize = buf[1], buf[2], buf[3]
+            if cmd == CMD_BUS_ERROR and dsize != 4:
+                del buf[:1]
+                self.resyncs += 1
+                continue
+            total = 4 + dsize
             if len(buf) < total:
                 return
-            payload = bytes(buf[hdr_len:total])
+            payload = buf[4:total]
             del buf[:total]
             self._dispatch(cmd, seq, flags, payload)
 
-    def _dispatch(self, cmd: int, seq: int, flags: int, payload: bytes) -> None:
-        if cmd >= 0x80 or cmd == CMD_DEVICE_INFO:
-            with self._lock:
-                pend = self._pending.get(seq)
-                if pend is not None:
-                    self._pending[seq] = (pend[0], cmd, flags, payload)
-            if pend is not None:
-                pend[0].set()
-            return
+    def _dispatch(self, cmd: int, seq: int, flags: int, payload: bytes | bytearray) -> None:
         if cmd == CMD_MESSAGE:
             msg = self._parse_message(flags, payload)
-            if msg is not None:
+            if msg is None:
+                self.invalid_frames += 1
+            elif msg.is_error_frame:
+                self.bus_errors += 1
+            elif msg.is_rx and (msg.channel == self.channel_no or msg.channel == 0):
                 try:
                     self._rx_queue.put_nowait(msg)
                 except queue.Full:
                     self.dropped += 1
+        elif cmd >= 0x80 or cmd == CMD_DEVICE_INFO:
+            if cmd == CMD_ERROR:
+                # A late response with no waiting command cannot be attributed to the next request.
+                self.device_errors += 1
+                self.last_device_error_seq = seq
+            with self._lock:
+                pend = self._pending.get(seq)
+                if pend is None or pend[0].is_set():
+                    return
+                expected = pend[1]
+                if cmd not in (CMD_ERROR, expected | 0x80) and not (expected == cmd == CMD_DEVICE_INFO):
+                    return
+                self._pending[seq] = (pend[0], cmd, flags, bytes(payload))
+                pend[0].set()
         elif cmd == CMD_BUS_ERROR:
             self.bus_errors += 1
             if len(payload) >= 4:  # 4-byte error word: the bench bus without ACKs reports these constantly
@@ -418,22 +493,29 @@ class CanHackerBus(can.BusABC):
             host_ts = now
         return host_ts
 
-    def _parse_message(self, hflags: int, payload: bytes) -> can.Message | None:
-        if len(payload) < 20:
+    def _parse_message(self, hflags: int, payload: bytes | bytearray) -> can.Message | None:
+        if len(payload) < MIN_MSG_PAYLOAD:
             return None
-        mflags, ts, _res, id_raw, dlc = struct.unpack_from("<IIIII", payload, 0)
+        mflags, ts, _res, id_raw, dlc = _MSG_HEADER.unpack_from(payload)
         ext = bool(mflags & MF_EXTID)
-        data = payload[20:20 + dlc]
-        channel_no = (hflags >> 13) & 0x7
-        return can.Message(
+        remote = bool(mflags & MF_RTR)
+        if dlc > (64 if mflags & MF_FDF else 8) or (not remote and dlc > len(payload) - MIN_MSG_PAYLOAD):
+            return None
+        msg = can.Message(
             timestamp=self._unwrap_ts(ts),
             arbitration_id=id_raw & (0x1FFFFFFF if ext else 0x7FF),
             is_extended_id=ext,
-            is_remote_frame=bool(mflags & MF_RTR),
-            data=bytes(data),
-            channel=channel_no,
+            is_remote_frame=remote,
+            dlc=dlc,
+            data=payload[MIN_MSG_PAYLOAD:MIN_MSG_PAYLOAD + dlc],
+            channel=(hflags >> 13) & 0x7,
             is_rx=(mflags & MF_BLOCK_TX) != MF_TX,
         )
+        if mflags & _OPTIONAL_MESSAGE_FLAGS:
+            msg.is_error_frame = bool(mflags & MF_ERROR_FRAME)
+            msg.is_fd = bool(mflags & MF_FDF)
+            msg.bitrate_switch = bool(mflags & MF_BRS)
+        return msg
 
     # ---------------------------------------------------------------- high level
     def _device_open(self) -> None:
@@ -488,18 +570,15 @@ class CanHackerBus(can.BusABC):
                 return
 
     # ---------------------------------------------------------------- BusABC
-    def send(self, msg: can.Message, timeout: float | None = None) -> None:  # noqa: ARG002 - python-can API
-        if self._stop.is_set():
-            raise can.CanOperationError(tr("can.canhacker.can_hacker_port_closed"))
+    def send(self, msg: can.Message, timeout: float | None = None) -> None:
         mflags = (MF_EXTID if msg.is_extended_id else 0) | (MF_RTR if msg.is_remote_frame else 0) | MF_BLOCK_TX
         raw_id = msg.arbitration_id & (0x1FFFFFFF if msg.is_extended_id else 0x7FF)
         payload = struct.pack("<IIII", mflags, 0, raw_id, len(msg.data)) + bytes(msg.data)
-        self._write_packet(CMD_MESSAGE, self._next_seq(), (self.channel_no & 0x07) << 13, payload)
+        self._write_packet(CMD_MESSAGE, self._next_seq(), (self.channel_no & 0x07) << 13, payload, timeout)
 
-    def send_batch(self, msgs: list[can.Message], timeout: float | None = None) -> None:  # noqa: ARG002
+    def send_batch(self, msgs: list[can.Message], timeout: float | None = None) -> None:
         """Send several frames in one serial write: one USB-CDC transaction instead of one per frame."""
-        if self._stop.is_set():
-            raise can.CanOperationError(tr("can.canhacker.can_hacker_port_closed"))
+        self._check_io()
         blobs: list[bytes] = []
         for msg in msgs:
             mflags = (MF_EXTID if msg.is_extended_id else 0) | (MF_RTR if msg.is_remote_frame else 0) | MF_BLOCK_TX
@@ -508,25 +587,31 @@ class CanHackerBus(can.BusABC):
             blobs.append(bytes((CMD_MESSAGE, self._next_seq())) + struct.pack("<HH", (self.channel_no & 0x07) << 13, len(payload)) + payload)
         if not blobs:
             return
-        with self._wlock:
-            self.ser.write(b"".join(blobs))
+        self._write_serial(b"".join(blobs), timeout)
 
     def flush_tx_buffer(self) -> None:
         self.ser.flush()
 
     def _recv_internal(self, timeout: float | None) -> tuple[can.Message | None, bool]:
+        if self._io_failure is not None or self.dropped or self._stop.is_set():
+            self._check_io()
         try:
-            return self._rx_queue.get(timeout=timeout), False
+            msg = self._rx_queue.get(timeout=timeout)
         except queue.Empty:
-            return None, False
+            msg = None
+        if self._io_failure is not None or self.dropped or self._stop.is_set():
+            self._wake_receiver()  # hand the shutdown signal to another waiting receiver
+            self._check_io()
+        return msg, False
 
     def shutdown(self) -> None:
         if self._stop.is_set():
             return
-        if self._reader is not None:
+        if self._reader is not None and self._io_failure is None:
             with contextlib.suppress(CarBusError, can.CanError, OSError):
                 self._device_close()
         self._stop.set()
+        self._fail_io(can.CanOperationError, tr("can.canhacker.can_hacker_port_closed"))
         if self._reader is not None:
             self._reader.join(timeout=1.0)
             self._reader = None

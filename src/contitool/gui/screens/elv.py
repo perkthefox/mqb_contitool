@@ -648,10 +648,12 @@ class ElvScreen(UnitScreen):
     @property
     def part_number(self) -> str:
         ident = (self._dflash_parsed or {}).get("identity") or {}
+        file_ident = (self._spc_dflash_analysis or {}).get("file_identity") if self._offline_mode else None
         return str(
             self._passport.get("part_number")
             or ident.get("part_number")
             or self._passport.get("hw_part_number")
+            or (file_ident.get("part_number") if isinstance(file_ident, dict) else None)
             or "3Q0905861"
         )
 

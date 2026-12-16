@@ -45,12 +45,12 @@ class FakeRadar:
 
     def _reply(self, payload: bytes) -> None:
         if len(payload) <= 7:
-            self.rx.append(can.Message(arbitration_id=0x7C1, data=bytes([len(payload)]) + payload.ljust(7, b"\xaa")))
+            self.rx.append(can.Message(arbitration_id=0x7C1, is_extended_id=False, data=bytes([len(payload)]) + payload.ljust(7, b"\xaa")))
             return
-        self.rx.append(can.Message(arbitration_id=0x7C1, data=bytes([0x10 | (len(payload) >> 8), len(payload) & 0xFF]) + payload[:6]))
+        self.rx.append(can.Message(arbitration_id=0x7C1, is_extended_id=False, data=bytes([0x10 | (len(payload) >> 8), len(payload) & 0xFF]) + payload[:6]))
         for seq, off in enumerate(range(6, len(payload), 7), start=1):
             self.rx.append(
-                can.Message(arbitration_id=0x7C1, data=bytes([0x20 | (seq & 0x0F)]) + payload[off : off + 7].ljust(7, b"\xaa"))
+                can.Message(arbitration_id=0x7C1, is_extended_id=False, data=bytes([0x20 | (seq & 0x0F)]) + payload[off : off + 7].ljust(7, b"\xaa"))
             )
 
     def send(self, msg: can.Message, timeout: float | None = None) -> None:

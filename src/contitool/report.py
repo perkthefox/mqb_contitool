@@ -353,11 +353,16 @@ def issue_url(failure: Failure, env: dict[str, str], log_text: str) -> str:
         return f"{ISSUES_URL}?{urllib.parse.urlencode({'template': ISSUE_FORM, 'title': title, **fields})}"
 
     lines = fields["log"].splitlines()
+    # Keep one bounded diagnostic line even when a long localized error would displace the entire log.
+    counters = next((line for line in reversed(lines) if "CAN | tx=" in line and len(line) <= 512), "")
     while len(url()) > URL_LIMIT and lines:
         lines.pop(0)
-        fields["log"] = "…\n" + "\n".join(lines) if lines else "…"
+        remaining = lines if not counters or counters in lines else [counters, *lines]
+        fields["log"] = "…\n" + "\n".join(remaining) if remaining else "…"
     while len(url()) > URL_LIMIT and len(fields["error"]) > 80:
         fields["error"] = fields["error"][: len(fields["error"]) * 3 // 4].rstrip() + " …"
+    if len(url()) > URL_LIMIT and counters:
+        fields["log"] = "…"
     return url()
 
 

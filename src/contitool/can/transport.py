@@ -15,6 +15,7 @@ from typing import Any
 
 import can
 
+from contitool.can.diagnostics import annotate_can_failure
 from contitool.can.payloads import LOADER_SYNC, build_loader_packet
 from contitool.i18n import tr
 from contitool.progress import NULL_REPORTER, OperationReporter
@@ -63,6 +64,60 @@ class IsoTpConsecutiveFrameError(TimeoutError):
     """FirstFrame arrived, but a ConsecutiveFrame was dropped or arrived out of sequence."""
 
 
+def is_data_reply(msg: Any, identifier: int) -> bool:
+    """Local echoes, error indications and RTR frames cannot answer a diagnostic request."""
+    if msg.arbitration_id != identifier:
+        return False
+    # python-can messages have slots for all four fields. Some injected buses
+    # expose only a subset, so retain the permissive defaults for absent flags.
+    if isinstance(msg, can.Message):
+        return msg.is_rx and not msg.is_remote_frame and not msg.is_error_frame and msg.dlc == len(msg.data)
+    return (
+        getattr(msg, "is_rx", True)
+        and not getattr(msg, "is_remote_frame", False)
+        and not getattr(msg, "is_error_frame", False)
+        and getattr(msg, "dlc", len(msg.data)) == len(msg.data)
+    )
+
+
+def parse_flow_control(data: bytes | bytearray, rx_id: int) -> tuple[int, int] | None:
+    """Wait for CTS. Never infer unlimited transmission from a truncated FC."""
+    if not data or data[0] >> 4 != 3 or data[0] == 0x31:
+        return None
+    if data[0] != 0x30:
+        raise RuntimeError(f"ISO-TP FlowControl Overflow/Abort from 0x{rx_id:03X}: {bytes(data).hex()}")
+    if not 3 <= len(data) <= 8:
+        raise RuntimeError(tr("can.transport.invalid_flow_control", rx_id=f"{rx_id:03X}", dlc=len(data)))
+    st_min = data[2]
+    if st_min > 0x7F and not 0xF1 <= st_min <= 0xF9:
+        st_min = 0x7F  # Reserved STmin values require conservative pacing.
+    return data[1], st_min
+
+
+def isotp_response_length(first: bytes, rx_id: int) -> int:
+    """Validate a classic CAN SingleFrame or FirstFrame before acknowledging it."""
+    if first and first[0] >> 4 == 0:
+        size = first[0] & 0x0F
+        if 1 <= size <= 7 and size < len(first) <= 8:
+            return size
+    elif len(first) == 8 and first[0] >> 4 == 1:
+        size = ((first[0] & 0x0F) << 8) | first[1]
+        if size > 7:
+            return size
+    raise RuntimeError(tr(
+        "can.transport.invalid_first_frame", rx_id=f"{rx_id:03X}", dlc=len(first), pci=first[:2].hex() or "-",
+    ))
+
+
+def validate_consecutive_frame(cf: bytes, remaining: int, rx_id: int) -> None:
+    # Only the last CF may be shorter. Otherwise a lost byte shifts all subsequent data.
+    if not cf or cf[0] >> 4 != 2 or not (1 + min(7, remaining) <= len(cf) <= 8):
+        raise RuntimeError(tr(
+            "can.transport.invalid_consecutive_frame", rx_id=f"{rx_id:03X}",
+            dlc=len(cf), pci=cf[:1].hex() or "-", remaining=remaining,
+        ))
+
+
 def _validate_and_open_can_bus(kwargs: dict[str, Any]) -> Any:
     """Open `can.interface.Bus(**kwargs)` with clear diagnostics for SLCAN vs gs_usb port/driver mismatches (#55)."""
     interface = str(kwargs.get("interface") or "")
@@ -88,6 +143,21 @@ def _validate_and_open_can_bus(kwargs: dict[str, Any]) -> Any:
                 tr("can.transport.invalid_gs_usb_channel_port_str_specify", port_str=port_str)
             ) from exc
         raise
+
+
+def shutdown_owned_bus(bus: Any, interface: str) -> None:
+    """Release even when the previous scan still references the closed link (#362)."""
+    device = None
+    if interface == "gs_usb":
+        # python-can 4.6.1 stops the CAN controller but retains its original PyUSB device.
+        device = getattr(getattr(bus, "gs_usb", None), "gs_usb", None)
+    try:
+        bus.shutdown()
+    finally:
+        if device is not None:
+            from usb.util import dispose_resources
+
+            dispose_resources(device)
 
 
 ECHO_BYTES = {0x22: 2, 0x2E: 2, 0x31: 3, 0x36: 1}  # DID, DID, sub-function + routine id, block sequence counter
@@ -167,10 +237,12 @@ SLCAN_TX_BUFFER = 65_536
 def _pop_slcan_line(buf: bytearray) -> str | None:
     """Pop one complete `\\r`- or `\\x07`-terminated SLCAN line from `buf`, leaving any partial tail intact."""
     cr = buf.find(13)  # b"\r" (_OK / frame terminator)
-    bel = buf.find(7)  # b"\x07" (_ERROR)
+    # A BEL after this CR belongs to a later line. Scanning the entire remaining
+    # USB burst for every frame makes processing a clean SLCAN stream quadratic.
+    bel = buf.find(7, 0, cr) if cr >= 0 else buf.find(7)
     if cr < 0 and bel < 0:
         return None
-    cut = cr if bel < 0 else (bel if cr < 0 else min(cr, bel))
+    cut = cr if bel < 0 else bel
     line = bytes(buf[: cut + 1]).decode("ascii", errors="replace")
     del buf[: cut + 1]
     return line
@@ -234,6 +306,18 @@ class J533CanLink:
     UDS_FC_PAD = 0x00
     LOADER_TX_ID = 0x6F0
     LOADER_RX_ID = 0x6F1
+    _untagged_read_interrupted = False
+
+    @contextlib.contextmanager
+    def _untagged_read(self) -> Iterator[None]:
+        """A quick drain on the same link cannot detect replies still in transit."""
+        if self._untagged_read_interrupted:
+            raise can.CanOperationError(tr("can.transport.read_session_interrupted"))
+        try:
+            yield
+        except TRANSPORT_ERRORS:
+            self._untagged_read_interrupted = True
+            raise
 
     def __init__(
         self,
@@ -365,7 +449,7 @@ class J533CanLink:
             self._timer_held = False
         if getattr(self, "_owns_bus", False) and getattr(self, "bus", None) is not None:
             try:
-                self.bus.shutdown()
+                shutdown_owned_bus(self.bus, self.interface)
             except Exception:
                 pass
             self._owns_bus = False
@@ -385,6 +469,7 @@ class J533CanLink:
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        annotate_can_failure(exc, self)
         self.close()
 
     def _write_trace(self, direction: str, arb_id: int, dlc: int, data: bytes) -> None:
@@ -551,15 +636,24 @@ class J533CanLink:
 
     def receive_frame(self, identifier: int | None = None, timeout: float = 2.0) -> Any:
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            msg = self.bus.recv(timeout=min(0.1, max(0.005, deadline - time.monotonic())))
-            if msg is None:
-                continue
-            raw = bytes(msg.data)
-            self.rx_frames += 1
-            self._write_trace("rx", msg.arbitration_id, msg.dlc, raw)
-            if identifier is None or msg.arbitration_id == identifier:
-                return msg
+        remaining = timeout
+        while remaining > 0:
+            msg = self.bus.recv(timeout=0.1 if remaining >= 0.1 else max(0.005, remaining))
+            if msg is not None:
+                self.rx_frames += 1
+                if self._log_file is not None:
+                    if not self._rx_trace_suspended:
+                        raw = bytes(msg.data)
+                        self._write_trace("rx", msg.arbitration_id, getattr(msg, "dlc", len(raw)), raw)
+                    elif self._echo_owner:
+                        self._flush_echoes()
+                if identifier is None or (
+                    is_data_reply(msg, identifier)
+                    and (identifier > 0x7FF or not getattr(msg, "is_extended_id", False))
+                ):
+                    return msg
+            # Only a miss needs another clock read. Background traffic never resets the deadline.
+            remaining = deadline - time.monotonic()
         target = f"0x{identifier:X}" if identifier is not None else "any ID"
         raise TimeoutError(f"No CAN frame from {target} within {timeout:.1f}s")
 
@@ -567,14 +661,9 @@ class J533CanLink:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             msg = self.receive_frame(self.UDS_RX_ID, timeout=max(0.05, deadline - time.monotonic()))
-            pci_type = msg.data[0] >> 4
-            fc_status = msg.data[0] & 0x0F
-            if pci_type == 3:
-                if fc_status == 0:
-                    return msg.data[1], msg.data[2]
-                if fc_status == 1:
-                    continue  # FC.Wait
-                raise RuntimeError(f"ISO-TP FlowControl Overflow/Abort from 0x{self.UDS_RX_ID:03X}: {bytes(msg.data).hex()}")
+            fc = parse_flow_control(msg.data, self.UDS_RX_ID)
+            if fc is not None:
+                return fc
         raise TimeoutError(f"Timed out waiting for ISO-TP FlowControl from 0x{self.UDS_RX_ID:03X}")
 
     @staticmethod
@@ -613,8 +702,10 @@ class J533CanLink:
         payload = bytes(uds_payload)
         if not payload:
             raise ValueError("Empty UDS payload")
-        self._maybe_recycle_tx()
         length = len(payload)
+        if length > 4095:
+            raise ValueError(tr("can.transport.payload_too_large", length=length))
+        self._maybe_recycle_tx()
         if length <= 7:
             self.send_frame(self.UDS_TX_ID, bytes([length]) + payload, pad=0xAA)
             return
@@ -629,7 +720,7 @@ class J533CanLink:
         delay = self._st_min_seconds(st_min)
         while offset < length:
             if delay == 0 and hasattr(self.bus, "send_batch"):
-                limit = (block_size - (sent % block_size)) if block_size else ((length - offset + 6) // 7)
+                limit = block_size or ((length - offset + 6) // 7)
                 batch: list[Any] = []
                 while offset < length and len(batch) < limit:
                     chunk = payload[offset : offset + 7]
@@ -654,22 +745,19 @@ class J533CanLink:
                 seq = (seq + 1) & 0x0F
                 offset += len(chunk)
                 sent += 1
-                if delay > 0:
+                if delay > 0 and offset < length:
                     time.sleep(delay)
-            if block_size and sent % block_size == 0 and offset < length:
+            if block_size and sent == block_size and offset < length:
                 block_size, st_min = self.receive_flow_control()
+                sent = 0  # BS applies to this block only. The sequence number spans the whole PDU.
                 delay = self._st_min_seconds(st_min)
 
     def receive_uds(self, timeout: float = 2.0, *, fc_pad: int | None = None) -> bytes:
         first = self.receive_frame(self.UDS_RX_ID, timeout=timeout)
         raw0 = bytes(first.data)
-        kind = raw0[0] >> 4
-        if kind == 0:
-            sf_len = raw0[0] & 0x0F
-            return raw0[1 : 1 + sf_len]
-        if kind != 1:
-            raise RuntimeError(f"Unexpected ISO-TP frame on 0x{self.UDS_RX_ID:03X}: {raw0.hex()}")
-        length = ((raw0[0] & 0x0F) << 8) | raw0[1]
+        length = isotp_response_length(raw0, self.UDS_RX_ID)
+        if length <= 7:
+            return raw0[1 : 1 + length]
         output = bytearray(raw0[2:])
         pad = self.UDS_FC_PAD if fc_pad is None else fc_pad
         st_min = 0x01 if (length > 64 and getattr(self.bus, "serialPortOrig", None) is not None) else 0x00
@@ -684,8 +772,7 @@ class J533CanLink:
                     f"(expected CF seq 0x{expected_seq:X})"
                 ) from exc
             cf = bytes(msg.data)
-            if (cf[0] >> 4) != 2:
-                raise RuntimeError(f"Expected ISO-TP ConsecutiveFrame on 0x{self.UDS_RX_ID:03X}, got: {cf.hex()}")
+            validate_consecutive_frame(cf, length - len(output), self.UDS_RX_ID)
             seq = cf[0] & 0x0F
             if seq != expected_seq:
                 raise IsoTpConsecutiveFrameError(
@@ -765,7 +852,9 @@ class J533CanLink:
                     resp = self.bus.request_uds(req, timeout=timeout, allow_pending=allow_pending)
                 except TRANSPORT_ERRORS as exc:
                     last_hw_exc = exc
-                    if not resend:
+                    # A timed-out driver write can still be queued. Neither a hardware
+                    # retry nor a second copy over software ISO-TP is safe in that case.
+                    if not resend or getattr(exc, "delivery_uncertain", False):
                         raise
                     if getattr(self.bus, "spent", False):
                         break  # the VCI itself is gone: do not retry on a dead link
@@ -813,6 +902,11 @@ class J533CanLink:
                 if rem <= 0:
                     raise TimeoutError(f"UDS response timeout ({timeout:.1f}s) for {req[:8].hex()}")
                 resp = self.receive_uds(timeout=min(wait, rem))
+                # This channel is not silent. A late reply or a pending response must
+                # never turn a subsequent timeout into a second copy of this request.
+                resend = False
+                if len(resp) >= 3 and resp[0] == 0x7F and resp[1] != req_sid:
+                    continue  # A late NRC for another service must not affect this request's deadline.
                 if (
                     allow_pending
                     and len(resp) >= 3
@@ -824,11 +918,13 @@ class J533CanLink:
                     # 78 every ~2.5 s, so waiting only 2.5 s raced it and broke an erase over a slower adapter.
                     wait = P2_STAR_WAIT
                     continue
-                if want_prefix and resp and resp[0] == want_prefix[0] and len(want_prefix) > 1 and not resp.startswith(want_prefix):
-                    # Late positive reply to a previous DID / routine / TransferData block: keep reading until deadline
+                if want_prefix and resp and resp[0] != 0x7F and not resp.startswith(want_prefix):
+                    # Ignore a late positive reply (including TesterPresent) within the original deadline.
                     continue
                 return _checked_response(req_sid, resp, expected_sid, req)
-        except TimeoutError:
+        except TimeoutError as exc:
+            if isinstance(exc, IsoTpConsecutiveFrameError) or getattr(exc, "delivery_uncertain", False):
+                raise
             fb = (
                 getattr(self.bus, "fallback_from_silent_raw", None)
                 if (resend and not self._recycle_held and (self.UDS_TX_ID, self.UDS_RX_ID) == (0x710, 0x77A))

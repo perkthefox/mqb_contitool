@@ -474,13 +474,22 @@ class ElvCanLink(J533CanLink):
                         )
                     )
                 return data[:length]
-            except (*TRANSPORT_ERRORS, TimeoutError) as exc:
+            except TRANSPORT_ERRORS as exc:
+                if getattr(exc, "delivery_uncertain", False) or (retries <= 1 and isinstance(exc, can.CanError)):
+                    raise
                 last_exc = exc
-                if not _is_in_memory_bus(self):
+                if attempt + 1 < retries and not _is_in_memory_bus(self):
                     time.sleep(0.01)
         raise TimeoutError(
             tr("can.elv.no_reply_elv_memory_read_0x_addr", addr=f'{addr:08X}', last_exc=last_exc)
         )
+
+    def _read_backup_chunk(self, addr: int, timeout: float) -> bytes:
+        # Replies contain data only. Repeating the request after a USB pause
+        # can shift the whole backup by one frame. Spend the previous four
+        # receive windows on one request instead, keeping the total wait bounded.
+        with self._untagged_read():
+            return self.dev_read_memory(addr, 8, timeout=4 * timeout, retries=1)
 
     def read_dflash_32k(
         self,
@@ -509,17 +518,16 @@ class ElvCanLink(J533CanLink):
         pool0_hdr = bytearray()
         for idx in range(4):
             off = idx * 8
-            chunk = self.dev_read_memory(ELV_DFLASH_BASE_ADDR + off, 8, timeout=timeout)
+            chunk = self._read_backup_chunk(ELV_DFLASH_BASE_ADDR + off, timeout)
             out[off : off + 8] = chunk
             pool0_hdr.extend(chunk)
+        prefetched = range(0)
         if not any(pool0_hdr):
             pool1_base_off = ELV_DFLASH_COMPACT_SIZE // 2  # 0x4000
-            pool1_hdr = bytearray()
-            for idx in range(4):
-                off = pool1_base_off + idx * 8
-                chunk = self.dev_read_memory(ELV_DFLASH_BASE_ADDR + off, 8, timeout=timeout)
-                pool1_hdr.extend(chunk)
-            if not any(pool1_hdr):
+            prefetched = range(pool1_base_off, pool1_base_off + 32, 8)
+            for off in prefetched:
+                out[off : off + 8] = self._read_backup_chunk(ELV_DFLASH_BASE_ADDR + off, timeout)
+            if not any(out[pool1_base_off : pool1_base_off + 32]):
                 pn = str((passport or {}).get("part_number") or "").strip()
                 sw = str((passport or {}).get("sw_version") or "").strip()
                 if pn and sw:
@@ -546,9 +554,8 @@ class ElvCanLink(J533CanLink):
                 with contextlib.suppress(*TRANSPORT_ERRORS):
                     self.send_raw_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)
             off = idx * 8
-            addr = ELV_DFLASH_BASE_ADDR + off
-            chunk = self.dev_read_memory(addr, 8, timeout=timeout)
-            out[off : off + 8] = chunk
+            if off not in prefetched:
+                out[off : off + 8] = self._read_backup_chunk(ELV_DFLASH_BASE_ADDR + off, timeout)
             if (idx + 1) % 256 == 0 or (idx + 1) == total_chunks:
                 reporter.progress(
                     (idx + 1) * 8,
@@ -583,7 +590,7 @@ class ElvCanLink(J533CanLink):
         probe = bytearray()
         for idx in range(8):
             off = idx * 8
-            chunk = self.dev_read_memory(ELV_SPC_DFLASH_BASE_ADDR + off, 8, timeout=timeout)
+            chunk = self._read_backup_chunk(ELV_SPC_DFLASH_BASE_ADDR + off, timeout)
             out[off : off + 8] = chunk
             probe.extend(chunk)
         if not any(probe):
@@ -601,7 +608,7 @@ class ElvCanLink(J533CanLink):
                 with contextlib.suppress(*TRANSPORT_ERRORS):
                     self.send_raw_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)
             off = idx * 8
-            chunk = self.dev_read_memory(ELV_SPC_DFLASH_BASE_ADDR + off, 8, timeout=timeout)
+            chunk = self._read_backup_chunk(ELV_SPC_DFLASH_BASE_ADDR + off, timeout)
             out[off : off + 8] = chunk
             if (idx + 1) % 256 == 0 or (idx + 1) == total_chunks:
                 reporter.progress(

@@ -417,12 +417,32 @@ def _is_c90fl_eee_blocks(parsed_blocks: list[dict[str, Any]]) -> bool:
     return len(valid_init_blocks) >= 2 and valid_record_count >= 1
 
 
+_SPC_FILE_LABEL = re.compile(
+    rb"(?<![A-Za-z0-9])([235]Q0905861[A-Z]?) (H[0-9]{2})"
+    + re.escape(ELV_SPC_ASAM_ODX.encode("ascii"))
+    + rb"(?![A-Za-z0-9])"
+)
+
+
+def _spc_file_identity(buf: bytes) -> dict[str, str] | None:
+    """Public labels for offline display only. Do not infer SW or a live ECU variant."""
+    if len(buf) != ELV_SPC_DFLASH_SIZE:
+        return None
+    labels = _SPC_FILE_LABEL.findall(buf)
+    if len(labels) < 2 or len(set(labels)) != 1:
+        return None
+    pn, hw = (field.decode("ascii") for field in labels[0])
+    if not pn.startswith("2Q0") or pn not in ELV_SPC_PART_NUMBERS:
+        return None
+    return {"part_number": pn, "hw_version": hw, "asam_odx": ELV_SPC_ASAM_ODX}
+
+
 def elv_is_spc_dflash_bytes(
     raw: bytes | bytearray | memoryview,
     *,
     filename: str = "",
 ) -> bool:
-    """Structural detector for a 64 KiB ST SPC560D ELV Data Flash dump (`C90FL_EEE`).
+    """Structural detector for a 64 KiB ST SPC560D ELV Data Flash dump.
 
     Rejects unrelated 64 KiB dumps (`19 J533`, `17 FPK_E`, `13 ACC MRR`, Renesas V850 `EEELib`,
     or arbitrary zero/FF buffers) unless the file explicitly carries a canonical ContiTool
@@ -453,7 +473,9 @@ def elv_is_spc_dflash_bytes(
         )
         for idx in range(ELV_SPC_DFLASH_BLOCK_COUNT)
     ]
-    if _is_c90fl_eee_blocks(parsed_eee):
+    # Some 2Q0 images have repeated identification labels but no recognized
+    # C90FL_EEE records. The existing foreign-format exclusions still apply.
+    if _is_c90fl_eee_blocks(parsed_eee) or _spc_file_identity(buf) is not None:
         return True
 
     if filename and Path(filename).name.lower() in ELV_SPC_DFLASH_FILENAMES:
@@ -529,6 +551,7 @@ def elv_spc_analyze_dflash(raw: bytes | bytearray | memoryview) -> dict[str, Any
 
     return {
         "format": "spc560d_raw64k",
+        "file_identity": _spc_file_identity(buf),
         "size": len(buf),
         "base_addr_hex": f"0x{ELV_SPC_DFLASH_BASE_ADDR:08X}",
         "end_addr_hex": f"0x{ELV_SPC_DFLASH_END_ADDR:08X}",

@@ -334,6 +334,10 @@ def _validate_flash_app_image(image: bytes) -> None:
         )
 
 
+class _XcpNegativeResponse(RuntimeError):
+    """An explicit error response, distinct from a local failure or a missing frame."""
+
+
 class Ars4bCanLink(J533CanLink):
     """CAN link for the ARS4B radar: UDS on `0x757 -> 0x7C1`, XCP on `0x1BFEBA00 -> 0x1BFEBA01`."""
 
@@ -399,18 +403,6 @@ class Ars4bCanLink(J533CanLink):
         if self._is_dpdu_bus() and not self._is_fake_bus():
             return max(timeout, 1.5)
         return timeout
-
-    def _drain_after_xcp_timeout(self) -> None:
-        with contextlib.suppress(Exception):
-            self.drain_rx(max_frames=64, quick=True)
-        if not self._is_fake_bus() and callable(getattr(self, "drain_until_quiet", None)):
-            is_dpdu = self._is_dpdu_bus()
-            with contextlib.suppress(Exception):
-                self.drain_until_quiet(
-                    self.xcp_rx_id,
-                    quiet_window=0.10 if is_dpdu else 0.04,
-                    max_wait=0.40 if is_dpdu else 0.20,
-                )
 
     def send_wake_pulse(self) -> None:
         """Send MQB NMH_Gateway (`0x17F00010`), AUTOSAR NM (`0x1B000010`), and rolling KL15 (`0x3C0`) wakeup frames."""
@@ -637,8 +629,10 @@ class Ars4bCanLink(J533CanLink):
         data = bytes(msg.data)
         if not data:
             raise TimeoutError(tr("can.ars4b.empty_xcp_dto"))
+        if len(data) > 8 or data == b"\xfe":
+            raise can.CanOperationError(tr("can.ars4b.invalid_read_frame_size", dlc=len(data)))
         if data[0] == 0xFE:
-            raise RuntimeError(
+            raise _XcpNegativeResponse(
                 tr("can.ars4b.xcp_raw_returned_error_0x_data", raw=raw.hex(), data=f'{data[1]:02X}')
             )
         if data[0] != 0xFF:
@@ -660,56 +654,61 @@ class Ars4bCanLink(J533CanLink):
             raise RuntimeError(tr("can.ars4b.short_short_upload_answer"))
         return resp[1 : 1 + count]
 
-    def xcp_upload(self, address: int, count: int, *, timeout: float = 3.0) -> bytes:
+    def xcp_upload(self, address: int, count: int, *, timeout: float = 3.5) -> bytes:
         """Block read: `SET_MTA` + `F5 <count>`, assembled from the DTO stream (`1..255` bytes)."""
         if not 1 <= count <= 255:
             raise ValueError(tr("can.ars4b.upload_1_255_bytes"))
+        with self._untagged_read():
+            return self._read_xcp_block(address, count, timeout)
+
+    def _read_xcp_block(self, address: int, count: int, timeout: float) -> bytes:
         eff_timeout = (
             max(self._xcp_timeout(timeout), 3.5)
             if (callable(getattr(self, "_is_dpdu_bus", None)) and self._is_dpdu_bus() and not self._is_fake_bus())
             else timeout
         )
-        max_attempts = 2
-        for attempt in range(max_attempts):
-            self.xcp_set_mta(address)
-            recycle = getattr(self, "_maybe_recycle_tx", None)
-            if callable(recycle):
-                recycle()
-            self.send_frame(self.xcp_tx_id, bytes([0xF5, count & 0xFF, 0, 0, 0, 0, 0, 0]), pad=None)
-            payload = bytearray()
-            deadline = time.monotonic() + eff_timeout
-            try:
-                while len(payload) < count and time.monotonic() < deadline:
-                    msg = self.receive_frame(self.xcp_rx_id, timeout=max(0.05, deadline - time.monotonic()))
-                    data = bytes(msg.data)
-                    if data[:1] == b"\xfe":
-                        err_code = data[1] if len(data) > 1 else 0
-                        raise RuntimeError(
-                            tr("can.ars4b.xcp_upload_returned_error_0x_err_code", err_code=f'{err_code:02X}')
-                        )
-                    if data[:1] == b"\xff":
-                        payload.extend(data[1:])
-            except (TimeoutError, can.CanOperationError):
-                if getattr(getattr(self, "bus", None), "spent", False) or attempt + 1 >= max_attempts:
-                    if len(payload) < count:
-                        raise TimeoutError(tr("can.ars4b.upload_not_enough_data")) from None
-                    raise
-                clear_rx = getattr(getattr(self, "bus", None), "clear_rx_buffer", None)
-                if callable(clear_rx):
-                    with contextlib.suppress(Exception):
-                        clear_rx()
-                drain_fn = getattr(self, "_drain_after_xcp_timeout", None)
-                if callable(drain_fn):
-                    drain_fn()
-                continue
-            if len(payload) >= count:
-                return bytes(payload[:count])
-            if attempt + 1 < max_attempts:
-                drain_fn = getattr(self, "_drain_after_xcp_timeout", None)
-                if callable(drain_fn):
-                    drain_fn()
-                continue
-        raise TimeoutError(tr("can.ars4b.upload_not_enough_data"))
+        # A late unnumbered DTO can be mistaken for an acknowledgement. Queue
+        # purges only remove frames already received, not those still in transit.
+        self.xcp_set_mta(address)
+        recycle = getattr(self, "_maybe_recycle_tx", None)
+        if callable(recycle):
+            recycle()
+        self.send_frame(self.xcp_tx_id, bytes([0xF5, count & 0xFF, 0, 0, 0, 0, 0, 0]), pad=None)
+        payload = bytearray()
+        deadline = time.monotonic() + eff_timeout
+        try:
+            while len(payload) < count:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                msg = self.receive_frame(self.xcp_rx_id, timeout=remaining)
+                data = bytes(msg.data)
+                if len(data) > 8 or data == b"\xfe":
+                    raise can.CanOperationError(tr("can.ars4b.invalid_read_frame_size", dlc=len(data)))
+                if data[:1] == b"\xfe":
+                    err_code = data[1]
+                    raise _XcpNegativeResponse(
+                        tr("can.ars4b.xcp_upload_returned_error_0x_err_code", err_code=f'{err_code:02X}')
+                    )
+                if data[:1] != b"\xff":
+                    continue
+                required = min(7, count - len(payload))
+                if len(data) < required + 1:
+                    # Otherwise padding in the final frame can hide a hole in the block.
+                    raise can.CanOperationError(
+                        f"{tr('can.ars4b.upload_not_enough_data')} ({len(data) - 1}/{required} B)"
+                    )
+                payload.extend(data[1:])
+        except can.CanOperationError as exc:
+            from contitool.can.j2534 import J2534BufferOverflowError
+
+            if isinstance(exc, J2534BufferOverflowError):
+                with contextlib.suppress(Exception):
+                    self.bus.clear_rx_buffer()
+            raise
+        except TimeoutError as exc:
+            raise TimeoutError(f"{tr('can.ars4b.upload_not_enough_data')} ({len(payload)}/{count} B)") from exc
+        return bytes(payload[:count])
 
     def read_memory(
         self,
@@ -765,7 +764,9 @@ class Ars4bCanLink(J533CanLink):
                 if block_mode:
                     try:
                         out.extend(self.xcp_upload(address + done, size))
-                    except (TimeoutError, RuntimeError):
+                    except _XcpNegativeResponse as exc:
+                        if getattr(exc, "delivery_uncertain", False) or getattr(getattr(self, "bus", None), "spent", False):
+                            raise
                         if not use_fbl and use_block_upload is None and done == 0:
                             self._app_block_upload_unsupported = True
                             warn_fn = getattr(reporter, "warning", None)
@@ -2551,6 +2552,7 @@ def _open_flash_read_xcp(
         already_vfbl = True
 
     app_err: BaseException | None = None
+    probing_read = False
     if not via_vfbl and not already_vfbl:
         try:
             _connect_app_xcp(link)
@@ -2569,9 +2571,10 @@ def _open_flash_read_xcp(
                     )
                     entered = _enter_vfbl_xcp_session(link, reporter=reporter)
                     return True, entered
+                probing_read = True
                 try:
                     link.xcp_upload(probe_block_upload_addr, 32)
-                except (TimeoutError, RuntimeError):
+                except _XcpNegativeResponse:
                     _rep_call(
                         reporter,
                         "info",
@@ -2583,6 +2586,9 @@ def _open_flash_read_xcp(
         except Ars4bXcpLockedError:
             raise
         except BaseException as exc:
+            if probing_read or getattr(exc, "delivery_uncertain", False):
+                # The answer may still be in transit. Do not infer a different protocol.
+                raise
             app_err = exc
 
     if not _can_use_vfbl_xcp(link):
@@ -3854,6 +3860,8 @@ def _read_resumable(
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
     """Read `length` bytes into `out_path`, resuming from `state_path` after an interruption."""
+    from contitool.can.fpke import atomic_write
+
     state: dict[str, Any] = {}
     if state_path.exists():
         try:
@@ -3912,10 +3920,15 @@ def _read_resumable(
             read_kw: dict[str, Any] = {"reporter": slice_rep}
             if chunk is not None:
                 read_kw["chunk"] = chunk
-            handle.write(link.read_memory(address + offset, size, **read_kw))
+            data = link.read_memory(address + offset, size, **read_kw)
+            if len(data) != size:
+                raise RuntimeError(f"{tr('can.ars4b.upload_not_enough_data')} ({len(data)}/{size} B)")
+            handle.write(data)
             handle.flush()
             offset += size
-            state_path.write_text(json.dumps({"address": address, "length": length, "off": offset}), encoding="utf-8")
+            # A failed checkpoint must leave the preceding offset available for the next run.
+            checkpoint = {"address": address, "length": length, "off": offset}
+            atomic_write(state_path, json.dumps(checkpoint).encode("utf-8"))
             if callable(prog_fn):
                 prog_fn(offset, length, unit="B", detail=f"0x{address + offset:08X}")
             if callable(info_fn) and (offset >= next_milestone or offset == length):

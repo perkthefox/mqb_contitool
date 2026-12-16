@@ -296,8 +296,8 @@ def test_response_pending_waits_p2_star(monkeypatch) -> None:
         def send(self, message: can.Message, timeout: float = 1.0) -> None:
             t = clock[0]
             for at in (0.025, 2.53, 5.035, 7.54):
-                self.schedule.append((t + at, can.Message(arbitration_id=0x77A, data=bytes.fromhex("037f3178aaaaaaaa"))))
-            self.schedule.append((t + 9.0, can.Message(arbitration_id=0x77A, data=bytes.fromhex("057101ff0000aaaa"))))
+                self.schedule.append((t + at, can.Message(arbitration_id=0x77A, is_extended_id=False, data=bytes.fromhex("037f3178aaaaaaaa"))))
+            self.schedule.append((t + 9.0, can.Message(arbitration_id=0x77A, is_extended_id=False, data=bytes.fromhex("057101ff0000aaaa"))))
 
         def recv(self, timeout: float = 0.0):
             if self.schedule and self.schedule[0][0] <= clock[0] + timeout:

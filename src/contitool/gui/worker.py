@@ -11,6 +11,7 @@ from typing import Any
 
 from PySide6.QtCore import QObject, QThread, Qt, Signal, Slot
 
+from contitool.can.diagnostics import can_failure_summary
 from contitool.i18n import tr
 from contitool.progress import (
     LogEntry,
@@ -42,12 +43,34 @@ class OperationWorker(QThread):
         self.title = title
         self._task_fn = task_fn
         self._cancel_event = threading.Event()
+        self._last_progress: ProgressSnapshot | None = None
+        self._progress_sent_at = 0.0
         self.reporter = OperationReporter(
-            on_step=lambda s: self.step_emitted.emit(s),
-            on_progress=lambda p: self.progress_emitted.emit(p),
+            on_step=self._on_step,
+            on_progress=self._on_progress,
             on_log=lambda e: self.log_emitted.emit(e),
             cancel_event=self._cancel_event,
         )
+
+    def _on_step(self, step: StepSnapshot) -> None:
+        self._last_progress = None
+        self.step_emitted.emit(step)
+
+    def _on_progress(self, progress: ProgressSnapshot) -> None:
+        # A long read may report every few bytes. Keep exact progress for a failure,
+        # but avoid queuing hundreds of thousands of paint updates on the GUI thread.
+        previous = self._last_progress
+        self._last_progress = progress
+        if (
+            previous is None
+            or progress.current in (0, progress.total)
+            or progress.current < previous.current
+            or progress.total != previous.total
+            or progress.unit != previous.unit
+            or progress.elapsed_sec - self._progress_sent_at >= 0.05
+        ):
+            self._progress_sent_at = progress.elapsed_sec
+            self.progress_emitted.emit(progress)
 
     def request_cancel(self) -> None:
         self._cancel_event.set()
@@ -63,6 +86,15 @@ class OperationWorker(QThread):
             self.reporter.warning(str(exc))
             self.cancelled.emit(str(exc))
         except BaseException as exc:  # SystemExit from a library too: escaping run() it would end the program
+            # Keep compact diagnostics in the last log lines used by the GitHub form even without a ZIP.
+            summary = can_failure_summary(exc)
+            p = self._last_progress
+            if p is not None:
+                unit = " B" if p.unit in ("B", "bytes", "Б") else ""
+                progress = f"{p.current}/{p.total}{unit} ({p.percent:.2f}%, t={p.elapsed_sec:.2f} s)"
+                summary = f"{summary} | {progress}" if summary else progress
+            if summary:
+                self.reporter.warning(summary)
             tb = traceback.format_exc()
             self.reporter.error(str(exc))
             self.failed.emit(str(exc), tb)

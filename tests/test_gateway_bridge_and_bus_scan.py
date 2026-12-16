@@ -1180,13 +1180,15 @@ def test_transport_init_closes_log_file_on_bus_failure_and_formats_rx_id_and_cap
 
     with J533CanLink("fake", bus=BadIsoTpBus([bytes.fromhex("21AABBCCDDEEFF00")])) as link:
         link.UDS_TX_ID, link.UDS_RX_ID = 0x70E, 0x778
-        with pytest.raises(RuntimeError, match="on 0x778"):
+        with pytest.raises(RuntimeError, match="0x778") as invalid_first:
             link.receive_uds(timeout=0.05)
+        assert "ISO-TP" in str(invalid_first.value)
 
     with J533CanLink("fake", bus=BadIsoTpBus([bytes.fromhex("100E62F187355130"), bytes.fromhex("037F221100000000")])) as link:
         link.UDS_TX_ID, link.UDS_RX_ID = 0x70E, 0x778
-        with pytest.raises(RuntimeError, match="on 0x778"):
+        with pytest.raises(RuntimeError, match="0x778") as invalid_cf:
             link.receive_uds(timeout=0.05)
+        assert "ConsecutiveFrame" in str(invalid_cf.value)
 
     # 3. drain_rx terminates promptly under a busy vehicle bus (wall-clock cap)
     clock = [10.0]

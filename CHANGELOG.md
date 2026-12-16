@@ -1,5 +1,29 @@
 # Changelog / История изменений
 
+## 2.3.0-rc33 — 2026-12-16
+
+### 🇷🇺 Что изменилось после RC32
+
+- **CAN Hacker / CarBUS.** Ускорили разбор пакетов, поступающих частями через USB. Программа отбрасывает эхо передачи и кадры другого канала. При неполной отправке, ошибке чтения порта или переполнении очереди она останавливает обмен и сообщает причину.
+- **D-PDU и J2534.** Исправили обработку отмены операций, ошибок последней отправки и повторного открытия канала. Пустое чтение J2534 больше не возвращает предыдущий кадр. Если запрос мог дойти до блока или уже начался ответ, программа не дублирует запрос при переключении транспорта.
+- **ISO-TP, SLCAN и gs_usb.** Исправили проверку длины кадров и подсчёт кадров при смене размера блока, в том числе для панели приборов FPK_E. Посторонний трафик не продлевает ожидание ответа. Ускорили обработку больших буферов SLCAN и исправили освобождение устройства gs_usb при отключении.
+- **Резервные копии ARS4B и ELV.** Чтение выполняется за один проход. При задержке USB программа дольше ждёт ответ ELV без повторной отправки запроса. Для ARS4B позиция возобновления обновляется только после получения полной порции данных. При потере синхронизации чтение останавливается.
+- **Файлы ELV 2Q0.** Программа распознаёт сохранённые образы DataFlash объёмом 64 КиБ по повторяющимся идентификаторам внутри файла, даже после переименования. Изменение относится только к работе с файлами.
+- **Отчёты об ошибках.** В журнале сохраняются доступные счётчики CAN, последний прогресс и время этапа. Краткая сводка попадает в форму отчёта даже без ZIP-архива. При длительном чтении интерфейс реже перерисовывает индикатор прогресса.
+
+Точные причины отдельных обрывов на X383 и ELV пока не подтверждены. В потоке без нумерации ответов дублирование одного кадра с последующей потерей другого может оставить размер файла неизменным.
+
+### 🇬🇧 Changes since RC32
+
+- **CAN Hacker / CarBUS.** ContiTool now parses fragmented USB packets faster and filters out transmit echoes and frames from other channels. Partial writes, serial read failures and receive queue overflows stop the transfer and report the cause.
+- **D-PDU and J2534.** Fixed operation cancellation, error reporting after the last transmission and channel reopening. An empty J2534 read no longer returns the previous frame. A transport switch no longer repeats a request if it may have reached the ECU or a reply has already started.
+- **ISO-TP, SLCAN and gs_usb.** Fixed frame length validation and frame counting when the block size changes, including on FPK_E clusters. Unrelated traffic no longer extends the response deadline. Large SLCAN buffers are processed faster and the application releases the gs_usb device on disconnect.
+- **ARS4B and ELV backups.** Reads complete in a single pass. During a USB delay, the application waits longer for the ELV reply without resending the request. ARS4B resume points advance only after a complete block arrives. Reads stop if the stream loses synchronization.
+- **ELV 2Q0 files.** The application recognizes saved 64 KiB DataFlash images by repeated identifiers in their contents, even after a file is renamed. This change only affects offline files.
+- **Failure reports.** Logs retain available CAN counters, the last progress value and elapsed time for the current step. The issue form includes a compact summary even without a ZIP attachment. The interface redraws the progress indicator less often during long reads.
+
+The exact causes of some reported X383 and ELV interruptions remain unconfirmed. In an unnumbered stream, a duplicate followed by a missing frame can leave the file size unchanged.
+
 ## 2.3.0-rc32 — 2026-12-15
 
 > [!IMPORTANT]

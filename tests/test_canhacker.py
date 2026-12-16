@@ -29,9 +29,11 @@ class FakeSerial:
     def __init__(self) -> None:
         self.writes: list[bytes] = []
         self.in_waiting = 0
+        self.write_timeout = None
 
-    def write(self, data: bytes) -> None:
+    def write(self, data: bytes) -> int:
         self.writes.append(bytes(data))
+        return len(data)
 
     def reset_input_buffer(self) -> None:
         pass
@@ -54,6 +56,9 @@ def _bare_bus(channel_no: int = 1) -> CanHackerBus:
     bus._lock = threading.Lock()
     bus._wlock = threading.Lock()
     bus._stop = threading.Event()
+    bus._pending = {}
+    bus._io_failure = None
+    bus._reader = None
     bus._ts_last = None
     bus._ts_wraps = 0
     bus._ts_anchor = None
@@ -62,6 +67,9 @@ def _bare_bus(channel_no: int = 1) -> CanHackerBus:
     bus.bus_errors = 0
     bus.last_bus_error = 0
     bus.resyncs = 0
+    bus.invalid_frames = 0
+    bus.device_errors = 0
+    bus.last_device_error_seq = None
     return bus
 
 
@@ -127,6 +135,265 @@ def test_send_batch_writes_one_blob() -> None:
     assert len(bus.ser.writes) == 1
     raw = bus.ser.writes[0]
     assert raw.count(bytes([CMD_MESSAGE])) == 2
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_partial_serial_write_stops_the_stream_without_replay(batch) -> None:
+    bus = _bare_bus()
+    msg = can.Message(arbitration_id=0x456, is_extended_id=False, data=b"\x01")
+    writes = []
+
+    def short_write(data):
+        writes.append(bytes(data))
+        return len(data) - 1
+
+    bus.ser.write = short_write
+    with pytest.raises(can.CanOperationError, match="CAN Hacker TX") as error:
+        if batch:
+            bus.send_batch([msg, msg], timeout=0.25)
+        else:
+            bus.send(msg, timeout=0.25)
+    assert error.value.delivery_uncertain is True
+    assert bus.ser.write_timeout == 0.25
+    with pytest.raises(can.CanOperationError, match="CAN Hacker TX"):
+        bus.send(msg)
+    assert len(writes) == 1
+
+
+def test_reader_failure_wakes_receivers_and_command_waiters() -> None:
+    from contitool.can.canhacker import CMD_DEVICE_INFO
+
+    bus = _bare_bus()
+    waiting = threading.Barrier(3, timeout=3.0)
+    reads = []
+    errors = []
+
+    class WaitingQueue(queue.Queue):
+        def get(self, *args, **kwargs):
+            waiting.wait()
+            return super().get(*args, **kwargs)
+
+    def disconnected(_size):
+        raise OSError("USB disconnected")
+
+    def wait_for_frame():
+        try:
+            reads.append(bus._recv_internal(timeout=5.0))
+        except can.CanOperationError as exc:
+            errors.append(str(exc))
+
+    def lose_port(data):
+        bus._reader_loop()
+        return len(data)
+
+    bus.ser.read = disconnected
+    bus.ser.write = lose_port
+    bus._rx_queue = WaitingQueue()
+    waiters = [threading.Thread(target=wait_for_frame) for _ in range(2)]
+    for waiter in waiters:
+        waiter.start()
+    try:
+        waiting.wait()
+        with pytest.raises(can.CanOperationError, match="CAN Hacker RX.*USB disconnected"):
+            bus.request(CMD_DEVICE_INFO, timeout=0.5)
+        for waiter in waiters:
+            waiter.join(timeout=1.0)
+            assert not waiter.is_alive()
+        assert not reads and len(errors) == 2 and all("USB disconnected" in err for err in errors)
+        assert not bus._pending
+        with pytest.raises(can.CanOperationError, match="USB disconnected"):
+            bus.send(can.Message(arbitration_id=1))
+    finally:
+        for waiter in waiters:
+            waiter.join(timeout=6.0)
+
+
+def test_failed_command_write_releases_its_pending_slot() -> None:
+    from contitool.can.canhacker import CMD_DEVICE_INFO
+
+    bus = _bare_bus()
+
+    def failed_write(data):
+        raise OSError("port busy")
+
+    bus.ser.write = failed_write
+    with pytest.raises(can.CanOperationError, match="CAN Hacker TX.*port busy"):
+        bus.request(CMD_DEVICE_INFO)
+    assert not bus._pending
+
+
+def test_unrelated_ack_cannot_complete_a_command_after_sequence_wrap() -> None:
+    from contitool.can.canhacker import CMD_DEVICE_CLOSE, CMD_DEVICE_INFO
+
+    bus = _bare_bus()
+    bus._seq = 255
+
+    def reply(data):
+        seq = data[1]
+        assert seq == 1
+        bus._dispatch(CMD_DEVICE_CLOSE | 0x80, seq, 0, b"")
+        assert not bus._pending[seq][0].is_set()
+        bus._dispatch(CMD_DEVICE_INFO, seq, 0, _device_info_payload())
+        return len(data)
+
+    bus.ser.write = reply
+    assert bus.device_info()["hardware"] == "HW_FDL2_M02"
+    assert not bus._pending
+
+
+def test_batch_sequence_wrap_skips_pending_command() -> None:
+    bus = _bare_bus()
+    bus._pending[1] = (threading.Event(), CMD_CHANNEL_CONFIG, 0, b"")
+    bus._seq = 254
+    msg = can.Message(arbitration_id=0x456, is_extended_id=False, data=b"\x01")
+    bus.send_batch([msg, msg])
+    assert len(bus.ser.writes) == 1
+    first, second = bus.ser.writes[0][:23], bus.ser.writes[0][23:]
+    assert first[1] == 255 and second[1] == 2
+    assert first[2:] == second[2:]
+
+
+def test_invalid_dlc_tx_echo_and_foreign_channel_do_not_reach_diagnostics() -> None:
+    from contitool.can.canhacker import CMD_ERROR, MF_TX
+
+    bus = _bare_bus()
+
+    def packet(flags=0, channel=1, dlc=2, data=b"\x02\x03"):
+        payload = struct.pack("<IIIII", flags, 0, 0, 0x456, dlc) + data
+        return struct.pack("<BBHH", CMD_MESSAGE, 1, channel << 13, len(payload)) + payload
+
+    stream = (
+        packet(dlc=8)
+        + packet(dlc=9, data=b"\xf1" * 9)
+        + packet(flags=0x01000000)  # CarBUS ERROR_FRAME with otherwise valid data
+        + packet(flags=MF_TX)
+        + packet(channel=2)
+        + bytes((CMD_ERROR, 22, 0, 0))
+        + packet(data=b"\xaa\xbb")
+    )
+    buf = bytearray()
+    for octet in stream:
+        buf.append(octet)
+        bus._parse_packets(buf)
+    assert not buf
+    assert bus.invalid_frames == 2
+    assert bus.bus_errors == 1
+    assert bus.device_errors == 1 and bus.last_device_error_seq == 22
+    assert bus._rx_queue.qsize() == 1
+    assert bus._rx_queue.get_nowait().data == b"\xaa\xbb"
+
+
+def test_canhacker_fragmented_64k_burst_preserves_order() -> None:
+    bus = _bare_bus()
+    expected = bytes((off * 31 + off // 256) & 0xFF for off in range(65536))
+    stream = bytearray()
+    for off in range(0, len(expected), 8):
+        stream.extend(struct.pack("<BBHHIIIII", CMD_MESSAGE, (off // 8) % 256, 0x2000, 28,
+                                  0, (0xfffff000 + off * 31) & 0xffffffff, 0, 0x456, 8))
+        stream.extend(expected[off:off + 8])
+        if off % 512 == 0:
+            stream.extend(b"\x00\x00\x00\x00")
+    buf = bytearray()
+    for start in range(0, len(stream), 4096):
+        buf.extend(stream[start:start + 4096])
+        bus._parse_packets(buf)
+    assert not buf and not bus.resyncs and not bus.dropped
+    assert bus._ts_wraps == 1
+    assert bus._rx_queue.qsize() == 8192
+    assert b"".join(bus._rx_queue.get_nowait().data for _ in range(8192)) == expected
+
+
+def test_carbus_packet_splits_preserve_flags_data_and_control_reply() -> None:
+    from contitool.can.canhacker import CMD_DEVICE_INFO, MF_BRS, MF_FDF, MF_RTR
+
+    def packet(flags, dlc, data):
+        return struct.pack("<BBHHIIIII", CMD_MESSAGE, 3, 0x2000, 20 + len(data), flags, 0, 0, 0x456, dlc) + data
+
+    stream = (
+        packet(0, 2, b"ab" + bytes(6))  # adapter padding
+        + packet(MF_RTR, 8, b"")
+        + packet(MF_FDF | MF_BRS, 64, bytes(range(64)))
+        + bytes((CMD_DEVICE_INFO, 9, 0, 3)) + b"ack"
+    )
+    for cut in range(len(stream) + 1):
+        bus = _bare_bus()
+        ev = threading.Event()
+        bus._pending[9] = (ev, CMD_DEVICE_INFO, 0, b"")
+        buf = bytearray(stream[:cut])
+        bus._parse_packets(buf)
+        buf.extend(stream[cut:])
+        bus._parse_packets(buf)
+        assert not buf and not bus.resyncs and not bus.invalid_frames
+        assert ev.is_set() and bus._pending[9][3] == b"ack" and isinstance(bus._pending[9][3], bytes)
+        ordinary, remote, fd = (bus._rx_queue.get_nowait() for _ in range(3))
+        assert ordinary.dlc == 2 and ordinary.data == b"ab" and not ordinary.is_fd
+        assert remote.is_remote_frame and remote.dlc == 8 and not remote.data
+        assert fd.is_fd and fd.bitrate_switch and fd.data == bytes(range(64))
+        assert bus._rx_queue.empty()
+
+
+def test_rx_queue_overflow_stops_data_until_the_adapter_is_reopened(monkeypatch) -> None:
+    from contitool.can import canhacker
+
+    ports = []
+
+    class SerialPort(FakeSerial):
+        def __init__(self, *args, **kwargs):
+            super().__init__()
+            assert not ports or ports[-1].closed
+            ports.append(self)
+            self.closed = False
+            self.in_waiting = 64
+            self.incoming = queue.Queue()
+            self.received = threading.Event()
+            self.rx_started = False
+
+        def read(self, n):
+            if self.rx_started:
+                self.received.set()  # the previous chunk has been fully parsed
+            try:
+                chunk = self.incoming.get(timeout=0.05)
+            except queue.Empty:
+                return b""
+            assert len(chunk) <= n
+            self.rx_started = chunk[0] == CMD_MESSAGE
+            return chunk
+
+        def write(self, data):
+            if data[0] == canhacker.CMD_SYNC:
+                self.incoming.put(bytes.fromhex("5a 00 5a 00"))
+            else:
+                self.incoming.put(bytes((data[0] | 0x80, data[1], 0, 0)))
+            return super().write(data)
+
+        def close(self):
+            self.closed = True
+
+    def packet(value):
+        return struct.pack("<BBHHIIIIIB", CMD_MESSAGE, 1, 0x2000, 21, 0, 0, 0, 0x456, 1, value)
+
+    monkeypatch.setattr(canhacker.serial, "Serial", SerialPort)
+    with CanHackerBus("COM8", channel_no=1, terminator=False) as bus:
+        reader = bus._reader
+        bus._rx_queue = queue.Queue(maxsize=1)
+        bus.ser.incoming.put(packet(1) + packet(2))
+        assert bus.ser.received.wait(2.0) and bus.dropped == 1
+        with pytest.raises(can.CanOperationError, match="CAN Hacker") as error:
+            bus.recv(timeout=0)
+        assert error.value.delivery_uncertain is True
+        with pytest.raises(can.CanOperationError):
+            bus.send(can.Message(arbitration_id=0x456, data=b"\x01"))
+        with pytest.raises(can.CanOperationError):
+            bus.send_batch([can.Message()])
+        assert not any(data[0] == CMD_MESSAGE for data in bus.ser.writes)
+    assert ports[0].closed and not reader.is_alive()
+    assert ports[0].writes[-1][0] == canhacker.CMD_DEVICE_CLOSE
+
+    with CanHackerBus("COM8", channel_no=1, terminator=False) as bus:
+        bus.ser.incoming.put(packet(3))
+        msg = bus.recv(timeout=1.0)
+        assert msg is not None and bytes(msg.data) == b"\x03" and bus.dropped == 0
+    assert ports[1].closed
 
 
 def test_set_terminator_packet() -> None:
@@ -211,14 +478,9 @@ def test_discover_adapters_offers_both_protocols_for_generic_stm32_vcp(monkeypat
 
 def test_bus_error_frames_are_short_headers() -> None:
     """Hardware: `48 seq ch 04 <error32>` — 8 bytes, not an extended header. Parsing it as extended desyncs the stream."""
-    import threading
-    from contitool.can.canhacker import CMD_CHANNEL_CONFIG
-
     bus = _bare_bus()
-    bus._pending = {}
-    bus._lock = threading.Lock()
     ev = threading.Event()
-    bus._pending[7] = (ev, 0, 0, b"")
+    bus._pending[7] = (ev, CMD_CHANNEL_CONFIG, 0, b"")
 
     stream = (
         bytes.fromhex("48 01 20 04 01 00 00 00")  # bus error, ACK error on channel 1
@@ -238,16 +500,13 @@ def test_bus_error_frames_are_short_headers() -> None:
 
 def test_stray_zeros_and_invalid_dsize_resync_without_stalling_acks() -> None:
     """Stray 1..3 `0x00` bytes, `CMD_BUS_ERROR` with `dsize != 4`, and out-of-range `CMD_MESSAGE` dsize resync cleanly."""
-    import threading
     from contitool.can.canhacker import CMD_DEVICE_OPEN
 
     bus = _bare_bus()
-    bus._pending = {}
-    bus._lock = threading.Lock()
 
     # 1. Two stray 0x00 bytes before CMD_DEVICE_OPEN ACK must resync, NOT consume ACK as NOP payload
     ev1 = threading.Event()
-    bus._pending[1] = (ev1, 0, 0, b"")
+    bus._pending[1] = (ev1, CMD_DEVICE_OPEN, 0, b"")
     bus._parse_packets(bytearray(b"\x00\x00" + bytes((CMD_DEVICE_OPEN | 0x80, 1, 0, 0))))
     assert ev1.is_set()
     assert bus.resyncs == 2
@@ -268,7 +527,7 @@ def test_stray_zeros_and_invalid_dsize_resync_without_stalling_acks() -> None:
     # 3. Stray 0x48 with invalid dsize (0x99) and stray 0x40 with invalid dsize (3000) resync cleanly
     bus.resyncs = 0
     ev2 = threading.Event()
-    bus._pending[4] = (ev2, 0, 0, b"")
+    bus._pending[4] = (ev2, CMD_DEVICE_OPEN, 0, b"")
     garbage = bytes((0x48, 0x01, 0x02, 0x99)) + bytes((0x40, 0x01)) + struct.pack("<HH", 0, 3000)
     bus._parse_packets(bytearray(garbage + bytes((CMD_DEVICE_OPEN | 0x80, 4, 0, 0))))
     assert ev2.is_set()

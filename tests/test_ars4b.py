@@ -206,6 +206,10 @@ class _FakeXcp:
             self.reply = b"\xff\x00"
 
     def receive_frame(self, identifier: int | None = None, timeout: float = 2.0) -> _Msg:
+        # A classic CAN frame carries at most seven data bytes after the DTO header.
+        if len(self.reply) > 8:
+            frame, self.reply = self.reply[:8], self.reply[:1] + self.reply[8:]
+            return _Msg(frame)
         return _Msg(self.reply)
 
 
@@ -329,6 +333,20 @@ def test_read_app_reads_exactly_the_descriptor_range(tmp_path: Path, monkeypatch
     assert result["patch_state"]["stock_sites"] == result["patch_state"]["total_sites"]
     assert (tmp_path / "app.bin").read_bytes() == image[: descriptor.length]
     assert fake.reads[0][0] == base + ars4b.ARS4B_APP_DESCRIPTOR_OFFSET
+    assert sum(size for _, size in fake.reads[1:]) == descriptor.length
+
+
+@pytest.mark.parametrize("region", ["dflash", "vfbl", "bres"])
+def test_read_region_finishes_after_one_pass(tmp_path: Path, monkeypatch, region: str) -> None:
+    from contitool.can.ars4b import can_ars4b_read_memory
+
+    start, size = {name: (base, n) for name, base, n in ars4b.ARS4B_READ_REGIONS}[region]
+    source = bytes(i % 251 for i in range(size))
+    fake = _FakeReadLink(source, start)
+    monkeypatch.setattr("contitool.can.ars4b.Ars4bCanLink", lambda *a, **k: fake)
+    result = can_ars4b_read_memory("sim", region=region, session_dir=tmp_path)
+    assert fake.reads == [(start, size)]
+    assert Path(result["file"]).read_bytes() == source
 
 
 def test_read_app_rejects_a_foreign_descriptor(tmp_path: Path, monkeypatch) -> None:
@@ -2638,12 +2656,16 @@ def test_vnci_dpdu_hardware_isotp_and_j533_ram_bridge_end_to_end(
     assert probed_sub_buses == [1]
     _DISCOVERED_ARS4B_BRIDGE_CHANNEL_BY_PORT.clear()
 
-    # 5) XCP `xcp_upload` transient J2534 buffer overflow / dropped DTO retry recovery
+    # 5) A purge cannot rule out late frames. A new read must start on a fresh link.
     retry_bus = _MockVnciDpduBus(allow_hw_uds=True, uds_only=False)
     retry_bus.flash_mem[:240] = bytes(range(240))
     orig_recv = retry_bus.recv
     fail_once = {"armed": True, "cleared": 0}
-    retry_bus.clear_rx_buffer = lambda: fail_once.__setitem__("cleared", fail_once["cleared"] + 1)  # type: ignore[attr-defined]
+    def clear_rx() -> None:
+        fail_once["cleared"] += 1
+        retry_bus._rx.clear()
+
+    retry_bus.clear_rx_buffer = clear_rx  # type: ignore[attr-defined]
 
     def _flaky_recv(timeout: float | None = None):
         if fail_once["armed"] and len(retry_bus._rx) == 10:
@@ -2654,9 +2676,14 @@ def test_vnci_dpdu_hardware_isotp_and_j533_ram_bridge_end_to_end(
 
     retry_bus.recv = _flaky_recv  # type: ignore[method-assign]
     with Ars4bCanLink("J2534", interface="j2534", bus=retry_bus) as j_link:
-        got240 = j_link.xcp_upload(ars4b.ARS4B_APP_BASE, 240)
-    assert got240 == bytes(range(240))
+        with pytest.raises(J2534BufferOverflowError):
+            j_link.xcp_upload(ars4b.ARS4B_APP_BASE, 240)
+        assert j_link.tx_frames == 2  # one request pair, no implicit replay
     assert fail_once["cleared"] == 1
+    fresh_bus = _MockVnciDpduBus(allow_hw_uds=True, uds_only=False)
+    fresh_bus.flash_mem[:240] = bytes(range(240))
+    with Ars4bCanLink("J2534", interface="j2534", bus=fresh_bus) as fresh_link:
+        assert fresh_link.xcp_upload(ars4b.ARS4B_APP_BASE, 240) == bytes(range(240))
 
 
 def test_issue_305_gateway_status_on_stock_0233_skips_ram_bridge_and_opens_uds_state(

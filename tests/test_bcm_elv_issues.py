@@ -453,8 +453,8 @@ def test_issues_127_129_valid_elv_pools_not_blocked_by_zero_probe(
     assert rd["dflash_parsed"]["active_pool"] == active_pool
 
     dev_frames = [m for m in bus.sent_frames if m.arbitration_id == ELV_DEV_MEM_TX_ID]
-    expected_frames = (ELV_DFLASH_COMPACT_SIZE // 8) + (4 if zero_pool0_header else 0)
-    assert len(dev_frames) == expected_frames
+    assert len(dev_frames) == ELV_DFLASH_COMPACT_SIZE // 8
+    assert len({bytes(m.data) for m in dev_frames}) == len(dev_frames)
 
 
 # ────────────────────────────── #126 (SW 0137) & #131 (SW 0112): 09 BCM Firmware Profiles ──────────────────────────────

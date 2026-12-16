@@ -35,7 +35,20 @@ IOCTL_CLEAR_RX_BUFFER = 0x08
 ERR_TIMEOUT = 0x09
 ERR_BUFFER_EMPTY = 0x10
 ERR_BUFFER_OVERFLOW = 0x12
+# Only explicit pre-transmission rejections allow the caller to use software ISO-TP.
+# All other write failures, including vendor-specific codes, leave delivery uncertain.
+_WRITE_REJECTIONS = frozenset({
+    0x01,  # ERR_NOT_SUPPORTED
+    0x02,  # ERR_INVALID_CHANNEL_ID
+    0x03,  # ERR_INVALID_PROTOCOL_ID
+    0x04,  # ERR_NULL_PARAMETER
+    0x06,  # ERR_INVALID_FLAGS
+    0x0A,  # ERR_INVALID_MSG
+    0x15,  # ERR_MSG_PROTOCOL_ID
+    0x17,  # ERR_NO_FLOW_CONTROL
+})
 _RX_BATCH = 256
+_ISO15765_MAX_PAYLOAD = 4095  # SAE J2534-1 §8.3, normal addressing with a four-byte CAN ID
 _P2_WAIT = 2.5  # P2server before the first response byte; the FBL repeats `7F xx 78` about this often
 _P2_STAR_WAIT = 6.0  # P2*server 5.0 s + 1 s for adapter latency, matching the software ISO-TP path
 
@@ -44,6 +57,18 @@ class J2534BufferOverflowError(can.CanOperationError):
     """PassThruReadMsgs reported ERR_BUFFER_OVERFLOW (0x12): the adapter's RX queue overflowed during a burst.
 
     The link itself stays usable: clearing/draining the RX buffer and retrying with a smaller burst recovers (#45)."""
+
+
+class J2534WriteError(can.CanOperationError):
+    """The driver may still have queued messages. Replaying the request could send them twice."""
+
+    delivery_uncertain = True
+
+
+class J2534ResponseTimeout(TimeoutError):
+    """The ECU already started a response. Switching transports must not repeat the request."""
+
+    delivery_uncertain = True
 
 
 class PassThruMsg(ctypes.Structure):
@@ -168,7 +193,8 @@ class J2534Bus(can.BusABC):
         try:
             self._connect_raw_can()
         except Exception:
-            self._dll.PassThruClose(self._dev.value)
+            with contextlib.suppress(Exception):
+                self._dll.PassThruClose(self._dev.value)
             raise
         self.channel_info = f"J2534 {path}"
         super().__init__(channel=path, **kwargs)
@@ -177,7 +203,9 @@ class J2534Bus(can.BusABC):
         # Both ID widths if the device can (the gateway's 0x17F00010 is 29-bit); our work needs only 11-bit
         try:
             self._call("PassThruConnect", self._dev.value, PROTOCOL_CAN, CAN_ID_BOTH, self._bitrate, ctypes.byref(self._chan))
-        except can.CanError:
+        except can.CanError as exc:
+            if exc.error_code in (ERR_TIMEOUT, ERR_BUFFER_EMPTY):
+                raise
             self._call("PassThruConnect", self._dev.value, PROTOCOL_CAN, 0, self._bitrate, ctypes.byref(self._chan))
         try:
             for flags in (0, CAN_29BIT_ID):  # J2534 drops every frame until a pass filter is set
@@ -185,8 +213,8 @@ class J2534Bus(can.BusABC):
                 try:
                     self._call("PassThruStartMsgFilter", self._chan.value, PASS_FILTER, ctypes.byref(mask),
                                ctypes.byref(pattern), None, ctypes.byref(ctypes.c_uint32()))
-                except can.CanError:
-                    if not flags:
+                except can.CanError as exc:
+                    if not flags or exc.error_code in (ERR_TIMEOUT, ERR_BUFFER_EMPTY):
                         raise
         except BaseException:
             if self._chan.value:
@@ -199,7 +227,7 @@ class J2534Bus(can.BusABC):
 
     def _call(self, fn: str, *args: Any) -> int:
         rc = getattr(self._dll, fn)(*args)
-        if rc not in (0, ERR_TIMEOUT, ERR_BUFFER_EMPTY):
+        if rc and not (fn == "PassThruReadMsgs" and rc in (ERR_TIMEOUT, ERR_BUFFER_EMPTY)):
             text = ctypes.create_string_buffer(80)
             try:
                 self._dll.PassThruGetLastError(text)
@@ -207,7 +235,10 @@ class J2534Bus(can.BusABC):
                 pass
             detail = text.value.decode("latin-1", "replace").strip()
             msg = f"{fn}: J2534 error 0x{rc:02X}" + (f" ({detail})" if detail else "")
-            if rc == ERR_BUFFER_OVERFLOW:
+            if fn == "PassThruWriteMsgs" and rc not in _WRITE_REJECTIONS:
+                # SAE J2534-1 §7.2.6.2: pNumMsgs excludes messages still queued when the write times out.
+                raise J2534WriteError(tr("can.j2534.write_uncertain", detail=msg), error_code=rc)
+            if fn == "PassThruReadMsgs" and rc == ERR_BUFFER_OVERFLOW:
                 raise J2534BufferOverflowError(msg, error_code=rc)
             raise can.CanOperationError(msg, error_code=rc)
         return rc
@@ -223,11 +254,24 @@ class J2534Bus(can.BusABC):
         except Exception:  # noqa: BLE001 - best-effort cleanup; drain_rx follows
             pass
 
-    def _read(self, timeout_ms: int, count: int) -> None:
+    def _read_count(self, channel: int, count: int, timeout_ms: int) -> int:
+        """Return the number of fresh entries in the shared receive buffer (SAE J2534-1 §7.2.5)."""
         n = ctypes.c_uint32(count)
-        self._call("PassThruReadMsgs", self._chan.value, ctypes.byref(self._rx_buf), ctypes.byref(n), timeout_ms)
+        rc = self._call("PassThruReadMsgs", channel, ctypes.byref(self._rx_buf), ctypes.byref(n), timeout_ms)
+        # A timeout may deliver a partial batch, never a full one. An unchanged input count
+        # on an empty read would otherwise replay old frames from _rx_buf.
+        if rc == ERR_BUFFER_EMPTY or (rc == ERR_TIMEOUT and n.value == count):
+            return 0
+        if n.value > count:
+            raise can.CanOperationError(tr(
+                "can.j2534.invalid_message_count", operation="PassThruReadMsgs", actual=n.value, requested=count,
+            ))
+        return n.value
+
+    def _read(self, timeout_ms: int, count: int) -> None:
+        received = self._read_count(self._chan.value, count, timeout_ms)
         now = time.time()
-        for m in self._rx_buf[: n.value]:
+        for m in self._rx_buf[:received]:
             if m.RxStatus & (TX_MSG_TYPE | TX_INDICATION) or m.DataSize < 4:
                 continue
             raw = bytes(m.Data[: m.DataSize])
@@ -248,14 +292,23 @@ class J2534Bus(can.BusABC):
             self._read(1000 if timeout is None else max(1, int(timeout * 1000)), 1)
         return (self._pending.popleft() if self._pending else None), False
 
+    def _write_count(self, channel: int, messages: Any, count: int, timeout_ms: int) -> int:
+        n = ctypes.c_uint32(count)
+        self._call("PassThruWriteMsgs", channel, ctypes.byref(messages), ctypes.byref(n), timeout_ms)
+        if n.value > count:
+            raise J2534WriteError(tr(
+                "can.j2534.invalid_message_count", operation="PassThruWriteMsgs", actual=n.value, requested=count,
+            ))
+        if not n.value:
+            if self._uds_chan:
+                raise J2534WriteError(tr("can.j2534.j2534_uds_request_not_sent"))
+            raise J2534WriteError(tr("can.j2534.j2534_frame_not_sent"))
+        return n.value
+
     def send(self, msg: can.Message, timeout: float | None = None) -> None:
         out = PassThruMsg(PROTOCOL_CAN, 0, CAN_29BIT_ID if msg.is_extended_id else 0, 0, 4 + msg.dlc)
         out.Data[: 4 + msg.dlc] = list(msg.arbitration_id.to_bytes(4, "big") + bytes(msg.data))
-        n = ctypes.c_uint32(1)
-        self._call("PassThruWriteMsgs", self._chan.value, ctypes.byref(out), ctypes.byref(n),
-                   100 if timeout is None else int(timeout * 1000))
-        if n.value != 1:
-            raise can.CanOperationError(tr("can.j2534.j2534_frame_not_sent"))
+        self._write_count(self._chan.value, out, 1, 100 if timeout is None else int(timeout * 1000))
 
     def send_batch(self, msgs: list[can.Message], timeout: float | None = None) -> None:
         """Write a whole block of ConsecutiveFrames in one PassThruWriteMsgs call instead of one USB/TCP call each."""
@@ -276,11 +329,7 @@ class J2534Bus(can.BusABC):
                 arr[i].TxFlags = CAN_29BIT_ID if msg.is_extended_id else 0
                 arr[i].DataSize = len(raw)
                 arr[i].Data[: len(raw)] = list(raw)
-            n = ctypes.c_uint32(rem)
-            self._call("PassThruWriteMsgs", self._chan.value, ctypes.byref(arr), ctypes.byref(n), timeout_ms)
-            if n.value == 0:
-                raise can.CanOperationError(tr("can.j2534.j2534_frame_not_sent"))
-            idx += n.value
+            idx += self._write_count(self._chan.value, arr, rem, timeout_ms)
 
     @contextlib.contextmanager
     def uds_session(self, tx_id: int = 0x710, rx_id: int = 0x77A) -> Iterator[bool]:
@@ -370,43 +419,64 @@ class J2534Bus(can.BusABC):
         payload = bytes(req)
         if not payload:
             raise ValueError("Empty UDS payload")
+        if len(payload) > _ISO15765_MAX_PAYLOAD:
+            raise ValueError(tr("can.j2534.uds_payload_too_large", size=len(payload)))
         req_sid, want = payload[0], positive_prefix(payload)
         self._drain_uds_rx()  # a late answer to an earlier request must not be read as the answer to this one
         raw_tx = self._uds_tx_id.to_bytes(4, "big") + payload
         out = PassThruMsg(PROTOCOL_ISO15765, 0, ISO15765_FRAME_PAD, 0, len(raw_tx))
         out.Data[: len(raw_tx)] = list(raw_tx)
-        n = ctypes.c_uint32(1)
-        self._call("PassThruWriteMsgs", self._uds_chan, ctypes.byref(out), ctypes.byref(n),
-                   max(2000, int(timeout * 1000)))
-        if n.value != 1:
-            raise can.CanOperationError(tr("can.j2534.j2534_uds_request_not_sent"))
+        self._write_count(self._uds_chan, out, 1, max(2000, int(timeout * 1000)))
 
         # P2 bounds the wait for the first byte; after a `7F xx 78` the ECU gets P2* for the next one. Without
         # this a dead ECU held the caller for the whole operation timeout — 120 s for an erase.
         deadline = time.monotonic() + timeout
         slice_end = min(deadline, time.monotonic() + _P2_WAIT)
+        assembling = False
+        pending = False
         while True:
             now = time.monotonic()
-            if now >= deadline or now >= slice_end:
+            wait_end = deadline if assembling else slice_end
+            if now >= wait_end:
+                if assembling:
+                    raise J2534ResponseTimeout(tr(
+                        "can.j2534.assembly_timeout", timeout=f"{timeout:.3f}", rx_id=f"0x{self._uds_rx_id:03X}",
+                    ))
+                if pending:
+                    raise J2534ResponseTimeout(tr("can.j2534.pending_timeout", rx_id=f"0x{self._uds_rx_id:03X}"))
                 raise TimeoutError(f"UDS response timeout ({timeout:.1f}s) for {payload[:8].hex()}")
             # Ask for 1 message so PassThruReadMsgs returns immediately when a response arrives instead of
             # waiting out the full 250 ms slice trying to fill a 256-message batch.
-            n_rx = ctypes.c_uint32(1)
-            self._call("PassThruReadMsgs", self._uds_chan, ctypes.byref(self._rx_buf), ctypes.byref(n_rx),
-                       max(1, int(min(slice_end - now, 0.25) * 1000)))
-            for m in self._rx_buf[: n_rx.value]:
-                if m.RxStatus & (TX_MSG_TYPE | TX_INDICATION | START_OF_MESSAGE) or m.DataSize <= 4:
+            try:
+                received = self._read_count(self._uds_chan, 1, max(1, int(min(wait_end - now, 0.25) * 1000)))
+            except can.CanError as exc:
+                if assembling or pending:
+                    # Preserve the driver status and do not replay a request already being answered.
+                    exc.delivery_uncertain = True
+                raise
+            for m in self._rx_buf[:received]:
+                if m.RxStatus & (TX_MSG_TYPE | TX_INDICATION) or m.DataSize < 4:
                     continue
                 if int.from_bytes(bytes(m.Data[:4]), "big") != self._uds_rx_id:
                     continue
+                if m.RxStatus & START_OF_MESSAGE:
+                    # The expected FirstFrame meets P2. The driver now needs time to assemble
+                    # the complete PDU, still within the original request deadline.
+                    if m.DataSize == 4:
+                        assembling = True
+                    continue
+                if m.DataSize > 4 + _ISO15765_MAX_PAYLOAD:
+                    raise RuntimeError(tr("can.j2534.uds_payload_too_large", size=m.DataSize - 4))
                 resp = bytes(m.Data[4 : m.DataSize])
                 if not resp:
                     continue
+                assembling = False
                 if len(resp) >= 2 and resp[0] == 0x7F and resp[1] != req_sid:
                     continue  # a refusal of some earlier request
                 if resp[0] != 0x7F and not resp.startswith(want):
                     continue  # an answer to some earlier request (a 76 of the previous block, say)
                 if allow_pending and len(resp) >= 3 and resp[0] == 0x7F and resp[2] == 0x78:
+                    pending = True
                     slice_end = min(deadline, time.monotonic() + _P2_STAR_WAIT)
                     continue
                 return resp
@@ -414,13 +484,12 @@ class J2534Bus(can.BusABC):
     def _drain_uds_rx(self) -> None:
         """Throw away anything already queued on the ISO15765 channel before sending a new request."""
         for _ in range(16):
-            n_rx = ctypes.c_uint32(_RX_BATCH)
             try:
-                self._call("PassThruReadMsgs", self._uds_chan, ctypes.byref(self._rx_buf), ctypes.byref(n_rx), 0)
+                received = self._read_count(self._uds_chan, _RX_BATCH, 0)
             except J2534BufferOverflowError:
                 self.clear_rx_buffer()
                 continue
-            if n_rx.value == 0:
+            if not received:
                 return
 
     def shutdown(self) -> None:

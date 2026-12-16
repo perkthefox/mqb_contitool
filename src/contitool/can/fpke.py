@@ -19,6 +19,7 @@ import zlib
 
 import can
 
+from contitool.can.diagnostics import annotate_can_failure
 from contitool.can.hw_applets import (
     _Rh850Builder,
     _emit_fpke_bfaselr_switch_subroutine,
@@ -38,7 +39,12 @@ from contitool.can.transport import (
     _checked_response,
     _release_win_timer,
     _tune_slcan_bus,
+    is_data_reply,
+    isotp_response_length,
+    parse_flow_control,
     positive_prefix,
+    shutdown_owned_bus,
+    validate_consecutive_frame,
 )
 from contitool.core.fpke import (
     EEL_MARK,
@@ -1454,9 +1460,9 @@ class FpkeCanLink:
                 from contitool.can.transport import _validate_and_open_can_bus
 
                 self.bus = _validate_and_open_can_bus(kwargs)
+                self._owns_bus = True
                 if interface == "slcan":
                     _tune_slcan_bus(self.bus)
-                self._owns_bus = True
             self._timer_held = _acquire_win_timer()
         except BaseException:
             self.close()
@@ -1496,7 +1502,7 @@ class FpkeCanLink:
             self._timer_held = False
         if getattr(self, "_owns_bus", False) and getattr(self, "bus", None) is not None:
             with contextlib.suppress(Exception):
-                self.bus.shutdown()
+                shutdown_owned_bus(self.bus, self.interface)
             self._owns_bus = False
         if getattr(self, "_borrowed", None) is not None:
             from contitool.can import dpdu
@@ -1513,6 +1519,7 @@ class FpkeCanLink:
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        annotate_can_failure(exc, self)
         self.close()
 
     def _record_frame(self, direction: str, arb_id: int, extended: bool, data: bytes) -> None:
@@ -1848,7 +1855,7 @@ class FpkeCanLink:
             is_ext = bool(msg.is_extended_id)
             self.rx_frames += 1
             self._record_frame("rx", msg.arbitration_id, is_ext, raw)
-            if identifier is not None and msg.arbitration_id != identifier:
+            if identifier is not None and not is_data_reply(msg, identifier):
                 continue
             if extended is not None and is_ext != extended:
                 continue
@@ -1860,18 +1867,9 @@ class FpkeCanLink:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             msg = self.receive_frame(self.UDS_RX_ID, extended=False, timeout=max(0.05, deadline - time.monotonic()))
-            if not msg.data:
-                continue
-            pci_type = msg.data[0] >> 4
-            fc_status = msg.data[0] & 0x0F
-            if pci_type == 3:
-                if fc_status == 0:
-                    bs = msg.data[1] if len(msg.data) > 1 else 0
-                    st_min = msg.data[2] if len(msg.data) > 2 else 0
-                    return bs, st_min
-                if fc_status == 1:
-                    continue
-                raise RuntimeError(f"ISO-TP FlowControl Overflow/Abort from 0x{self.UDS_RX_ID:03X}: {bytes(msg.data).hex()}")
+            fc = parse_flow_control(msg.data, self.UDS_RX_ID)
+            if fc is not None:
+                return fc
         raise TimeoutError(f"Timed out waiting for ISO-TP FlowControl from 0x{self.UDS_RX_ID:03X}")
 
     @staticmethod
@@ -1889,7 +1887,7 @@ class FpkeCanLink:
             raise ValueError("Empty UDS payload")
         length = len(payload)
         if length > 4095:
-            raise ValueError(f"UDS payload too large for ISO-TP ({length} > 4095 B)")
+            raise ValueError(tr("can.transport.payload_too_large", length=length))
         if length <= 7:
             self.send_frame(self.UDS_TX_ID, bytes([length]) + payload, extended=False, pad=0xAA)
             return
@@ -1905,7 +1903,7 @@ class FpkeCanLink:
         delay = self._st_min_seconds(st_min)
         while offset < length:
             if delay == 0 and hasattr(self.bus, "send_batch"):
-                limit = (block_size - (sent % block_size)) if block_size else ((length - offset + 6) // 7)
+                limit = block_size or ((length - offset + 6) // 7)
                 batch: list[Any] = []
                 while offset < length and len(batch) < limit:
                     chunk = payload[offset : offset + 7]
@@ -1929,8 +1927,9 @@ class FpkeCanLink:
                 sent += 1
                 if delay > 0 and offset < length:
                     time.sleep(delay)
-            if block_size and sent % block_size == 0 and offset < length:
+            if block_size and sent == block_size and offset < length:
                 block_size, st_min = self.receive_flow_control()
+                sent = 0
                 delay = self._st_min_seconds(st_min)
 
     def receive_uds(self, timeout: float = 2.0) -> bytes:
@@ -1946,12 +1945,10 @@ class FpkeCanLink:
                 continue
             kind = raw0[0] >> 4
             if kind == 0:
-                sf_len = raw0[0] & 0x0F
-                if sf_len == 0 or 1 + sf_len > len(raw0):
-                    continue
+                sf_len = isotp_response_length(raw0, self.UDS_RX_ID)
                 return raw0[1 : 1 + sf_len]
             if kind == 1:
-                total = ((raw0[0] & 0x0F) << 8) | raw0[1]
+                total = isotp_response_length(raw0, self.UDS_RX_ID)
                 output = bytearray(raw0[2:])
                 seq = 1
                 self.send_frame(self.UDS_TX_ID, b"\x30\x00\x00", extended=False, pad=0xAA)
@@ -1963,8 +1960,7 @@ class FpkeCanLink:
                         )
                     msg = self.receive_frame(self.UDS_RX_ID, extended=False, timeout=rem_cf)
                     cf = bytes(msg.data)
-                    if not cf or (cf[0] >> 4) != 2:
-                        raise RuntimeError(f"Expected ISO-TP ConsecutiveFrame on 0x{self.UDS_RX_ID:03X}, got: {cf.hex()}")
+                    validate_consecutive_frame(cf, total - len(output), self.UDS_RX_ID)
                     if (cf[0] & 0x0F) != (seq & 0x0F):
                         raise RuntimeError(
                             f"ISO-TP sequence error on 0x{self.UDS_RX_ID:03X}: expected {seq & 0x0F:X}, got {cf.hex()}"
@@ -2175,7 +2171,11 @@ def _managed_fpke_link(
             lnk._resolved_saved_return = None
         if norm_fb is not None:
             lnk._fallback_sw_profile = norm_fb
-        yield lnk
+        try:
+            yield lnk
+        except Exception as exc:
+            annotate_can_failure(exc, lnk)
+            raise
     else:
         with FpkeCanLink(
             port,
@@ -2270,7 +2270,11 @@ def _managed_fpke_session(
             if keep_open:
                 set_active_fpke_link(probe)
                 keep_probe_open = True
-            yield probe, False
+            try:
+                yield probe, False
+            except Exception as exc:
+                annotate_can_failure(exc, probe)
+                raise
             return
 
         # A VAS 6154 sends one frame per 3-7 ms, too slow for the level-8 stream: the gateway sends it instead, so the
