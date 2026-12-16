@@ -2746,6 +2746,13 @@ def can_elv_read_dflash_spc(
                             _apply_wfs5_idp_recovery_to_parsed(parsed, idp_rec)
                 else:
                     check_02f9 = {"verified": False, "match": False, "skipped_reason": "block34_crc_failed"}
+                    reporter.warning(
+                        tr(
+                            "can.elv.64_kb_spc560d_shadow_seed10_encrypted_blocks",
+                            crc_valid_count=parsed["crc_valid_count"],
+                            crc_total_count=parsed["crc_total_count"],
+                        )
+                    )
 
     elapsed = round(time.monotonic() - t0, 2)
     saved_files: dict[str, str] = {}
@@ -3053,6 +3060,16 @@ def _backup_and_resolve_current_k5(
                 and len(str(b34_spc.get("slot_a_hex") or "")) == 32
             ):
                 evidence = ", ".join(det_variant["evidence"]) or ELV_SPC_SYSTEM_NAME
+                if parsed is not None and _only_encrypted_eeh_failed(parsed):
+                    raise RuntimeError(
+                        tr(
+                            "can.elv.connected_elv_spc560d_custom_shadow_seed10",
+                            elv_spc_system_name=ELV_SPC_SYSTEM_NAME,
+                            evidence=evidence,
+                            crc_valid_count=parsed["crc_valid_count"],
+                            crc_total_count=parsed["crc_total_count"],
+                        )
+                    )
                 raise RuntimeError(
                     tr(
                         "can.elv.connected_elv_st_spc560d_unit_marquardt_elv",

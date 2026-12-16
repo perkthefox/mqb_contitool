@@ -124,6 +124,7 @@ def _make_spc560d_full_nvm_64k(
     coding_hex: str = "0800000000000000",
     wsc_hex: str = "010203040506",
     seed10: bytes | None = None,
+    block0_unencrypted: bool = False,
 ) -> bytes:
     """Build a firmware-accurate 64 KiB SPC560D `C90FL_EEE` image with all 46 encrypted/CRC EEH NvM records across a 2-block ring."""
     eff_seed = ELV_SPC_DEFAULT_SEED10 if seed10 is None else seed10
@@ -199,8 +200,8 @@ def _make_spc560d_full_nvm_64k(
         44: bytes(b31),
         45: bytes(b32),
     }
-    # matches real 2Q0 dumps: blocks 0, 2, 3, 4 are AES+CRC (0x03/0x0B), other records are CRC-only (0x01/0x09 or 0x07)
-    aes_dids = {1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13}
+    # matches real 2Q0/3Q0 dumps: blocks 2, 3, 4 are AES+CRC (0x03/0x0B); block 0 is 0x0F (unencrypted) on SW 0020
+    aes_dids = {5, 6, 7, 8, 9, 10, 11, 12, 13} if block0_unencrypted else {1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13}
 
     buf = bytearray([0xFF]) * ELV_SPC_DFLASH_SIZE
     # Blocks 0 & 3: BLANK (0xFFFFFFFF, erase_cycles=12, 0xFFFFFFFF)
@@ -228,6 +229,8 @@ def _make_spc560d_full_nvm_64k(
         plain = plain_by_did.get(did, b"\xff" * (fsize - 8))
         if did in aes_dids:
             flags = dfl  # (flags & 0x06) == 0x02 -> AES-128-ECB + CRC-32
+        elif block0_unencrypted and did in (1, 2, 3):
+            flags = 0x0F  # SW 0020 Block 0: bit 0x04 set -> unencrypted plaintext + CRC-32
         elif did == 4:
             flags = 0x07  # bit 0x04 set alongside 0x02 -> firmware treats (flags & 0x06) != 0x02 as unencrypted CRC-only!
         else:
@@ -1641,6 +1644,156 @@ def test_spc560d_b2000_block33_decode_offline_repair_can_10_4f_cli_and_gui(
         assert win.elv_screen.nav_rows["dtc"].pill.text() != "B2000"
         assert win.elv_screen._dflash_parsed is not None
         assert win.elv_screen._dflash_parsed["block33"]["b2000_latched"] is False
+        assert win.elv_screen.current_k5_hex == "102132435465768798A9BACBDCEDFE0F"
+    finally:
+        win.close()
+        app.processEvents()
+
+
+def test_spc560d_3q0905861b_file_identity_16k_shadow_flash_and_sealed_ram_diagnostics(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify 3Q0905861B/2Q0905861 file_identity, 16 KiB/272 KiB SPC560D Shadow Flash seed10 extraction, and sealed-RAM diagnostics."""
+    import os
+    from PySide6.QtWidgets import QLabel, QMessageBox
+    from contitool.can.elv import can_elv_virginize
+    from contitool.core.elv import elv_extract_seed10_from_pflash
+    from contitool.core.elv_spc import (
+        ELV_SPC_PFLASH_RESET_WORD,
+        ELV_SPC_PFLASH_SIZE,
+        ELV_SPC_SHADOW_FLASH_BLOCK_SIZE,
+        ELV_SPC_SHADOW_FLASH_SEED_MODULO,
+        ELV_SPC_SHADOW_FLASH_SEED_SIZE,
+        elv_spc_extract_seed10,
+    )
+    from contitool.gui.app import create_window
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+    # 1. Build deterministic 1 KiB Shadow Row -> 16 KiB full SFLASH (0x00200000..0x00203FFF) & 272 KiB CFLASH+SFLASH
+    shadow_1k = bytes(((i * 37 + 0x5D) & 0xFF) for i in range(ELV_SPC_SHADOW_FLASH_SEED_SIZE))
+    expected_seed10 = elv_spc_extract_seed10(shadow_1k)
+    assert expected_seed10 != b"\xff" * 10
+    assert (shadow_1k[0] | (shadow_1k[1] << 8)) % ELV_SPC_SHADOW_FLASH_SEED_MODULO >= 0
+
+    shadow_16k = shadow_1k + (b"\xff" * (ELV_SPC_SHADOW_FLASH_BLOCK_SIZE - ELV_SPC_SHADOW_FLASH_SEED_SIZE))
+    assert len(shadow_16k) == 16_384
+    assert elv_spc_extract_seed10(shadow_16k) == expected_seed10
+    assert elv_extract_seed10_from_pflash(shadow_16k) == expected_seed10
+
+    spc_cflash_256k = (
+        ELV_SPC_PFLASH_RESET_WORD
+        + b"\xff" * 64
+        + b"EV_ELVMarqMQBA0\x00"
+        + b"\xff" * (ELV_SPC_PFLASH_SIZE - len(ELV_SPC_PFLASH_RESET_WORD) - 64 - 16)
+    )
+    combined_272k = spc_cflash_256k + shadow_16k
+    assert len(combined_272k) == 278_528
+    assert elv_spc_extract_seed10(combined_272k) == expected_seed10
+    assert elv_extract_seed10_from_pflash(combined_272k) == expected_seed10
+
+    # 2. _spc_file_identity recognizes 3Q0905861B & 3Q0905861C alongside 2Q0905861B/C when EV_ELVMarqMQBA0 is embedded
+    raw_3q0 = _make_spc560d_full_nvm_64k(
+        part_number="3Q0905861B",
+        hw_part_number="3Q0905861B",
+        hw_version="H05",
+        sw_version="0020",
+        seed10=expected_seed10,
+        block0_unencrypted=True,
+    )
+    an_3q0 = elv_spc_analyze_dflash(raw_3q0)
+    assert an_3q0["file_identity"] == {
+        "part_number": "3Q0905861B",
+        "hw_version": "H05",
+        "asam_odx": "EV_ELVMarqMQBA0",
+    }
+    assert an_3q0["encrypted_crc_ok"] is False
+
+    raw_3q0c = _make_spc560d_full_nvm_64k(
+        part_number="3Q0905861C",
+        hw_part_number="3Q0905861C",
+        hw_version="H06",
+        sw_version="0020",
+        block0_unencrypted=True,
+    )
+    an_3q0c = elv_spc_analyze_dflash(raw_3q0c)
+    assert an_3q0c["file_identity"] == {
+        "part_number": "3Q0905861C",
+        "hw_version": "H06",
+        "asam_odx": "EV_ELVMarqMQBA0",
+    }
+
+    # 3. Simulate SW 0020 (EEH_StartupCyclic finishes before Can_Init, so 11 02 boot window never exposes Block 3 in RAM)
+    bus = _FakeSpcElvBus(raw_3q0, seed10=expected_seed10)
+    orig_spc_uds = bus._inner._handle_uds
+
+    def _sealed_1102_uds(req: bytes) -> None:
+        orig_spc_uds(req)
+        if len(req) >= 2 and req[0] == 0x11 and req[1] == 0x02:
+            bus.boot_window_reads_left = 0
+
+    bus._inner._handle_uds = _sealed_1102_uds  # type: ignore[method-assign]
+
+    # Without Shadow Flash seed10 or current_k5, virginize gives an explicit Shadow Flash 0x00200000 diagnostic
+    with pytest.raises(RuntimeError, match="Shadow Flash") as exc_info:
+        can_elv_virginize("FAKE0", bus=bus, reporter=NULL_REPORTER)
+    assert "0x00200000" in str(exc_info.value)
+
+    # Supplying seed10 derived from the 16 KiB Shadow Flash dump decrypts K_5 and virginizes cleanly over CAN!
+    res_vir = can_elv_virginize(
+        "FAKE0",
+        seed10=elv_extract_seed10_from_pflash(shadow_16k),
+        bus=bus,
+        reporter=NULL_REPORTER,
+    )
+    assert res_vir["ok"] is True
+
+    # 4. Headless GUI: opening 3Q0905861B dump shows SPC560D Shadow Flash callout, warns if 256 KB CFLASH (no SFLASH) is chosen,
+    #    and decrypts all 46/46 records once the 16 KB Shadow Flash file is loaded (or auto-discovered as sibling)!
+    df_dir = tmp_path / "donor_3q0"
+    df_dir.mkdir()
+    df_file = df_dir / "elv_dflash_spc64k.bin"
+    df_file.write_bytes(raw_3q0)
+    cflash_file = tmp_path / "CFLASH_256k.bin"
+    cflash_file.write_bytes(spc_cflash_256k)
+    sflash_file = tmp_path / "SFLASH_16k.bin"
+    sflash_file.write_bytes(shadow_16k)
+
+    app, win = create_window()
+    try:
+        win.elv_screen.open_from_dflash_file(df_file)
+        app.processEvents()
+        assert win.elv_screen.current_k5_hex == ""
+        immo_page = win.elv_screen.page_area.widget()
+        assert immo_page is not None
+        page_txt = "\n".join(lbl.text() for lbl in immo_page.findChildren(QLabel))
+        assert "0x00200000" in page_txt
+
+        warned_msgs: list[str] = []
+        monkeypatch.setattr(
+            QMessageBox,
+            "warning",
+            lambda _p, _t, text, *_a: (warned_msgs.append(str(text)), QMessageBox.StandardButton.Ok)[1],
+        )
+        from PySide6.QtWidgets import QFileDialog
+
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_a, **_kw: (str(cflash_file), ""))
+        win.elv_screen.action_load_pflash_file()
+        assert warned_msgs and "0x00200000" in warned_msgs[-1]
+        assert win.elv_screen.current_k5_hex == ""
+
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_a, **_kw: (str(sflash_file), ""))
+        win.elv_screen.action_load_pflash_file()
+        app.processEvents()
+        assert win.elv_screen.current_k5_hex == "102132435465768798A9BACBDCEDFE0F"
+        assert win.elv_screen._spc_dflash_analysis is not None
+        assert win.elv_screen._spc_dflash_analysis["encrypted_crc_ok"] is True
+
+        # Auto-discovery of sibling 16 KB SFLASH in the same folder on open_from_dflash_file
+        (df_dir / "sflash_spc560d_16k.bin").write_bytes(shadow_16k)
+        win.elv_screen.open_from_dflash_file(df_file)
+        app.processEvents()
         assert win.elv_screen.current_k5_hex == "102132435465768798A9BACBDCEDFE0F"
     finally:
         win.close()

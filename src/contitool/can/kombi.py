@@ -145,8 +145,14 @@ def _managed_kombi_session(
         )
         uds_fn = getattr(lnk, "uds_session", None)
         use_hw = callable(uds_fn) and (via_gateway or _link_uses_hw_uds(lnk)) and not keep_open
-        with (uds_fn() if use_hw else contextlib.nullcontext()):
-            yield lnk
+        try:
+            with (uds_fn() if use_hw else contextlib.nullcontext()):
+                yield lnk
+        except Exception as exc:
+            from contitool.can.diagnostics import annotate_can_failure
+
+            annotate_can_failure(exc, lnk)
+            raise
     else:
         with FpkeCanLink(
             port,

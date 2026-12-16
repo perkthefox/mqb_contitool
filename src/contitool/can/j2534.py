@@ -13,6 +13,7 @@ import ctypes
 import dataclasses
 import struct
 import sys
+import threading
 import time
 from typing import Any
 
@@ -182,6 +183,7 @@ class J2534Bus(can.BusABC):
             dll = ctypes.WinDLL(path)  # type: ignore[attr-defined]  # J2534 functions are __stdcall
         self._dll = dll
         self._bitrate = bitrate
+        self._io_lock = threading.RLock()
         self._rx_buf = (PassThruMsg * _RX_BATCH)()
         self._pending: collections.deque[can.Message] = collections.deque()
         self._dev = ctypes.c_uint32()
@@ -226,33 +228,35 @@ class J2534Bus(can.BusABC):
             raise
 
     def _call(self, fn: str, *args: Any) -> int:
-        rc = getattr(self._dll, fn)(*args)
-        if rc and not (fn == "PassThruReadMsgs" and rc in (ERR_TIMEOUT, ERR_BUFFER_EMPTY)):
-            text = ctypes.create_string_buffer(80)
-            try:
-                self._dll.PassThruGetLastError(text)
-            except Exception:
-                pass
-            detail = text.value.decode("latin-1", "replace").strip()
-            msg = f"{fn}: J2534 error 0x{rc:02X}" + (f" ({detail})" if detail else "")
-            if fn == "PassThruWriteMsgs" and rc not in _WRITE_REJECTIONS:
-                # SAE J2534-1 §7.2.6.2: pNumMsgs excludes messages still queued when the write times out.
-                raise J2534WriteError(tr("can.j2534.write_uncertain", detail=msg), error_code=rc)
-            if fn == "PassThruReadMsgs" and rc == ERR_BUFFER_OVERFLOW:
-                raise J2534BufferOverflowError(msg, error_code=rc)
-            raise can.CanOperationError(msg, error_code=rc)
-        return rc
+        with self._io_lock:
+            rc = getattr(self._dll, fn)(*args)
+            if rc and not (fn == "PassThruReadMsgs" and rc in (ERR_TIMEOUT, ERR_BUFFER_EMPTY)):
+                text = ctypes.create_string_buffer(80)
+                try:
+                    self._dll.PassThruGetLastError(text)
+                except Exception:
+                    pass
+                detail = text.value.decode("latin-1", "replace").strip()
+                msg = f"{fn}: J2534 error 0x{rc:02X}" + (f" ({detail})" if detail else "")
+                if fn == "PassThruWriteMsgs" and rc not in _WRITE_REJECTIONS:
+                    # SAE J2534-1 §7.2.6.2: pNumMsgs excludes messages still queued when the write times out.
+                    raise J2534WriteError(tr("can.j2534.write_uncertain", detail=msg), error_code=rc)
+                if fn == "PassThruReadMsgs" and rc == ERR_BUFFER_OVERFLOW:
+                    raise J2534BufferOverflowError(msg, error_code=rc)
+                raise can.CanOperationError(msg, error_code=rc)
+            return rc
 
     def clear_rx_buffer(self) -> None:
         """Flush the active PassThru channel's RX queue (`CLEAR_RX_BUFFER` ioctl) and local pending frames."""
-        self._pending.clear()
-        chan = self._uds_chan or self._chan.value
-        if not chan:
-            return
-        try:
-            self._dll.PassThruIoctl(chan, IOCTL_CLEAR_RX_BUFFER, None, None)
-        except Exception:  # noqa: BLE001 - best-effort cleanup; drain_rx follows
-            pass
+        with self._io_lock:
+            self._pending.clear()
+            chan = self._uds_chan or self._chan.value
+            if not chan:
+                return
+            try:
+                self._dll.PassThruIoctl(chan, IOCTL_CLEAR_RX_BUFFER, None, None)
+            except Exception:  # noqa: BLE001 - best-effort cleanup; drain_rx follows
+                pass
 
     def _read_count(self, channel: int, count: int, timeout_ms: int) -> int:
         """Return the number of fresh entries in the shared receive buffer (SAE J2534-1 §7.2.5)."""
@@ -269,28 +273,42 @@ class J2534Bus(can.BusABC):
         return n.value
 
     def _read(self, timeout_ms: int, count: int) -> None:
-        received = self._read_count(self._chan.value, count, timeout_ms)
-        now = time.time()
-        for m in self._rx_buf[:received]:
-            if m.RxStatus & (TX_MSG_TYPE | TX_INDICATION) or m.DataSize < 4:
-                continue
-            raw = bytes(m.Data[: m.DataSize])
-            self._pending.append(
-                can.Message(
-                    timestamp=now,
-                    arbitration_id=int.from_bytes(raw[:4], "big"),
-                    is_extended_id=bool(m.RxStatus & CAN_29BIT_ID),
-                    data=raw[4:],
+        with self._io_lock:
+            received = self._read_count(self._chan.value, count, timeout_ms)
+            now = time.time()
+            for m in self._rx_buf[:received]:
+                if m.RxStatus & (TX_MSG_TYPE | TX_INDICATION) or m.DataSize < 4:
+                    continue
+                raw = bytes(m.Data[: m.DataSize])
+                self._pending.append(
+                    can.Message(
+                        timestamp=now,
+                        arbitration_id=int.from_bytes(raw[:4], "big"),
+                        is_extended_id=bool(m.RxStatus & CAN_29BIT_ID),
+                        data=raw[4:],
+                    )
                 )
-            )
 
     def _recv_internal(self, timeout: float | None) -> tuple[can.Message | None, bool]:
-        if not self._pending:
-            self._read(0, _RX_BATCH)  # whatever is buffered, without waiting
-        if not self._pending and timeout != 0:
-            # ReadMsgs waits for *all* requested frames, so ask for one to return as soon as it arrives
-            self._read(1000 if timeout is None else max(1, int(timeout * 1000)), 1)
-        return (self._pending.popleft() if self._pending else None), False
+        with self._io_lock:
+            if not self._pending:
+                self._read(0, _RX_BATCH)  # whatever is buffered, without waiting
+            if self._pending or timeout == 0:
+                return (self._pending.popleft() if self._pending else None), False
+        # Slice waits to <=50 ms so a background keepalive TX never stalls on `_io_lock` inside vendor DLLs.
+        deadline = (time.monotonic() + 1.0) if timeout is None else (time.monotonic() + max(0.001, timeout))
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return None, False
+            slice_ms = max(1, int(min(rem, 0.05) * 1000))
+            with self._io_lock:
+                if not self._pending:
+                    self._read(slice_ms, 1)
+                if self._pending:
+                    return self._pending.popleft(), False
+                if slice_ms >= int(rem * 1000) and timeout is not None:
+                    return None, False
 
     def _write_count(self, channel: int, messages: Any, count: int, timeout_ms: int) -> int:
         n = ctypes.c_uint32(count)
@@ -496,12 +514,13 @@ class J2534Bus(can.BusABC):
         if self._is_shutdown:
             return
         super().shutdown()
-        try:
-            if self._uds_chan:
-                self._dll.PassThruDisconnect(self._uds_chan)
-                self._uds_chan = 0
-            if self._chan.value:
-                self._dll.PassThruDisconnect(self._chan.value)
-                self._chan.value = 0
-        finally:
-            self._dll.PassThruClose(self._dev.value)
+        with self._io_lock:
+            try:
+                if self._uds_chan:
+                    self._dll.PassThruDisconnect(self._uds_chan)
+                    self._uds_chan = 0
+                if self._chan.value:
+                    self._dll.PassThruDisconnect(self._chan.value)
+                    self._chan.value = 0
+            finally:
+                self._dll.PassThruClose(self._dev.value)

@@ -1,5 +1,22 @@
 # Changelog / История изменений
 
+## 2.3.0-rc38 — 2026-12-16
+
+> [!IMPORTANT]
+> **RC38** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC38** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC37
+
+- **Устранён нативный вылет `ContiTool.exe` в Windows и обрыв чтения приборок `17 Kombi` / `17 FPK_E` по `SLCAN` и `J2534`.** Исправлена потоковая гонка между `OperationWorker` и фоновым потоком `fpke-keepalive` при одновременном обращении к `serial.serialwin32.Serial.read()` (`OVERLAPPED`) в `_tune_slcan_bus`, которая вызывала нативный краш процесса в Windows либо потерю входящих `ConsecutiveFrame` (`CF 29 / 2a`). Добавлена потоковая сериализация `RLock` для вендорских `J2534` DLL, запрос `STmin = 1 мс` для длинных ответов по `slcan`, дочитывание хвоста ISO-TP пачки до тишины перед повтором (чтобы полудуплексный `AUTOSAR Dcm` освобождал буфер) и автоматический повтор чтения чанков `UDS 0x23`.
+- **Поддержка 16 КиБ / 272 КиБ дампов `Shadow Flash` (`0x00200000..0x00203FFF`) и улучшенная диагностика `2B ELV` `3Q0905861B/C` и `2Q0905861x` (`ST SPC560D`).** Расшифровка `seed10` теперь напрямую принимает стандартные 16 КиБ дампы `SFLASH` (`0x00200000..0x00203FFF`) и совмещённые 272 КиБ дампы (`256 КиБ CFLASH + 16 КиБ SFLASH`) от программаторов (`VVDI Prog`, `Multiprog`, `Orange5`, `Xprog`), включая авто-подхват соседнего файла в папке; исправлено офлайн-определение `file_identity` для `3Q0905861B / 3Q0905861C` и обновлены подсказки GUI/CAN для блоков `SPC560D` с индивидуальным `Shadow Flash`.
+
+### 🇬🇧 Changes since RC37
+
+- **Fixed Windows Native Crash & `17 Kombi` / `17 FPK_E` `UDS 0x23` Read Aborts on `SLCAN` and `J2534`.** Eliminated a concurrent `serial.serialwin32.Serial.read()` (`OVERLAPPED`) race between `OperationWorker` and the `fpke-keepalive` thread in `_tune_slcan_bus` that caused native Windows crashes or dropped `ConsecutiveFrame` (`CF 29 / 2a`) packets. Added `RLock` serialization around Windows vendor `J2534` DLL calls, `STmin = 1 ms` flow control for multi-frame `slcan` bursts, `drain_until_quiet()` before retrying mid-burst ISO-TP errors on half-duplex `AUTOSAR Dcm`, and resilient chunk retries in `fpke_read_memory_0x23`.
+- **16 KiB / 272 KiB `SPC560D Shadow Flash` (`0x00200000..0x00203FFF`) Support & `3Q0905861B/C` Diagnostics for `2B ELV`.** `seed10` extraction and sibling auto-discovery now accept full 16 KiB `SPC560D` `SFLASH` programmer dumps (`0x00200000..0x00203FFF`) and 272 KiB combined `CFLASH + SFLASH` dumps alongside 1 KiB slices; fixed offline `_spc_file_identity` detection for `3Q0905861B / 3Q0905861C` and added `SPC560D`-specific `Shadow Flash` guidance in GUI and CAN workflows.
+
 ## 2.3.0-rc37 — 2026-12-16
 
 > [!IMPORTANT]

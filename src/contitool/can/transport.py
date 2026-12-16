@@ -338,10 +338,14 @@ def _tune_slcan_bus(bus: Any) -> None:
 
     from can.interfaces.slcan import error_check
     term = getattr(bus, "LINE_TERMINATOR", b"\r")
+    rx_lock = threading.Lock()
+    tx_lock = threading.Lock()
+    bus._slcan_rx_lock = rx_lock
+    bus._slcan_tx_lock = tx_lock
 
     # Clear latched Lawicel CAN RX FIFO / Data Overrun flags (`F\r`) and purge startup ACKs on real serial ports.
     if isinstance(getattr(ser, "port", None), str) and ser.port and callable(getattr(ser, "reset_input_buffer", None)):
-        with contextlib.suppress(Exception):
+        with tx_lock, rx_lock, contextlib.suppress(Exception):
             if not getattr(bus, "_listen_only", False) and callable(getattr(ser, "write", None)):
                 ser.write(b"F" + term)
                 time.sleep(0.01)
@@ -349,32 +353,35 @@ def _tune_slcan_bus(bus: Any) -> None:
             buf.clear()
 
     def _bulk_read(timeout: float | None) -> str | None:
-        line = _pop_slcan_line(buf)
-        if line is not None:
-            return line
-        deadline = None if timeout is None else (time.monotonic() + max(0.0, timeout))
-        with error_check("Could not read from serial device"):
-            while True:
-                waiting = ser.in_waiting
-                chunk = ser.read(waiting if waiting > 0 else 1)
-                if chunk:
-                    buf.extend(chunk)
-                    if waiting == 0:
-                        more = ser.in_waiting
-                        if more > 0:
-                            buf.extend(ser.read(more))
-                    line = _pop_slcan_line(buf)
-                    if line is not None:
-                        return line
-                if deadline is not None and time.monotonic() >= deadline:
-                    return None
+        with rx_lock:
+            line = _pop_slcan_line(buf)
+            if line is not None:
+                return line
+            deadline = None if timeout is None else (time.monotonic() + max(0.0, timeout))
+            with error_check("Could not read from serial device"):
+                while True:
+                    waiting = ser.in_waiting
+                    chunk = ser.read(waiting if waiting > 0 else 1)
+                    if chunk:
+                        buf.extend(chunk)
+                        if waiting == 0:
+                            more = ser.in_waiting
+                            if more > 0:
+                                buf.extend(ser.read(more))
+                        line = _pop_slcan_line(buf)
+                        if line is not None:
+                            return line
+                    if deadline is not None and time.monotonic() >= deadline:
+                        return None
 
     bus._read = _bulk_read
 
     # Avoid pyserial's Windows `flush()` (`while out_waiting: sleep(0.05)`) which stalls back-to-back TX for 50 ms
     # whenever usbser.sys has a packet in flight; overlapped `ser.write()` already waits for WriteFile completion.
-    # Also opportunistically drain pending RX bytes (`z\r` TX ACKs and incoming CAN frames) into `buf` during TX bursts
-    # so the STM32's tiny 1–2 KB USB-CDC IN buffer and Windows VCP RX ring never overflow while transmitting.
+    # Opportunistically drain pending RX bytes into `buf` during single-threaded TX bursts ONLY when no reader thread
+    # holds `rx_lock` (`blocking=False`): pyserial's `serialwin32.Serial.read` shares a single Win32 `OVERLAPPED`
+    # struct (`_overlapped_read`) without locking, so concurrent `ser.read()` calls from `fpke-keepalive` and a reader
+    # thread corrupt `OVERLAPPED.InternalHigh` / heap buffers (`0xC0000374` / `0xC0000005`) and drop SLCAN frames.
     if callable(getattr(ser, "write", None)):
         with contextlib.suppress(Exception):
             if getattr(ser, "write_timeout", None) is None:
@@ -382,14 +389,22 @@ def _tune_slcan_bus(bus: Any) -> None:
 
         def _direct_write(string: str) -> None:
             raw = string.encode("ascii") + term
-            with error_check("Could not write to serial device"):
-                waiting_pre = getattr(ser, "in_waiting", 0)
-                if isinstance(waiting_pre, int) and waiting_pre > 0:
-                    buf.extend(ser.read(waiting_pre))
+            with tx_lock, error_check("Could not write to serial device"):
+                if rx_lock.acquire(blocking=False):
+                    try:
+                        waiting_pre = getattr(ser, "in_waiting", 0)
+                        if isinstance(waiting_pre, int) and waiting_pre > 0:
+                            buf.extend(ser.read(waiting_pre))
+                    finally:
+                        rx_lock.release()
                 written = ser.write(raw)
-                waiting_post = getattr(ser, "in_waiting", 0)
-                if isinstance(waiting_post, int) and waiting_post > 0:
-                    buf.extend(ser.read(waiting_post))
+                if rx_lock.acquire(blocking=False):
+                    try:
+                        waiting_post = getattr(ser, "in_waiting", 0)
+                        if isinstance(waiting_post, int) and waiting_post > 0:
+                            buf.extend(ser.read(waiting_post))
+                    finally:
+                        rx_lock.release()
             if isinstance(written, int) and written != len(raw):
                 err = can.CanOperationError(f"Incomplete SLCAN serial write ({written}/{len(raw)} B)")
                 err.delivery_uncertain = True  # type: ignore[attr-defined]

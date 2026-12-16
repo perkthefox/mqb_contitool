@@ -385,15 +385,27 @@ def elv_extract_seed10_from_pflash(pflash: bytes | bytearray | memoryview) -> by
     Accepts:
       - a 256 KiB Renesas V850 PFLASH dump (extracts `0x0003FC00..0x0003FFFF`),
       - a 256 KiB ST SPC560D CodeFlash dump (returns `0xFF * 10` matching erased `0x00200000` Shadow Row),
+      - a 16 KiB (`16384` B) ST SPC560D Shadow Flash (`SFLASH`, `0x00200000..0x00203FFF`) dump,
+      - a 272 KiB (`278528` B) combined ST SPC560D 256 KiB CodeFlash + 16 KiB Shadow Flash dump,
       - or a standalone 1 KiB (`1024` B) dump of V850 `0x0003FC00..0x0003FFFF` or SPC560D `0x00200000..0x002003FF`.
     """
-    from contitool.core.elv_spc import elv_is_spc_pflash_bytes, elv_spc_extract_seed10
+    from contitool.core.elv_spc import (
+        ELV_SPC_PFLASH_SIZE,
+        ELV_SPC_SHADOW_FLASH_BLOCK_SIZE,
+        elv_is_spc_pflash_bytes,
+        elv_spc_extract_seed10,
+    )
 
     buf = bytes(pflash)
     if len(buf) == ELV_PFLASH_SIZE:
         if elv_is_spc_pflash_bytes(buf):
             return elv_spc_extract_seed10(buf)
         sector = buf[ELV_PFLASH_SEED_OFFSET : ELV_PFLASH_SEED_OFFSET + ELV_PFLASH_SEED_SIZE]
+    elif len(buf) in (
+        ELV_SPC_SHADOW_FLASH_BLOCK_SIZE,
+        ELV_SPC_PFLASH_SIZE + ELV_SPC_SHADOW_FLASH_BLOCK_SIZE,
+    ):
+        return elv_spc_extract_seed10(buf)
     elif len(buf) == ELV_PFLASH_SEED_SIZE:
         sector = buf
     else:

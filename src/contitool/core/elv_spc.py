@@ -62,6 +62,7 @@ ELV_SPC_DFLASH_END_ADDR = ELV_SPC_DFLASH_BASE_ADDR + ELV_SPC_DFLASH_SIZE
 
 ELV_SPC_PFLASH_SIZE = 262_144
 ELV_SPC_SHADOW_FLASH_BASE_ADDR = 0x0020_0000
+ELV_SPC_SHADOW_FLASH_BLOCK_SIZE = 16_384
 ELV_SPC_SHADOW_FLASH_SEED_SIZE = 1_024
 ELV_SPC_SHADOW_FLASH_SEED_MODULO = 0x3E1
 ELV_SPC_SRAM_BASE_ADDR = 0x4000_0000
@@ -425,31 +426,41 @@ def elv_is_spc_pflash_bytes(raw: bytes | bytearray | memoryview) -> bool:
 def elv_spc_extract_seed10(shadow_or_cflash: bytes | bytearray | memoryview) -> bytes:
     """Derive the 10-byte Marquardt EEH LFSR seed (`seed10`) for ST SPC560D (`FUN_0002360E`).
 
-    On SPC560D, `FUN_0002360E` reads the `CFLASH0` Shadow Row (`0x00200000..0x002003FF`, 1 KiB)
-    rather than `0x0003FC00`. Accepts:
-      * a 1 KiB (`1024` B) dump of Shadow Flash `0x00200000..0x002003FF` (computes exact XOR triples),
+    On SPC560D, `FUN_0002360E` reads the `CFLASH0` Shadow Row (`0x00200000..0x002003FF`, 1 KiB of the
+    16 KiB `0x00200000..0x00203FFF` Shadow Flash block) rather than `0x0003FC00`. Accepts:
+      * a 1 KiB (`1024` B) dump of Shadow Flash `0x00200000..0x002003FF`,
+      * a 16 KiB (`16384` B) full SPC560D Shadow Flash (`SFLASH`) dump `0x00200000..0x00203FFF`,
+      * a 272 KiB (`278528` B) combined 256 KiB CodeFlash + 16 KiB Shadow Flash dump,
       * or a 256 KiB (`262144` B) SPC560D CodeFlash dump (returns `ELV_SPC_DEFAULT_SEED10 = 0xFF * 10`,
-        because the 256 KiB main flash array does not contain `0x00200000` and factory Shadow Flash is `0xFF`).
+        because the 256 KiB main flash array does not contain `0x00200000` and factory-erased Shadow Flash is `0xFF`).
     """
     buf = bytes(shadow_or_cflash)
+    sector: bytes | None = None
     if len(buf) == ELV_SPC_SHADOW_FLASH_SEED_SIZE:
-        u = ((buf[1] << 8) | buf[0]) % ELV_SPC_SHADOW_FLASH_SEED_MODULO
+        sector = buf
+    elif len(buf) == ELV_SPC_SHADOW_FLASH_BLOCK_SIZE:
+        sector = buf[:ELV_SPC_SHADOW_FLASH_SEED_SIZE]
+    elif len(buf) == ELV_SPC_PFLASH_SIZE + ELV_SPC_SHADOW_FLASH_BLOCK_SIZE:
+        sector = buf[ELV_SPC_PFLASH_SIZE : ELV_SPC_PFLASH_SIZE + ELV_SPC_SHADOW_FLASH_SEED_SIZE]
+    elif len(buf) == ELV_SPC_PFLASH_SIZE and elv_is_spc_pflash_bytes(buf):
+        return ELV_SPC_DEFAULT_SEED10
+
+    if sector is not None:
+        u = ((sector[1] << 8) | sector[0]) % ELV_SPC_SHADOW_FLASH_SEED_MODULO
         return bytes(
             (
-                buf[u + 0] ^ buf[u + 1] ^ buf[u + 2],
-                buf[u + 4] ^ buf[u + 6] ^ buf[u + 9],
-                buf[u + 5] ^ buf[u + 7] ^ buf[u + 8],
-                buf[u + 11] ^ buf[u + 12] ^ buf[u + 14],
-                buf[u + 10] ^ buf[u + 13] ^ buf[u + 15],
-                buf[u + 16] ^ buf[u + 17] ^ buf[u + 19],
-                buf[u + 18] ^ buf[u + 20] ^ buf[u + 23],
-                buf[u + 20] ^ buf[u + 21] ^ buf[u + 25],
-                buf[u + 24] ^ buf[u + 27] ^ buf[u + 30],
-                buf[u + 26] ^ buf[u + 29] ^ buf[u + 31],
+                sector[u + 0] ^ sector[u + 1] ^ sector[u + 2],
+                sector[u + 4] ^ sector[u + 6] ^ sector[u + 9],
+                sector[u + 5] ^ sector[u + 7] ^ sector[u + 8],
+                sector[u + 11] ^ sector[u + 12] ^ sector[u + 14],
+                sector[u + 10] ^ sector[u + 13] ^ sector[u + 15],
+                sector[u + 16] ^ sector[u + 17] ^ sector[u + 19],
+                sector[u + 18] ^ sector[u + 20] ^ sector[u + 23],
+                sector[u + 20] ^ sector[u + 21] ^ sector[u + 25],
+                sector[u + 24] ^ sector[u + 27] ^ sector[u + 30],
+                sector[u + 26] ^ sector[u + 29] ^ sector[u + 31],
             )
         )
-    if len(buf) == ELV_SPC_PFLASH_SIZE and elv_is_spc_pflash_bytes(buf):
-        return ELV_SPC_DEFAULT_SEED10
     raise ValueError(
         tr(
             "core.elv.unsupported_elv_pflash_size_buf_count_bytes",
@@ -1004,7 +1015,7 @@ def _spc_file_identity(buf: bytes) -> dict[str, str] | None:
     if len(labels) < 2 or len(set(labels)) != 1:
         return None
     pn, hw = (field.decode("ascii") for field in labels[0])
-    if not pn.startswith("2Q0") or pn not in ELV_SPC_PART_NUMBERS:
+    if pn not in ELV_SPC_PART_NUMBERS:
         return None
     return {"part_number": pn, "hw_version": hw, "asam_odx": ELV_SPC_ASAM_ODX}
 

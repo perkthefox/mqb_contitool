@@ -61,10 +61,13 @@ from contitool.core.elv import (
     elv_virginize_dflash,
 )
 from contitool.core.elv_spc import (
+    ELV_SPC_CLEAN_BLK33_SAFETY_64B,
     ELV_SPC_DFLASH_BASE_ADDR,
     ELV_SPC_DFLASH_FILENAMES,
     ELV_SPC_DFLASH_SIZE,
+    ELV_SPC_PFLASH_SIZE,
     ELV_SPC_REPORT_FILENAMES,
+    ELV_SPC_SHADOW_FLASH_BLOCK_SIZE,
     ELV_SPC_SYSTEM_NAME,
     ELV_VARIANT_SPC560D,
     ELV_VARIANT_V850,
@@ -74,7 +77,6 @@ from contitool.core.elv_spc import (
     elv_spc_decode_block33,
     elv_spc_detect_variant,
     elv_spc_repair_b2000_dflash,
-    ELV_SPC_CLEAN_BLK33_SAFETY_64B,
 )
 from contitool.core.fpke import is_fpke_dflash
 from contitool.core.kombi import is_kombi_dflash
@@ -205,6 +207,8 @@ def _localize_elv_dtc(item: dict[str, Any]) -> tuple[str, str, str]:
 _ELV_BLOCK34_VADDRS: tuple[int, ...] = (0x07D1, 0x0809, 0x0841)
 _ELV_BLOCK04_VADDRS: tuple[int, ...] = (0x0201, 0x0219, 0x0231)
 _ELV_BLOCK02_VADDRS: tuple[int, ...] = (0x0181, 0x0199, 0x01B1)
+_ELV_SPC_BLOCK34_VADDRS: tuple[int, ...] = (0x01C9, 0x0201, 0x0239)
+_ELV_SPC_BLOCK04_VADDRS: tuple[int, ...] = (0x0271, 0x0289, 0x02A1)
 
 
 def _rec_vaddr(rec: dict[str, Any]) -> int | None:
@@ -331,8 +335,14 @@ def _sanitize_dflash_parsed(
     out = dict(parsed)
     ram_ok = _is_ram_k5_confirmed(out, verify_02f9)
     wfs5_idp_ok = _is_wfs5_idp_confirmed(out)
+    is_spc_parsed = (
+        out.get("variant") == ELV_VARIANT_SPC560D
+        or str(out.get("format") or "").startswith("spc560d")
+    )
+    b34_vaddrs = _ELV_SPC_BLOCK34_VADDRS if is_spc_parsed else _ELV_BLOCK34_VADDRS
+    b04_vaddrs = _ELV_SPC_BLOCK04_VADDRS if is_spc_parsed else _ELV_BLOCK04_VADDRS
 
-    if isinstance(out.get("block34"), dict) and not _is_parsed_block_crc_valid(out, "block34", _ELV_BLOCK34_VADDRS):
+    if isinstance(out.get("block34"), dict) and not _is_parsed_block_crc_valid(out, "block34", b34_vaddrs):
         b34 = dict(out["block34"])
         b34["crc_ok"] = False
         if not ram_ok:
@@ -349,7 +359,7 @@ def _sanitize_dflash_parsed(
             b34["mode_label"] = elv_mode_label(None)
         out["block34"] = b34
 
-    if isinstance(out.get("block04"), dict) and not _is_parsed_block_crc_valid(out, "block04", _ELV_BLOCK04_VADDRS):
+    if isinstance(out.get("block04"), dict) and not _is_parsed_block_crc_valid(out, "block04", b04_vaddrs):
         b04 = dict(out["block04"])
         b04["crc_ok"] = False
         b04["last_r_hex"] = ""
@@ -866,17 +876,26 @@ class ElvScreen(UnitScreen):
 
     @staticmethod
     def _find_sibling_pflash_seed10(folder: Path, dflash_bytes: bytes) -> tuple[bytes, Path, dict[str, Any]] | None:
-        """Look for a matching 256 KiB Marquardt ELV PFLASH in `folder` to decrypt non-uniform `seed10` DFLASH."""
+        """Look for a matching ELV PFLASH / SPC560D Shadow Flash in `folder` to decrypt custom `seed10` DFLASH."""
         if not folder.is_dir():
             return None
+        allowed_sizes = (
+            ELV_PFLASH_SIZE,
+            ELV_SPC_SHADOW_FLASH_BLOCK_SIZE,
+            1024,
+            ELV_SPC_PFLASH_SIZE + ELV_SPC_SHADOW_FLASH_BLOCK_SIZE,
+        )
         for cand in sorted(folder.iterdir()):
             if not cand.is_file() or cand.suffix.lower() not in (".bin", ".raw"):
                 continue
             try:
-                if cand.stat().st_size != ELV_PFLASH_SIZE:
+                fsize = cand.stat().st_size
+                if fsize not in allowed_sizes:
                     continue
                 pf_raw = cand.read_bytes()
-                if not (elv_is_pflash_bytes(pf_raw) or elv_is_spc_pflash_bytes(pf_raw)):
+                if fsize == ELV_PFLASH_SIZE and not (
+                    elv_is_pflash_bytes(pf_raw) or elv_is_spc_pflash_bytes(pf_raw)
+                ):
                     continue
                 seed10 = elv_extract_seed10_from_pflash(pf_raw)
                 re_parsed = elv_parse_dflash(dflash_bytes, seed10=seed10)
@@ -2092,7 +2111,16 @@ class ElvScreen(UnitScreen):
             )
         )
         if enc_crc_failed:
-            is_64k = parsed.get("format") == "programmer_64k" or parsed.get("size") == ELV_DFLASH_RAW64K_SIZE
+            is_spc_enc = bool(
+                is_spc
+                or str(parsed.get("format") or "").startswith("spc560d")
+                or self._spc_dflash_analysis is not None
+            )
+            is_64k = (
+                is_spc_enc
+                or parsed.get("format") == "programmer_64k"
+                or parsed.get("size") == ELV_DFLASH_RAW64K_SIZE
+            )
             transfer_label = (
                 tr("ui.elv.64_kb_data_flash_dump")
                 if is_64k
@@ -2117,6 +2145,10 @@ class ElvScreen(UnitScreen):
                         idp_tail=idp_tail,
                     )
                 )
+            elif is_spc_enc:
+                co_enc.label.setText(
+                    tr("ui.elv.encrypted_eeh_blocks_spc560d_shadow", xfer=transfer_label)
+                )
             else:
                 co_enc.label.setText(
                     tr("ui.elv.encrypted_eeh_blocks_2_4_5_34_2", xfer=transfer_label)
@@ -2138,7 +2170,9 @@ class ElvScreen(UnitScreen):
                     pf_row.addWidget(btn_co_idp)
                 if self._dflash_bytes is not None:
                     btn_co_pflash = button(
-                        tr("ui.elv.load_pflash_seed10"),
+                        tr("ui.elv.load_shadow_flash_seed10")
+                        if is_spc_enc
+                        else tr("ui.elv.load_pflash_seed10"),
                         "InlineBtn",
                         slot=self.action_load_pflash_file,
                     )
@@ -3310,7 +3344,7 @@ class ElvScreen(UnitScreen):
         self._apply_cluster_material_to_form()
 
     def load_pflash_file(self, path: Path, raw: bytes | None = None) -> bool:
-        """Load a 256 KiB ELV PFLASH (or 1 KiB `0x3FC00..0x3FFFF` sector) to derive `seed10` and re-parse DFLASH."""
+        """Load an ELV PFLASH (256 KiB / 1 KiB) or SPC560D Shadow Flash (16 KiB / 1 KiB) to derive `seed10` and re-parse DFLASH."""
         pf_bytes = path.read_bytes() if raw is None else bytes(raw)
         seed10 = elv_extract_seed10_from_pflash(pf_bytes)
 
@@ -3320,6 +3354,13 @@ class ElvScreen(UnitScreen):
                 return False
             self._active_seed10 = seed10
             self._pflash_path = path
+            if self._spc_dflash_analysis is not None:
+                raw_spc = elv_spc_analyze_dflash(self._dflash_bytes, seed10=seed10)
+                self._spc_dflash_analysis = {
+                    k: v for k, v in raw_spc.items() if k not in ("dflash_parsed", "records")
+                }
+            if isinstance(self._verify_02f9, dict) and self._verify_02f9.get("skipped_reason") == "block34_crc_failed":
+                self._verify_02f9 = None
             self._dflash_parsed = _sanitize_dflash_parsed(new_parsed_raw, verify_02f9=self._verify_02f9)
             b34 = self._dflash_parsed.get("block34") or {}
             b04 = self._dflash_parsed.get("block04") or {}
@@ -3360,8 +3401,10 @@ class ElvScreen(UnitScreen):
         if not path:
             return
         p = Path(path)
+        pf_raw: bytes | None = None
         try:
-            matched = self.load_pflash_file(p)
+            pf_raw = p.read_bytes()
+            matched = self.load_pflash_file(p, raw=pf_raw)
         except OSError as exc:
             QMessageBox.warning(
                 self,
@@ -3374,6 +3417,13 @@ class ElvScreen(UnitScreen):
             return
 
         if not matched:
+            if pf_raw is not None and elv_is_spc_pflash_bytes(pf_raw) and self._spc_dflash_analysis is not None:
+                QMessageBox.warning(
+                    self,
+                    tr("ui.elv.pflash_does_not_match_dflash"),
+                    tr("ui.elv.spc560d_cflash_lacks_shadow_flash_p_name", p_name=p.name),
+                )
+                return
             QMessageBox.warning(
                 self,
                 tr("ui.elv.pflash_does_not_match_dflash"),

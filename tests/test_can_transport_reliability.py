@@ -506,3 +506,247 @@ def test_gs_usb_string_channel_opens_real_gsusbbus_and_stil_jump_without_typeerr
         J533CanLink("invalid_port", interface="gs_usb")
     with pytest.raises(RuntimeError, match="gs_usb"):
         J533CanLink("-1", interface="gs_usb")
+
+
+def test_slcan_concurrent_keepalive_tx_and_rx_never_reenter_win32_overlapped_read() -> None:
+    """Reproduce Windows `serialwin32.Serial` single-`OVERLAPPED` crash/frame-loss when `fpke-keepalive` writes during `recv`."""
+    import collections
+    import queue
+    import threading
+    import time
+
+    import can
+    from contitool.can.transport import _tune_slcan_bus
+
+    class _Win32SingleOverlappedSerial:
+        """Simulates `serial.serialwin32.Serial` where concurrent `.read()` or `.write()` corrupts a single OVERLAPPED struct."""
+
+        def __init__(self) -> None:
+            self.port = "COM10"
+            self.write_timeout = 1.0
+            self._wire_lock = threading.Lock()
+            self._rx_bytes = bytearray()
+            self._in_read = False
+            self._in_write = False
+            self.concurrent_read_violations = 0
+            self.concurrent_write_violations = 0
+            self.tx_writes = 0
+
+        def push_rx(self, data: bytes) -> None:
+            with self._wire_lock:
+                self._rx_bytes.extend(data)
+
+        @property
+        def in_waiting(self) -> int:
+            with self._wire_lock:
+                return len(self._rx_bytes)
+
+        def reset_input_buffer(self) -> None:
+            with self._wire_lock:
+                self._rx_bytes.clear()
+
+        def read(self, size: int = 1) -> bytes:
+            if self._in_read:
+                self.concurrent_read_violations += 1
+                raise RuntimeError("Win32 OVERLAPPED_READ reentry (causes 0xC0000374 / 0xC0000005 on Windows!)")
+            self._in_read = True
+            try:
+                # Hold `_in_read` across a short sleep when polling 1 byte, just like Win32 GetOverlappedResult
+                with self._wire_lock:
+                    avail = len(self._rx_bytes)
+                if avail == 0:
+                    time.sleep(0.003)
+                with self._wire_lock:
+                    take = min(size, len(self._rx_bytes))
+                    out = bytes(self._rx_bytes[:take])
+                    del self._rx_bytes[:take]
+                    return out
+            finally:
+                self._in_read = False
+
+        def write(self, data: bytes) -> int:
+            if self._in_write:
+                self.concurrent_write_violations += 1
+                raise RuntimeError("Win32 OVERLAPPED_WRITE reentry!")
+            self._in_write = True
+            try:
+                time.sleep(0.0004)
+                self.tx_writes += 1
+                return len(data)
+            finally:
+                self._in_write = False
+
+    class _FakeSlcanBus:
+        LINE_TERMINATOR = b"\r"
+
+        def __init__(self, ser: _Win32SingleOverlappedSerial) -> None:
+            self.serialPortOrig = ser
+            self._buffer = bytearray()
+            self._queue: queue.Queue[str] = queue.Queue()
+            self._listen_only = False
+
+        def _read(self, timeout: float | None) -> str | None:
+            raise NotImplementedError
+
+        def _write(self, string: str) -> None:
+            raise NotImplementedError
+
+        def _recv_internal(self, timeout: float | None) -> tuple[can.Message | None, bool]:
+            line = self._queue.get_nowait() if self._queue.qsize() else self._read(timeout)
+            if not line or not line.startswith("t") or not line.endswith("\r"):
+                return None, False
+            arb_id = int(line[1:4], 16)
+            dlc = int(line[4], 16)
+            raw = bytes.fromhex(line[5 : 5 + dlc * 2])
+            return can.Message(arbitration_id=arb_id, data=raw, is_extended_id=False), False
+
+        def recv(self, timeout: float | None = None) -> can.Message | None:
+            msg, _ = self._recv_internal(timeout)
+            return msg
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            self._write(f"t{msg.arbitration_id:03X}{len(msg.data)}{msg.data.hex().upper()}")
+
+    ser = _Win32SingleOverlappedSerial()
+    bus = _FakeSlcanBus(ser)
+    _tune_slcan_bus(bus)
+
+    # 1. Single-threaded TX burst (no reader holding rx_lock) still opportunistically drains RX into `_buffer`
+    ser.push_rx(b"t77E8027E00AAAAAAAAAA\r")
+    bus.send(can.Message(arbitration_id=0x3C0, data=b"\x01\x02\x03\x00", is_extended_id=False))
+    assert ser.in_waiting == 0
+    m0 = bus.recv(timeout=0.05)
+    assert m0 is not None and m0.arbitration_id == 0x77E and bytes(m0.data[:3]) == b"\x02\x7e\x00"
+
+    # 2. Multi-threaded stress: reader thread + 2 concurrent keepalive TX threads + producer pushing 250 `0x77E` frames
+    total_rx_expected = 250
+    received_seqs: list[int] = []
+    errors: list[BaseException] = []
+    stop_tx = threading.Event()
+
+    def _producer() -> None:
+        for i in range(total_rx_expected):
+            payload = bytes([0x20 | (i & 0x0F)]) + i.to_bytes(3, "big") + b"\xaa\xaa\xaa\xaa"
+            frame_ascii = f"t77E8{payload.hex().upper()}\r".encode("ascii")
+            # Push in split halves to test partial-line integrity under concurrent TX!
+            ser.push_rx(frame_ascii[:9])
+            time.sleep(0.0002)
+            ser.push_rx(frame_ascii[9:])
+            if i % 10 == 0:
+                time.sleep(0.001)
+
+    def _keepalive_writer(cid: int) -> None:
+        try:
+            while not stop_tx.is_set():
+                bus.send(can.Message(arbitration_id=cid, data=b"\x10\x40\x00\x00\x00\x00\x00\x00", is_extended_id=False))
+                time.sleep(0.0005)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    def _reader() -> None:
+        try:
+            deadline = time.monotonic() + 5.0
+            while len(received_seqs) < total_rx_expected and time.monotonic() < deadline:
+                msg = bus.recv(timeout=0.02)
+                if msg is not None and msg.arbitration_id == 0x77E:
+                    idx_val = int.from_bytes(bytes(msg.data[1:4]), "big")
+                    received_seqs.append(idx_val)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    t_prod = threading.Thread(target=_producer)
+    t_rd = threading.Thread(target=_reader)
+    t_w1 = threading.Thread(target=_keepalive_writer, args=(0x3C0,))
+    t_w2 = threading.Thread(target=_keepalive_writer, args=(0x585,))
+    t_rd.start()
+    t_w1.start()
+    t_w2.start()
+    t_prod.start()
+    t_prod.join(timeout=5.0)
+    t_rd.join(timeout=5.0)
+    stop_tx.set()
+    t_w1.join(timeout=2.0)
+    t_w2.join(timeout=2.0)
+
+    assert errors == [], f"Concurrent SLCAN errors: {errors}"
+    assert ser.concurrent_read_violations == 0
+    assert ser.concurrent_write_violations == 0
+    assert received_seqs == list(range(total_rx_expected))
+
+
+def test_kombi_0x23_recovers_from_dropped_slcan_cf_and_drains_inflight_burst_before_retry() -> None:
+    """Reproduce `contitool_report_20261216_214317.zip`: dropped `CF 29/2a` at 19.500s + trailing `CF 2c..21` burst + `STmin=1ms`."""
+    import collections
+    import can
+    from contitool.can.fpke import FpkeCanLink, fpke_read_memory_0x23
+
+    expected_data = bytes((i * 7 + 0x31) & 0xFF for i in range(0x76))  # 118 B EEL chunk -> 119 B UDS 0x63 response
+
+    class _HalfDuplexKombiSlcanMockBus:
+        def __init__(self) -> None:
+            self.serialPortOrig = object()  # marks bus as slcan so FlowControl requests STmin = 0x01
+            self.rx_queue: collections.deque[can.Message] = collections.deque()
+            self.fc_frames: list[bytes] = []
+            self.read_attempts = 0
+            self.pending_req_first: bytes | None = None
+            self.ignored_overlapping_ff = 0
+
+        def _has_unread_0x77e_cfs(self) -> bool:
+            return any(m.arbitration_id == 0x77E and (m.data[0] >> 4) == 2 for m in self.rx_queue)
+
+        def recv(self, timeout: float | None = None) -> can.Message | None:
+            if self.rx_queue:
+                return self.rx_queue.popleft()
+            return None
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            if msg.arbitration_id != 0x714:
+                return
+            raw = bytes(msg.data)
+            pci = raw[0] >> 4
+            if pci == 3:
+                self.fc_frames.append(raw[:3])
+                return
+            if pci == 0 and raw[1:3] == b"\x3e\x00":
+                self.rx_queue.append(can.Message(arbitration_id=0x77E, data=b"\x02\x7e\x00\xaa\xaa\xaa\xaa\xaa", is_extended_id=False))
+                return
+            if pci == 1:
+                # Exact AUTOSAR Dcm single-buffer behavior: if host sends a new FirstFrame BEFORE draining the
+                # previous burst's trailing ConsecutiveFrames (2c..21), Dcm drops the request silently!
+                if self._has_unread_0x77e_cfs():
+                    self.ignored_overlapping_ff += 1
+                    self.pending_req_first = None
+                    return
+                self.pending_req_first = raw[2:8]
+                self.rx_queue.append(can.Message(arbitration_id=0x77E, data=b"\x30\x0f\x00\xaa\xaa\xaa\xaa\xaa", is_extended_id=False))
+                return
+            if pci == 2 and self.pending_req_first is not None:
+                req = self.pending_req_first + raw[1:5]
+                self.pending_req_first = None
+                assert req == b"\x23\x44\xef\x00\x08\x80\x00\x00\x00\x76"
+                self.read_attempts += 1
+                uds_resp = b"\x63" + expected_data  # 119 B (0x77)
+                ff = bytes([0x10, len(uds_resp)]) + uds_resp[:6]
+                self.rx_queue.append(can.Message(arbitration_id=0x77E, data=ff, is_extended_id=False))
+                pos = 6
+                sn = 1
+                while pos < len(uds_resp):
+                    chunk = uds_resp[pos : pos + 7]
+                    cf = (bytes([0x20 | sn]) + chunk).ljust(8, b"\xaa")
+                    # On attempt #1, drop CF 0x29 and CF 0x2A mid-burst while queueing trailing CFs 0x2B..0x21!
+                    if not (self.read_attempts == 1 and sn in (0x09, 0x0A)):
+                        self.rx_queue.append(can.Message(arbitration_id=0x77E, data=cf, is_extended_id=False))
+                    pos += 7
+                    sn = (sn + 1) & 0x0F
+
+        def shutdown(self) -> None:
+            pass
+
+    mock_bus = _HalfDuplexKombiSlcanMockBus()
+    with FpkeCanLink("COM10", interface="slcan", bus=mock_bus, ecu_kind="kombi") as link:
+        got = fpke_read_memory_0x23(link, 0xEF000880, 0x76, timeout=1.0)
+        assert got == expected_data
+        assert mock_bus.read_attempts == 2
+        assert mock_bus.ignored_overlapping_ff == 0
+        # Verified STmin = 1 ms (0x30 0x00 0x01) sent for >48 B response over slcan!
+        assert mock_bus.fc_frames == [b"\x30\x00\x01", b"\x30\x00\x01"]

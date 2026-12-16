@@ -1821,6 +1821,35 @@ class FpkeCanLink:
                 self._record_frame("rx", msg.arbitration_id, bool(msg.is_extended_id), raw)
         return drained
 
+    def drain_until_quiet(
+        self,
+        identifier: int | None = None,
+        *,
+        quiet_window: float = 0.03,
+        max_wait: float = 0.4,
+    ) -> int:
+        """Drain frames until `identifier` (or the whole bus) stays silent for `quiet_window` seconds."""
+        deadline = time.monotonic() + max_wait
+        quiet_since = time.monotonic()
+        discarded = 0
+        while time.monotonic() < deadline:
+            rem_quiet = quiet_window - (time.monotonic() - quiet_since)
+            if rem_quiet <= 0:
+                break
+            wait = min(0.015, max(0.002, rem_quiet), max(0.001, deadline - time.monotonic()))
+            msg = self.bus.recv(timeout=wait)
+            if msg is None:
+                continue
+            raw = bytes(msg.data)
+            is_ext = bool(msg.is_extended_id)
+            self.rx_frames += 1
+            if discarded < 32:
+                self._record_frame("rx", msg.arbitration_id, is_ext, raw)
+            if identifier is None or msg.arbitration_id == identifier:
+                discarded += 1
+                quiet_since = time.monotonic()
+        return discarded
+
     def send_frame(
         self,
         identifier: int,
@@ -1951,22 +1980,30 @@ class FpkeCanLink:
                 total = isotp_response_length(raw0, self.UDS_RX_ID)
                 output = bytearray(raw0[2:])
                 seq = 1
-                self.send_frame(self.UDS_TX_ID, b"\x30\x00\x00", extended=False, pad=0xAA)
-                while len(output) < total:
-                    rem_cf = deadline - time.monotonic()
-                    if rem_cf <= 0:
-                        raise TimeoutError(
-                            f"ISO-TP ConsecutiveFrame timeout on 0x{self.UDS_RX_ID:03X} ({len(output)}/{total} B)"
-                        )
-                    msg = self.receive_frame(self.UDS_RX_ID, extended=False, timeout=rem_cf)
-                    cf = bytes(msg.data)
-                    validate_consecutive_frame(cf, total - len(output), self.UDS_RX_ID)
-                    if (cf[0] & 0x0F) != (seq & 0x0F):
-                        raise RuntimeError(
-                            f"ISO-TP sequence error on 0x{self.UDS_RX_ID:03X}: expected {seq & 0x0F:X}, got {cf.hex()}"
-                        )
-                    output.extend(cf[1:])
-                    seq += 1
+                st_min = 0x01 if (total > 48 and getattr(self.bus, "serialPortOrig", None) is not None) else 0x00
+                self.send_frame(self.UDS_TX_ID, bytes([0x30, 0x00, st_min]), extended=False, pad=0xAA)
+                try:
+                    while len(output) < total:
+                        rem_cf = deadline - time.monotonic()
+                        if rem_cf <= 0:
+                            raise TimeoutError(
+                                f"ISO-TP ConsecutiveFrame timeout on 0x{self.UDS_RX_ID:03X} ({len(output)}/{total} B)"
+                            )
+                        msg = self.receive_frame(self.UDS_RX_ID, extended=False, timeout=rem_cf)
+                        cf = bytes(msg.data)
+                        validate_consecutive_frame(cf, total - len(output), self.UDS_RX_ID)
+                        if (cf[0] & 0x0F) != (seq & 0x0F):
+                            raise RuntimeError(
+                                f"ISO-TP sequence error on 0x{self.UDS_RX_ID:03X}: expected {seq & 0x0F:X}, got {cf.hex()}"
+                            )
+                        output.extend(cf[1:])
+                        seq += 1
+                except Exception:
+                    # Let the cluster finish sending any remaining ConsecutiveFrames so AUTOSAR Dcm releases its
+                    # half-duplex TX lock before the caller sends a retry FirstFrame (#rc37 Kombi slcan burst fix).
+                    with contextlib.suppress(Exception):
+                        self.drain_until_quiet(self.UDS_RX_ID, quiet_window=0.03, max_wait=0.35)
+                    raise
                 return bytes(output[:total])
 
     @contextlib.contextmanager
@@ -1979,7 +2016,12 @@ class FpkeCanLink:
         if not (self.via_gateway or self.ecu_kind == "kombi") or not callable(bus_ctx):
             yield False
             return
-        with bus_ctx(self.UDS_TX_ID, self.UDS_RX_ID) as active:
+        pause_ctx = (
+            self.paused_keepalive()
+            if (not self.via_gateway and (self.is_keepalive_running() or self.is_drive_simulation_running()))
+            else contextlib.nullcontext()
+        )
+        with pause_ctx, bus_ctx(self.UDS_TX_ID, self.UDS_RX_ID) as active:
             self._hw_uds = bool(active)
             try:
                 yield self._hw_uds
@@ -2466,10 +2508,16 @@ def fpke_read_memory_0x23(link: FpkeCanLink, address: int, size: int, *, timeout
     )
     reauthed = False
     busy_retries = 0
+    io_retries = 0
     while True:
         try:
             resp = link.request_uds(req, 0x63, timeout=eff_timeout)
-            break
+            data = resp[1:]
+            if len(data) != size:
+                raise RuntimeError(
+                    f"Short UDS 0x23 memory read at 0x{address:08X}: got {len(data)} != {size} bytes"
+                )
+            return data
         except UdsNegativeResponse as exc:
             if exc.nrc == 0x21 and busy_retries < 3:
                 busy_retries += 1
@@ -2483,10 +2531,33 @@ def fpke_read_memory_0x23(link: FpkeCanLink, address: int, size: int, *, timeout
                     raise exc from None
                 continue
             raise
-    data = resp[1:]
-    if len(data) != size:
-        raise RuntimeError(f"Short UDS 0x23 memory read at 0x{address:08X}: got {len(data)} != {size} bytes")
-    return data
+        except (TimeoutError, can.CanOperationError, UnexpectedUdsResponse, RuntimeError) as exc:
+            if getattr(link.bus, "spent", False) or io_retries >= 3:
+                raise
+            is_isotp_err = isinstance(exc, UnexpectedUdsResponse) or (
+                isinstance(exc, (RuntimeError, TimeoutError))
+                and any(
+                    tok in str(exc).lower()
+                    for tok in ("iso-tp", "consecutiveframe", "short uds 0x23", "flowcontrol")
+                )
+            )
+            with contextlib.suppress(Exception):
+                link.drain_until_quiet(link.UDS_RX_ID, quiet_window=0.03, max_wait=0.35)
+            if not is_isotp_err:
+                # Plain no-frame TimeoutError / CanOperationError: verify ECU is still reachable via quick 3E 00
+                # so genuinely disconnected targets fail fast instead of multiplying full timeouts.
+                alive = False
+                with contextlib.suppress(Exception):
+                    tp = link.request_uds(b"\x3e\x00", 0x7E, timeout=0.5)
+                    alive = bool(tp and tp[0] == 0x7E)
+                if not alive:
+                    raise
+            io_retries += 1
+            if io_retries >= 2 and not reauthed:
+                with contextlib.suppress(Exception):
+                    _reenter_session_1060(link)
+                    reauthed = True
+            continue
 
 
 def fpke_write_memory_0x3d(link: FpkeCanLink, address: int, data: bytes, *, timeout: float = 6.0) -> None:
