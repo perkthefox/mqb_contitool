@@ -4403,6 +4403,7 @@ def fpke_coil_poll_transponder(
     tp_var_ok = bool(d_02ee.get("transponder_var_ok")) if d_02ee else False
     if coil_key_id and coil_key_id in learned_key_ids:
         tp_known = True
+    tp_own_unlisted = bool(tp_locked and tp_var_ok and not tp_known)
 
     mode_txt = {
         1: tr("can.fpke.virgin_0"),
@@ -4412,6 +4413,8 @@ def fpke_coil_poll_transponder(
     if coil_key_id:
         if tp_known:
             state_tag = tr("can.fpke.known_learned")
+        elif tp_own_unlisted:
+            state_tag = tr("can.fpke.own_locked_unlisted")
         elif tp_locked:
             state_tag = tr("can.fpke.locked_another_vehicle_used")
         elif d_02ee is not None:
@@ -4451,6 +4454,7 @@ def fpke_coil_poll_transponder(
         "transponder_known": tp_known,
         "transponder_locked": tp_locked,
         "transponder_var_ok": tp_var_ok,
+        "transponder_own_unlisted": tp_own_unlisted,
     }
 
 
@@ -4492,7 +4496,7 @@ def fpke_extract_live_s0_s1_from_coil(
     p_tag = str(active_prof["name"]).upper()
     s0_a = int(active_prof["ram_s0_addr"])
     e69_a = int(active_prof["ram_eel69_addr"])
-    candidates: tuple[tuple[str, int, int | None, int | None, int | None], ...] = (
+    live_slot_candidates: tuple[tuple[str, int, int, int, int], ...] = (
         (
             f"SW {p_tag} Slot RAM (0x{s0_a:08X})",
             s0_a,
@@ -4500,10 +4504,9 @@ def fpke_extract_live_s0_s1_from_coil(
             int(active_prof["ram_recog_state_addr"]),
             int(active_prof["ram_last_key_id_addr"]),
         ),
-        (f"SW {p_tag} EEL 0x69 RAM (0x{e69_a:08X})", e69_a, None, None, None),
     )
 
-    deadline = time.monotonic() + max(0.3, poll_timeout)
+    deadline = time.monotonic() + max(0.0, poll_timeout)
     last_recog_state: int | None = None
     last_slots_flag: int | None = None
     restored_kessy: tuple[int, int] | None = None
@@ -4512,32 +4515,23 @@ def fpke_extract_live_s0_s1_from_coil(
     try:
         while True:
             reporter.check_cancelled()
-            for src_label, s0_addr, flag_addr, recog_addr, id_addr in candidates:
+            for src_label, s0_addr, flag_addr, recog_addr, id_addr in live_slot_candidates:
                 with contextlib.suppress(Exception):
                     raw_32 = fpke_read_memory_0x23(link, s0_addr, 32)
                     if len(raw_32) != 32:
                         continue
                     s0, s1 = raw_32[:16], raw_32[16:32]
-                    fl_val: int | None = None
-                    rc_val: int | None = None
-                    if flag_addr is not None:
-                        fl_val = fpke_read_memory_0x23(link, flag_addr, 1)[0]
-                        last_slots_flag = fl_val
-                    if recog_addr is not None:
-                        rc_val = fpke_read_memory_0x23(link, recog_addr, 1)[0]
-                        last_recog_state = rc_val
-                    if id_addr is not None and not coil_key_id:
+                    fl_val = fpke_read_memory_0x23(link, flag_addr, 1)[0]
+                    last_slots_flag = fl_val
+                    rc_val = fpke_read_memory_0x23(link, recog_addr, 1)[0]
+                    last_recog_state = rc_val
+                    if not coil_key_id:
                         raw_kid = fpke_read_memory_0x23(link, id_addr, 4)
                         if raw_kid not in (b"\x00" * 4, b"\xff" * 4):
                             coil_key_id = raw_kid[::-1].hex().upper()
 
                     ver = fpke_verify_s0_s1(s0, s1, expected_crc_a_le, expected_crc_b_le)
-                    eel69_present = False
-                    if flag_addr is None and expected_crc_a_le is None:
-                        with contextlib.suppress(Exception):
-                            immo_flags = fpke_read_memory_0x23(link, detected_r68_base + 0x42, 1)[0]
-                            eel69_present = immo_flags != 0xFF and bool(immo_flags & 0x01)
-                    if ver["valid"] and (expected_crc_a_le is not None or fl_val == 0x03 or (flag_addr is None and eel69_present)):
+                    if ver["valid"] and (expected_crc_a_le is not None or fl_val == 0x03):
                         msg = tr(
                             "can.fpke.secret_s0_s1_extracted_src_label_verified",
                             src_label=src_label,
@@ -4564,6 +4558,12 @@ def fpke_extract_live_s0_s1_from_coil(
                     if orig_5303 not in (0xAA, 0xFF) and (orig_5303 & 0x80):
                         fpke_write_memory_0x3d(link, r68_base + 0x4B, bytes([orig_5303 & ~0x80]))
                         restored_kessy = (r68_base + 0x4B, orig_5303)
+                        with contextlib.suppress(Exception):
+                            link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
+                            r_02e4 = link.request_uds(b"\x22\x02\xe4", 0x62, timeout=2.5)
+                            if len(r_02e4) >= 7 and r_02e4[3:7] not in (b"\x00" * 4, b"\xff" * 4):
+                                coil_key_id = r_02e4[3:7].hex().upper()
+                        link.request_uds(b"\x10\x60", 0x50, timeout=2.0)
 
             attempt_idx += 1
             if time.monotonic() >= deadline:
@@ -4574,6 +4574,36 @@ def fpke_extract_live_s0_s1_from_coil(
             with contextlib.suppress(Exception):
                 link.request_uds(b"\x10\x60", 0x50, timeout=1.5)
                 fpke_write_memory_0x3d(link, restored_kessy[0], bytes([restored_kessy[1]]))
+
+    # Fallback 1: EEL 0x0069 RAM mirror (checked only after live Slot RAM polling so stale synthetic S0/S1 never masks a real key)
+    with contextlib.suppress(Exception):
+        raw_69 = fpke_read_memory_0x23(link, e69_a, 32)
+        if len(raw_69) == 32:
+            ver_69 = fpke_verify_s0_s1(raw_69[:16], raw_69[16:32], expected_crc_a_le, expected_crc_b_le)
+            eel69_present = False
+            if expected_crc_a_le is None:
+                with contextlib.suppress(Exception):
+                    immo_flags = fpke_read_memory_0x23(link, detected_r68_base + 0x42, 1)[0]
+                    eel69_present = immo_flags != 0xFF and bool(immo_flags & 0x01)
+            if ver_69["valid"] and (expected_crc_a_le is not None or eel69_present):
+                e69_label = f"SW {p_tag} EEL 0x69 RAM (0x{e69_a:08X})"
+                msg = tr(
+                    "can.fpke.secret_s0_s1_extracted_src_label_verified",
+                    src_label=e69_label,
+                    crc_a_le_hex=ver_69['crc_a_le_hex'],
+                    crc_b_le_hex=ver_69['crc_b_le_hex'],
+                )
+                reporter.success(msg)
+                return {
+                    "ok": True,
+                    "summary": msg,
+                    **ver_69,
+                    "source": e69_label,
+                    "source_addr": f"0x{e69_a:08X}",
+                    "coil_key_id": coil_key_id,
+                    "slots_flag": last_slots_flag,
+                    "recog_state": last_recog_state,
+                }
 
     # Fallback: if expected CRC-32(A/B) are known, scan .secdata RAM (0xFEDF1D00..0xFEDF6400) in 256-byte pages
     if expected_crc_a_le and expected_crc_b_le:
@@ -4876,6 +4906,11 @@ def fpke_learn_next_key_on_coil(
             coil_id = diag_poll.get("coil_key_id") if diag_poll else None
             tp_locked = bool(diag_poll.get("transponder_locked")) if diag_poll else False
             tp_known = bool(diag_poll.get("transponder_known")) if diag_poll else False
+            tp_var_ok = bool(diag_poll.get("transponder_var_ok")) if diag_poll else False
+            if coil_id and tp_locked and tp_var_ok and not tp_known:
+                raise RuntimeError(
+                    tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25_own_locked", coil_id=coil_id)
+                ) from exc
             if coil_id and tp_locked and not tp_known:
                 raise RuntimeError(
                     tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25_2", coil_id=coil_id)

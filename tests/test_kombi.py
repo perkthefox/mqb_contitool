@@ -1791,6 +1791,157 @@ def test_kombi_2210_5e0920861b_profile_and_64k_v850_interleaved_t05_dflash(tmp_p
     assert detected["dflash"] == prog_file
 
 
+def test_kombi_extract_live_s0_s1_prefers_live_slot_ab_over_synthetic_eel69() -> None:
+    """`kombi_extract_live_s0_s1_from_coil` must prioritize live decrypted `Slot A/B` RAM from a working key
+    over a stale CRC-32-identical synthetic `NvM 0x4E / EEL 0x0069` stored in DataFlash (both immediate Pass 1
+    and fresh coil wakeup Pass 2), while falling back to `EEL 0x0069` when no key populates `Slot A/B` RAM.
+    """
+    from contitool.can.kombi import kombi_extract_live_s0_s1_from_coil
+    from contitool.core.fpke import (
+        fpke_calculate_s0_s1_from_cs,
+        fpke_slots_from_s0_s1,
+        fpke_verify_s0_s1,
+    )
+    from contitool.core.kombi import KOMBI_EEL_IMMO_MODE_VADDR, get_kombi_sw_profile
+
+    s0_factory = bytes.fromhex("21436587A9CBED0F1032547698BADCFE")
+    s1_factory = bytes.fromhex("99887766554433221100FFEEDDCCBBAA")
+    slot_a_factory, slot_b_factory = fpke_slots_from_s0_s1(s0_factory, s1_factory)
+    ver_factory = fpke_verify_s0_s1(s0_factory, s1_factory)
+    crc_a_le = bytes.fromhex(ver_factory["crc_a_le_hex"])
+    crc_b_le = bytes.fromhex(ver_factory["crc_b_le_hex"])
+
+    calc_synth = fpke_calculate_s0_s1_from_cs(
+        ecu_cs=s0_factory,
+        crc_a_le=crc_a_le,
+        crc_b_le=crc_b_le,
+    )
+    s0_synth = bytes.fromhex(calc_synth["s0_hex"])
+    s1_synth = bytes.fromhex(calc_synth["s1_hex"])
+    assert (s0_synth, s1_synth) != (s0_factory, s1_factory)
+    assert fpke_verify_s0_s1(s0_synth, s1_synth, crc_a_le, crc_b_le)["valid"] is True
+
+    prof_0310 = get_kombi_sw_profile("0310", part_number="5F0920750E")
+    staging_addr = int(prof_0310["ram_staging_addr"])
+    immo_mode_addr = int(prof_0310["ram_immo_mode_addr"])
+    slot_a_addr = int(prof_0310["ram_slot_a_addr"])
+    slot_b_addr = int(prof_0310["ram_slot_b_addr"])
+    s0_addr = int(prof_0310["ram_s0_addr"])
+    eel69_addr = int(prof_0310["ram_eel69_addr"])
+    flag_addr = int(prof_0310["ram_slots_flag_addr"])
+    recog_addr = int(prof_0310["ram_recog_state_addr"])
+
+    r68_payload = bytearray(b"\x00" * 126)
+    r68_payload[0x15:0x26] = b"VSSZZZ5FZFR123456"
+    r68_payload[0x36:0x3A] = crc_a_le
+    r68_payload[0x3A:0x3E] = crc_b_le
+    r68_payload[0x3E] = 0x51
+    r68_payload[0x49] = 0x01
+
+    class _Fake5F0920750ELink:
+        port = "FAKE_5F0"
+        interface = "slcan"
+        ecu_kind = "kombi"
+
+        def __init__(self, *, mode: str) -> None:
+            # mode: "immediate" | "after_reset" | "no_key"
+            self.mode = mode
+            self.via_gateway = True
+            self.level8_active = True
+            self._kombi_fe30_checked = True
+            self.immo_mode = 0x01
+            self.reset_seen = False
+            self.staged = bytearray(b"\xff" * 256)
+
+        def start_keepalive(self) -> None:
+            return
+
+        def request_uds(self, req: bytes, expected_sid: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+            if req in (b"\x10\x01", b"\x10\x03", b"\x10\x4f", b"\x10\x60"):
+                return bytes([0x50, req[1], 0x00, 0x32, 0x01, 0xF4])
+            if req == b"\x11\x02":
+                self.reset_seen = True
+                return b"\x51\x02"
+            if req == b"\x22\xf1\x7c":
+                return b"\x62\xf1\x7cVDD-00001.01.15********"
+            if req == b"\x22\xf1\x97":
+                return b"\x62\xf1\x97KOMBI"
+            if req in (b"\x22\xf1\x91", b"\x22\xf1\x87"):
+                return req[:3].replace(b"\x22", b"\x62") + b"5F0920750E"
+            if req == b"\x22\xf1\x89":
+                return b"\x62\xf1\x890310"
+            if req == b"\x22\xf1\x9e":
+                return b"\x62\xf1\x9eEV_DashBoardVDDMQBAB"
+            if req == b"\x22\x02\xe4":
+                return b"\x62\x02\xe4\x0a\x04\x6b\x5f" if self.mode != "no_key" else b"\x62\x02\xe4\x00\x00\x00\x00"
+            if req == b"\x2e\xfd\x11\x01":
+                return b"\x6e\xfd\x11\x07"
+            if req == b"\x27\x07":
+                return b"\x67\x07\x00\x00\x00\x00"
+            if req.startswith(b"\x2e\xfd\x3a") and len(req) == 5:
+                blk = int.from_bytes(req[3:5], "big")
+                self.staged[:] = b"\xff" * 256
+                if blk == 0x004D:  # EEL 0x0068
+                    cur = bytearray(r68_payload)
+                    cur[0x49] = self.immo_mode
+                    self.staged[:75] = cur[:75]
+                elif blk == 0x004E:  # EEL 0x0069 holds stale synthetic S0'/S1'!
+                    self.staged[:32] = s0_synth + s1_synth
+                return b"\x6e\xfd\x3a"
+            if req[0] == 0x23 and req[1] == 0x44:
+                addr = int.from_bytes(req[2:6], "big")
+                ln = int.from_bytes(req[6:10], "big")
+                if staging_addr <= addr and addr + ln <= staging_addr + 256:
+                    off = addr - staging_addr
+                    return b"\x63" + bytes(self.staged[off : off + ln])
+                if addr in (immo_mode_addr, KOMBI_EEL_IMMO_MODE_VADDR) and ln == 1:
+                    return bytes([0x63, self.immo_mode])
+                slots_ready = self.mode == "immediate" or (self.mode == "after_reset" and self.reset_seen)
+                if addr == flag_addr and ln == 1:
+                    return b"\x63\x03" if slots_ready else b"\x63\x00"
+                if addr == recog_addr and ln == 1:
+                    return b"\x63\x01"
+                if addr == slot_a_addr and ln == 16:
+                    return b"\x63" + (slot_a_factory if slots_ready else b"\x00" * 16)
+                if addr == slot_b_addr and ln == 16:
+                    return b"\x63" + (slot_b_factory if slots_ready else b"\x00" * 16)
+                if addr == s0_addr and ln == 32:
+                    return b"\x63" + ((s0_factory + s1_factory) if slots_ready else b"\x00" * 32)
+                if addr == eel69_addr and ln == 32:
+                    return b"\x63" + s0_synth + s1_synth
+                return b"\x63" + (b"\x00" * ln)
+            if req[0] == 0x3D and req[1] == 0x44:
+                addr = int.from_bytes(req[2:6], "big")
+                if addr in (immo_mode_addr, KOMBI_EEL_IMMO_MODE_VADDR) and len(req) > 10:
+                    self.immo_mode = req[10]
+                return b"\x7d" + req[1:10]
+            raise AssertionError(f"Unhandled UDS request: {req.hex()}")
+
+    # 1. Immediate Pass 1: returns true factory S0/S1 from Slot A/B RAM, NOT synthetic EEL 0x0069
+    lnk_imm = _Fake5F0920750ELink(mode="immediate")
+    res_imm = kombi_extract_live_s0_s1_from_coil(lnk_imm, wake_seconds=0.0, poll_timeout=0.0)  # type: ignore[arg-type]
+    assert res_imm["s0_hex"] == s0_factory.hex().upper()
+    assert res_imm["s1_hex"] == s1_factory.hex().upper()
+    assert "Slot A/B RAM" in res_imm["source"]
+    assert lnk_imm.immo_mode == 0x01
+
+    # 2. Delayed Pass 2 (key placed after boot): triggers 11 02 fresh coil poll and STILL returns factory S0/S1 over synthetic EEL 0x0069
+    lnk_rst = _Fake5F0920750ELink(mode="after_reset")
+    res_rst = kombi_extract_live_s0_s1_from_coil(lnk_rst, wake_seconds=0.0, poll_timeout=0.2)  # type: ignore[arg-type]
+    assert lnk_rst.reset_seen is True
+    assert res_rst["s0_hex"] == s0_factory.hex().upper()
+    assert res_rst["s1_hex"] == s1_factory.hex().upper()
+    assert "Slot A/B RAM" in res_rst["source"]
+    assert lnk_rst.immo_mode == 0x01
+
+    # 3. No working key in coil: falls back to NvM 0x4E / EEL 0x0069 cleanly
+    lnk_e69 = _Fake5F0920750ELink(mode="no_key")
+    res_e69 = kombi_extract_live_s0_s1_from_coil(lnk_e69, wake_seconds=0.0, poll_timeout=0.0)  # type: ignore[arg-type]
+    assert res_e69["s0_hex"] == s0_synth.hex().upper()
+    assert res_e69["s1_hex"] == s1_synth.hex().upper()
+    assert ("EEL 0x0069" in res_e69["source"]) or ("EEL 0x69" in res_e69["source"])
+
+
 
 
 

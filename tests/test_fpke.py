@@ -3934,10 +3934,28 @@ def test_fpke_02ee_transponder_status_and_nrc25_diagnostics() -> None:
     assert poll_locked["coil_key_id"] == "DEADBEEF"
     assert poll_locked["transponder_locked"] is True
     assert poll_locked["transponder_known"] is False
+    assert poll_locked["transponder_own_unlisted"] is False
     assert "DEADBEEF" in poll_locked["summary"]
     assert ("ЗАЛОЧЕН" in poll_locked["summary"]) or ("LOCKED" in poll_locked["summary"])
     with pytest.raises(RuntimeError, match=r"NRC 0x25 / 7f2e25.*DEADBEEF"):
         fpke_learn_next_key_on_coil(lnk_locked)  # type: ignore[arg-type]
+
+    # 2b. Own locked key erased from 0x67 by 2E 02F7 (0xBC: var_ok=True, known=False, locked=True)
+    d_own_unlisted = decode_fpke_02ee(bytes.fromhex("BC008000000000000000"))
+    assert d_own_unlisted["transponder_var_ok"] is True
+    assert d_own_unlisted["transponder_known"] is False
+    assert d_own_unlisted["transponder_locked"] is True
+    lnk_own_unlisted = _StubCoilLink(b0_02ee=0xBC, coil_02e4=bytes.fromhex("0A099999"))
+    poll_own_unlisted = fpke_coil_poll_transponder(lnk_own_unlisted)  # type: ignore[arg-type]
+    assert poll_own_unlisted["transponder_own_unlisted"] is True
+    assert poll_own_unlisted["transponder_var_ok"] is True
+    assert poll_own_unlisted["transponder_locked"] is True
+    assert poll_own_unlisted["transponder_known"] is False
+    assert ("свой залоченный" in poll_own_unlisted["summary"]) or ("own locked key" in poll_own_unlisted["summary"])
+    assert "чужое авто" not in poll_own_unlisted["summary"]
+    assert "another vehicle" not in poll_own_unlisted["summary"]
+    with pytest.raises(RuntimeError, match=r"NRC 0x25 / 7f2e25.*0A099999.*0x67"):
+        fpke_learn_next_key_on_coil(lnk_own_unlisted)  # type: ignore[arg-type]
 
     # 3. Invisible / wrong-protocol key (e.g. MQB49/5C 6F0959752S on MQB48 cluster -> 02E4 returns 7F 22 22)
     lnk_missing = _StubCoilLink(b0_02ee=0x1C, coil_02e4=None)
@@ -3952,6 +3970,7 @@ def test_fpke_02ee_transponder_status_and_nrc25_diagnostics() -> None:
     poll_own = fpke_coil_poll_transponder(lnk_own)  # type: ignore[arg-type]
     assert poll_own["transponder_known"] is True
     assert poll_own["transponder_var_ok"] is True
+    assert poll_own["transponder_own_unlisted"] is False
     with pytest.raises(RuntimeError, match=r"NRC 0x25 / 7f2e25.*0A046B5F"):
         fpke_learn_next_key_on_coil(lnk_own)  # type: ignore[arg-type]
 
@@ -3969,6 +3988,113 @@ def test_fpke_02ee_transponder_status_and_nrc25_diagnostics() -> None:
     with pytest.raises(UdsNegativeResponse) as ei:
         fpke_learn_next_key_on_coil(lnk_nrc22)  # type: ignore[arg-type]
     assert ei.value.nrc == 0x22
+
+
+def test_fpke_extract_live_s0_s1_prefers_slot_ram_over_synthetic_eel69() -> None:
+    """Live key `Slot RAM` must take priority over a stale CRC-32-identical synthetic `EEL 0x0069` RAM mirror."""
+    from contitool.can.fpke import FPKE_CFLASH_CONTROL_PREFIX, FPKE_PROFILES, fpke_extract_live_s0_s1_from_coil
+    from contitool.core.fpke import fpke_calculate_s0_s1_from_cs, fpke_verify_s0_s1
+
+    s0_factory = bytes.fromhex("112233445566778899AABBCCDDEEFF01")
+    s1_factory = bytes.fromhex("F1E2D3C4B5A69788796A5B4C3D2E1F09")
+    ver_factory = fpke_verify_s0_s1(s0_factory, s1_factory)
+    crc_a_hex = ver_factory["crc_a_le_hex"]
+    crc_b_hex = ver_factory["crc_b_le_hex"]
+
+    calc_synth = fpke_calculate_s0_s1_from_cs(
+        ecu_cs=s0_factory,
+        crc_a_le=crc_a_hex,
+        crc_b_le=crc_b_hex,
+    )
+    s0_synth = bytes.fromhex(calc_synth["s0_hex"])
+    s1_synth = bytes.fromhex(calc_synth["s1_hex"])
+    assert (s0_synth, s1_synth) != (s0_factory, s1_factory)
+    assert fpke_verify_s0_s1(s0_synth, s1_synth, crc_a_hex, crc_b_hex)["valid"] is True
+
+    prof = FPKE_PROFILES["83a"]
+    r68_addr = int(prof["ram_eel68_addr"])
+    r69_addr = int(prof["ram_eel69_addr"])
+    s0_addr = int(prof["ram_s0_addr"])
+    flag_addr = int(prof["ram_slots_flag_addr"])
+    recog_addr = int(prof["ram_recog_state_addr"])
+    id_addr = int(prof["ram_last_key_id_addr"])
+
+    class _FakeFpkeRamLink:
+        def __init__(self, *, has_live_key: bool, kessy_delayed: bool = False) -> None:
+            self.level8_active = True
+            self.sw_profile = "83a"
+            self.has_live_key = has_live_key
+            self.kessy_bit = 0x80 if kessy_delayed else 0x00
+
+        def start_keepalive(self) -> None:
+            return
+
+        def request_uds(self, req: bytes, expected_sid: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+            if req in (b"\x10\x03", b"\x10\x60"):
+                return bytes([0x50, req[1], 0x00, 0x32, 0x01, 0xF4])
+            if req == b"\x22\x02\xe4":
+                return b"\x62\x02\xe4\x0a\x04\x6b\x5f" if self.has_live_key and not self.kessy_bit else b"\x62\x02\xe4\x00\x00\x00\x00"
+            if req[0] == 0x23 and req[1] == 0x44:
+                addr = int.from_bytes(req[2:6], "big")
+                ln = int.from_bytes(req[6:10], "big")
+                if addr == 0x00000000 and ln == 16:
+                    return b"\x63" + FPKE_CFLASH_CONTROL_PREFIX + (b"\x00" * 12)
+                if addr == r68_addr and ln == 32:
+                    # Plausible EEL 0x68 header with ASCII VIN at +0x15..+0x25 so _detect_fpke_nvm_ram_bases matches 83a
+                    buf = bytearray(b"\x00" * 32)
+                    buf[0x15:0x20] = b"WVWZZZAUZJW"
+                    return b"\x63" + bytes(buf)
+                if addr == r68_addr + 0x4B and ln == 1:
+                    return bytes([0x63, self.kessy_bit])
+                if addr == r68_addr + 0x42 and ln == 1:
+                    return b"\x63\x01"
+                if addr == s0_addr and ln == 32:
+                    if self.has_live_key and self.kessy_bit == 0x00:
+                        return b"\x63" + s0_factory + s1_factory
+                    return b"\x63" + (b"\x00" * 32)
+                if addr == flag_addr and ln == 1:
+                    return b"\x63\x03" if (self.has_live_key and self.kessy_bit == 0x00) else b"\x63\x00"
+                if addr == recog_addr and ln == 1:
+                    return b"\x63\x01"
+                if addr == id_addr and ln == 4:
+                    return b"\x63\x5f\x6b\x04\x0a" if self.has_live_key else b"\x63\x00\x00\x00\x00"
+                if addr == r69_addr and ln == 32:
+                    return b"\x63" + s0_synth + s1_synth
+                return b"\x63" + (b"\x00" * ln)
+            if req[0] == 0x3D and req[1] == 0x44:
+                addr = int.from_bytes(req[2:6], "big")
+                if addr == r68_addr + 0x4B and len(req) > 10:
+                    self.kessy_bit = req[10]
+                return b"\x7d" + req[1:10]
+            raise AssertionError(f"Unexpected UDS request: {req.hex()}")
+
+    # 1. Even on a KESSY cluster where Slot RAM only populates after temporary local-coil wakeup,
+    #    live Slot RAM (factory S0/S1) wins over stale synthetic EEL 0x0069 RAM!
+    lnk_kessy = _FakeFpkeRamLink(has_live_key=True, kessy_delayed=True)
+    res_live = fpke_extract_live_s0_s1_from_coil(
+        lnk_kessy,  # type: ignore[arg-type]
+        expected_crc_a_le=crc_a_hex,
+        expected_crc_b_le=crc_b_hex,
+        wake_seconds=0.0,
+        poll_timeout=0.6,
+    )
+    assert res_live["s0_hex"] == s0_factory.hex().upper()
+    assert res_live["s1_hex"] == s1_factory.hex().upper()
+    assert "Slot RAM" in res_live["source"]
+    assert lnk_kessy.kessy_bit == 0x80  # KESSY flag restored in finally
+
+    # 2. When no working key populates Slot RAM, falls back to EEL 0x0069 RAM cleanly
+    lnk_no_key = _FakeFpkeRamLink(has_live_key=False)
+    res_e69 = fpke_extract_live_s0_s1_from_coil(
+        lnk_no_key,  # type: ignore[arg-type]
+        expected_crc_a_le=crc_a_hex,
+        expected_crc_b_le=crc_b_hex,
+        wake_seconds=0.0,
+        poll_timeout=0.0,
+    )
+    assert res_e69["s0_hex"] == s0_synth.hex().upper()
+    assert res_e69["s1_hex"] == s1_synth.hex().upper()
+    assert "EEL 0x69 RAM" in res_e69["source"]
 
 
 def test_issue_312_fpke_icus2_dflash_top_2k_skips_erase_jobs_and_tolerates_erserr(

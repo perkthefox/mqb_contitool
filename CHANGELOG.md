@@ -1,5 +1,22 @@
 # Changelog / История изменений
 
+## 2.3.0-rc35 — 2026-12-16
+
+> [!IMPORTANT]
+> **RC35** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC35** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC34
+
+- **Приоритет живых буферов `Slot A / Slot B` из ОЗУ над `EEL 0x0069` при чтении `S0 / S1` (`17 Kombi VDD` и `17 FPK_E`).** Извлечение `S0 / S1` с приложенным к штатной катушке LF рабочим ключом теперь всегда сначала проверяет расшифрованные из транспондера буферы `Slot A / Slot B` (`Slot RAM`), включая принудительный перезапрос катушки и временное включение локальной катушки на блоках с KESSY, и только при отсутствии рабочего ключа в катушке использует копию `NvM 0x4E / EEL 0x0069`. Это исключает подстановку устаревшего синтетического `S0 / S1` (рассчитанного по `CRC-32`), из-за которого команда `2E 02E1 40 00` после `2E 02F7` отклоняла родные залоченные ключи с `NRC 0x25`.
+- **Точное распознавание родных залоченных ключей (`22 02EE = 0xBC`) и диагностика `7F 2E 25`.** Опрос катушки LF (`02E4 / 02EE`) и обработчик `NRC 0x25` при обучении ключей теперь отличают родной залоченный ключ этой приборки, удалённый из списка `EEL 0x0067` (`var_ok = 1, locked = 1, known = 0`, байт `0xBC`), от б/у ключа чужого автомобиля (`0x3C`), выводят точную причину отказа `2E 02E1` (побайтовое несовпадение `Sync0 / Sync1` с синтетическим `S0 / S1`) и пошаговую подсказку по возврату родных ключей; в диалог подтверждения `1B (2E 02F7)` добавлено предупреждение во всех локалях (`ru`, `en`, `tr`, `zh`).
+
+### 🇬🇧 Changes since RC34
+
+- **Live `Slot A / Slot B` RAM Priority Over Stale `EEL 0x0069` During `S0 / S1` Extraction (`17 Kombi VDD` & `17 FPK_E`).** Extracting `S0 / S1` from a working key on the stock LF coil now always probes live transponder-decrypted `Slot A / Slot B` (`Slot RAM`) buffers first — including fresh LF coil polling and temporary KESSY local-coil activation — before falling back to `NvM 0x4E / EEL 0x0069`. This prevents a leftover `CRC-32`-synthesized `S0 / S1` stored in `EEL 0x0069` from masking the key's true factory `S0 / S1` and causing `2E 02E1 40 00` (`NRC 0x25`) rejections on locked original keys after `2E 02F7`.
+- **Accurate Native-Locked Key Classification (`22 02EE = 0xBC`) & `7F 2E 25` Guidance.** LF coil polling (`02E4 / 02EE`) and `NRC 0x25` diagnostics now distinguish the cluster's own locked key removed from `EEL 0x0067` (`var_ok = 1, locked = 1, known = 0`, status `0xBC`) from a foreign vehicle's locked transponder (`0x3C`), explain byte-for-byte `Sync0 / Sync1` mismatches under synthetic `S0 / S1`, and provide clear recovery instructions; added an explicit warning to the `1B (2E 02F7)` confirmation dialog across all locales (`en`, `ru`, `tr`, `zh`).
+
 ## 2.3.0-rc34 — 2026-12-16
 
 > [!IMPORTANT]

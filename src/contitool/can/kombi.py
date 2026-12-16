@@ -3901,7 +3901,10 @@ def kombi_extract_live_s0_s1_from_coil(
             "recog_state": last_recog_state,
         }
 
-    # Fast check 0: Auto-fetch expected CRC-32(Slot A/B) from EEL 0x0068 when not pre-loaded, then check EEL 0x0069 via NvM 0x4E (+ delta)
+    # Auto-fetch expected CRC-32(Slot A/B) from EEL 0x0068 when not pre-loaded.
+    # NOTE: Do NOT return EEL 0x0069 before probing live decrypted Slot A/B RAM from the LF coil!
+    # EEL 0x0069 may contain a synthetic CRC-32-matched S0'/S1' that differs byte-for-byte from the
+    # factory Sync0/Sync1 locked inside the vehicle's own keys.
     with contextlib.suppress(Exception):
         if "nvm_block_delta" not in prof:
             _discover_kombi_nvm_block_delta(link, prof, reporter=reporter)
@@ -3917,15 +3920,8 @@ def kombi_extract_live_s0_s1_from_coil(
                             expected_crc_a_le = live_crc_a
                         if expected_crc_b_le is None:
                             expected_crc_b_le = live_crc_b
-        nvm_69 = _kombi_nvm_block_for_eel(prof, 0x0069)
-        if kombi_nvm_reload_block(link, nvm_69):
-            staged_69 = fpke_read_memory_0x23(link, staging_addr, 32, timeout=2.0)
-            if len(staged_69) == 32:
-                ver_69 = fpke_verify_s0_s1(staged_69[:16], staged_69[16:32], expected_crc_a_le, expected_crc_b_le)
-                if ver_69["valid"] and expected_crc_a_le is not None:
-                    return _finish_hit(ver_69, f"{sw_label} NvM 0x{nvm_69:02X} / EEL 0x0069 (0x{staging_addr:08X})", staging_addr)
 
-    def _probe_slots_under_mode0(*, allow_scan: bool) -> dict[str, Any] | None:
+    def _probe_slots_under_mode0(*, allow_eel69: bool, allow_scan: bool) -> dict[str, Any] | None:
         nonlocal coil_key_id, last_recog_state, last_slots_flag
         with kombi_temporary_immo_mode0(link, reporter=reporter):
             with contextlib.suppress(Exception):
@@ -3969,17 +3965,18 @@ def kombi_extract_live_s0_s1_from_coil(
                         if ver_s0["valid"] and (expected_crc_a_le is not None or last_slots_flag == 0x03):
                             return _finish_hit(ver_s0, f"{sw_label} Slot RAM (0x{s0_cand:08X})", s0_cand)
 
-            # 3. EEL 0x0069 RAM mirror (32 B)
-            for d in shift_deltas:
-                if d != 0 and expected_crc_a_le is None:
-                    continue
-                e69_cand = eel69_addr + d
-                with contextlib.suppress(Exception):
-                    raw_69 = fpke_read_memory_0x23(link, e69_cand, 32)
-                    if len(raw_69) == 32:
-                        ver_e69 = fpke_verify_s0_s1(raw_69[:16], raw_69[16:32], expected_crc_a_le, expected_crc_b_le)
-                        if ver_e69["valid"]:
-                            return _finish_hit(ver_e69, f"{sw_label} EEL 0x69 RAM (0x{e69_cand:08X})", e69_cand)
+            # 3. EEL 0x0069 RAM mirror (32 B) — only after live coil Slot A/B RAM passes did not find an active key
+            if allow_eel69:
+                for d in shift_deltas:
+                    if d != 0 and expected_crc_a_le is None:
+                        continue
+                    e69_cand = eel69_addr + d
+                    with contextlib.suppress(Exception):
+                        raw_69 = fpke_read_memory_0x23(link, e69_cand, 32)
+                        if len(raw_69) == 32:
+                            ver_e69 = fpke_verify_s0_s1(raw_69[:16], raw_69[16:32], expected_crc_a_le, expected_crc_b_le)
+                            if ver_e69["valid"]:
+                                return _finish_hit(ver_e69, f"{sw_label} EEL 0x69 RAM (0x{e69_cand:08X})", e69_cand)
 
             # 4. Fallback scan of .secdata RAM if expected CRC-32(A/B) are known
             if allow_scan and expected_crc_a_le and expected_crc_b_le:
@@ -3992,10 +3989,6 @@ def kombi_extract_live_s0_s1_from_coil(
                         chunk = fpke_read_memory_0x23(link, page_addr, read_len)
                         for off in range(0, len(chunk) - 32, 4):
                             c0, c1 = chunk[off : off + 16], chunk[off + 16 : off + 32]
-                            ver_inter = fpke_verify_s0_s1(c0, c1, expected_crc_a_le, expected_crc_b_le)
-                            if ver_inter["valid"]:
-                                hit_addr = page_addr + off
-                                return _finish_hit(ver_inter, f"{sw_label} RAM scan (0x{hit_addr:08X})", hit_addr)
                             s0_c, s1_c = fpke_s0_s1_from_slots(c0, c1)
                             ver_slots = fpke_verify_s0_s1(s0_c, s1_c, expected_crc_a_le, expected_crc_b_le)
                             if ver_slots["valid"]:
@@ -4012,13 +4005,18 @@ def kombi_extract_live_s0_s1_from_coil(
                                         f"{sw_label} Slot A/B RAM scan (0x{hit_addr:08X}/0x{hit_addr + 0x20:08X})",
                                         hit_addr,
                                     )
+                            ver_inter = fpke_verify_s0_s1(c0, c1, expected_crc_a_le, expected_crc_b_le)
+                            if ver_inter["valid"]:
+                                hit_addr = page_addr + off
+                                return _finish_hit(ver_inter, f"{sw_label} RAM scan (0x{hit_addr:08X})", hit_addr)
         return None
 
-    hit = _probe_slots_under_mode0(allow_scan=True)
+    # Pass 1: Live decrypted Slot A/B or Slot RAM from the working key in the LF coil
+    hit = _probe_slots_under_mode0(allow_eel69=False, allow_scan=False)
     if hit is not None:
         return hit
 
-    # Pass 2: if key was placed in the coil after initial boot (or RAM slots were cleared), trigger a fresh boot/KL15 coil poll
+    # Pass 2: If key was placed in the coil after initial boot (or RAM slots were cleared), trigger a fresh boot/KL15 coil poll
     if poll_timeout > 0:
         _trigger_kombi_coil_slot_poll(
             link,
@@ -4038,9 +4036,25 @@ def kombi_extract_live_s0_s1_from_coil(
             wake_seconds=0.2,
             reporter=reporter,
         )
-        hit = _probe_slots_under_mode0(allow_scan=True)
+        hit = _probe_slots_under_mode0(allow_eel69=False, allow_scan=False)
         if hit is not None:
             return hit
+
+    # Pass 3: No working key populated live Slot A/B RAM — fall back to NvM EEL 0x0069 and full .secdata scan
+    with contextlib.suppress(Exception):
+        if "nvm_block_delta" not in prof:
+            _discover_kombi_nvm_block_delta(link, prof, reporter=reporter)
+        nvm_69 = _kombi_nvm_block_for_eel(prof, 0x0069)
+        if kombi_nvm_reload_block(link, nvm_69):
+            staged_69 = fpke_read_memory_0x23(link, staging_addr, 32, timeout=2.0)
+            if len(staged_69) == 32:
+                ver_69 = fpke_verify_s0_s1(staged_69[:16], staged_69[16:32], expected_crc_a_le, expected_crc_b_le)
+                if ver_69["valid"] and expected_crc_a_le is not None:
+                    return _finish_hit(ver_69, f"{sw_label} NvM 0x{nvm_69:02X} / EEL 0x0069 (0x{staging_addr:08X})", staging_addr)
+
+    hit = _probe_slots_under_mode0(allow_eel69=True, allow_scan=True)
+    if hit is not None:
+        return hit
 
     unit_label = _kombi_unit_label(link, prof)
     raise RuntimeError(
