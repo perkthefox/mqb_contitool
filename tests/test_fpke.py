@@ -940,6 +940,7 @@ def test_gui_opens_dedicated_kombi_screen_for_fpke_uds_and_dumps(monkeypatch, tm
 
     set_lang("ru")
     app, win = create_window()
+    win.conn.interface = "slcan"
     win.conn.out_dir = tmp_path / "runs"
     kombi_ident = can_identify("fake", interface="slcan", bus=FakeFpkeBus())
     assert any(it["did"] == "F190" and it["value"] == "TESTVIN0123456789" for it in kombi_ident["ident"])

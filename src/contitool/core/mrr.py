@@ -6120,3 +6120,110 @@ def mrr_verify_swap_fsc(
         "zero_signature": is_zero_sig,
         "signature_valid": sig_ok,
     }
+
+
+# ── Bosch STIL 5.6 Cold-Boot Recovery -> VAG FBLv (3Q / 5Q MRRevo14F Only) ──
+
+MRR_STIL_TX_ID = 0x7E0
+MRR_STIL_RX_ID = 0x7E8
+# 5 consecutive dominant bits (SOF + 4 zero ID bits before CAN bit-stuffing) at 3,390 bit/s = 1.475 ms,
+# centered inside STIL 5.6's 180 MHz TBL cold-boot GPIO pulse window [252_000..288_000] ticks (1.40..1.60 ms),
+# with 1..2 recessive stuff/DLC bits = 0.295..0.590 ms (< 0.600 ms falling-edge timeout 108_000 ticks).
+MRR_STIL_WAKE_BITRATE = 3_390
+MRR_STIL_WAKE_MIN_BITRATE = 3_180
+MRR_STIL_WAKE_MAX_BITRATE = 3_520
+MRR_STIL_SESSION_SUBFN = 0x84
+MRR_STIL_SA_SEED_SUBFN = 0x79
+MRR_STIL_SA_KEY_SUBFN = 0x7A
+MRR_STIL_MAGIC_PASS = bytes.fromhex("D6C5D3D0C1D3C9C1")  # "VESPASIA" | 0x80 at 0x00011AFC
+MRR_STIL_LFSR_POLY = 0x5AEDFED5  # Level 0x3D Galois LFSR polynomial at 0x00011B08
+MRR_STIL_ALLOWED_PART_PREFIXES: tuple[str, ...] = ("3Q0", "3QF", "5Q0", "5QF")
+
+# REA-verified 56-byte PowerPC VLE SRAM stub:
+#   1. Checks *(uint32*)(0x00020000) == 0x46424C76 ("FBLv")
+#   2. Checks entry2 = *(uint32*)(0x00020008) lies inside 0x00020000..0x0002FFFF (else se_blr back to STIL)
+#   3. Disables external interrupts (wrteei 0; se_isync)
+#   4. Sets r3 = 0x40000000, r4 = *(uint32*)(0x40000004) (sram_size saved by STIL), r1 = 0x40017FE0, *(r1) = 0
+#   5. Branches via se_bctr to FBLv entry2 (0x0002A040), bringing up VAG UDS FBLv on 0x757 -> 0x7C1 @ 500 kbit/s.
+MRR_STIL_JUMP_FBLV_VLE_STUB = bytes.fromhex(
+    "62e5"      # se_bgeni r5, 0xe        ; r5 = 0x00020000
+    "c065"      # se_lwz   r6, 0x0(r5)    ; r6 = *(0x00020000)
+    "70e8e642"  # e_lis    r7, 0x4642     ; r7 = 0x46420000 ("FB")
+    "70e9c476"  # e_or2i   r7, 0x4c76     ; r7 = 0x46424c76 ("FBLv")
+    "0d76"      # se_cmpl  r6, r7
+    "e213"      # se_bne   ret (+0x26)
+    "c265"      # se_lwz   r6, 0x8(r5)    ; r6 = *(0x00020008) = FBLv entry2
+    "0167"      # se_mr    r7, r6
+    "6907"      # se_srwi  r7, 16
+    "2a27"      # se_cmpi  r7, 2          ; entry2 in 0x00020000..0x0002ffff
+    "e20e"      # se_bne   ret (+0x1c)
+    "7c000146"  # wrteei   0              ; MSR[EE] = 0
+    "0001"      # se_isync
+    "6213"      # se_bgeni r3, 0x1        ; r3 = 0x40000000
+    "c143"      # se_lwz   r4, 0x4(r3)    ; r4 = sram_size
+    "7028e001"  # e_lis    r1, 0x4001     ; r1 = 0x40010000
+    "702fc7e0"  # e_or2i   r1, 0x7fe0     ; r1 = 0x40017fe0
+    "4807"      # se_li    r7, 0
+    "d071"      # se_stw   r7, 0x0(r1)    ; clear stack backchain
+    "00b6"      # se_mtctr r6
+    "0006"      # se_bctr                 ; jump to FBLv entry2
+    "0004"      # ret: se_blr
+    "4444"      # se_or    r4, r4         ; pad to 56 bytes (4-byte aligned)
+)
+
+
+def mrr_is_stil_supported_part(part_number: str | None, *, allow_unknown: bool = False) -> bool:
+    """Return True only for 3Q0 / 3QF / 5Q0 / 5QF Bosch MRR radars (rejects 2Q0 ARS4-B and other families)."""
+    pn = "".join(ch for ch in str(part_number or "").upper() if ch.isalnum())
+    if not pn:
+        return bool(allow_unknown)
+    return pn.startswith(MRR_STIL_ALLOWED_PART_PREFIXES)
+
+
+def mrr_stil_compute_key(seed: int, iter_byte: int = 0x01) -> int:
+    """Compute Bosch STIL 5.6 SecurityAccess (`27 79` -> `27 7A`) 32-bit LFSR key (`0x00010CF8..0x00010D24`)."""
+    val = int(seed) & 0xFFFFFFFF
+    rounds = (int(iter_byte) + 0x23) & 0xFF
+    for _ in range(rounds):
+        msb = (val >> 31) & 1
+        val = (val << 1) & 0xFFFFFFFF
+        if msb:
+            val ^= MRR_STIL_LFSR_POLY
+    return val
+
+
+def mrr_stil_xor16_checksum(payload: bytes) -> int:
+    """Compute Bosch STIL 5.6 16-bit big-endian word XOR checksum (`0x00010DA8`)."""
+    raw = bytes(payload)
+    if not raw or (len(raw) & 1):
+        raise ValueError(f"STIL module payload must have a non-zero even byte length (got {len(raw)})")
+    acc = 0
+    for off in range(0, len(raw), 2):
+        acc ^= (raw[off] << 8) | raw[off + 1]
+    return acc & 0xFFFF
+
+
+def mrr_build_stil_jump_fblv_stub() -> bytes:
+    """Return the verified 56-byte PowerPC VLE SRAM stub that jumps from Bosch STIL 5.6 into VAG FBLv."""
+    return MRR_STIL_JUMP_FBLV_VLE_STUB
+
+
+def mrr_build_stil_download_init_request(
+    payload: bytes,
+    *,
+    module_id: int = 0x01,
+    target_addr: int = 0x00000000,
+) -> bytes:
+    """Build a complete inline STIL `80 01` SRAM download PDU (`header + payload + xor16_be16`, <= 255 B)."""
+    raw = bytes(payload)
+    chk = mrr_stil_xor16_checksum(raw)
+    pdu = (
+        bytes((0x80, 0x01, int(module_id) & 0xFF))
+        + (int(target_addr) & 0xFFFFFFFF).to_bytes(4, "big")
+        + len(raw).to_bytes(4, "big")
+        + raw
+        + chk.to_bytes(2, "big")
+    )
+    if len(pdu) > 255:
+        raise ValueError(f"Inline STIL 80 01 PDU exceeds 255-byte single-byte FF_DL limit ({len(pdu)} B)")
+    return pdu

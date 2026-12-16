@@ -2395,4 +2395,162 @@ def test_kombi_5na920850b_s0_s1_dealer_key_sync_immo_flags_offset_and_mode_exit(
         win.close()
 
 
+@pytest.mark.parametrize("hw_uds_mode", [False, True])
+def test_kombi_in_vehicle_40_percent_kl15_standstill_guard_and_post_fde3_reauth_resilience(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    hw_uds_mode: bool,
+) -> None:
+    """Prevents the in-vehicle 40% (Step 3/5) `can_kombi_write_dflash` negative-response DataFlash wipe:
+    1) When KL15 is OFF in a car WITHOUT any `U140500` DTC in J533 (`10 03 -> 50 03`, `19 02 FF -> 59 02 FF`),
+       including over hardware ISO-TP (`_hw_uds=True`, D-PDU / J2534), the pre-`2E FD E3` non-destructive
+       `EEL 0x0001` readiness check detects `7F 3D 10` and aborts BEFORE `2E FD E3` runs (`fde3_calls == 0`).
+    2) When engine RPM > 0 or vehicle speed > 0 (`2E FD 3A` returns `7F 2E 22`), aborts BEFORE `2E FD E3` runs.
+    3) If `2E FD E3` ran while KL15 was ON and transient CAN/session drops (`7F 3D 7F`), EEL compaction busy
+       (`7F 3D 21`), temporary `FF*16` virgin-fallback re-auth, a second session drop after `0x0063` restore,
+       and `7F 2E 22` on post-restore `2E FD 3A` occur, `can_kombi_write_dflash` recovers every single block
+       without losing `orig_sl7_key` or leaving DataFlash wiped."""
+    from contitool.core.kombi import KOMBI_2220_FDE3_AFFECTED_EEL_IDS
+
+    orig_recs, orig_fd11_id, orig_sl7_key = _build_issue_303_5f0920861_records()
+    eel_ids = get_kombi_sw_profile("2210", "5F0920861")["eel_ids"]
+    base_df = build_kombi_eel_dflash(orig_recs, eel_ids=eel_ids)
+    cand_df = apply_kombi_dflash_edits(base_df, odometer_km=3464)
+
+    # Case 1: KL15 is OFF in vehicle (J533 has NO U140500 and answers 50 03; 0x23 reads work, 0x3D EEL writes return 7F 3D 10)
+    class _Kl15OffNoDtcVehicleLink(_Issue303Kombi2210Link):
+        def __init__(self) -> None:
+            super().__init__(dict(orig_recs), via_gateway=True)
+            self._hw_uds = hw_uds_mode
+
+        def _kombi_uds(self, req: bytes) -> bytes:
+            if req[:2] == b"\x3d\x44" and len(req) > 10:
+                addr, _sz = struct.unpack(">II", req[2:10])
+                if (addr >> 16) == 0xEF00:
+                    self.writes_3d_ef00 += 1
+                    return b"\x7f\x3d\x10"
+            return super()._kombi_uds(req)
+
+    kl15_off_link = _Kl15OffNoDtcVehicleLink()
+
+    @contextlib.contextmanager
+    def _sess_kl15_off(*_a: Any, **_kw: Any) -> Any:
+        yield kl15_off_link
+
+    monkeypatch.setattr(can_kombi_mod, "_managed_kombi_session", _sess_kl15_off)
+    with pytest.raises(RuntimeError) as exc_kl15:
+        can_kombi_write_dflash(
+            "MOCK",
+            cand_df,
+            base_dflash=base_df,
+            session_dir=tmp_path / f"veh_kl15_off_{int(hw_uds_mode)}",
+            wake_seconds=0.0,
+            via_gateway=True,
+            reset_after=False,
+        )
+    assert "7F 3D 10" in str(exc_kl15.value) or "KL15" in str(exc_kl15.value)
+    assert kl15_off_link.fde3_calls == 0
+    for afeid in KOMBI_2220_FDE3_AFFECTED_EEL_IDS:
+        assert kl15_off_link.records[afeid] == orig_recs[afeid]
+
+    # Case 2: Engine running / vehicle moving in vehicle (`2E FD 3A` rejects with `7F 2E 22` at Step 3 pre-check)
+    class _EngineRunningVehicleLink(_Issue303Kombi2210Link):
+        def __init__(self) -> None:
+            super().__init__(dict(orig_recs), via_gateway=True)
+            self._hw_uds = hw_uds_mode
+            self.block_fd3a_with_nrc22 = False
+
+        def _kombi_uds(self, req: bytes) -> bytes:
+            if req[:3] == b"\x2e\xfd\x3a" and self.block_fd3a_with_nrc22:
+                return b"\x7f\x2e\x22"
+            resp = super()._kombi_uds(req)
+            # Simulate user starting the engine near the end of Step 2 read (after EEL 0x006F was read)
+            if req[:6] == b"\x23\x44\xef\x00\x72\x00":
+                self.block_fd3a_with_nrc22 = True
+            return resp
+
+    rpm_link = _EngineRunningVehicleLink()
+
+    @contextlib.contextmanager
+    def _sess_rpm(*_a: Any, **_kw: Any) -> Any:
+        yield rpm_link
+
+    monkeypatch.setattr(can_kombi_mod, "_managed_kombi_session", _sess_rpm)
+    with pytest.raises(RuntimeError) as exc_rpm:
+        can_kombi_write_dflash(
+            "MOCK",
+            cand_df,
+            base_dflash=base_df,
+            session_dir=tmp_path / f"veh_rpm_on_{int(hw_uds_mode)}",
+            wake_seconds=0.0,
+            via_gateway=True,
+            reset_after=False,
+        )
+    assert "0x22" in str(exc_rpm.value)
+    assert rpm_link.fde3_calls == 0
+    for afeid in KOMBI_2220_FDE3_AFFECTED_EEL_IDS:
+        assert rpm_link.records[afeid] == orig_recs[afeid]
+
+    # Case 3: Post-`2E FD E3` resilience against S3 session drops (both while 0x0063 is FF*126 and after 0x0063 is restored),
+    #         transient `7F 3D 21` busy during EEL compaction, and `7F 2E 22` on post-restore `2E FD 3A`
+    class _TurbulentPostFde3VehicleLink(_Issue303Kombi2210Link):
+        def __init__(self) -> None:
+            super().__init__(dict(orig_recs), via_gateway=True)
+            self._hw_uds = hw_uds_mode
+            self._injected_wiped_drop = False
+            self._injected_busy_21 = False
+            self._injected_post63_drop = False
+            self._injected_reload_nrc22 = False
+
+        def _kombi_uds(self, req: bytes) -> bytes:
+            if self.fde3_calls >= 1 and req[:2] == b"\x3d\x44" and len(req) > 10:
+                addr, _sz = struct.unpack(">II", req[2:10])
+                if addr == 0xEF006302 and not self._injected_wiped_drop:
+                    # 1st hazard: S3 timeout dropped session 10 60 -> 10 01 & SL 1 while 0x0063 is wiped (FF*126)!
+                    self._injected_wiped_drop = True
+                    self.session = 0x01
+                    self.sl_level = 1
+                    return b"\x7f\x3d\x7f"
+                if addr == 0xEF006302 and not self._injected_busy_21:
+                    # 2nd hazard: EEL compaction busy (7F 3D 21) right after virgin-fallback re-auth
+                    self._injected_busy_21 = True
+                    return b"\x7f\x3d\x21"
+                if addr == 0xEF006502 and not self._injected_post63_drop:
+                    # 3rd hazard: 2nd S3 drop AFTER 0x0063 is restored (requires real orig_sl7_key, NOT FF*16!)
+                    self._injected_post63_drop = True
+                    self.session = 0x01
+                    self.sl_level = 1
+                    return b"\x7f\x3d\x7f"
+            if self.fde3_calls >= 1 and req[:3] == b"\x2e\xfd\x3a" and not self._injected_reload_nrc22:
+                # 4th hazard: transient 7F 2E 22 on NvM RAM mirror reload after 0x0065 was written to DataFlash
+                self._injected_reload_nrc22 = True
+                return b"\x7f\x2e\x22"
+            return super()._kombi_uds(req)
+
+    turb_link = _TurbulentPostFde3VehicleLink()
+
+    @contextlib.contextmanager
+    def _sess_turb(*_a: Any, **_kw: Any) -> Any:
+        yield turb_link
+
+    monkeypatch.setattr(can_kombi_mod, "_managed_kombi_session", _sess_turb)
+    rep_turb = can_kombi_write_dflash(
+        "MOCK",
+        cand_df,
+        base_dflash=base_df,
+        session_dir=tmp_path / f"veh_turbulent_ok_{int(hw_uds_mode)}",
+        wake_seconds=0.0,
+        via_gateway=True,
+        reset_after=True,
+    )
+    assert rep_turb["ok"] is True
+    assert turb_link.fde3_calls == 1
+    assert getattr(turb_link, "_kombi_sl7_key", None) == orig_sl7_key
+    for afeid in KOMBI_2220_FDE3_AFFECTED_EEL_IDS:
+        assert turb_link.records[afeid] == orig_recs[afeid]
+    assert rep_turb["secrets"]["fd11_identifier"] == orig_fd11_id.hex()
+    assert rep_turb["secrets"]["metadata"]["odometer_km"] == 3464
+
+
+
 

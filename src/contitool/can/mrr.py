@@ -8,6 +8,7 @@ import contextlib
 import hashlib
 import json
 from pathlib import Path
+import struct
 import sys
 import time
 from typing import Any
@@ -61,6 +62,15 @@ from contitool.core.mrr import (
     MRR_LOGIN_XCP_GATE,
     MRR_LOGIN_XCP_GATE_VW372,
     MRR_SRAM_ADDR,
+    MRR_STIL_MAGIC_PASS,
+    MRR_STIL_RX_ID,
+    MRR_STIL_SA_KEY_SUBFN,
+    MRR_STIL_SA_SEED_SUBFN,
+    MRR_STIL_SESSION_SUBFN,
+    MRR_STIL_TX_ID,
+    MRR_STIL_WAKE_BITRATE,
+    MRR_STIL_WAKE_MAX_BITRATE,
+    MRR_STIL_WAKE_MIN_BITRATE,
     MRR_SWAP_RSA_KEY_DID,
     MRR_SWAP_STATUS_ACTIVE,
     MRR_SWAP_STATUS_DID,
@@ -80,6 +90,8 @@ from contitool.core.mrr import (
     mrr_build_fast_write_ram_driver,
     mrr_build_flash_sector_write_driver,
     mrr_build_gen2_swap_group_stub,
+    mrr_build_stil_download_init_request,
+    mrr_build_stil_jump_fblv_stub,
     mrr_build_tlb1_0b_descriptor,
     mrr_decode_status_dids,
     mrr_describe_gen2_swap_groups,
@@ -98,6 +110,7 @@ from contitool.core.mrr import (
     mrr_inspect_swap_rsa_check,
     mrr_inspect_swap_rsa_key,
     mrr_inspect_swap_sites,
+    mrr_is_stil_supported_part,
     mrr_is_virgin_ika,
     mrr_parse_dflash_fee,
     mrr_parse_swap_uds_response,
@@ -105,6 +118,7 @@ from contitool.core.mrr import (
     mrr_patch_swap_rsa_check,
     mrr_read_frf,
     mrr_set_swap_rsa_key,
+    mrr_stil_compute_key,
     mrr_sum32_be,
     mrr_support_info,
     mrr_xcp_compute_key,
@@ -4380,6 +4394,346 @@ def _enter_mrr_fblv_recovery_session(
     )
 
 
+@contextlib.contextmanager
+def _stil_uds_context(link: MrrCanLink) -> Iterator[None]:
+    """Temporarily route `J533CanLink` ISO-TP framing onto Bosch STIL 5.6 (`0x7E0 -> 0x7E8`)."""
+    prev_tx = link.UDS_TX_ID
+    prev_rx = link.UDS_RX_ID
+    link.UDS_TX_ID = MRR_STIL_TX_ID
+    link.UDS_RX_ID = MRR_STIL_RX_ID
+    try:
+        yield
+    finally:
+        link.UDS_TX_ID = prev_tx
+        link.UDS_RX_ID = prev_rx
+
+
+def _compute_gs_usb_bittiming(
+    cap: Any,
+    target_bitrate: int,
+    *,
+    sample_point: float = 0.875,
+) -> tuple[tuple[int, int, int, int, int], float]:
+    """Compute `(prop_seg, phase_seg1, phase_seg2, sjw, brp)` and actual bit/s for a `gs_usb` device."""
+    fclk = int(cap.fclk_can)
+    tseg1_min = max(2, int(cap.tseg1_min))
+    tseg1_max = int(cap.tseg1_max)
+    tseg2_min = max(1, int(cap.tseg2_min))
+    tseg2_max = int(cap.tseg2_max)
+    brp_min = max(1, int(cap.brp_min))
+    brp_max = int(cap.brp_max)
+    brp_inc = max(1, int(getattr(cap, "brp_inc", 1) or 1))
+
+    best: tuple[tuple[float, float, int], tuple[int, int, int, int, int], float] | None = None
+    for tq in range(1 + tseg1_min + tseg2_min, 1 + tseg1_max + tseg2_max + 1):
+        raw_brp = round(fclk / (float(target_bitrate) * tq))
+        if brp_inc > 1:
+            raw_brp = brp_min + round((raw_brp - brp_min) / brp_inc) * brp_inc
+        if not (brp_min <= raw_brp <= brp_max):
+            continue
+        tseg1 = max(tseg1_min, min(tseg1_max, round(tq * sample_point) - 1))
+        tseg2 = tq - 1 - tseg1
+        if not (tseg2_min <= tseg2 <= tseg2_max):
+            tseg2 = max(tseg2_min, min(tseg2_max, tseg2))
+            tseg1 = tq - 1 - tseg2
+            if not (tseg1_min <= tseg1 <= tseg1_max):
+                continue
+        actual = fclk / float(raw_brp * (1 + tseg1 + tseg2))
+        actual_sp = (1 + tseg1) / float(1 + tseg1 + tseg2)
+        err = (abs(actual - target_bitrate) / float(target_bitrate), abs(actual_sp - sample_point), raw_brp)
+        if best is None or err < best[0]:
+            best = (err, (1, tseg1 - 1, tseg2, 1, raw_brp), actual)
+    if best is None:
+        raise RuntimeError(f"gs_usb clock {fclk} Hz cannot synthesize target bitrate {target_bitrate} bit/s")
+    return best[1], best[2]
+
+
+def _supports_gs_usb_stil_wake(link: MrrCanLink) -> bool:
+    gs_dev = getattr(link.bus, "gs_usb", None)
+    return gs_dev is not None and getattr(gs_dev, "device_capability", None) is not None
+
+
+def _gs_usb_reconfigure_bitrate(bus: Any, timing: tuple[int, int, int, int, int]) -> None:
+    """Switch an active `GsUsbBus` bit timing in <2 ms without triggering a USB bus re-enumeration."""
+    gs_dev = bus.gs_usb
+    gs_dev.stop()
+    gs_dev.set_timing(*timing)
+    restart_fast = getattr(gs_dev, "restart_fast", None)
+    if callable(restart_fast):
+        restart_fast()
+        return
+    raw_usb = getattr(gs_dev, "gs_usb", None)
+    if raw_usb is not None and callable(getattr(raw_usb, "ctrl_transfer", None)):
+        flags = int(getattr(gs_dev, "device_flags", 0))
+        raw_usb.ctrl_transfer(0x41, 2, 0, 0, struct.pack("<II", 1, flags))
+    else:
+        gs_dev.start()
+
+
+def _probe_stil_10_84(link: MrrCanLink, *, wait_sec: float = 0.045) -> bool:
+    """Send one `0x7E0: 02 10 84` Single Frame at 500 kbit/s and return True if `0x7E8` answers `50 84`."""
+    link.send_frame(MRR_STIL_TX_ID, bytes((0x02, 0x10, MRR_STIL_SESSION_SUBFN)), pad=0x00)
+    deadline = time.monotonic() + max(0.005, wait_sec)
+    while time.monotonic() < deadline:
+        rem = max(0.001, deadline - time.monotonic())
+        msg = link._recv_matching({MRR_STIL_RX_ID}, rem)
+        if msg is None:
+            break
+        raw = bytes(msg.data)
+        if len(raw) >= 3 and (raw[0] & 0xF0) == 0x00:
+            sf_len = raw[0] & 0x0F
+            pdu = raw[1 : 1 + sf_len] if 2 <= sf_len <= len(raw) - 1 else raw[1:]
+            if len(pdu) >= 2 and pdu[0] == 0x50 and pdu[1] == MRR_STIL_SESSION_SUBFN:
+                return True
+    return False
+
+
+def _probe_fblv_10_02_once(link: MrrCanLink, *, wait_sec: float = 0.05) -> str | None:
+    """Quick single-shot probe on `0x757 -> 0x7C1`: returns `'fblv'`, `'app'`, or `None`."""
+    link.send_frame(link.UDS_TX_ID, b"\x02\x10\x02", pad=0x55)
+    deadline = time.monotonic() + max(0.005, wait_sec)
+    while time.monotonic() < deadline:
+        rem = max(0.001, deadline - time.monotonic())
+        msg = link._recv_matching({link.UDS_RX_ID}, rem)
+        if msg is None:
+            break
+        raw = bytes(msg.data)
+        if len(raw) < 3 or (raw[0] & 0xF0) != 0x00:
+            continue
+        sf_len = raw[0] & 0x0F
+        pdu = raw[1 : 1 + sf_len] if 2 <= sf_len <= len(raw) - 1 else raw[1:]
+        if len(pdu) >= 2 and pdu[0] == 0x50 and pdu[1] == 0x02:
+            return "fblv"
+        if len(pdu) >= 3 and pdu[0] == 0x7F and pdu[1] == 0x10:
+            if pdu[2] == 0x78:
+                pend_end = time.monotonic() + P2_STAR_WAIT
+                while time.monotonic() < pend_end:
+                    p_msg = link._recv_matching({link.UDS_RX_ID}, max(0.01, min(0.5, pend_end - time.monotonic())))
+                    if p_msg is None:
+                        continue
+                    p_raw = bytes(p_msg.data)
+                    if len(p_raw) >= 3 and (p_raw[0] & 0xF0) == 0x00:
+                        p_len = p_raw[0] & 0x0F
+                        p_pdu = p_raw[1 : 1 + p_len] if 2 <= p_len <= len(p_raw) - 1 else p_raw[1:]
+                        if len(p_pdu) >= 2 and p_pdu[0] == 0x50 and p_pdu[1] == 0x02:
+                            return "fblv"
+                return None
+            if pdu[2] in (0x22, 0x7E, 0x33):
+                return "app"
+    return None
+
+
+def _enter_mrr_fblv_via_stil_on_link(
+    link: MrrCanLink,
+    *,
+    part_number: str | None = None,
+    timeout: float = 35.0,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, Any]:
+    """Wake Bosch STIL 5.6 (1.475 ms pulse @ 3,390 bit/s), unlock VESPASIA LFSR, and jump into VAG FBLv (3Q/5Q only)."""
+    if not mrr_is_stil_supported_part(part_number, allow_unknown=True):
+        raise RuntimeError(tr("can.mrr.stil_only_3q_5q", part_number=part_number or "unknown"))
+    if link.via_gateway:
+        raise RuntimeError(tr("can.mrr.stil_requires_direct_bench"))
+
+    fake_bus = link._is_fake_bus()
+    probe_wait = 0.01 if fake_bus else 0.045
+    link.drain_rx(max_frames=64, quick=True)
+
+    # 1. Non-disruptive pre-probes at 500 kbit/s: already in STIL 5.6 (0x7E8) or already in VAG FBLv (0x7C1)?
+    stil_awake = _probe_stil_10_84(link, wait_sec=probe_wait)
+    wake_method = "already_in_stil"
+    wake_bitrate_hz: float | None = None
+
+    if not stil_awake:
+        fblv_state = _probe_fblv_10_02_once(link, wait_sec=probe_wait)
+        if fblv_state == "fblv":
+            link.drain_rx(max_frames=64, quick=True)
+            reporter.info(tr("can.mrr.stil_already_in_fblv"))
+            return {
+                "already_in_fblv": True,
+                "wake_method": "already_in_fblv",
+                "fblv_session_entered": True,
+            }
+        if fblv_state == "app":
+            link.drain_rx(max_frames=32, quick=True)
+            with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+                link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+            link.request_uds(b"\x10\x02", 0x50, timeout=10.0)
+            reporter.info(tr("can.mrr.stil_already_in_fblv"))
+            return {
+                "already_in_fblv": True,
+                "wake_method": "from_application",
+                "fblv_session_entered": True,
+            }
+
+        # 2. Cold-boot 1.475 ms dominant pulse loop via gs_usb custom BRP (3,390 bit/s <-> 500 kbit/s)
+        if not _supports_gs_usb_stil_wake(link):
+            raise RuntimeError(tr("can.mrr.stil_requires_gs_usb", interface=link.interface))
+
+        cap = link.bus.gs_usb.device_capability
+        timing_low, actual_low_bps = _compute_gs_usb_bittiming(cap, MRR_STIL_WAKE_BITRATE)
+        if not (MRR_STIL_WAKE_MIN_BITRATE <= actual_low_bps <= MRR_STIL_WAKE_MAX_BITRATE):
+            raise RuntimeError(tr("can.mrr.stil_requires_gs_usb", interface=link.interface))
+        timing_500k, _ = _compute_gs_usb_bittiming(cap, 500_000)
+        wake_bitrate_hz = round(actual_low_bps, 2)
+
+        eff_timeout = min(timeout, 1.5) if fake_bus else max(5.0, float(timeout))
+        pulse_hold = 0.02 if fake_bus else 0.32
+        reporter.info(tr("can.mrr.stil_sending_wake_pulse", bitrate=int(round(actual_low_bps))))
+
+        deadline = time.monotonic() + eff_timeout
+        wake_msg = can.Message(arbitration_id=0x000, is_extended_id=False, dlc=8, data=bytes(8))
+        while time.monotonic() < deadline and not stil_awake:
+            reporter.check_cancelled()
+            try:
+                _gs_usb_reconfigure_bitrate(link.bus, timing_low)
+                link.bus.send(wake_msg, timeout=FRAME_SEND_TIMEOUT)
+                hold_end = min(deadline, time.monotonic() + pulse_hold)
+                while time.monotonic() < hold_end:
+                    reporter.check_cancelled()
+                    time.sleep(min(0.04, max(0.002, hold_end - time.monotonic())))
+            finally:
+                _gs_usb_reconfigure_bitrate(link.bus, timing_500k)
+            link.drain_rx(max_frames=128, quick=True)
+            for _ in range(2):
+                if _probe_stil_10_84(link, wait_sec=0.01 if fake_bus else 0.04):
+                    stil_awake = True
+                    wake_method = "gs_usb_cold_pulse"
+                    break
+
+        if not stil_awake:
+            raise TimeoutError(tr("can.mrr.stil_wake_timeout", timeout=int(round(eff_timeout))))
+
+    # 3. Unlock STIL 5.6 (27 79/7A VESPASIA LFSR), upload 56 B PowerPC VLE jump stub (80 01), execute (80 04)
+    link.drain_rx(max_frames=64, quick=True)
+    with _stil_uds_context(link), link.no_link_recycle():
+        seed_req = bytes((0x27, MRR_STIL_SA_SEED_SUBFN, 0x01)) + MRR_STIL_MAGIC_PASS
+        seed_resp = link.request_uds(seed_req, 0x67, timeout=2.5, resend=False)
+        if len(seed_resp) != 6 or seed_resp[1] != MRR_STIL_SA_SEED_SUBFN:
+            raise UnexpectedUdsResponse(f"Unexpected Bosch STIL 5.6 seed response: {seed_resp.hex()}")
+        seed = int.from_bytes(seed_resp[2:6], "big")
+        if seed != 0:
+            key = mrr_stil_compute_key(seed, 0x01)
+            key_req = bytes((0x27, MRR_STIL_SA_KEY_SUBFN)) + key.to_bytes(4, "big")
+            link.request_uds(key_req, 0x67, timeout=2.5, resend=False)
+
+        stub = mrr_build_stil_jump_fblv_stub()
+        dl_req = mrr_build_stil_download_init_request(stub, module_id=0x01, target_addr=0x00000000)
+        dl_resp = link.request_uds(dl_req, 0xC0, timeout=3.0, resend=False)
+        if len(dl_resp) < 7 or dl_resp[1] != 0x01 or dl_resp[2] != 0x01:
+            raise UnexpectedUdsResponse(f"Unexpected Bosch STIL 5.6 80 01 download response: {dl_resp.hex()}")
+        sram_addr = int.from_bytes(dl_resp[3:7], "big")
+
+        reporter.info(
+            tr(
+                "can.mrr.stil_unlocked_jumping_fblv",
+                seed=f"0x{seed:08X}",
+                sram_addr=f"0x{sram_addr:08X}",
+            )
+        )
+        link.send_frame(MRR_STIL_TX_ID, b"\x07\x80\x04\x01\x00\x00\x00\x00", pad=0x00)
+        reply_msg = link._recv_matching({MRR_STIL_RX_ID}, 0.01 if fake_bus else 0.06)
+        if reply_msg is not None:
+            r_raw = bytes(reply_msg.data)
+            if len(r_raw) >= 4 and (r_raw[0] & 0xF0) == 0x00:
+                r_len = r_raw[0] & 0x0F
+                r_pdu = r_raw[1 : 1 + r_len] if 1 <= r_len <= len(r_raw) - 1 else r_raw[1:]
+                if len(r_pdu) >= 3 and r_pdu[0] == 0x7F and r_pdu[1] == 0x80:
+                    raise UdsNegativeResponse(0x80, r_pdu[2])
+                if len(r_pdu) >= 2 and r_pdu[0] == 0xC0 and r_pdu[1] == 0x04:
+                    raise RuntimeError(tr("can.mrr.stil_fblv_sector_missing"))
+            elif len(r_raw) >= 4 and (r_raw[0] & 0xF0) == 0x10 and r_raw[2] == 0xC0 and r_raw[3] == 0x04:
+                raise RuntimeError(tr("can.mrr.stil_fblv_sector_missing"))
+
+    # 4. Catch VAG FBLv on 0x757 -> 0x7C1 in Programming Session (10 02)
+    if not fake_bus:
+        time.sleep(0.03)
+    _enter_mrr_fblv_recovery_session(
+        link,
+        has_app_passport=False,
+        timeout=5.0,
+        reporter=reporter,
+    )
+    reporter.info(tr("can.mrr.stil_fblv_ready"))
+    return {
+        "already_in_fblv": False,
+        "wake_method": wake_method,
+        "wake_bitrate_hz": wake_bitrate_hz,
+        "stil_seed": f"0x{seed:08X}",
+        "sram_stub_addr": f"0x{sram_addr:08X}",
+        "fblv_session_entered": True,
+    }
+
+
+def can_mrr_stil_jump_fblv(
+    port: str,
+    *,
+    part_number: str | None = None,
+    timeout: float = 35.0,
+    interface: str = "gs_usb",
+    bus: Any | None = None,
+    via_gateway: bool = False,
+    sw_profile: str | None = None,
+    session_dir: Path | None = None,
+    log_path: Path | None = None,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, Any]:
+    """Cold-boot a bricked 3Q0 / 3QF / 5Q0 / 5QF radar into Bosch STIL 5.6 and jump into VAG FBLv (`0x757 -> 0x7C1`)."""
+    if not mrr_is_stil_supported_part(part_number, allow_unknown=True):
+        raise RuntimeError(tr("can.mrr.stil_only_3q_5q", part_number=part_number or "unknown"))
+    if via_gateway:
+        raise RuntimeError(tr("can.mrr.stil_requires_direct_bench"))
+
+    if session_dir is not None:
+        session_dir.mkdir(parents=True, exist_ok=True)
+        if log_path is None:
+            log_path = session_dir / "can.jsonl"
+
+    result: dict[str, Any] = {
+        "ecu": "13_MRR",
+        "ecu_kind": "mrr",
+        "mode": "stil_jump_fblv",
+        "part_number": part_number,
+        "interface": interface,
+        "complete": False,
+        "session_dir": str(session_dir) if session_dir is not None else None,
+    }
+    try:
+        with _managed_mrr_session(
+            port,
+            interface=interface,
+            log_path=log_path,
+            bus=bus,
+            via_gateway=False,
+            gateway_bridge=False,
+            needs_raw_extended_can=False,
+            sw_profile=sw_profile,
+            reporter=reporter,
+        ) as (link, _bridged):
+            reporter.step(1, 1, tr("can.mrr.stil_sending_wake_pulse", bitrate=MRR_STIL_WAKE_BITRATE))
+            stil_info = _enter_mrr_fblv_via_stil_on_link(
+                link,
+                part_number=part_number,
+                timeout=timeout,
+                reporter=reporter,
+            )
+            result["stil_recovery"] = stil_info
+            result["complete"] = True
+            reporter.success(tr("can.mrr.stil_fblv_ready"))
+            return result
+    except Exception as exc:
+        result["error"] = str(exc)
+        raise
+    finally:
+        if session_dir is not None:
+            with contextlib.suppress(OSError):
+                (session_dir / "mrr_stil_result.json").write_text(
+                    json.dumps(result, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+
+
 def can_mrr_flash_frf(
     port: str,
     frf: MrrFrfImage | Path | bytes,
@@ -4387,6 +4741,7 @@ def can_mrr_flash_frf(
     allow_mismatch: bool = False,
     allow_unsigned: bool = False,
     recovery_mode: bool = False,
+    stil_recovery: bool = False,
     clear_dtcs: bool = True,
     interface: str = "slcan",
     bus: Any | None = None,
@@ -4400,6 +4755,7 @@ def can_mrr_flash_frf(
 
     Works both on direct Extended CAN and through the J533 gateway UDS routing (no 29-bit XCP or RAM-bridge needed).
     Verifies RSA-1024 signatures, LZSS 0xA0 decompression, CRC-32, and MCU generation BEFORE erasing Code Flash.
+    When `stil_recovery=True` (3Q/5Q direct bench via `gs_usb`), wakes Bosch STIL 5.6 and jumps into VAG FBLv first.
     """
     if isinstance(frf, MrrFrfImage):
         img = frf
@@ -4409,6 +4765,13 @@ def can_mrr_flash_frf(
         img = mrr_read_frf(bytes(frf))
     else:
         raise TypeError(f"Unsupported frf input type: {type(frf).__name__}")
+
+    if stil_recovery:
+        if not mrr_is_stil_supported_part(img.part_number, allow_unknown=False):
+            raise RuntimeError(tr("can.mrr.stil_only_3q_5q", part_number=img.part_number or "unknown"))
+        if via_gateway:
+            raise RuntimeError(tr("can.mrr.stil_requires_direct_bench"))
+        recovery_mode = True
 
     if session_dir is not None:
         session_dir.mkdir(parents=True, exist_ok=True)
@@ -4422,6 +4785,7 @@ def can_mrr_flash_frf(
         "frf": img.summary(),
         "via_gateway": via_gateway,
         "recovery_mode": recovery_mode,
+        "stil_recovery": stil_recovery,
         "allow_unsigned": allow_unsigned,
         "complete": False,
         "session_dir": str(session_dir) if session_dir is not None else None,
@@ -4452,20 +4816,21 @@ def can_mrr_flash_frf(
                 ),
             )
             passport_before: dict[str, Any] = {}
-            try:
-                if recovery_mode:
-                    # Fast read-only probe so a boot-looping / FBLv-stuck radar skips 10 s of DID timeouts
-                    # without ever sending 10 01 (which could reset an ECU already locked in FBLv).
-                    link.read_did(0xF187, timeout=0.5)
-                passport_before = link.read_passport()
-            except Exception as exc:  # noqa: BLE001
-                if not recovery_mode:
-                    raise RuntimeError(
-                        tr("can.mrr.could_not_read_radar_passport_exc_if", exc=exc)
-                    ) from exc
-                reporter.warning(
-                    tr("can.mrr.application_passport_unavailable_exc_continuing", exc=exc)
-                )
+            if not stil_recovery:
+                try:
+                    if recovery_mode:
+                        # Fast read-only probe so a boot-looping / FBLv-stuck radar skips 10 s of DID timeouts
+                        # without ever sending 10 01 (which could reset an ECU already locked in FBLv).
+                        link.read_did(0xF187, timeout=0.5)
+                    passport_before = link.read_passport()
+                except Exception as exc:  # noqa: BLE001
+                    if not recovery_mode:
+                        raise RuntimeError(
+                            tr("can.mrr.could_not_read_radar_passport_exc_if", exc=exc)
+                        ) from exc
+                    reporter.warning(
+                        tr("can.mrr.application_passport_unavailable_exc_continuing", exc=exc)
+                    )
             result["passport_before"] = passport_before
 
             hard_errs, soft_warns = mrr_frf_compatibility(
@@ -4499,13 +4864,38 @@ def can_mrr_flash_frf(
                     6,
                     tr("can.mrr.entering_fblv_programming_session_10_02_27"),
                 )
-                if recovery_mode:
-                    _enter_mrr_fblv_recovery_session(
+                if stil_recovery:
+                    result["stil_recovery_info"] = _enter_mrr_fblv_via_stil_on_link(
                         link,
-                        has_app_passport=bool(passport_before),
-                        timeout=30.0,
+                        part_number=img.part_number,
+                        timeout=35.0,
                         reporter=reporter,
                     )
+                elif recovery_mode:
+                    rx_before = link.rx_frames
+                    try:
+                        _enter_mrr_fblv_recovery_session(
+                            link,
+                            has_app_passport=bool(passport_before),
+                            timeout=30.0,
+                            reporter=reporter,
+                        )
+                    except TimeoutError:
+                        can_auto_stil = (
+                            link.rx_frames == rx_before
+                            and not link.via_gateway
+                            and _supports_gs_usb_stil_wake(link)
+                            and mrr_is_stil_supported_part(img.part_number, allow_unknown=False)
+                        )
+                        if not can_auto_stil:
+                            raise
+                        reporter.warning(tr("can.mrr.stil_auto_fallback_notice"))
+                        result["stil_recovery_info"] = _enter_mrr_fblv_via_stil_on_link(
+                            link,
+                            part_number=img.part_number,
+                            timeout=35.0,
+                            reporter=reporter,
+                        )
                 else:
                     link.request_uds(b"\x10\x03", 0x50, timeout=3.0)
                     link.request_uds(b"\x10\x02", 0x50, timeout=30.0)

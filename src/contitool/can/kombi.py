@@ -30,6 +30,8 @@ from typing import Any
 
 from contitool.can.fpke import (
     FpkeCanLink,
+    _link_uses_hw_uds,
+    _reenter_session_1060,
     atomic_write,
     build_fpke_drive_frame,
     close_active_fpke_link,
@@ -133,7 +135,7 @@ def _managed_kombi_session(
         and (bus is None or getattr(active, "bus", None) is bus)
     )
     if keep_open or reused:
-        yield open_or_reuse_fpke_link(
+        lnk = open_or_reuse_fpke_link(
             port,
             interface=interface,
             log_path=log_path,
@@ -141,6 +143,10 @@ def _managed_kombi_session(
             via_gateway=via_gateway,
             ecu_kind="kombi",
         )
+        uds_fn = getattr(lnk, "uds_session", None)
+        use_hw = callable(uds_fn) and (via_gateway or _link_uses_hw_uds(lnk)) and not keep_open
+        with (uds_fn() if use_hw else contextlib.nullcontext()):
+            yield lnk
     else:
         with FpkeCanLink(
             port,
@@ -150,7 +156,10 @@ def _managed_kombi_session(
             via_gateway=via_gateway,
             ecu_kind="kombi",
         ) as link:
-            yield link
+            uds_fn = getattr(link, "uds_session", None)
+            use_hw = callable(uds_fn) and (via_gateway or _link_uses_hw_uds(link))
+            with (uds_fn() if use_hw else contextlib.nullcontext()):
+                yield link
 
 
 def _read_chunked_0x23(link: FpkeCanLink, address: int, size: int, *, chunk_size: int = 128, timeout: float = 3.0) -> bytes:
@@ -1342,7 +1351,19 @@ def kombi_authenticate_fd11(
     link.level8_active = level >= KOMBI_REQUIRED_SL
     link._kombi_virgin_fd11 = used_virgin_fallback or _is_virgin_or_wiped_fd11_id(id_15b)
     link._kombi_fd11_id_15b = id_15b
-    link._kombi_sl7_key = eff_key if level == 7 else getattr(link, "_kombi_sl7_key", None)
+    if level == 7:
+        prev_sl7 = getattr(link, "_kombi_sl7_key", None)
+        if used_virgin_fallback and key_16b not in (b"\x00" * 16, b"\xff" * 16, KOMBI_VIRGIN_ROM_SL7_KEY):
+            link._kombi_sl7_key = key_16b
+        elif (
+            used_virgin_fallback
+            and isinstance(prev_sl7, bytes)
+            and len(prev_sl7) == 16
+            and prev_sl7 not in (b"\x00" * 16, b"\xff" * 16, KOMBI_VIRGIN_ROM_SL7_KEY)
+        ):
+            link._kombi_sl7_key = prev_sl7
+        else:
+            link._kombi_sl7_key = eff_key
     _save_discovered_kombi_layout(link, _get_link_kombi_profile(link))
     reporter.can_log(
         tr(
@@ -2386,8 +2407,25 @@ def kombi_nvm_reload_block(
         return False
     cmd = bytes([0x2E, 0xFD, 0x3A, (nvm_block_id >> 8) & 0xFF, nvm_block_id & 0xFF])
     corrupted_resp: bytes | None = None
-    for attempt in range(max(1, retries)):
-        resp = link.request_uds(cmd, 0x6E, timeout=timeout)
+    reauthed = False
+    max_tries = max(1, retries)
+    attempt = 0
+    while attempt < max_tries:
+        try:
+            resp = link.request_uds(cmd, 0x6E, timeout=timeout)
+        except UdsNegativeResponse as exc:
+            if exc.nrc == 0x21 and attempt + 1 < max_tries:
+                time.sleep(0.25)
+                attempt += 1
+                continue
+            if exc.nrc in (0x7E, 0x7F) and not reauthed:
+                reauthed = True
+                try:
+                    _reenter_session_1060(link)
+                except Exception:
+                    raise exc from None
+                continue
+            raise
         if len(resp) < 3 or resp[:3] != b"\x6e\xfd\x3a":
             # Out-of-bounds NvM descriptor table access produces corrupted replies such as `6E 00 00 01`
             # and can reset the cluster if retried; abort immediately without retrying!
@@ -2395,8 +2433,9 @@ def kombi_nvm_reload_block(
             break
         if len(resp) >= 4 and resp[3] != 0x00:
             return True
-        if attempt + 1 < retries:
+        if attempt + 1 < max_tries:
             time.sleep(0.05)
+        attempt += 1
     if strict:
         if corrupted_resp is not None:
             raise RuntimeError(
@@ -2778,16 +2817,17 @@ def _read_fde3_affected_records_in_session(
 def _ensure_kombi_kl15_ready_for_eel(
     link: FpkeCanLink,
     *,
+    backup_dflash: bytes | None = None,
     context_label: str = "2E FD E3",
     reporter: OperationReporter = NULL_REPORTER,
 ) -> None:
-    """Verify ignition `KL15` is active so the V850E2 `EEL` flash state machine (`0x944` / `state 0x0A`) is not suspended.
+    """Verify ignition `KL15` is active and vehicle is stationary (`RPM = 0`, `0 km/h`) BEFORE `2E FD E3` erases EEL.
 
-    MQB `17 Kombi` (`T18`) has no hard-wired `KL15` pin and receives `KL15` exclusively from CAN `0x3C0`
-    (`Klemmen_Status_01`). On direct CAN (`via_gateway=False`), `link.start_keepalive()` transmits `0x3C0` (`KL15=ON`).
-    Behind a `[19] J533` gateway (`via_gateway=True`), `J533` owns `0x3C0`; if J533 T20 Pin 14 (`KL15`) lacks `+12 V`,
-    J533 logs active `U140500` (`0x000201`) and broadcasts `KL15=OFF`, causing `2E FD E3`'s forced EEL migration
-    (`cmd = 0x0F`, `state = 0x0A`) to suspend indefinitely and fail all subsequent `UDS 0x3D` writes with `7F 3D 10`.
+    MQB `17 Kombi` (`T18`) has no hard-wired `KL15` pin and receives `KL15`, speed, and RPM over CAN from `[19] J533`
+    (`0x3C0 Klemmen_Status_01`). On direct CAN (`via_gateway=False`), `link.start_keepalive()` transmits `0x3C0` (`KL15=ON`).
+    Behind `[19] J533` (`via_gateway=True`), if ignition `KL15` is OFF (even without a `U140500` wire fault in J533),
+    V850E2 `CRHDL` suspends the `EEL` state machine (`state = 0x0A`), causing `2E FD E3`'s forced EEL migration to
+    leave `EEL 0x0063..0x006B` erased and fail subsequent `0x3D` writes with `7F 3D 10`.
     """
     if not getattr(link, "via_gateway", False):
         start_fn = getattr(link, "start_keepalive", None)
@@ -2798,64 +2838,125 @@ def _ensure_kombi_kl15_ready_for_eel(
                 _sleep_cancelable(0.15, reporter=reporter)
         return
 
-    link_dict = getattr(link, "__dict__", {})
-    had_tx = "UDS_TX_ID" in link_dict
-    had_rx = "UDS_RX_ID" in link_dict
-    orig_tx = getattr(link, "UDS_TX_ID", KOMBI_UDS_TX_ID)
-    orig_rx = getattr(link, "UDS_RX_ID", KOMBI_UDS_RX_ID)
     orig_hw = bool(getattr(link, "_hw_uds", False))
-    j533_nrc22 = False
-    active_u140500 = False
-    try:
-        link.UDS_TX_ID = 0x710
-        link.UDS_RX_ID = 0x77A
-        if orig_hw:
-            link._hw_uds = False
+    if not orig_hw and not _link_uses_hw_uds(link):
+        link_dict = getattr(link, "__dict__", {})
+        had_tx = "UDS_TX_ID" in link_dict
+        had_rx = "UDS_RX_ID" in link_dict
+        orig_tx = getattr(link, "UDS_TX_ID", KOMBI_UDS_TX_ID)
+        orig_rx = getattr(link, "UDS_RX_ID", KOMBI_UDS_RX_ID)
+        j533_nrc22 = False
+        active_u140500 = False
         try:
-            link.request_uds(b"\x10\x03", 0x50, timeout=1.0)
+            link.UDS_TX_ID = 0x710
+            link.UDS_RX_ID = 0x77A
+            try:
+                link.request_uds(b"\x10\x03", 0x50, timeout=1.0)
+            except UdsNegativeResponse as exc:
+                if exc.sid == 0x10 and exc.nrc == 0x22:
+                    j533_nrc22 = True
+                elif exc.nrc in (0x11, 0x12, 0x7F):
+                    j533_nrc22 = False
+            except OperationCancelledError:
+                raise
+            except Exception:
+                pass
+            else:
+                with contextlib.suppress(UdsNegativeResponse, Exception):
+                    dtc_resp = link.request_uds(b"\x19\x02\xff", 0x59, timeout=1.2)
+                    if len(dtc_resp) >= 7 and dtc_resp[:2] == b"\x59\x02":
+                        for off in range(3, len(dtc_resp) - 3, 4):
+                            code = int.from_bytes(dtc_resp[off : off + 3], "big")
+                            status = dtc_resp[off + 3]
+                            if code == 0x000201 and (status & 0x01) != 0:
+                                active_u140500 = True
+                                break
+        finally:
+            if had_tx:
+                link.UDS_TX_ID = orig_tx
+            else:
+                with contextlib.suppress(AttributeError):
+                    delattr(link, "UDS_TX_ID")
+            if had_rx:
+                link.UDS_RX_ID = orig_rx
+            else:
+                with contextlib.suppress(AttributeError):
+                    delattr(link, "UDS_RX_ID")
+            with contextlib.suppress(Exception):
+                link.request_uds(b"\x3e\x00", 0x7E, timeout=0.8)
+
+        if active_u140500:
+            raise RuntimeError(
+                tr("can.kombi.operation_context_label_aborted_before_erasing_eel", context_label=context_label)
+            )
+        if j533_nrc22:
+            raise RuntimeError(
+                tr("can.kombi.operation_context_label_aborted_before_erasing_eel_2", context_label=context_label)
+            )
+
+    # 1) Verify V850E2 UDS 0x2E standstill / RPM==0 / speed==0 precondition directly on 0x714 -> 0x77E
+    #    via read-only NvM reload `2E FD 3A 00 45` (works across slcan, canhacker, j2534, and dpdu).
+    reauthed_2e = False
+    for _ in range(2):
+        try:
+            link.request_uds(
+                bytes([0x2E, 0xFD, 0x3A, (KOMBI_NVM_BLOCK_ODO >> 8) & 0xFF, KOMBI_NVM_BLOCK_ODO & 0xFF]),
+                0x6E,
+                timeout=2.5,
+            )
+            break
         except UdsNegativeResponse as exc:
-            if exc.sid == 0x10 and exc.nrc == 0x22:
-                j533_nrc22 = True
-            elif exc.nrc in (0x11, 0x12, 0x7F):
-                return
+            if exc.nrc in (0x33, 0x7E, 0x7F) and not reauthed_2e:
+                reauthed_2e = True
+                with contextlib.suppress(Exception):
+                    _reenter_session_1060(link)
+                continue
+            if exc.nrc == 0x22:
+                raise RuntimeError(
+                    tr("can.kombi.operation_aborted_vehicle_not_stationary", context_label=context_label)
+                ) from exc
+            break
         except OperationCancelledError:
             raise
         except Exception:
-            return
+            break
 
-        with contextlib.suppress(UdsNegativeResponse, Exception):
-            dtc_resp = link.request_uds(b"\x19\x02\xff", 0x59, timeout=1.2)
-            if len(dtc_resp) >= 7 and dtc_resp[:2] == b"\x59\x02":
-                for off in range(3, len(dtc_resp) - 3, 4):
-                    code = int.from_bytes(dtc_resp[off : off + 3], "big")
-                    status = dtc_resp[off + 3]
-                    if code == 0x000201 and (status & 0x01) != 0:
-                        active_u140500 = True
-                        break
-    finally:
-        if had_tx:
-            link.UDS_TX_ID = orig_tx
-        else:
-            with contextlib.suppress(AttributeError):
-                delattr(link, "UDS_TX_ID")
-        if had_rx:
-            link.UDS_RX_ID = orig_rx
-        else:
-            with contextlib.suppress(AttributeError):
-                delattr(link, "UDS_RX_ID")
-        if orig_hw:
-            link._hw_uds = orig_hw
+    # 2) Non-destructive zero-wear EEL write-active (`KL15=ON`, `EEL != state 0x0A`) canary on `EEL 0x0001` (`0xEF000102`):
+    #    writing back the exact unchanged 3 bytes of non-privileged `EEL 0x0001` passes V850E2's internal read-compare
+    #    with zero flash wear when KL15 is ON, and fails with `7F 3D 10` (or `7F 3D 72` voltage) BEFORE `2E FD E3`
+    #    touches `EEL 0x0063..0x006B` when KL15 is OFF!
+    rec01_payload: bytes | None = None
+    if backup_dflash:
         with contextlib.suppress(Exception):
-            link.request_uds(b"\x3e\x00", 0x7E, timeout=0.8)
-
-    if active_u140500:
-        raise RuntimeError(
-            tr("can.kombi.operation_context_label_aborted_before_erasing_eel", context_label=context_label)
-        )
-    if j533_nrc22:
-        raise RuntimeError(
-            tr("can.kombi.operation_context_label_aborted_before_erasing_eel_2", context_label=context_label)
-        )
+            lay01 = kombi_eel_layout(backup_dflash)
+            r01, _ = eel_read_record_any(lay01, backup_dflash, 0x0001)
+            if r01 is not None and len(r01) > 2:
+                rec01_payload = bytes(r01[2:])
+    if not rec01_payload:
+        with contextlib.suppress(Exception):
+            rec01_payload = fpke_read_memory_0x23(link, KOMBI_EEL_VIRTUAL_BASE | 0x0102, 3, timeout=3.0)
+    if rec01_payload:
+        try:
+            fpke_write_memory_0x3d(link, KOMBI_EEL_VIRTUAL_BASE | 0x0102, rec01_payload, timeout=6.0)
+        except UdsNegativeResponse as exc:
+            if exc.nrc == 0x10:
+                raise RuntimeError(
+                    tr("can.kombi.operation_aborted_kl15_off_eel_suspended", context_label=context_label)
+                ) from exc
+            if exc.nrc == 0x72:
+                raise RuntimeError(
+                    tr("can.kombi.operation_aborted_battery_voltage_eel", context_label=context_label)
+                ) from exc
+            if exc.nrc == 0x22:
+                raise RuntimeError(
+                    tr("can.kombi.operation_aborted_vehicle_not_stationary", context_label=context_label)
+                ) from exc
+            if exc.nrc not in (0x11, 0x31, 0x33):
+                raise
+        except TimeoutError as exc:
+            raise RuntimeError(
+                tr("can.kombi.operation_aborted_kl15_off_eel_suspended", context_label=context_label)
+            ) from exc
 
 
 def _kombi_eel_kl15_timeout_error(
@@ -2996,7 +3097,7 @@ def kombi_temporary_immo_mode0(
                 saved_fde3_records[afeid] = bytes(rec_b)
         _validate_eel63_subblock_crcs(saved_fde3_records[0x0063])
 
-    def _restore_fde3_block(afeid: int, *, keep_mode0: bool = False) -> None:
+    def _restore_fde3_block(afeid: int, *, keep_mode0: bool = False, best_effort_reload: bool = False) -> None:
         rec_orig = saved_fde3_records.get(afeid)
         if rec_orig is None:
             return
@@ -3014,7 +3115,14 @@ def kombi_temporary_immo_mode0(
         fpke_write_memory_0x3d(link, vaddr, payload, timeout=6.0)
         pending_fde3_restore.discard(afeid)
         if afeid == 0x0065:
-            kombi_nvm_reload_block(link, _kombi_nvm_block_for_eel(prof, 0x0065))
+            try:
+                kombi_nvm_reload_block(link, _kombi_nvm_block_for_eel(prof, 0x0065))
+            except UdsNegativeResponse as exc:
+                if not best_effort_reload:
+                    raise
+                reporter.warning(
+                    tr("can.kombi.nvm_reload_warning_after_eel_restore", afeid="0065", exc=exc)
+                )
             fd11_state_addr = prof.get("ram_fd11_state_addr")
             if fd11_state_addr and not prof.get("auto_discovered_ram") and len(rec_orig) >= 14:
                 with contextlib.suppress(Exception):
@@ -3028,14 +3136,42 @@ def kombi_temporary_immo_mode0(
                     with contextlib.suppress(Exception):
                         fpke_write_memory_0x3d(link, ram_immo_addr, b"\x00", timeout=2.0)
         elif afeid in KOMBI_NVM_STAGED_EEL_MAP:
-            kombi_nvm_reload_block(link, _kombi_nvm_block_for_eel(prof, afeid))
+            try:
+                kombi_nvm_reload_block(link, _kombi_nvm_block_for_eel(prof, afeid))
+            except UdsNegativeResponse as exc:
+                if not best_effort_reload:
+                    raise
+                reporter.warning(
+                    tr("can.kombi.nvm_reload_warning_after_eel_restore", afeid=f"{afeid:04X}", exc=exc)
+                )
 
-    eel_nrc10_seen = False
+    eel_nrc10_count = 0
+
+    def _reauth_saved_sl7_for_fde3() -> None:
+        cand_sl7 = (
+            bytes(saved_fde3_records[0x0063][0x2A:0x3A])
+            if 0x0063 in saved_fde3_records and len(saved_fde3_records[0x0063]) >= 0x3A
+            else getattr(link, "_kombi_sl7_key", None)
+        )
+        if isinstance(cand_sl7, bytes) and len(cand_sl7) == 16:
+            with contextlib.suppress(Exception):
+                kombi_authenticate_fd11(
+                    link,
+                    cand_sl7,
+                    level=KOMBI_REQUIRED_SL,
+                    allow_virgin_fallback=True,
+                    reporter=reporter,
+                )
 
     def _run_fde3_unlock() -> None:
-        nonlocal eel_nrc10_seen
+        nonlocal eel_nrc10_count
         _prepare_fde3_backup()
-        _ensure_kombi_kl15_ready_for_eel(link, context_label="2E FD E3", reporter=reporter)
+        _ensure_kombi_kl15_ready_for_eel(
+            link,
+            backup_dflash=backup_dflash,
+            context_label="2E FD E3",
+            reporter=reporter,
+        )
         unit_label = _kombi_unit_label(link, prof)
         reporter.can_log(
             tr(
@@ -3044,7 +3180,8 @@ def kombi_temporary_immo_mode0(
                 orig_mode=f'{orig_mode:02X}',
             )
         )
-        link.request_uds(b"\x2e\xfd\xe3", 0x6E, timeout=12.0)
+        fde3_timeout = 35.0 if _link_uses_hw_uds(link) else 15.0
+        link.request_uds(b"\x2e\xfd\xe3", 0x6E, timeout=fde3_timeout)
         state["switched"] = True
         pending_fde3_restore.update(KOMBI_2220_FDE3_AFFECTED_EEL_IDS)
         cur_val = _poll_ram_immo_mode_zero(link, timeout_s=2.5)
@@ -3062,14 +3199,27 @@ def kombi_temporary_immo_mode0(
                 )
             )
         if not _wait_kombi_eel_ready_after_fde3(link, reporter=reporter):
-            eel_nrc10_seen = True
+            eel_nrc10_count += 1
         for afeid in KOMBI_2220_FDE3_AFFECTED_EEL_IDS:
-            if afeid not in skip_restore_eids:
+            if afeid in skip_restore_eids:
+                continue
+            for attempt in range(3):
                 try:
-                    _restore_fde3_block(afeid, keep_mode0=(afeid == 0x0068))
+                    _restore_fde3_block(
+                        afeid,
+                        keep_mode0=(afeid == 0x0068),
+                        best_effort_reload=(attempt > 0),
+                    )
+                    eel_nrc10_count = 0
+                    break
                 except UdsNegativeResponse as exc:
                     if exc.sid == 0x3D and exc.nrc == 0x10:
-                        eel_nrc10_seen = True
+                        eel_nrc10_count += 1
+                        raise
+                    if exc.nrc in (0x21, 0x22, 0x33, 0x7E, 0x7F) and attempt < 2:
+                        _reauth_saved_sl7_for_fde3()
+                        time.sleep(0.2)
+                        continue
                     raise
 
     if orig_mode != 0x00:
@@ -3175,78 +3325,71 @@ def kombi_temporary_immo_mode0(
             else getattr(link, "_kombi_sl7_key", None)
         )
         if pending_fde3_restore:
-            for afeid in list(KOMBI_2220_FDE3_AFFECTED_EEL_IDS):
-                if afeid not in pending_fde3_restore:
-                    continue
-                if afeid == 0x0068 and not entered_yield and afeid in saved_fde3_records and len(saved_fde3_records[afeid]) > 0x4B:
-                    r68_orig_m = bytearray(saved_fde3_records[afeid])
-                    r68_orig_m[0x4B] = orig_mode
-                    saved_fde3_records[afeid] = bytes(r68_orig_m)
-                restored_ok = False
-                max_attempts = 1 if eel_nrc10_seen else 3
-                for attempt in range(max_attempts):
-                    if eel_nrc10_seen and attempt == 0:
-                        if not getattr(link, "via_gateway", False):
-                            start_fn = getattr(link, "start_keepalive", None)
-                            if callable(start_fn):
-                                start_fn()
-                        if isinstance(saved_sl7_for_restore, bytes) and len(saved_sl7_for_restore) == 16:
-                            with contextlib.suppress(Exception):
-                                kombi_authenticate_fd11(
-                                    link,
-                                    saved_sl7_for_restore,
-                                    level=KOMBI_REQUIRED_SL,
-                                    allow_virgin_fallback=True,
-                                    reporter=reporter,
-                                )
-                    try:
-                        _restore_fde3_block(afeid, keep_mode0=False)
-                        restored_ok = True
-                        eel_nrc10_seen = False
-                        break
-                    except Exception as exc:
-                        is_nrc10 = isinstance(exc, UdsNegativeResponse) and exc.sid == 0x3D and exc.nrc == 0x10
-                        if is_nrc10 and eel_nrc10_seen:
-                            # Confirmed 2nd consecutive 7F 3D 10 (26 s DCM RCR-RP timeout): EEL is suspended
-                            # because KL15 is OFF — abort immediately instead of spinning 24 x 26 s (11 min)!
-                            aborted_on_eel_kl15_hang = True
+            if eel_nrc10_count >= 2:
+                aborted_on_eel_kl15_hang = True
+                failed_fde3.extend(
+                    eid for eid in KOMBI_2220_FDE3_AFFECTED_EEL_IDS if eid in pending_fde3_restore and eid not in failed_fde3
+                )
+            else:
+                for afeid in list(KOMBI_2220_FDE3_AFFECTED_EEL_IDS):
+                    if afeid not in pending_fde3_restore:
+                        continue
+                    if afeid == 0x0068 and not entered_yield and afeid in saved_fde3_records and len(saved_fde3_records[afeid]) > 0x4B:
+                        r68_orig_m = bytearray(saved_fde3_records[afeid])
+                        r68_orig_m[0x4B] = orig_mode
+                        saved_fde3_records[afeid] = bytes(r68_orig_m)
+                    restored_ok = False
+                    max_attempts = 1 if eel_nrc10_count >= 1 else 3
+                    for attempt in range(max_attempts):
+                        if eel_nrc10_count >= 1 and attempt == 0:
+                            if not getattr(link, "via_gateway", False):
+                                start_fn = getattr(link, "start_keepalive", None)
+                                if callable(start_fn):
+                                    start_fn()
+                            _reauth_saved_sl7_for_fde3()
+                        try:
+                            _restore_fde3_block(afeid, keep_mode0=False, best_effort_reload=True)
+                            restored_ok = True
+                            eel_nrc10_count = 0
                             break
-                        if is_nrc10:
-                            eel_nrc10_seen = True
-                        if (
-                            isinstance(exc, UdsNegativeResponse)
-                            and exc.nrc in (0x10, 0x33, 0x7F)
-                            and isinstance(saved_sl7_for_restore, bytes)
-                            and len(saved_sl7_for_restore) == 16
-                        ):
-                            with contextlib.suppress(Exception):
-                                kombi_authenticate_fd11(
-                                    link,
-                                    saved_sl7_for_restore,
-                                    level=KOMBI_REQUIRED_SL,
-                                    allow_virgin_fallback=True,
-                                    reporter=reporter,
+                        except Exception as exc:
+                            is_nrc10 = isinstance(exc, UdsNegativeResponse) and exc.sid == 0x3D and exc.nrc == 0x10
+                            if is_nrc10:
+                                eel_nrc10_count += 1
+                                if eel_nrc10_count >= 2:
+                                    # Confirmed 2nd consecutive 7F xx 10 (26 s DCM RCR-RP timeout): EEL is suspended
+                                    # because KL15 is OFF — abort immediately instead of spinning 24 x 26 s (11 min)!
+                                    aborted_on_eel_kl15_hang = True
+                                    break
+                            if (
+                                isinstance(exc, UdsNegativeResponse)
+                                and exc.nrc in (0x10, 0x21, 0x22, 0x33, 0x7E, 0x7F)
+                                and isinstance(saved_sl7_for_restore, bytes)
+                                and len(saved_sl7_for_restore) == 16
+                            ):
+                                _reauth_saved_sl7_for_fde3()
+                            if attempt + 1 < max_attempts:
+                                time.sleep(0.15)
+                            else:
+                                reporter.warning(
+                                    tr(
+                                        "can.kombi.failed_restore_security_block_eel_0x_afeid",
+                                        afeid=f'{afeid:04X}',
+                                        max_attempts=max_attempts,
+                                        exc=exc,
+                                    )
                                 )
-                        if attempt + 1 < max_attempts:
-                            time.sleep(0.1)
-                        else:
-                            reporter.warning(
-                                tr(
-                                    "can.kombi.failed_restore_security_block_eel_0x_afeid",
-                                    afeid=f'{afeid:04X}',
-                                    max_attempts=max_attempts,
-                                    exc=exc,
-                                )
+                    if not restored_ok:
+                        if aborted_on_eel_kl15_hang:
+                            failed_fde3.extend(
+                                eid
+                                for eid in KOMBI_2220_FDE3_AFFECTED_EEL_IDS
+                                if eid in pending_fde3_restore and eid not in failed_fde3
                             )
-                if not restored_ok:
-                    if aborted_on_eel_kl15_hang:
-                        failed_fde3.extend(
-                            eid for eid in KOMBI_2220_FDE3_AFFECTED_EEL_IDS if eid in pending_fde3_restore and eid not in failed_fde3
-                        )
-                        break
-                    failed_fde3.append(afeid)
+                            break
+                        failed_fde3.append(afeid)
         if failed_fde3:
-            if aborted_on_eel_kl15_hang or eel_nrc10_seen:
+            if aborted_on_eel_kl15_hang or eel_nrc10_count > 0:
                 raise _kombi_eel_kl15_timeout_error(link, prof, failed_fde3)
             ids_hex = ", ".join(f"0x{eid:04X}" for eid in failed_fde3)
             raise RuntimeError(
@@ -3428,7 +3571,12 @@ def can_kombi_write_dflash(
                                 live_pn=(live_pn or tr("can.kombi.connected_cluster")),
                             )
                         )
-                _ensure_kombi_kl15_ready_for_eel(link, context_label="EEL 0x0063..0x006B recovery", reporter=reporter)
+                _ensure_kombi_kl15_ready_for_eel(
+                    link,
+                    backup_dflash=dflash_before,
+                    context_label="EEL 0x0063..0x006B recovery",
+                    reporter=reporter,
+                )
                 reporter.info(
                     tr("can.kombi.detected_wiped_eel_0x0063_cluster_performing_full", cand_fd11=cand_fd11)
                 )

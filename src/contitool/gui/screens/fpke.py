@@ -230,9 +230,12 @@ class FpkeScreen(UnitScreen):
         """What stops level-8 memory work here: `"adapter"`, `"gateway"` or None.
 
         Direct CAN needs a native adapter. Through a gateway the selected adapter must carry the J533 bridge (native,
-        or a VAS 6154 / VNCI: the gateway then sends the level-8 stream for it), and the scan must have found the
-        gateway able to run it."""
-        usable = (*FPKE_NATIVE_INTERFACES, "dpdu") if self.via_gateway else FPKE_NATIVE_INTERFACES
+        or a VAS 6154 / VNCI: the gateway then sends the level-8 stream for it). When an offline dump is opened from
+        disk before any CAN scan (`document.source != "can"`), `dpdu` is allowed and auto-probes `19 J533` on run."""
+        doc = getattr(self, "document", None)
+        can_route_known = doc is None or doc.source == "can"
+        allow_dpdu = self.via_gateway or not can_route_known
+        usable = (*FPKE_NATIVE_INTERFACES, "dpdu") if allow_dpdu else FPKE_NATIVE_INTERFACES
         if (self.conn.interface or "slcan") not in usable:
             return "adapter"
         if self.via_gateway and not self.gateway_bridge:

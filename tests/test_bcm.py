@@ -1942,8 +1942,8 @@ def test_bcm_dd_0273_and_bq_0212_verified_ram_addresses_and_job3_priority() -> N
     assert BCM_PROFILES["bq_0212"]["common_key_addr"] == 0x40000217
 
     assert BCM_PROFILES["bl_0175"]["gfa_working_addr"] == 0x4000E170
-    assert BCM_PROFILES["bl_0175"]["ika_working_addr"] == 0x4000E180
-    assert BCM_PROFILES["bl_0175"]["common_key_addr"] == 0x4000E190
+    assert BCM_PROFILES["bl_0175"]["ika_working_addr"] == 0x4000E190
+    assert BCM_PROFILES["bl_0175"]["common_key_addr"] == 0x4000E1A0
 
     dd_prof = BCM_PROFILES["dd_0273"]
     buf_base = int(dd_prof["wfs_rx_buf"])
@@ -2738,6 +2738,80 @@ def test_issue_355_real_vehicle_ffb_c16_additive_merge_and_no_lf_fallback(tmp_pa
         assert scr2._draft_ffb_rows[0]["counter"] == 573282
     finally:
         win2.close()
+
+
+def test_bcm_gen1_personalized_ika_not_virgin_const_and_post_reset_8001_settle_retry() -> None:
+    """Gen1 Soft-SHE (`s_0112`, `ac_0137`, `bl_0175`): `gfa_working_addr + 0x20` (`ptr[0]`) holds personalized IKA
+    while `+0x10` (`ptr[3]`) holds the static ROM Virgin constant `03020304050607080807060504030201`; post-reset
+    `80 01` retries transient `7F 80 01 35` while NvM finishes settling.
+    """
+    virgin_const = bytes.fromhex("03020304050607080807060504030201")
+    personal_ika = bytes.fromhex("7a8b9cadbecfd0e1f203142536475869")
+    personal_gfa = bytes.fromhex("c69e112233445566778899aabbcc850e")
+    k_ffb_real = bytes.fromhex("97ef0123456789abcdef01234567b172")
+
+    for prof_id, part_num, sw_ver, const_slot_addr in (
+        ("s_0112", "5Q0937084AA", "0112", 0x4000C47C),
+        ("ac_0137", "5Q0937085AC", "0137", 0x4000E4E8),
+        ("bl_0175", "5Q0937084CJ", "0175", 0x4000E180),
+    ):
+        class Gen1AdaptedBcmBus(FakeBcmBus):
+            def __init__(self) -> None:
+                super().__init__(profile_id=prof_id, ika=personal_ika, gfa=personal_gfa, freq_code=0x03)
+                # Populate `ptr[3]` (`gfa_working_addr + 0x10`) with the hardcoded ROM Virgin constant, just like State 2
+                self._write_ram(const_slot_addr, virgin_const)
+                self._transient_8001_nrc35_left = 1
+                self._after_hard_reset = False
+
+            def _handle_uds(self, pdu: bytes) -> None:
+                if pdu[:3] == b"\x22\xf1\x87":
+                    self._enqueue_isotp(BCM_UDS_RX_ID, b"\x62\xf1\x87" + part_num.ljust(12).encode("ascii"))
+                    return
+                if pdu[:3] == b"\x22\xf1\x89":
+                    self._enqueue_isotp(BCM_UDS_RX_ID, b"\x62\xf1\x89" + sw_ver.encode("ascii"))
+                    return
+                if pdu[:2] == b"\x11\x01":
+                    self._after_hard_reset = True
+                    self._transient_8001_nrc35_left = 1
+                    super()._handle_uds(pdu)
+                    self._write_ram(const_slot_addr, virgin_const)
+                    return
+                super()._handle_uds(pdu)
+
+            def _handle_wfs(self, pdu: bytes) -> None:
+                # Simulate transient `7F 80 01 35` on the first `80 01` right after `11 01` HardReset (`NvM_WriteBlock` busy)
+                if (
+                    self._after_hard_reset
+                    and self._transient_8001_nrc35_left > 0
+                    and len(pdu) == 18
+                    and pdu[:2] == b"\x80\x01"
+                    and pdu[2:] != bytes(16)
+                ):
+                    self._transient_8001_nrc35_left -= 1
+                    self._enqueue_isotp(BCM_WFS_RX_ID, b"\x7f\x80\x01\x35")
+                    return
+                super()._handle_wfs(pdu)
+
+        bus = Gen1AdaptedBcmBus()
+        bus.k_ffb = k_ffb_real
+        bus.ffb_serials[1] = bytes.fromhex("774B5B7D")
+        bus.ffb_counters[1] = (430677).to_bytes(4, "big")
+        bus.ffb_learned_mask = 1 << 1
+        bus.ffb_synced_mask = 1 << 1
+        bus._sync_ffb_ram_mirror()
+
+        res = can_bcm_read_keys("fake", interface="slcan", bus=bus)
+        assert res["profile"]["id"] == prof_id
+        assert res["ika_hex"] == personal_ika.hex()
+        assert res["ika_hex"] != virgin_const.hex()
+        assert res["gfa_working_hex"] == personal_gfa.hex()
+        assert bus._transient_8001_nrc35_left == 0
+
+        # Learned FFB key slot #1 and K_ffb must be automatically restored despite the initial post-reset 7F 80 01 35
+        st = can_bcm_status("fake", interface="slcan", bus=bus)
+        pop = [s for s in st["status"]["ffb_slots"] if s["populated"]]
+        assert [(s["slot"], s["display_id"], s["rolling_counter"]) for s in pop] == [(1, "774B5B7D", 430677)]
+
 
 
 

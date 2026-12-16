@@ -41,6 +41,7 @@ BCM_FREQUENCIES: dict[int, str] = {
 
 BCM_CP_KEY_TYPE_IKA = 0x01  # UDS 2E 00BE (34-byte payload: C(K) || C(~K) || 01 00)
 BCM_CP_KEY_TYPE_GFA = 0x02  # UDS 2E 00BD (34-byte payload: C(K) || C(~K) || 02 00)
+BCM_VIRGIN_IKA = bytes.fromhex("03020304050607080807060504030201")  # Factory default IKA when DID 0x0440 reports Virgin
 
 # NvM block IDs for 23 12 <nvm_id> 00 00 in Development Session (10 4F)
 # Verified against both EA/0511 (`0x1234C..0x12700`, `FUN_000b8e26`/`FUN_000b8eaa`) and DD/0273 NvM descriptor tables:
@@ -180,9 +181,9 @@ BCM_PROFILES: dict[str, dict[str, Any]] = {
         "r13": 0x40008004,
         "gfa_aes_buf": 0x40006402,
         "last_round_key_addr": 0x40006564,
-        "gfa_working_addr": 0x4000E170,
-        "ika_working_addr": 0x4000E180,
-        "common_key_addr": 0x4000E190,
+        "gfa_working_addr": 0x4000E170,  # ptr[1] (ID 100): Soft-SHE Slot 1 (GFA)
+        "ika_working_addr": 0x4000E190,  # ptr[0] (ID 0): Soft-SHE Slot 3 / NvM 0x69 personalized IKA (2E 00BE/00BD @ 0xA6858; 0x4000E180 is ptr[3] ROM const 0302..0201)
+        "common_key_addr": 0x4000E1A0,  # ptr[2] (ID 102): Soft-SHE Slot 0
         "ffb_key_addr": 0x40007BE8,
         "ffb_nvm_key_addr": 0x40007BE8,  # NvM 0x02: 16 B decrypted K_ffb RAM mirror
         "ffb_serials_addr": 0x40007BF8,  # NvM 0x13..0x19: 7 x 4 B Serial IDs (BE)
@@ -215,9 +216,9 @@ BCM_PROFILES: dict[str, dict[str, Any]] = {
         "r13": 0x40008004,
         "gfa_aes_buf": 0x40006DFE,
         "last_round_key_addr": 0x40006F60,
-        "gfa_working_addr": 0x4000E4D8,
-        "ika_working_addr": 0x4000E4E8,
-        "common_key_addr": 0x4000E4F8,
+        "gfa_working_addr": 0x4000E4D8,  # ptr[1] (ID 100): Soft-SHE Slot 1 (GFA)
+        "ika_working_addr": 0x4000E4F8,  # ptr[0] (ID 0): Soft-SHE Slot 3 / NvM 0x69 personalized IKA (2E 00BE/00BD @ 0xA0856; 0x4000E4E8 is ptr[3] ROM const 0302..0201)
+        "common_key_addr": 0x4000E508,  # ptr[2] (ID 102): Soft-SHE Slot 0
         "ffb_key_addr": 0x400084E8,
         "ffb_nvm_key_addr": 0x400084E8,  # NvM 0x02: 16 B decrypted K_ffb RAM mirror
         "ffb_serials_addr": 0x400084F8,  # NvM 0x13..0x19: 7 x 4 B Serial IDs (BE)
@@ -235,17 +236,17 @@ BCM_PROFILES: dict[str, dict[str, Any]] = {
     },
     "s_0112": {
         "id": "s_0112",
-        "label": "5Q0 937 084 S / N / J / E (SW 0112)",
+        "label": "5Q0 937 084 S / N / J / E / AA (SW 0112)",
         "sw_versions": ("0112",),
-        "part_prefixes": ("5Q0937084S", "5Q0937084N", "5Q0937084J", "5Q0937084E", "5Q0937086AJ"),
+        "part_prefixes": ("5Q0937084S", "5Q0937084N", "5Q0937084J", "5Q0937084E", "5Q0937084AA", "5Q0937086AJ"),
         "xcp_tx_id": BCM_XCP_TX_ID,
         "xcp_rx_id": BCM_XCP_RX_ID,
         "r13": 0x40008004,
         "gfa_aes_buf": 0x40006586,
         "last_round_key_addr": 0x400066E8,
-        "gfa_working_addr": 0x4000C46C,
-        "ika_working_addr": 0x4000C47C,
-        "common_key_addr": 0x4000C48C,
+        "gfa_working_addr": 0x4000C46C,  # ptr[1] (ID 100): Soft-SHE Slot 1 (GFA)
+        "ika_working_addr": 0x4000C48C,  # ptr[0] (ID 0): Soft-SHE Slot 3 / NvM 0x69 personalized IKA (2E 00BE/00BD @ 0x90CFC; 0x4000C47C is ptr[3] ROM const 0302..0201)
+        "common_key_addr": 0x4000C49C,  # ptr[2] (ID 102): Soft-SHE Slot 0
         "ffb_key_addr": 0x400078AE,
         "ffb_nvm_key_addr": 0x400078AE,  # NvM 0x02: 16 B decrypted K_ffb RAM mirror
         "ffb_serials_addr": 0x400078BE,  # NvM 0x13..0x19: 7 x 4 B Serial IDs (BE)
@@ -306,12 +307,14 @@ def bcm_get_profile(profile_id: str) -> dict[str, Any]:
         return {**BCM_PROFILES["ac_0137"], "matched": True}
     if key in (
         "s",
+        "aa",
         "0112",
         "s_0112",
         "5q0937084s",
         "5q0937084n",
         "5q0937084j",
         "5q0937084e",
+        "5q0937084aa",
         "5q0937086aj",
     ):
         return {**BCM_PROFILES["s_0112"], "matched": True}

@@ -636,3 +636,247 @@ def test_mrr_code_review_hardening_swap_rsa_bypass_wrong_sw_and_frf_guards(tmp_p
     )
     assert not (tmp_path / "out.bin").exists()
 
+
+def test_mrr_bosch_stil_cold_boot_unbrick_and_3q_5q_scope(tmp_path: Path) -> None:
+    import dataclasses
+    import can
+    from PySide6.QtWidgets import QApplication
+    from contitool.can import can_mrr_stil_jump_fblv
+    from contitool.can.mrr import _compute_gs_usb_bittiming
+    from contitool.core import (
+        MRR_STIL_MAGIC_PASS,
+        MRR_STIL_RX_ID,
+        MRR_STIL_TX_ID,
+        MRR_STIL_WAKE_BITRATE,
+        mrr_build_stil_download_init_request,
+        mrr_build_stil_jump_fblv_stub,
+        mrr_is_stil_supported_part,
+        mrr_stil_compute_key,
+        mrr_stil_xor16_checksum,
+    )
+
+    # 1) Strict 3Q / 5Q part-number scope guard
+    for ok_pn in ("3Q0907572A", "3QF907572A", "3QF907561D", "5Q0907572R", "5QF907572"):
+        assert mrr_is_stil_supported_part(ok_pn) is True
+    for bad_pn in ("2Q0907572S", "2Q0 907 572 AA", "5WA907572", "7N0907572C"):
+        assert mrr_is_stil_supported_part(bad_pn) is False
+        assert mrr_is_stil_supported_part(bad_pn, allow_unknown=True) is False
+    assert mrr_is_stil_supported_part("", allow_unknown=False) is False
+    assert mrr_is_stil_supported_part("", allow_unknown=True) is True
+
+    # 2) STIL 5.6 LFSR key, XOR-16 checksum, 80 01 PDU, and gs_usb bit-timing across 48/80/160 MHz
+    stub = mrr_build_stil_jump_fblv_stub()
+    assert len(stub) == 56
+    chk = mrr_stil_xor16_checksum(stub)
+    dl_pdu = mrr_build_stil_download_init_request(stub, module_id=0x01, target_addr=0)
+    assert len(dl_pdu) == 11 + 56 + 2
+    assert dl_pdu[:3] == b"\x80\x01\x01"
+    assert int.from_bytes(dl_pdu[7:11], "big") == 56
+    assert int.from_bytes(dl_pdu[-2:], "big") == chk
+    assert mrr_stil_compute_key(0x12345678, 0x01) != 0x12345678
+
+    class _FakeCap:
+        def __init__(self, fclk: int, t1max: int, t2max: int, brpmax: int) -> None:
+            self.fclk_can = fclk
+            self.tseg1_min, self.tseg1_max = 1, t1max
+            self.tseg2_min, self.tseg2_max = 1, t2max
+            self.sjw_max = 4
+            self.brp_min, self.brp_max, self.brp_inc = 1, brpmax, 1
+
+    for cap in (
+        _FakeCap(48_000_000, 16, 8, 1024),
+        _FakeCap(80_000_000, 16, 8, 1024),
+        _FakeCap(160_000_000, 256, 128, 512),
+    ):
+        _t_low, bps_low = _compute_gs_usb_bittiming(cap, MRR_STIL_WAKE_BITRATE)
+        pulse_5bit_ms = 5000.0 / bps_low
+        assert 1.42 <= pulse_5bit_ms <= 1.57
+        _t_500, bps_500 = _compute_gs_usb_bittiming(cap, 500_000)
+        assert abs(bps_500 - 500_000.0) < 1.0
+
+    # 3) Full bricked 3QF907572A simulator: dead on 0x757 until woken by 1.475 ms gs_usb pulse -> STIL 5.6 -> VAG FBLv
+    class _FakeGsUsbDev:
+        def __init__(self) -> None:
+            self.device_capability = _FakeCap(48_000_000, 16, 8, 1024)
+            self.device_flags = 0
+            self.current_timing: tuple[int, int, int, int, int] = (1, 12, 2, 1, 6)
+            self.active = True
+            self.timing_history: list[tuple[int, int, int, int, int]] = []
+
+        def stop(self) -> None:
+            self.active = False
+
+        def set_timing(self, prop_seg: int, phase_seg1: int, phase_seg2: int, sjw: int, brp: int) -> None:
+            self.current_timing = (prop_seg, phase_seg1, phase_seg2, sjw, brp)
+            self.timing_history.append(self.current_timing)
+
+        def restart_fast(self) -> None:
+            self.active = True
+
+        @property
+        def current_bps(self) -> float:
+            p, s1, s2, _sjw, brp = self.current_timing
+            return 48_000_000.0 / (brp * (1 + p + s1 + s2))
+
+    class _BrickedStilMrrBus(FakeMrrBus):
+        def __init__(self, *, fblv_header_intact: bool = True) -> None:
+            super().__init__(sw_profile="0682", in_fblv=False)
+            self.gs_usb = _FakeGsUsbDev()
+            self.bricked = True
+            self.stil_active = False
+            self.stil_state = 0
+            self.stil_iter = 0
+            self.stil_seed = 0xA5C391E7
+            self.stil_mod_buf = b""
+            self.fblv_header_intact = fblv_header_intact
+            self._stil_mf_expected = 0
+            self._stil_mf_buf = bytearray()
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            bps = self.gs_usb.current_bps
+            if self.bricked and not self.stil_active:
+                # Catch 1.40..1.60 ms 5-bit dominant pulse on 0x000 [00*8]
+                if 3180.0 <= bps <= 3520.0 and msg.arbitration_id == 0x000 and bytes(msg.data[:8]) == bytes(8):
+                    self.stil_active = True
+                    self.stil_state = 0
+                return
+            if self.stil_active and abs(bps - 500_000.0) < 500.0:
+                if msg.arbitration_id == MRR_STIL_TX_ID:
+                    self._on_stil_frame(bytes(msg.data))
+                return
+            if not self.bricked and abs(bps - 500_000.0) < 500.0:
+                super().send(msg, timeout=timeout)
+
+        def _on_stil_frame(self, frame: bytes) -> None:
+            pci = frame[0] >> 4
+            if pci == 0x0:
+                ln = frame[0] & 0x0F
+                self._handle_stil(frame[1 : 1 + ln])
+            elif pci == 0x1:
+                self._stil_mf_expected = frame[1]
+                self._stil_mf_buf = bytearray(frame[2:8])
+                self._enqueue_frame(MRR_STIL_RX_ID, b"\x30\x0f\x00\x00\x00\x00\x00\x00")
+            elif pci == 0x2:
+                self._stil_mf_buf.extend(frame[1:8])
+                if len(self._stil_mf_buf) >= self._stil_mf_expected:
+                    pdu = bytes(self._stil_mf_buf[: self._stil_mf_expected])
+                    self._stil_mf_expected = 0
+                    self._handle_stil(pdu)
+
+        def _handle_stil(self, pdu: bytes) -> None:
+            sid = pdu[0]
+            if sid == 0x10 and pdu == b"\x10\x84":
+                self.stil_state = 1
+                self._enqueue_isotp(MRR_STIL_RX_ID, b"\x50\x84")
+                return
+            if sid == 0x27 and self.stil_state >= 1:
+                if len(pdu) == 11 and pdu[1] == 0x79 and pdu[3:] == MRR_STIL_MAGIC_PASS:
+                    self.stil_iter = pdu[2]
+                    self._enqueue_isotp(MRR_STIL_RX_ID, b"\x67\x79" + self.stil_seed.to_bytes(4, "big"))
+                    return
+                if len(pdu) == 6 and pdu[1] == 0x7A:
+                    got_key = int.from_bytes(pdu[2:6], "big")
+                    if got_key == mrr_stil_compute_key(self.stil_seed, self.stil_iter):
+                        self.stil_state = 2
+                        self._enqueue_isotp(MRR_STIL_RX_ID, b"\x67\x7a")
+                    else:
+                        self._enqueue_isotp(MRR_STIL_RX_ID, b"\x7f\x27\x35")
+                    return
+            if sid == 0x80 and self.stil_state == 2:
+                sub = pdu[1]
+                if sub == 0x01 and len(pdu) >= 13:
+                    code_len = int.from_bytes(pdu[7:11], "big")
+                    code = pdu[11 : 11 + code_len]
+                    got_chk = int.from_bytes(pdu[11 + code_len : 13 + code_len], "big")
+                    if got_chk == mrr_stil_xor16_checksum(code):
+                        self.stil_mod_buf = code
+                        self._enqueue_isotp(MRR_STIL_RX_ID, b"\xc0\x01\x01\x40\x00\x24\x00")
+                    else:
+                        self._enqueue_isotp(MRR_STIL_RX_ID, b"\xc0\x01\x88\x00\x00\x00\x00")
+                    return
+                if sub == 0x04 and pdu == b"\x80\x04\x01\x00\x00\x00\x00" and self.stil_mod_buf:
+                    if not self.fblv_header_intact:
+                        # Stub returns via se_blr when 0x00020000 lacks "FBLv"
+                        self._enqueue_isotp(MRR_STIL_RX_ID, b"\xc0\x04\x02\x00\x00\x00\x00")
+                        return
+                    # Stub jumps into FBLv entry2 -> STIL terminates, VAG FBLv boots on 0x757 -> 0x7C1!
+                    self.stil_active = False
+                    self.bricked = False
+                    self.in_fblv = True
+                    return
+
+    frf_3qf = dataclasses.replace(_make_sample_frf(rsa_valid=True, crc_valid=True), part_number="3QF907561D")
+
+    # 3a) Explicit stil_recovery=True unbricks dead radar and flashes stock FRF end-to-end
+    brick1 = _BrickedStilMrrBus()
+    res1 = can_mrr_flash_frf("", frf_3qf, stil_recovery=True, interface="gs_usb", bus=brick1)
+    assert res1["complete"] is True
+    assert res1["stil_recovery"] is True
+    assert res1["stil_recovery_info"]["wake_method"] == "gs_usb_cold_pulse"
+    assert res1["stil_recovery_info"]["sram_stub_addr"] == "0x40002400"
+    assert abs(brick1.gs_usb.current_bps - 500_000.0) < 1.0  # restored to 500 kbit/s
+
+    # 3b) Issue #372 auto-fallback: user ticks normal recovery_mode=True on gs_usb bench, 0x757 gets rx=0 -> auto STIL!
+    brick2 = _BrickedStilMrrBus()
+    res2 = can_mrr_flash_frf("", frf_3qf, recovery_mode=True, stil_recovery=False, interface="gs_usb", bus=brick2)
+    assert res2["complete"] is True
+    assert res2["stil_recovery_info"]["wake_method"] == "gs_usb_cold_pulse"
+
+    # 3c) Standalone jump STIL -> VAG FBLv (`can_mrr_stil_jump_fblv`)
+    brick3 = _BrickedStilMrrBus()
+    res3 = can_mrr_stil_jump_fblv("", part_number="3QF907572A", interface="gs_usb", bus=brick3)
+    assert res3["complete"] is True
+    assert brick3.in_fblv is True and brick3.bricked is False
+
+    # 3d) Corrupt/missing FBLv sector at 0x00020000 -> stub returns cleanly to STIL and reports diagnostic error
+    brick_no_fblv = _BrickedStilMrrBus(fblv_header_intact=False)
+    with pytest.raises(RuntimeError, match="0x00020000"):
+        can_mrr_stil_jump_fblv("", part_number="3QF907572A", interface="gs_usb", bus=brick_no_fblv)
+
+    # 3e) Guards: 2Q0 rejected, via_gateway rejected, non-gs_usb rejected when dead
+    frf_2q0 = dataclasses.replace(frf_3qf, part_number="2Q0907572S")
+    with pytest.raises(RuntimeError, match="2Q0907572S"):
+        can_mrr_flash_frf("", frf_2q0, stil_recovery=True, interface="gs_usb", bus=_BrickedStilMrrBus())
+    with pytest.raises(RuntimeError):
+        can_mrr_flash_frf("", frf_3qf, stil_recovery=True, via_gateway=True, interface="gs_usb", bus=_BrickedStilMrrBus())
+
+    class _DeadSlcanBus(FakeMrrBus):
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            return
+
+    with pytest.raises(RuntimeError, match="gs_usb"):
+        can_mrr_stil_jump_fblv("", part_number="3Q0907572B", interface="slcan", bus=_DeadSlcanBus())
+
+    # 4) GUI visibility check: Bosch STIL controls shown on 3Q/5Q MrrScreen, hidden if 2Q0 part number is present
+    from contitool.i18n import tr
+
+    app, win = create_window()
+    try:
+        mrr_scr = win.mrr_screen
+        mrr_scr.open_offline()
+        mrr_scr._passport = {"part_number": "3QF907572A", "sw_version": "0682"}
+        mrr_scr.select("memory")
+        mrr_scr.refresh()
+        app.processEvents()
+        btn_lbl = tr("ui.mrr.jump_stil_to_fblv_btn")
+        chk_lbl = tr("ui.mrr.bosch_stil_cold_boot_recovery_checkbox")
+        texts_3q = [
+            w.text() for w in mrr_scr.page_area.widget().findChildren(object)
+            if hasattr(w, "text") and callable(w.text)
+        ]
+        assert btn_lbl in texts_3q
+        assert chk_lbl in texts_3q
+
+        mrr_scr._passport = {"part_number": "2Q0907572S", "sw_version": "0396"}
+        mrr_scr.refresh()
+        app.processEvents()
+        texts_2q = [
+            w.text() for w in mrr_scr.page_area.widget().findChildren(object)
+            if hasattr(w, "text") and callable(w.text)
+        ]
+        assert btn_lbl not in texts_2q
+        assert chk_lbl not in texts_2q
+    finally:
+        win.close()
+
+

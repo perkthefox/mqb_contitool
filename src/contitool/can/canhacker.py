@@ -577,17 +577,26 @@ class CanHackerBus(can.BusABC):
         self._write_packet(CMD_MESSAGE, self._next_seq(), (self.channel_no & 0x07) << 13, payload, timeout)
 
     def send_batch(self, msgs: list[can.Message], timeout: float | None = None) -> None:
-        """Send several frames in one serial write: one USB-CDC transaction instead of one per frame."""
+        """Send frames in wire-paced 16-frame USB-CDC sub-batches so `BS=0, STmin=0` blocks never overflow STM32 CAN TX."""
         self._check_io()
-        blobs: list[bytes] = []
-        for msg in msgs:
-            mflags = (MF_EXTID if msg.is_extended_id else 0) | (MF_RTR if msg.is_remote_frame else 0) | MF_BLOCK_TX
-            raw_id = msg.arbitration_id & (0x1FFFFFFF if msg.is_extended_id else 0x7FF)
-            payload = struct.pack("<IIII", mflags, 0, raw_id, len(msg.data)) + bytes(msg.data)
-            blobs.append(bytes((CMD_MESSAGE, self._next_seq())) + struct.pack("<HH", (self.channel_no & 0x07) << 13, len(payload)) + payload)
-        if not blobs:
+        if not msgs:
             return
-        self._write_serial(b"".join(blobs), timeout)
+        max_sub = 16
+        for start in range(0, len(msgs), max_sub):
+            sub = msgs[start : start + max_sub]
+            blobs: list[bytes] = []
+            for msg in sub:
+                mflags = (MF_EXTID if msg.is_extended_id else 0) | (MF_RTR if msg.is_remote_frame else 0) | MF_BLOCK_TX
+                raw_id = msg.arbitration_id & (0x1FFFFFFF if msg.is_extended_id else 0x7FF)
+                payload = struct.pack("<IIII", mflags, 0, raw_id, len(msg.data)) + bytes(msg.data)
+                blobs.append(
+                    bytes((CMD_MESSAGE, self._next_seq()))
+                    + struct.pack("<HH", (self.channel_no & 0x07) << 13, len(payload))
+                    + payload
+                )
+            self._write_serial(b"".join(blobs), timeout)
+            if start + max_sub < len(msgs):
+                time.sleep(0.00028 * len(sub))
 
     def flush_tx_buffer(self) -> None:
         self.ser.flush()

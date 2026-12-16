@@ -277,7 +277,7 @@ class ClusterLearningDialog(Dialog):
         services = self.services()
         port = self.conn.port
         iface = self.conn.interface or "slcan"
-        via_gw = self.via_gateway
+        via_gw = bool(self.via_gateway or (iface == "dpdu" and not self._kombi_mode))
         existing = services.active_link(port or None, iface or None, ecu_kind=self._ecu_kind())
         if existing is not None and existing.via_gateway == via_gw:
             return existing, port, iface, via_gw
@@ -285,7 +285,9 @@ class ClusterLearningDialog(Dialog):
             return None
         if not _qt_valid(self):
             return None
-        return None, self.conn.port, self.conn.interface or "slcan", self.via_gateway
+        eff_iface = self.conn.interface or "slcan"
+        eff_via_gw = bool(self.via_gateway or (eff_iface == "dpdu" and not self._kombi_mode))
+        return None, self.conn.port, eff_iface, eff_via_gw
 
     def _run_l8_task(
         self,
@@ -298,7 +300,7 @@ class ClusterLearningDialog(Dialog):
         services = self.services()
         if self.runner.is_busy:
             return
-        if self.via_gateway and needs_level8 and not self._kombi_mode:
+        if (self.via_gateway or (self.conn.interface or "slcan") == "dpdu") and needs_level8 and not self._kombi_mode:
             if not services.ensure_ready(self.conn, self):
                 return
             port = self.conn.port

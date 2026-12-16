@@ -159,7 +159,10 @@ def _norm_key_16b(val: bytes | str, label: str) -> bytes:
 
 
 def _is_in_memory_bus(link: J533CanLink) -> bool:
-    return hasattr(link.bus, "rx_queue") and not hasattr(link.bus, "serialPortOrig")
+    bus = getattr(link, "bus", None)
+    if bus is None or not callable(getattr(bus, "recv", None)):
+        return True
+    return hasattr(bus, "rx_queue") and not hasattr(bus, "serialPortOrig")
 
 
 class ElvCanLink(J533CanLink):
@@ -491,12 +494,96 @@ class ElvCanLink(J533CanLink):
             tr("can.elv.no_reply_elv_memory_read_0x_addr", addr=f'{addr:08X}', last_exc=last_exc)
         )
 
-    def _read_backup_chunk(self, addr: int, timeout: float) -> bytes:
-        # Replies contain data only. Repeating the request after a USB pause
-        # can shift the whole backup by one frame. Spend the previous four
-        # receive windows on one request instead, keeping the total wait bounded.
+    def _drain_dev_mem_quiet(self, *, quiet_window: float, max_wait: float) -> int:
+        if not callable(getattr(getattr(self, "bus", None), "recv", None)):
+            return 0
+        return self.drain_until_quiet(ELV_DEV_MEM_RX_ID, quiet_window=quiet_window, max_wait=max_wait)
+
+    def _read_backup_chunk(
+        self,
+        base_addr: int,
+        out: bytearray,
+        off: int,
+        timeout: float,
+        *,
+        verified_ranges: tuple[range, ...] = (),
+        max_recoveries: int = 4,
+    ) -> bytes:
+        """Read one 8-byte DataFlash backup chunk with a wide primary window and canary-verified drop recovery.
+
+        `0x1BFD8A0A` replies contain 8 raw data bytes with no echoed address. Waiting `max(1.6, 4 * timeout)` on the
+        initial request lets USB / driver latency spikes complete without resending. When a frame is genuinely lost on
+        CAN or USB-CDC (`TimeoutError`), we drain `0x1BFD8A0A` until quiet, retry `base_addr + off`, and verify RX FIFO
+        alignment against a previously read offset in `out` whose stored 8 bytes differ from the candidate reply
+        (`canary_reply == expected_canary`), followed by a second clean read of `base_addr + off`.
+        """
+        addr = base_addr + off
+        wait_s = max(1.6, 4.0 * timeout)
         with self._untagged_read():
-            return self.dev_read_memory(addr, 8, timeout=4 * timeout, retries=1)
+            try:
+                return self.dev_read_memory(addr, 8, timeout=wait_s, retries=1)
+            except TimeoutError as first_exc:
+                last_exc: Exception = first_exc
+
+            search_ranges = (range(0, off, 8), *verified_ranges)
+            for _ in range(max(1, max_recoveries)):
+                self._drain_dev_mem_quiet(quiet_window=0.08, max_wait=0.5)
+                try:
+                    candidate = self.dev_read_memory(addr, 8, timeout=wait_s, retries=1)
+                except TimeoutError as exc:
+                    last_exc = exc
+                    continue
+
+                canary_off: int | None = None
+                expected_canary = b""
+                for rng in search_ranges:
+                    for c_off in rng:
+                        c_bytes = bytes(out[c_off : c_off + 8])
+                        if c_bytes != candidate:
+                            canary_off = c_off
+                            expected_canary = c_bytes
+                            break
+                    if canary_off is not None:
+                        break
+
+                if canary_off is not None:
+                    try:
+                        canary_reply = self.dev_read_memory(base_addr + canary_off, 8, timeout=wait_s, retries=1)
+                    except TimeoutError as exc:
+                        last_exc = exc
+                        continue
+                    if canary_reply != expected_canary:
+                        # A late duplicate reply shifted the RX FIFO by one frame — flush the trailing frame and retry.
+                        self._drain_dev_mem_quiet(quiet_window=0.12, max_wait=0.6)
+                        last_exc = TimeoutError(
+                            f"ELV RX FIFO resync needed at 0x{addr:08X} (canary 0x{base_addr + canary_off:08X} mismatch)"
+                        )
+                        continue
+                    try:
+                        verify_reply = self.dev_read_memory(addr, 8, timeout=wait_s, retries=1)
+                    except TimeoutError as exc:
+                        last_exc = exc
+                        continue
+                    if verify_reply == candidate:
+                        return candidate
+                    self._drain_dev_mem_quiet(quiet_window=0.12, max_wait=0.6)
+                    last_exc = TimeoutError(f"Inconsistent ELV retry readback at 0x{addr:08X}")
+                else:
+                    # No distinct canary bytes read yet (e.g. offset 0): verify quiet bus before and after a second read.
+                    if self._drain_dev_mem_quiet(quiet_window=0.12, max_wait=0.5) > 0:
+                        continue
+                    try:
+                        verify_reply = self.dev_read_memory(addr, 8, timeout=wait_s, retries=1)
+                    except TimeoutError as exc:
+                        last_exc = exc
+                        continue
+                    if verify_reply == candidate and (
+                        self._drain_dev_mem_quiet(quiet_window=0.08, max_wait=0.4) == 0
+                    ):
+                        return candidate
+                    last_exc = TimeoutError(f"Unverified ELV retry readback at 0x{addr:08X}")
+
+            raise last_exc
 
     def read_dflash_32k(
         self,
@@ -516,60 +603,77 @@ class ElvCanLink(J533CanLink):
         total_chunks = ELV_DFLASH_COMPACT_SIZE // 8
         self.drain_rx(quick=True)
         in_mem = _is_in_memory_bus(self)
+        if not in_mem:
+            self.drain_until_quiet(ELV_DEV_MEM_RX_ID, quiet_window=0.03, max_wait=0.25)
 
-        # Fast-fail probe (#127, #129): check Pool 0 header (0xFCFF8000, 32 B) and, if all 0x00,
-        # Pool 1 header (0xFCFFC000, 32 B). In Renesas EEELib Data Flash (3Q0 905 861 SW 0032),
-        # an active pool starts with non-zero directory entries and an erased pool is 0xFF — never
-        # all 0x00 across both pools. Aborting here avoids wasting ~2 minutes reading 4096 zero frames.
-        reporter.check_cancelled()
-        pool0_hdr = bytearray()
-        for idx in range(4):
-            off = idx * 8
-            chunk = self._read_backup_chunk(ELV_DFLASH_BASE_ADDR + off, timeout)
-            out[off : off + 8] = chunk
-            pool0_hdr.extend(chunk)
-        prefetched = range(0)
-        if not any(pool0_hdr):
-            pool1_base_off = ELV_DFLASH_COMPACT_SIZE // 2  # 0x4000
-            prefetched = range(pool1_base_off, pool1_base_off + 32, 8)
-            for off in prefetched:
-                out[off : off + 8] = self._read_backup_chunk(ELV_DFLASH_BASE_ADDR + off, timeout)
-            if not any(out[pool1_base_off : pool1_base_off + 32]):
-                pn = str((passport or {}).get("part_number") or "").strip()
-                sw = str((passport or {}).get("sw_version") or "").strip()
-                if pn and sw:
-                    unit = tr("can.elv.pn_sw_sw", pn=pn, sw=sw)
-                elif pn:
-                    unit = f' {pn}'
-                elif sw:
-                    unit = tr("can.elv.sw_sw", sw=sw)
-                else:
-                    unit = ''
-                raise RuntimeError(
-                    tr(
-                        "can.elv.2b_elv_unit_unit_returned_all_zeros",
-                        unit=unit,
-                        elv_dflash_base_addr=f'{ELV_DFLASH_BASE_ADDR:08X}',
-                        elv_dflash_base_addr_2=f'{ELV_DFLASH_BASE_ADDR + pool1_base_off:08X}',
+        with self.suspend_rx_trace():
+            # Fast-fail probe (#127, #129): check Pool 0 header (0xFCFF8000, 32 B) and, if all 0x00,
+            # Pool 1 header (0xFCFFC000, 32 B). In Renesas EEELib Data Flash (3Q0 905 861 SW 0032),
+            # an active pool starts with non-zero directory entries and an erased pool is 0xFF — never
+            # all 0x00 across both pools. Aborting here avoids wasting ~2 minutes reading 4096 zero frames.
+            reporter.check_cancelled()
+            pool0_hdr = bytearray()
+            for idx in range(4):
+                off = idx * 8
+                chunk = self._read_backup_chunk(ELV_DFLASH_BASE_ADDR, out, off, timeout)
+                out[off : off + 8] = chunk
+                pool0_hdr.extend(chunk)
+            prefetched = range(0)
+            if not any(pool0_hdr):
+                pool1_base_off = ELV_DFLASH_COMPACT_SIZE // 2  # 0x4000
+                prefetched = range(pool1_base_off, pool1_base_off + 32, 8)
+                for off in prefetched:
+                    out[off : off + 8] = self._read_backup_chunk(
+                        ELV_DFLASH_BASE_ADDR,
+                        out,
+                        off,
+                        timeout,
+                        verified_ranges=(range(pool1_base_off, off, 8),),
                     )
-                )
+                if not any(out[pool1_base_off : pool1_base_off + 32]):
+                    pn = str((passport or {}).get("part_number") or "").strip()
+                    sw = str((passport or {}).get("sw_version") or "").strip()
+                    if pn and sw:
+                        unit = tr("can.elv.pn_sw_sw", pn=pn, sw=sw)
+                    elif pn:
+                        unit = f' {pn}'
+                    elif sw:
+                        unit = tr("can.elv.sw_sw", sw=sw)
+                    else:
+                        unit = ''
+                    raise RuntimeError(
+                        tr(
+                            "can.elv.2b_elv_unit_unit_returned_all_zeros",
+                            unit=unit,
+                            elv_dflash_base_addr=f'{ELV_DFLASH_BASE_ADDR:08X}',
+                            elv_dflash_base_addr_2=f'{ELV_DFLASH_BASE_ADDR + pool1_base_off:08X}',
+                        )
+                    )
 
-        for idx in range(4, total_chunks):
-            if idx % 32 == 0:
-                reporter.check_cancelled()
-            if not in_mem and idx > 0 and (idx % 512) == 0:
-                with contextlib.suppress(*TRANSPORT_ERRORS):
-                    self.send_raw_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)
-            off = idx * 8
-            if off not in prefetched:
-                out[off : off + 8] = self._read_backup_chunk(ELV_DFLASH_BASE_ADDR + off, timeout)
-            if (idx + 1) % 256 == 0 or (idx + 1) == total_chunks:
-                reporter.progress(
-                    (idx + 1) * 8,
-                    ELV_DFLASH_COMPACT_SIZE,
-                    unit="B",
-                    detail=tr("can.elv.reading_elv_data_flash"),
-                )
+            extra_verified = (prefetched,) if prefetched else ()
+            for idx in range(4, total_chunks):
+                if idx % 32 == 0:
+                    reporter.check_cancelled()
+                if not in_mem and idx > 0 and (idx % 512) == 0:
+                    with contextlib.suppress(*TRANSPORT_ERRORS):
+                        self.send_raw_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)
+                    time.sleep(0.003)
+                off = idx * 8
+                if off not in prefetched:
+                    out[off : off + 8] = self._read_backup_chunk(
+                        ELV_DFLASH_BASE_ADDR,
+                        out,
+                        off,
+                        timeout,
+                        verified_ranges=extra_verified,
+                    )
+                if (idx + 1) % 256 == 0 or (idx + 1) == total_chunks:
+                    reporter.progress(
+                        (idx + 1) * 8,
+                        ELV_DFLASH_COMPACT_SIZE,
+                        unit="B",
+                        detail=tr("can.elv.reading_elv_data_flash"),
+                    )
         if not in_mem:
             with contextlib.suppress(*TRANSPORT_ERRORS):
                 self.send_raw_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)
@@ -590,40 +694,44 @@ class ElvCanLink(J533CanLink):
         total_chunks = ELV_SPC_DFLASH_SIZE // 8
         self.drain_rx(quick=True)
         in_mem = _is_in_memory_bus(self)
+        if not in_mem:
+            self.drain_until_quiet(ELV_DEV_MEM_RX_ID, quiet_window=0.03, max_wait=0.25)
 
-        # Fast-fail probe: read the first 64 B of block 0. An erased SPC560D Data Flash reads
-        # back as 0xFF, so 64 zero bytes mean either a blocked memory readout or a wrong variant.
-        reporter.check_cancelled()
-        probe = bytearray()
-        for idx in range(8):
-            off = idx * 8
-            chunk = self._read_backup_chunk(ELV_SPC_DFLASH_BASE_ADDR + off, timeout)
-            out[off : off + 8] = chunk
-            probe.extend(chunk)
-        if not any(probe):
-            raise RuntimeError(
-                tr(
-                    "can.elv.elv_returned_all_zeros_0x00_memory_read",
-                    elv_spc_dflash_base_addr=f'{ELV_SPC_DFLASH_BASE_ADDR:08X}',
+        with self.suspend_rx_trace():
+            # Fast-fail probe: read the first 64 B of block 0. An erased SPC560D Data Flash reads
+            # back as 0xFF, so 64 zero bytes mean either a blocked memory readout or a wrong variant.
+            reporter.check_cancelled()
+            probe = bytearray()
+            for idx in range(8):
+                off = idx * 8
+                chunk = self._read_backup_chunk(ELV_SPC_DFLASH_BASE_ADDR, out, off, timeout)
+                out[off : off + 8] = chunk
+                probe.extend(chunk)
+            if not any(probe):
+                raise RuntimeError(
+                    tr(
+                        "can.elv.elv_returned_all_zeros_0x00_memory_read",
+                        elv_spc_dflash_base_addr=f'{ELV_SPC_DFLASH_BASE_ADDR:08X}',
+                    )
                 )
-            )
 
-        for idx in range(8, total_chunks):
-            if idx % 32 == 0:
-                reporter.check_cancelled()
-            if not in_mem and idx > 0 and (idx % 512) == 0:
-                with contextlib.suppress(*TRANSPORT_ERRORS):
-                    self.send_raw_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)
-            off = idx * 8
-            chunk = self._read_backup_chunk(ELV_SPC_DFLASH_BASE_ADDR + off, timeout)
-            out[off : off + 8] = chunk
-            if (idx + 1) % 256 == 0 or (idx + 1) == total_chunks:
-                reporter.progress(
-                    (idx + 1) * 8,
-                    ELV_SPC_DFLASH_SIZE,
-                    unit="B",
-                    detail=tr("can.elv.reading_elv_data_flash_spc560d"),
-                )
+            for idx in range(8, total_chunks):
+                if idx % 32 == 0:
+                    reporter.check_cancelled()
+                if not in_mem and idx > 0 and (idx % 512) == 0:
+                    with contextlib.suppress(*TRANSPORT_ERRORS):
+                        self.send_raw_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)
+                    time.sleep(0.003)
+                off = idx * 8
+                chunk = self._read_backup_chunk(ELV_SPC_DFLASH_BASE_ADDR, out, off, timeout)
+                out[off : off + 8] = chunk
+                if (idx + 1) % 256 == 0 or (idx + 1) == total_chunks:
+                    reporter.progress(
+                        (idx + 1) * 8,
+                        ELV_SPC_DFLASH_SIZE,
+                        unit="B",
+                        detail=tr("can.elv.reading_elv_data_flash_spc560d"),
+                    )
         if not in_mem:
             with contextlib.suppress(*TRANSPORT_ERRORS):
                 self.send_raw_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)

@@ -10,7 +10,7 @@ import can
 import pytest
 
 from contitool.can.fpke import FpkeCanLink
-from contitool.can.transport import J533CanLink, UdsNegativeResponse, _pop_slcan_line
+from contitool.can.transport import J533CanLink, UdsNegativeResponse, _pop_slcan_line, _tune_slcan_bus
 
 
 def test_slcan_bulk_parser_preserves_bel_cr_order_and_partial_tail():
@@ -23,6 +23,163 @@ def test_slcan_bulk_parser_preserves_bel_cr_order_and_partial_tail():
     assert _pop_slcan_line(pending) == "t123103\r"
     assert _pop_slcan_line(pending) == "\x07"
     assert not pending
+
+
+def test_slcan_tuned_bus_discards_bel_aborted_corrupt_and_truncated_lines():
+    """Tuned `slcanBus` must never crash on BEL-aborted (`bad\\x07`, `T1BFD8\\x07`), invalid-hex, or DLC-truncated
+    ASCII lines, and must raise `delivery_uncertain=True` on incomplete serial writes.
+    """
+    from queue import SimpleQueue
+    from can.interfaces.slcan import slcanBus
+
+    stream = bytearray(
+        b"Z\r"
+        b"bad\x07"
+        b"T1BFD8\x07"
+        b"t123101\x07"
+        b"T1BFD8A0A8ZZZZZZZZZZZZZZZZ\r"
+        b"T1BFD8A0A81122\r"
+        b"T1BFD8A0A80102030405060708\r"
+    )
+
+    class _FakeSerial:
+        write_timeout = None
+        partial_write = False
+
+        @property
+        def in_waiting(self) -> int:
+            return len(stream)
+
+        def read(self, n: int = 1) -> bytes:
+            chunk = bytes(stream[:n])
+            del stream[:n]
+            return chunk
+
+        def write(self, data: bytes) -> int:
+            return len(data) - 1 if self.partial_write else len(data)
+
+    bus = slcanBus.__new__(slcanBus)
+    bus.serialPortOrig = _FakeSerial()
+    bus._buffer = bytearray()
+    bus._queue = SimpleQueue()
+    _tune_slcan_bus(bus)
+
+    # Corrupt / BEL-terminated / truncated lines return (None, False) cleanly; the valid 8-byte frame arrives intact
+    seen = []
+    for _ in range(8):
+        msg, _ = bus._recv_internal(0.01)
+        if msg is not None:
+            seen.append(msg)
+    assert len(seen) == 1
+    assert seen[0].arbitration_id == 0x1BFD8A0A
+    assert seen[0].is_extended_id is True
+    assert seen[0].dlc == 8
+    assert bytes(seen[0].data) == bytes.fromhex("0102030405060708")
+
+    # Partial serial write raises CanOperationError with delivery_uncertain=True
+    bus._write("T1BFD8A0B80080000008")
+    bus.serialPortOrig.partial_write = True
+    with pytest.raises(can.CanOperationError) as exc_info:
+        bus._write("T1BFD8A0B80080000008")
+    assert getattr(exc_info.value, "delivery_uncertain", False) is True
+
+
+def test_slcan_skips_setupcomm_on_stm32_vcp_clears_flags_and_drains_rx_during_tx(monkeypatch):
+    """`_tune_slcan_bus` must skip `SetupComm >= 64 KiB` on ST `0483:5740` (`stmcdc.sys`), clear latched Lawicel
+    status flags (`F\\r` + `reset_input_buffer`), and drain pending RX bytes into `_buffer` during TX bursts.
+    """
+    from queue import SimpleQueue
+    from can.interfaces.slcan import slcanBus
+    from contitool.can.canhacker import CanHackerBus
+    import serial.tools.list_ports as lp
+
+    monkeypatch.setattr(
+        lp,
+        "comports",
+        lambda: [
+            SimpleNamespace(device="COM24", vid=0x0483, pid=0x5740, description="STMicroelectronics Virtual COM Port", manufacturer="STMicroelectronics"),
+            SimpleNamespace(device="COM4", vid=0x16D0, pid=0x117E, description="USB Serial Device", manufacturer="Microsoft"),
+        ],
+    )
+
+    class _TrackedSerial:
+        def __init__(self, port: str) -> None:
+            self.port = port
+            self.write_timeout = None
+            self.buf_sizes: list[tuple[int, int]] = []
+            self.writes: list[bytes] = []
+            self.resets = 0
+            self.rx = bytearray(b"O\rF00\r")
+
+        @property
+        def in_waiting(self) -> int:
+            return len(self.rx)
+
+        def set_buffer_size(self, rx_size: int = 0, tx_size: int = 0) -> None:
+            self.buf_sizes.append((rx_size, tx_size))
+
+        def reset_input_buffer(self) -> None:
+            self.resets += 1
+            self.rx.clear()
+
+        def read(self, n: int = 1) -> bytes:
+            out = bytes(self.rx[:n])
+            del self.rx[:n]
+            return out
+
+        def write(self, data: bytes) -> int:
+            self.writes.append(bytes(data))
+            # Simulate STM32 queueing a `Z\r` TX ACK plus an incoming CAN frame during a TX burst
+            if data.startswith(b"T"):
+                self.rx.extend(b"Z\rt77E3023E00\r")
+            return len(data)
+
+    # 1. ST 0483:5740 (`COM24`): no set_buffer_size >= 64 KiB, sends `F\r` + reset_input_buffer, drains RX during TX
+    bus_stm = slcanBus.__new__(slcanBus)
+    bus_stm._listen_only = False
+    bus_stm.serialPortOrig = _TrackedSerial("COM24")
+    bus_stm._buffer = bytearray(b"stale\r")
+    bus_stm._queue = SimpleQueue()
+    _tune_slcan_bus(bus_stm)
+    assert bus_stm.serialPortOrig.buf_sizes == []
+    assert bus_stm.serialPortOrig.writes == [b"F\r"]
+    assert bus_stm.serialPortOrig.resets == 1
+    assert bus_stm._buffer == b""
+
+    bus_stm._write("T1BFD8A0B80080000008")
+    assert bus_stm.serialPortOrig.in_waiting == 0
+    assert b"t77E3023E00\r" in bus_stm._buffer
+
+    # 2. Native usbser.sys CANable (`COM4`, 16D0:117E): enlarges SetupComm to 256 KiB / 64 KiB
+    bus_usbser = slcanBus.__new__(slcanBus)
+    bus_usbser._listen_only = False
+    bus_usbser.serialPortOrig = _TrackedSerial("COM4")
+    bus_usbser._buffer = bytearray()
+    bus_usbser._queue = SimpleQueue()
+    _tune_slcan_bus(bus_usbser)
+    assert bus_usbser.serialPortOrig.buf_sizes == [(262_144, 65_536)]
+
+    # 3. CanHackerBus.send_batch paces >16-frame STmin=0 blocks into <=16-frame USB writes
+    import queue as _q
+    import threading as _th
+
+    ch_bus = CanHackerBus.__new__(CanHackerBus)
+    ch_bus.channel_no = 1
+    ch_bus._seq = 0
+    ch_bus._lock = _th.Lock()
+    ch_bus._wlock = _th.Lock()
+    ch_bus._stop = _th.Event()
+    ch_bus._pending = {}
+    ch_bus._io_failure = None
+    ch_bus._rx_queue = _q.Queue()
+    ch_bus.dropped = 0
+    ch_bus.ser = _TrackedSerial("COM24")
+    ch_bus.ser.writes.clear()
+    sleeps: list[float] = []
+    monkeypatch.setattr("contitool.can.canhacker.time.sleep", lambda dt: sleeps.append(dt))
+    ch_bus.send_batch([can.Message(arbitration_id=0x710, data=b"\x21" + bytes(7)) for _ in range(40)])
+    assert len(ch_bus.ser.writes) == 3  # 16 + 16 + 8
+    assert len(sleeps) == 2
 
 
 class ScriptedBus:

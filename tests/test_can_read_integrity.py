@@ -64,6 +64,7 @@ def test_elv_backup_cannot_take_a_late_duplicate_as_the_next_reply(monkeypatch, 
             with pytest.raises(TimeoutError):
                 read()
             assert max(requests) == stalled
+            assert requests[stalled] == 5  # 1 primary window + 4 canary-verified recovery attempts
             # The untagged response can arrive just after the next drain.
             sent = requests.copy()
             bus.put(bus.now + 0.001, expected[stalled:stalled + 8])
@@ -74,7 +75,59 @@ def test_elv_backup_cannot_take_a_late_duplicate_as_the_next_reply(monkeypatch, 
             assert read() == expected
             assert not bus.frames
             assert requests == Counter(range(0, size, 8))
-        assert requests[stalled] == 1
+            assert requests[stalled] == 1
+
+
+@pytest.mark.parametrize("size", [32768, 65536])
+def test_elv_backup_recovers_dropped_frames_and_resyncs_late_duplicates(monkeypatch, size):
+    """Verify byte-exact 32 KiB & 64 KiB recovery across:
+    1) dropped frame at offset 0 (before any canary chunk exists),
+    2) dropped frame mid-transfer (e.g. 0x00805C48 on USB-CDC SLCAN / CAN Hacker),
+    3) adversarial >1.7 s delayed duplicate reply arriving right during a retry (attempting a 1-frame stream shift).
+    """
+    bus = DelayedQueue()
+    clock = SimpleNamespace(monotonic=lambda: bus.now, sleep=lambda dt: setattr(bus, "now", bus.now + dt))
+    monkeypatch.setattr("contitool.can.transport.time", clock)
+    monkeypatch.setattr(elv, "time", clock)
+    monkeypatch.setattr(elv, "ELV_DEV_MEM_TX_ID", 0x455)
+    monkeypatch.setattr(elv, "ELV_DEV_MEM_RX_ID", 0x456)
+    base = elv.ELV_SPC_DFLASH_BASE_ADDR if size == 65536 else elv.ELV_DFLASH_BASE_ADDR
+    monkeypatch.setattr(elv, "elv_build_dev_mem_read_frame", lambda address, length: address - base)
+    expected = b"".join(((n * 0x9E3779B97F4A7C15) & ((1 << 64) - 1)).to_bytes(8, "little") for n in range(1, size // 8 + 1))
+
+    requests = Counter()
+    drop_zero = 0
+    drop_mid = 0x5C48 if size == 65536 else 0x2C48
+    late_dup = 0x3100
+
+    def enqueue(identifier, offset):
+        if identifier != 0x455:
+            return
+        requests[offset] += 1
+        # 1) First request at offset 0 and first two requests at drop_mid are completely lost on the wire
+        if offset == drop_zero and requests[offset] == 1:
+            return
+        if offset == drop_mid and requests[offset] <= 2:
+            return
+        # 2) At late_dup, request #1 stalls 1.72 s (> 1.6 s primary window + 0.08 s quiet drain),
+        #    so its late reply lands in the FIFO right alongside retry #2's reply!
+        if offset == late_dup and requests[offset] == 1:
+            bus.put(bus.now + 1.72, expected[offset : offset + 8])
+            return
+        last = bus.frames[-1][0] if bus.frames else bus.now
+        due = max(last + 0.001, bus.now + 0.003)
+        bus.put(due, b"BUS-LOAD", 0x201)
+        bus.put(due, expected[offset : offset + 8])
+
+    with elv.ElvCanLink("sim", bus=bus) as link:
+        monkeypatch.setattr(link, "send_raw_frame", enqueue)
+        read = link.read_dflash_spc64k if size == 65536 else link.read_dflash_32k
+        actual = read()
+        assert actual == expected
+        assert not bus.frames
+        assert requests[drop_zero] >= 3
+        assert requests[drop_mid] >= 4
+        assert requests[late_dup] >= 3
 
 
 @pytest.mark.parametrize("delay", [0.016, 3.06, 3.2, 3.4, 3.6])

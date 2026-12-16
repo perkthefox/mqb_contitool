@@ -186,7 +186,7 @@ class ClusterCanPanel(QWidget):
         services = self.services()
         port = self.conn.port
         iface = self.conn.interface or "slcan"
-        via_gw = self.via_gateway
+        via_gw = bool(self.via_gateway or (iface == "dpdu" and not self._kombi_mode))
         existing = self._active_cluster_link(port or None, iface or None)
         if existing is not None and existing.via_gateway == via_gw:
             return existing, port, iface, via_gw
@@ -194,7 +194,9 @@ class ClusterCanPanel(QWidget):
             return None
         if not _qt_valid(self):
             return None
-        return None, self.conn.port, self.conn.interface or "slcan", self.via_gateway
+        eff_iface = self.conn.interface or "slcan"
+        eff_via_gw = bool(self.via_gateway or (eff_iface == "dpdu" and not self._kombi_mode))
+        return None, self.conn.port, eff_iface, eff_via_gw
 
     def _set_status(self, text: str, tone: str = "info") -> None:
         self._last_msg = text

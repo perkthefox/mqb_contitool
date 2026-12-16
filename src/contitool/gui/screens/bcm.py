@@ -179,6 +179,7 @@ class BcmScreen(UnitScreen):
         self._profile_override: str = ""  # "", "ea_0511", "dd_0273"
         self._ika_hex: str = ""
         self._gfa_hex: str = ""
+        self._gfa_virgin: bool = False
         self._k_ffb_hex: str = ""
         self._last_report_path: str = ""
         self._cluster_material: dict[str, Any] | None = None
@@ -248,6 +249,7 @@ class BcmScreen(UnitScreen):
         self._dtcs = None
         self._ika_hex = ""
         self._gfa_hex = ""
+        self._gfa_virgin = False
         self._k_ffb_hex = ""
         self._last_report_path = ""
         self._profile_override = ""
@@ -676,6 +678,8 @@ class BcmScreen(UnitScreen):
             st_txt, st_tone = tr("ui.bcm.safe_cp_03de_cp_cnt", cp_cnt=cp_cnt), "err"
         elif self._ika_hex and self._gfa_hex:
             st_txt, st_tone = tr("ui.bcm.ika_gfa_read"), "ok"
+        elif self._ika_hex and self._gfa_virgin:
+            st_txt, st_tone = tr("ui.bcm.virgin_ika_read"), "warn"
         elif self._gfa_hex:
             st_txt, st_tone = tr("ui.bcm.gfa_read"), "info"
         else:
@@ -702,13 +706,17 @@ class BcmScreen(UnitScreen):
         self.ed_read_gfa.setFont(mono_font(12))
         self.ed_read_gfa.setReadOnly(True)
         self.ed_read_gfa.setCursorPosition(0)
-        self.ed_read_gfa.setPlaceholderText(tr("ui.bcm.click_read_ika_gfa_gfa_only"))
+        self.ed_read_gfa.setPlaceholderText(
+            tr("ui.bcm.gfa_not_programmed_virgin")
+            if self._gfa_virgin and not self._gfa_hex
+            else tr("ui.bcm.click_read_ika_gfa_gfa_only")
+        )
         btn_cp_gfa = copy_button(slot=lambda: self._copy_hex(self.ed_read_gfa.text(), "GFA"))
         c_gfa, _ = field_box(
             tr("ui.bcm.vehicle_group_key_gfa_16_b_did"),
             self.ed_read_gfa,
-            badge_text="16 B" if self._gfa_hex else "",
-            badge_tone="ok" if self._gfa_hex else "muted",
+            badge_text="16 B" if self._gfa_hex else ("VIRGIN" if self._gfa_virgin else ""),
+            badge_tone="ok" if self._gfa_hex else ("warn" if self._gfa_virgin else "muted"),
             trailing=(btn_cp_gfa,),
             tip=f"RAM AES GFA buf @ 0x{int(self._profile['gfa_aes_buf']):08X}",
         )
@@ -1514,12 +1522,15 @@ class BcmScreen(UnitScreen):
         if res.get("ika_hex"):
             self._ika_hex = str(res["ika_hex"])
             self._draft_cur_ika = self._ika_hex.upper()
+        self._gfa_virgin = bool(res.get("gfa_virgin"))
         if res.get("gfa_working_hex"):
             self._gfa_hex = str(res["gfa_working_hex"])
             if self._draft_new_gfa is None:
                 self._draft_new_gfa = self._gfa_hex.upper()
             if not self._ffb_drafts_dirty:
                 self._draft_ffb_gfa = self._gfa_hex.upper()
+        elif self._gfa_virgin:
+            self._gfa_hex = ""
         if res.get("k_ffb_hex"):
             self._k_ffb_hex = str(res["k_ffb_hex"])
             if not self._ffb_drafts_dirty and not self._kffb_manual_override and not self._has_active_kc_draft():
@@ -1637,12 +1648,15 @@ class BcmScreen(UnitScreen):
         if res.get("ika_hex"):
             self._ika_hex = str(res["ika_hex"])
             self._draft_cur_ika = self._ika_hex.upper()
+        self._gfa_virgin = bool(res.get("gfa_virgin"))
         if res.get("gfa_working_hex"):
             self._gfa_hex = str(res["gfa_working_hex"])
             if self._draft_new_gfa is None:
                 self._draft_new_gfa = self._gfa_hex.upper()
             if not self._ffb_drafts_dirty:
                 self._draft_ffb_gfa = self._gfa_hex.upper()
+        elif self._gfa_virgin:
+            self._gfa_hex = ""
         if res.get("k_ffb_hex"):
             self._k_ffb_hex = str(res["k_ffb_hex"])
             if not self._ffb_drafts_dirty and not self._kffb_manual_override and not self._has_active_kc_draft():

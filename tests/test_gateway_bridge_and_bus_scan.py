@@ -277,12 +277,17 @@ def test_fpke_memory_pages_check_the_selected_adapter_and_the_gateway_separately
 
     from contitool.gui.screens.fpke import FpkeScreen
 
-    def blocker(iface: str, via_gateway: bool, gateway_bridge: bool = True) -> str | None:
-        screen = SimpleNamespace(conn=SimpleNamespace(interface=iface), via_gateway=via_gateway,
-                                 gateway_bridge=gateway_bridge)
+    def blocker(iface: str, via_gateway: bool, gateway_bridge: bool = True, source: str = "can") -> str | None:
+        screen = SimpleNamespace(
+            conn=SimpleNamespace(interface=iface),
+            via_gateway=via_gateway,
+            gateway_bridge=gateway_bridge,
+            document=SimpleNamespace(source=source),
+        )
         return FpkeScreen._memory_blocker(screen)  # type: ignore[arg-type]
 
     assert blocker("slcan", False) is None and blocker("dpdu", False) == "adapter"
+    assert blocker("dpdu", False, source="disk") is None  # offline backup open: J533 auto-probed on run
     assert blocker("dpdu", True) is None and blocker("slcan", True) is None
     assert blocker("j2534", True) == "adapter"  # scanned with a VNCI, then J2534 selected
     assert blocker("slcan", True, gateway_bridge=False) == "gateway"  # SLCAN is fine, the gateway is not
@@ -447,32 +452,92 @@ def test_the_gateway_stream_is_not_fired_when_the_cluster_reports_another_profil
     assert "fired" not in seen and fake.ed_count == 0 and fake.vendor_level == 0
 
 
-def test_a_large_dataflash_rewrite_through_a_vnci_is_refused_before_anything_is_written(monkeypatch, tmp_path: Path) -> None:
+def test_vnci_restores_fpke_backup_with_smart_eel_and_allows_full_physical_recovery(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import struct
+
     from contitool.can import fpke as fpke_can
+    from contitool.core.fpke import (
+        analyze_fpke_dflash,
+        apply_fpke_dflash_edits,
+        normalize_fpke_dflash_for_faci,
+    )
+    from contitool.progress import OperationReporter
     from test_fpke import FakeFpkeBus
 
-    fake = FakeFpkeBus()
-    before = bytes(fake.dflash)
-    _vnci_behind_a_gateway(monkeypatch, fake)
-    blank_checks: list[Any] = []
-    monkeypatch.setattr(fpke_can, "fpke_read_dflash_blank_checked", lambda *a, **k: blank_checks.append(k))
-    monkeypatch.setattr(fpke_can, "FPKE_SLOW_ADAPTER_MAX_BLOCKS", 8)  # this diff makes 34 block jobs
-    cand = bytearray(before)
-    for off in range(0x8000, 0x8000 + 64 * 136, 64):
-        cand[off] ^= 0x01
-    with pytest.raises(RuntimeError, match="VAS 6154"):
-        fpke_can.can_fpke_write_dflash(
-            "VAS6154", bytes(cand), interface="dpdu", session_dir=tmp_path / "w", wake_seconds=0.0,
-            full_rewrite=True, allow_foreign=True, reset_after=False,
-            via_gateway=True, gateway_bridge=True, gateway_channel=0,
-        )
-    assert bytes(fake.dflash) == before
-    assert not blank_checks  # refused from the backup read alone, before the 64 KB blank-check
     set_lang("en")
+    fake = FakeFpkeBus()
+    orig_backup = apply_fpke_dflash_edits(bytes(fake.dflash), odometer_km=12_340)
+
+    # Simulate cluster running in vehicle: EEL ring rotates + VIN/mileage changed
+    mutated = apply_fpke_dflash_edits(orig_backup, odometer_km=55_124, vin="TESTVIN9999999999")
+    for step in range(1, 16):
+        mutated = apply_fpke_dflash_edits(mutated, odometer_km=55_124 + step * 2)
+    clean_mut, mask_mut = normalize_fpke_dflash_for_faci(mutated)
+    fake.dflash = bytearray(clean_mut)
+    fake.faci_mask = bytearray(mask_mut)
+
+    seen = _vnci_behind_a_gateway(monkeypatch, fake)
+    monkeypatch.setattr(
+        fpke_can,
+        "_auto_detect_j533_gateway_for_fpke",
+        lambda *a, **k: (True, True),
+    )
+
+    # 1. Restoring original backup over VNCI even with via_gateway=False (offline-opened backup) auto-detects J533
+    #    and uses Smart EEL Restore (0 active-VB erases) instead of rewriting all rotated ring blocks.
+    res_smart = fpke_can.can_fpke_write_dflash(
+        "VAS6154",
+        orig_backup,
+        interface="dpdu",
+        session_dir=tmp_path / "smart_restore",
+        wake_seconds=0.0,
+        full_rewrite=True,
+        reset_after=False,
+        via_gateway=False,
+        gateway_bridge=False,
+    )
+    assert seen.get("fired") and res_smart["via_gateway"] is True and res_smart["gateway_bridged"] is True
+    assert res_smart["mode"] == "smart_eel_append"
+    assert res_smart["blocks_written"] <= 10
+    restored_meta = analyze_fpke_dflash(bytes(fake.dflash))["metadata"]
+    orig_meta = analyze_fpke_dflash(orig_backup)["metadata"]
+    assert restored_meta["vin"] == orig_meta["vin"]
+    assert restored_meta["odometer_km"] == orig_meta["odometer_km"]
+
+    # 2. Full physical DataFlash recovery (> FPKE_SLOW_ADAPTER_MAX_BLOCKS) over VNCI is allowed with a warning
+    monkeypatch.setattr(fpke_can, "FPKE_SLOW_ADAPTER_MAX_BLOCKS", 8)
+    cand = bytearray(fake.dflash)
+    for off in range(0xE000, 0xE000 + 64 * 12, 64):
+        cand[off : off + 4] = b"\x12\x34\x56\x78"
+    warnings: list[str] = []
+    rep = OperationReporter(on_log=lambda entry: warnings.append(entry.message) if entry.level == "warning" else None)
+    res_full = fpke_can.can_fpke_write_dflash(
+        "VAS6154",
+        bytes(cand),
+        interface="dpdu",
+        session_dir=tmp_path / "full_rec",
+        wake_seconds=0.0,
+        full_rewrite=True,
+        allow_foreign=True,
+        reset_after=False,
+        via_gateway=True,
+        gateway_bridge=True,
+        gateway_channel=0,
+        reporter=rep,
+    )
+    assert res_full["mode"] == "full_blank_checked_diff"
+    assert res_full["blocks_written"] >= 12
+    assert bytes(fake.dflash)[0xE000 : 0xE000 + 64 * 12] == bytes(cand)[0xE000 : 0xE000 + 64 * 12]
+    assert sum("VAS 6154 / VNCI" in w and "blocks" in w for w in warnings) == 1
+
+    # 3. Non-D-PDU slow interfaces (j2534) remain guarded above FPKE_SLOW_ADAPTER_MAX_BLOCKS
     with pytest.raises(RuntimeError, match="through adapter “j2534”") as other:
         fpke_can._refuse_slow_adapter_write("j2534", 9)
     assert "VAS 6154" not in str(other.value)
     fpke_can._refuse_slow_adapter_write("j2534", 8)
+    fpke_can._refuse_slow_adapter_write("dpdu", 10_000)
     fpke_can._refuse_slow_adapter_write("slcan", 10_000)
 
 

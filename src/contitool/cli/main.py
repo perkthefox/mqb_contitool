@@ -64,6 +64,7 @@ from contitool.can import (
     can_mrr_restore_swap_stock,
     can_mrr_set_swap_rsa_key,
     can_mrr_status,
+    can_mrr_stil_jump_fblv,
     can_mrr_swap_status,
     can_mrr_write_keys,
     can_read_eeprom,
@@ -1607,12 +1608,8 @@ def cmd_fpke(args: argparse.Namespace) -> int:
         return 0
 
     via_gw = bool(getattr(args, "via_gateway", False))
-    allowed_ifaces = (*FPKE_NATIVE_INTERFACES, "dpdu") if via_gw else FPKE_NATIVE_INTERFACES
+    allowed_ifaces = (*FPKE_NATIVE_INTERFACES, "dpdu")
     if args.interface not in allowed_ifaces:
-        if args.interface == "dpdu":
-            raise ValueError(
-                tr("cli.main.interface_dpdu_vas_6154_vnci_fpk_e")
-            )
         raise ValueError(
             tr(
                 "cli.main.fpk_e_instrument_cluster_only_supports_native",
@@ -2507,6 +2504,17 @@ def cmd_mrr(args: argparse.Namespace) -> int:
                 allow_mismatch=bool(getattr(args, "allow_mismatch", False)),
                 allow_unsigned=bool(getattr(args, "allow_unsigned", False)),
                 recovery_mode=bool(getattr(args, "recovery", False)),
+                stil_recovery=bool(getattr(args, "stil_recovery", False)),
+                interface=args.interface,
+                via_gateway=via_gw,
+                sw_profile=sw_prof,
+                session_dir=s_dir,
+                reporter=rep,
+            )
+        elif action == "stil-to-fblv":
+            s_dir = default_session_dir(base_out, "mrr_stil")
+            res = can_mrr_stil_jump_fblv(
+                port,
                 interface=args.interface,
                 via_gateway=via_gw,
                 sw_profile=sw_prof,
@@ -3799,6 +3807,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "write-keys",
             "read-mem",
             "flash-frf",
+            "stil-to-fblv",
             "cp-off",
             "cp-restore",
             "swap-on",
@@ -3838,6 +3847,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_mrr.add_argument("--allow-mismatch", action="store_true", help=tr("cli.main.allow_cross_flashing_different_part_number_same"))
     p_mrr.add_argument("--allow-unsigned", action="store_true", help=tr("cli.main.mrr_allow_unsigned_odx_help"))
     p_mrr.add_argument("--recovery", action="store_true", help=tr("cli.main.bootloader_recovery_mode_fblv_if_application"))
+    p_mrr.add_argument("--stil-recovery", action="store_true", help=tr("cli.main.mrr_stil_recovery_help"))
     p_mrr.add_argument("--restore-stock", action="store_true", help=tr("cli.main.restore_stock_cp_swap_check_patch_cp"))
     p_mrr.add_argument("--key", help=tr("cli.main.mrr_rsa_key_path_help"))
     p_mrr.add_argument("--generate-key", help=tr("cli.main.mrr_generate_rsa_key_help"))

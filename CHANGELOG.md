@@ -1,5 +1,28 @@
 # Changelog / История изменений
 
+## 2.3.0-rc36 — 2026-12-16
+
+> [!IMPORTANT]
+> **RC36** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC36** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC35
+
+- **Защита от сбоя на `40%` и затирания DataFlash при записи `17 Kombi VDD` на автомобиле.** Перед вызовом `2E FD E3` на всех адаптерах (`slcan`, `canhacker`, `j2534`, `dpdu`) добавлена проверка предусловий `UDS 0x2E` (`RPM = 0`, `0 км/ч`) и безопасная zero-wear проверка активности драйвера `EEL` (`KL15 = ON`) на `EEL 0x0001`: при выключенном зажигании (`7F 3D 10`), просадке питания (`7F 3D 72`) или заведённом двигателе (`7F 2E 22`) операция останавливается **до** очистки `EEL 0x0063..0x006B`. Для аппаратного ISO-TP (`D-PDU` / `J2534`) удерживается единая `uds_session()` с окном ожидания `35 с` на компакцию секторов (`0x78`) и прозрачным автовосстановлением сессии / `SL 7`.
+- **Запись и восстановление бэкапов DataFlash `17 FPK_E` через `VNCI / VAS 6154 (D-PDU)` в автомобиле.** Снята блокировка на запись `Dflash.bin` по `D-PDU` для открытых с диска бэкапов: при запуске записи или чтения автоматически проверяется наличие шлюза `19 J533` (`0x710/0x77A`) и поднимается `J533` RAM-bridge для потоковой работы на уровне 8.
+- **Аварийное восстановление радаров `13 ACC` Bosch MRR (`3Q0 / 3QF / 5Q0 / 5QF`) через `STIL 5.6` и прошивка `.frf` / `.odx` (#372).** Добавлен перехват холодного старта Bosch `STIL 5.6` (`0x7A2/0x7A3`) с переходом в штатный `VAG FBLv` (`0x757/0x7C1`), а также распаковка и прошивка заводских контейнеров `.frf` / `.odx` по UDS (`34 / 36 / 37`) с проверкой подписи (`31 01 02 02` / `FF 01`).
+- **Исправление чтения `IKA` на Gen1 и поддержка Virgin `09 BCM` (`7F 80 01 35`).** Исправлены смещения рабочего буфера персонализированного `IKA` на прошивках Gen1 (`0112`, `0137`, `0175`), добавлено ожидание перезагрузки NvM после `11 01` HardReset и корректная обработка новых/чистых блоков Virgin `09 BCM` (`GFA = 00*16`, `7F 80 01 35`) без ложного таймаута `Crypto Job 3`.
+- **Повышенная надёжность CAN / SLCAN / CAN Hacker и чтения `2B ELV`.** Добавлены очистка приёмных буферов и ресинхронизация адаптера при потере кадров, адаптивные таймауты и точечный повтор чтения пропущенных чанков 64 КБ DataFlash на `2B ELV` (`SPC560D` / `78K0R`).
+
+### 🇬🇧 Changes since RC35
+
+- **In-Vehicle `17 Kombi VDD` `40%` DataFlash Wipe Prevention & `D-PDU` / `J2534` Resilience.** Added pre-`2E FD E3` `UDS 0x2E` standstill checks (`RPM = 0`, `0 km/h`) and a non-destructive zero-wear `EEL` readiness check (`KL15 = ON`) on `EEL 0x0001` across all adapters (`slcan`, `canhacker`, `j2534`, `dpdu`), aborting **before** `EEL 0x0063..0x006B` is touched if ignition is OFF (`7F 3D 10`), battery voltage is out of range (`7F 3D 72`), or the engine is running (`7F 2E 22`). Gateway sessions now keep hardware `uds_session()` open with a `35 s` `0x78` sector-compaction window and automatic `10 60` / `SL 7` recovery.
+- **In-Vehicle `17 FPK_E` DataFlash Backup Restore Over `VNCI / VAS 6154 (D-PDU)`.** Enabled writing offline `Dflash.bin` backups over `D-PDU` with automatic `19 J533` gateway discovery (`0x710/0x77A`) and `J533` RAM-bridge activation for Level-8 block streaming.
+- **Bosch `STIL 5.6` Cold-Boot Unbrick & `.frf` / `.odx` Flashing for `13 ACC` MRR Radars (`3Q0 / 3QF / 5Q0 / 5QF`, #372).** Added cold-boot `STIL 5.6` (`0x7A2/0x7A3`) handover into `VAG FBLv` (`0x757/0x7C1`) plus `.frf` / `.odx` extraction and UDS `34 / 36 / 37` flashing with `31 01 02 02` / `FF 01` verification.
+- **Gen1 `09 BCM` Personalized `IKA` Offset Fix & Virgin BCM (`7F 80 01 35`) Support.** Fixed `ika_working_addr` offsets on Gen1 firmwares (`0112`, `0137`, `0175`), added post-`11 01` NvM reload stabilization, and handled Virgin `09 BCM` units (`GFA = 00*16`, `7F 80 01 35`) cleanly without `Crypto Job 3` timeout errors.
+- **Hardened CAN / SLCAN / CAN Hacker Transport & `2B ELV` 64 KiB Read Recovery.** Added adapter buffer flush/resync, adaptive response timeouts, and targeted per-chunk retries during `2B ELV` (`SPC560D` / `78K0R`) DataFlash reads.
+
 ## 2.3.0-rc35 — 2026-12-16
 
 > [!IMPORTANT]

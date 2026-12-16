@@ -2187,7 +2187,51 @@ def _managed_fpke_link(
             sw_profile=norm_sw,
         ) as link:
             link._fallback_sw_profile = norm_fb
-            yield link
+            uds_fn = getattr(link, "uds_session", None)
+            use_hw = callable(uds_fn) and (via_gateway or _link_uses_hw_uds(link))
+            with (uds_fn() if use_hw else contextlib.nullcontext()):
+                yield link
+
+
+def _auto_detect_j533_gateway_for_fpke(
+    port: str,
+    *,
+    interface: str,
+    bus: Any | None = None,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> tuple[bool, bool] | None:
+    """Probe `0x710 -> 0x77A` for a `19 J533` gateway when an FPK_E operation starts over `dpdu` without a prior bus scan."""
+    from contitool.can.bridge import bridge_bus_ok
+    from contitool.can.ecus import _build_gateway_ecu, _probe_uds_1003
+
+    close_active_fpke_link()
+    try:
+        with J533CanLink(port, interface=interface, bus=bus) as gw_link:
+            gw_ok, gw_fbl = _probe_uds_1003(gw_link, 0x710, 0x77A, timeout=0.45 if bus is not None else 0.8)
+            if not gw_ok:
+                return None
+            gateway = _build_gateway_ecu(gw_link, gw_fbl, reporter)
+            adapter_ok = (
+                bridge_bus_ok(interface, gw_link.bus)
+                if (bus is None or hasattr(gw_link.bus, "every_id_raw"))
+                else True
+            )
+            bridge_ok = (gateway.unsupported is None) and (not gateway.in_fbl) and adapter_ok
+            reporter.info(
+                tr(
+                    "can.ecus.found_gateway_19_part_number_sw_version",
+                    part_number=gateway.part_number,
+                    sw_version=(
+                        tr("can.ecus.sw_sw_version", sw_version=gateway.sw_version) if gateway.sw_version else ""
+                    ),
+                    in_fbl=(tr("can.ecus.fbl_bootloader") if gateway.in_fbl else ""),
+                )
+            )
+            if gateway.unsupported:
+                reporter.warning(gateway.unsupported)
+            return True, bridge_ok
+    except Exception:
+        return None
 
 
 @contextlib.contextmanager
@@ -2209,7 +2253,8 @@ def _managed_fpke_session(
     """Open an FPK_E CAN session over either direct CAN or a J533 gateway (with automatic Level-2 RAM-Bridge).
 
     Yields `(link, bridged)`:
-      - `via_gateway=False`: behaves identically to `_managed_fpke_link` (`bridged=False`).
+      - `via_gateway=False`: behaves identically to `_managed_fpke_link` (`bridged=False`), except on `dpdu`
+        (VAS 6154 / VNCI) where `19 J533` (`0x710 -> 0x77A`) is auto-probed so offline-opened backups work directly.
       - `via_gateway=True, needs_level8=False`: pure UDS `0x714/0x77E` through the gateway (`bridged=False`).
       - `via_gateway=True, needs_level8=True`: first checks if vendor level 8 is already open over normal UDS
         through the gateway; if so, runs directly over UDS without disrupting the gateway (`bridged=False`).
@@ -2222,6 +2267,17 @@ def _managed_fpke_session(
         if (fallback_sw_profile and fallback_sw_profile.strip().lower() in FPKE_PROFILES)
         else None
     )
+    if not via_gateway and interface == "dpdu" and (bus is None or hasattr(bus, "every_id_raw")):
+        detected_gw = _auto_detect_j533_gateway_for_fpke(
+            port,
+            interface=interface,
+            bus=bus,
+            reporter=reporter,
+        )
+        if detected_gw is not None:
+            via_gateway, detected_bridge = detected_gw
+            gateway_bridge = bool(gateway_bridge or detected_bridge)
+            gateway_channel = int(gateway_channel or 0)
     if not via_gateway:
         with _managed_fpke_link(
             port,
@@ -2393,19 +2449,40 @@ def _reenter_session_1060(link: FpkeCanLink) -> None:
                 kombi_authenticate_fd11(link, sl7_key, level=7, allow_virgin_fallback=True)
 
 
+def _link_uses_hw_uds(link: Any) -> bool:
+    if bool(getattr(link, "_hw_uds", False)):
+        return True
+    fn = getattr(link, "_needs_hw_uds", None)
+    return bool(fn()) if callable(fn) else False
+
+
 def fpke_read_memory_0x23(link: FpkeCanLink, address: int, size: int, *, timeout: float = 4.0) -> bytes:
     """Read `size` bytes at `address` via UDS `23 44 <addr:4BE> <size:4BE>`, verifying SID `0x63` and exact length."""
     req = b"\x23\x44" + address.to_bytes(4, "big") + size.to_bytes(4, "big")
-    try:
-        resp = link.request_uds(req, 0x63, timeout=timeout)
-    except UdsNegativeResponse as exc:
-        if exc.nrc != 0x7F:
-            raise
+    eff_timeout = (
+        max(float(timeout), 35.0)
+        if ((address & 0xFFFF0000) == 0xEF000000 and _link_uses_hw_uds(link))
+        else float(timeout)
+    )
+    reauthed = False
+    busy_retries = 0
+    while True:
         try:
-            _reenter_session_1060(link)
-        except Exception:
-            raise exc from None
-        resp = link.request_uds(req, 0x63, timeout=timeout)
+            resp = link.request_uds(req, 0x63, timeout=eff_timeout)
+            break
+        except UdsNegativeResponse as exc:
+            if exc.nrc == 0x21 and busy_retries < 3:
+                busy_retries += 1
+                time.sleep(0.25 * busy_retries)
+                continue
+            if exc.nrc in (0x7E, 0x7F) and not reauthed:
+                reauthed = True
+                try:
+                    _reenter_session_1060(link)
+                except Exception:
+                    raise exc from None
+                continue
+            raise
     data = resp[1:]
     if len(data) != size:
         raise RuntimeError(f"Short UDS 0x23 memory read at 0x{address:08X}: got {len(data)} != {size} bytes")
@@ -2413,18 +2490,32 @@ def fpke_read_memory_0x23(link: FpkeCanLink, address: int, size: int, *, timeout
 
 
 def fpke_write_memory_0x3d(link: FpkeCanLink, address: int, data: bytes, *, timeout: float = 6.0) -> None:
-    """Write `data` to RAM `address` via UDS `3D 44 <addr:4BE> <len:4BE> <data>`."""
+    """Write `data` to RAM/EEL `address` via UDS `3D 44 <addr:4BE> <len:4BE> <data>`."""
     req = b"\x3d\x44" + address.to_bytes(4, "big") + len(data).to_bytes(4, "big") + bytes(data)
-    try:
-        link.request_uds(req, 0x7D, timeout=timeout)
-    except UdsNegativeResponse as exc:
-        if exc.nrc != 0x7F:
-            raise
+    eff_timeout = (
+        max(float(timeout), 35.0)
+        if ((address & 0xFFFF0000) == 0xEF000000 and _link_uses_hw_uds(link))
+        else float(timeout)
+    )
+    reauthed = False
+    busy_retries = 0
+    while True:
         try:
-            _reenter_session_1060(link)
-        except Exception:
-            raise exc from None
-        link.request_uds(req, 0x7D, timeout=timeout)
+            link.request_uds(req, 0x7D, timeout=eff_timeout)
+            return
+        except UdsNegativeResponse as exc:
+            if exc.nrc == 0x21 and busy_retries < 3:
+                busy_retries += 1
+                time.sleep(0.35 * busy_retries)
+                continue
+            if exc.nrc in (0x7E, 0x7F) and not reauthed:
+                reauthed = True
+                try:
+                    _reenter_session_1060(link)
+                except Exception:
+                    raise exc from None
+                continue
+            raise
 
 
 def fpke_idauth(link: FpkeCanLink, idcode_16b: bytes) -> bytes:
@@ -3894,7 +3985,7 @@ def can_fpke_full_read(
                 "timestamp_utc": datetime.now(timezone.utc).isoformat(),
                 "port": port,
                 "interface": interface,
-                "via_gateway": bool(via_gateway),
+                "via_gateway": bool(via_gateway or bridged or link.via_gateway),
                 "gateway_bridged": bool(bridged),
                 "frame_delay_s": frame_delay,
                 "can_only": True,
@@ -4112,7 +4203,7 @@ def can_fpke_read_region(
                 "timestamp_utc": datetime.now(timezone.utc).isoformat(),
                 "port": port,
                 "interface": interface,
-                "via_gateway": bool(via_gateway),
+                "via_gateway": bool(via_gateway or bridged or link.via_gateway),
                 "gateway_bridged": bool(bridged),
                 "mode": mode,
                 "can_only": True,
@@ -5356,18 +5447,28 @@ def _build_faci_block_jobs(
     return [job for _, job in tagged_jobs]
 
 
-def _refuse_slow_adapter_write(interface: str, blocks: int) -> None:
-    """Refuse a DataFlash write of more than `FPKE_SLOW_ADAPTER_MAX_BLOCKS` blocks over a non-native adapter.
+def _refuse_slow_adapter_write(
+    interface: str,
+    blocks: int,
+    *,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> None:
+    """Guard DataFlash writes of more than `FPKE_SLOW_ADAPTER_MAX_BLOCKS` blocks over non-native adapters.
 
-    Called before anything is written. A VAS 6154 sends one frame per 3-7 ms: a rewrite this large runs for minutes,
-    and a VCI that drops mid-list leaves the cluster with part of the diff."""
+    VAS 6154 / VNCI (`dpdu`) behind the J533 RAM-bridge is permitted for full backup / recovery writes (logging a
+    power-stability notice above `FPKE_SLOW_ADAPTER_MAX_BLOCKS`), while unsupported slow non-D-PDU interfaces remain
+    capped before any flash block is touched."""
     if interface in FPKE_NATIVE_INTERFACES or blocks <= FPKE_SLOW_ADAPTER_MAX_BLOCKS:
         return
-    adapter_label = (
-        tr("can.fpke.vas_6154_vnci")
-        if interface == 'dpdu'
-        else tr("can.fpke.adapter_interface", interface=interface)
-    )
+    if interface == "dpdu":
+        reporter.warning(
+            tr(
+                "can.fpke.large_dataflash_write_through_vnci_warning",
+                blocks=blocks,
+            )
+        )
+        return
+    adapter_label = tr("can.fpke.adapter_interface", interface=interface)
     raise RuntimeError(tr(
         "can.fpke.writing_blocks_dataflash_blocks_through_name_was",
         blocks=blocks,
@@ -5744,16 +5845,36 @@ def can_fpke_write_dflash(
             eel_updates = extract_fpke_eel_updates(ref_base, cand_bytes, eff_cflash)
             ref_clean_df, ref_mask = normalize_fpke_dflash_for_faci(ref_base, eff_cflash)
             cand_clean_df, cand_mask = normalize_fpke_dflash_for_faci(cand_bytes, eff_cflash)
-            can_smart_append_without_base = False
-            if base_bytes is None and not full_rewrite and eel_updates:
+            can_smart_restore_pool = False
+            if base_bytes is None and not allow_foreign:
                 cand_lay = fpke_eel_layout(eff_cflash, cand_bytes)
-                if cand_lay["base"] == lay["base"] and cand_lay["vb"] == vb_sz and cand_lay["n_vb"] == n_vb and cand_lay["ids"] == lay["ids"]:
-                    _, live_latest_ids = eel_parse_pool(lay, ref_clean_df, ref_mask)
-                    _, cand_latest_ids = eel_parse_pool(cand_lay, cand_clean_df, cand_mask)
-                    if live_latest_ids and set(live_latest_ids).issubset(set(cand_latest_ids)):
-                        can_smart_append_without_base = True
+                if (
+                    cand_lay["base"] == lay["base"]
+                    and cand_lay["vb"] == vb_sz
+                    and cand_lay["n_vb"] == n_vb
+                    and cand_lay["ids"] == lay["ids"]
+                    and ref_clean_df[: lay["base"]] == cand_clean_df[: lay["base"]]
+                    and ref_mask[: lay["base"]] == cand_mask[: lay["base"]]
+                ):
+                    live_blocks_est, live_latest_ids = eel_parse_pool(lay, ref_clean_df, ref_mask)
+                    cand_blocks_est, cand_latest_ids = eel_parse_pool(cand_lay, cand_clean_df, cand_mask)
+                    if (
+                        any(b["state"] == "active" for b in live_blocks_est)
+                        and any(b["state"] == "active" for b in cand_blocks_est)
+                        and live_latest_ids
+                        and set(live_latest_ids).issubset(set(cand_latest_ids))
+                    ):
+                        can_smart_restore_pool = True
+            # Over D-PDU (VAS 6154 / VNCI), restoring a saved backup onto a cluster whose active EEL ring rotated
+            # otherwise rewrites hundreds of rotated VB blocks for minutes; when the live EEL pool is healthy and
+            # carries no extra IDs, smart EEL append + tail update restores 100% of logical records & tail bytes
+            # in seconds without erasing existing active VBs.
+            allow_smart_mode = (not full_rewrite) or (
+                link.interface not in FPKE_NATIVE_INTERFACES and can_smart_restore_pool
+            )
+            can_smart_append_without_base = can_smart_restore_pool and bool(eel_updates)
             has_eel_append = (
-                (not full_rewrite)
+                allow_smart_mode
                 and bool(eel_updates)
                 and (
                     bool(change_summary.get("eel_pool_append_only") or change_summary.get("is_pure_eel_update"))
@@ -5761,10 +5882,12 @@ def can_fpke_write_dflash(
                 )
             )
             eel_pool_unchanged = (
-                (not full_rewrite)
+                allow_smart_mode
                 and (not eel_updates)
-                and ref_clean_df[:pool_end] == cand_clean_df[:pool_end]
-                and ref_mask[:pool_end] == cand_mask[:pool_end]
+                and (
+                    (ref_clean_df[:pool_end] == cand_clean_df[:pool_end] and ref_mask[:pool_end] == cand_mask[:pool_end])
+                    or can_smart_restore_pool
+                )
             )
             tail_diff_128_offsets = [
                 off
@@ -5775,8 +5898,13 @@ def can_fpke_write_dflash(
             use_smart_eel = has_eel_append and not tail_diff_128_offsets
             use_smart_tail = eel_pool_unchanged and bool(tail_diff_128_offsets)
             use_smart_both = has_eel_append and bool(tail_diff_128_offsets)
+            use_smart_noop = allow_smart_mode and can_smart_restore_pool and not eel_updates and not tail_diff_128_offsets
+            warned_large_vnci = False
 
-            if use_smart_eel or use_smart_tail or use_smart_both:
+            if use_smart_noop:
+                write_mode = "smart_eel_append"
+                block_jobs = []
+            elif use_smart_eel or use_smart_tail or use_smart_both:
                 if use_smart_both:
                     write_mode = "smart_eel_and_tail"
                 elif use_smart_eel:
@@ -5970,11 +6098,13 @@ def can_fpke_write_dflash(
             else:
                 write_mode = "full_blank_checked_diff"
                 target_clean_df, target_mask = normalize_fpke_dflash_for_faci(cand_bytes, eff_cflash)
-                # The CPU-read backup already tells how many blocks change: refuse before the 64 KB blank-check
+                # The CPU-read backup already tells how many blocks change: guard/warn before the 64 KB blank-check
                 est_clean_df, est_mask = normalize_fpke_dflash_for_faci(dflash_before_raw, eff_cflash)
-                _refuse_slow_adapter_write(link.interface, len(_build_faci_block_jobs(
+                est_job_cnt = len(_build_faci_block_jobs(
                     est_clean_df, est_mask, target_clean_df, target_mask, vb_size=vb_sz, pool_end=pool_end
-                )))
+                ))
+                _refuse_slow_adapter_write(link.interface, est_job_cnt, reporter=reporter)
+                warned_large_vnci = link.interface == "dpdu" and est_job_cnt > FPKE_SLOW_ADAPTER_MAX_BLOCKS
                 live_clean_df, live_mask = fpke_read_dflash_blank_checked(
                     link,
                     offset=0,
@@ -5993,7 +6123,11 @@ def can_fpke_write_dflash(
                     pool_end=pool_end,
                 )
 
-            _refuse_slow_adapter_write(link.interface, len(block_jobs))
+            _refuse_slow_adapter_write(
+                link.interface,
+                len(block_jobs),
+                reporter=NULL_REPORTER if warned_large_vnci else reporter,
+            )
 
             # Step 4: Uninterruptible FACI Erase/Program
             reporter.step(
@@ -6088,7 +6222,7 @@ def can_fpke_write_dflash(
 
             # Step 6: Immediate SWRESA hardware reset so R_EEL_Startup + NvM_ReadAll loads new records into RAM
             reset_info: dict[str, Any] | None = None
-            if reset_after and int(write_stats.get("blocks_written", 0)) > 0:
+            if reset_after and (int(write_stats.get("blocks_written", 0)) > 0 or full_rewrite):
                 reporter.step(
                     6,
                     total_steps,
@@ -6106,7 +6240,7 @@ def can_fpke_write_dflash(
                 "timestamp_utc": datetime.now(timezone.utc).isoformat(),
                 "port": port,
                 "interface": interface,
-                "via_gateway": bool(via_gateway),
+                "via_gateway": bool(via_gateway or bridged or link.via_gateway),
                 "gateway_bridged": bool(bridged),
                 "mode": write_mode,
                 "elapsed_s": elapsed_s,

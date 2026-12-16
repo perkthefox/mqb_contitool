@@ -248,6 +248,25 @@ def _pop_slcan_line(buf: bytearray) -> str | None:
     return line
 
 
+def _is_stm32_legacy_vcp(ser: Any) -> bool:
+    """True for `0483:5740` / ST `stmcdc.sys` VCP ports where Win32 `SetupComm(>= 64 KiB)` corrupts the ring buffer (#RC27)."""
+    port_name = getattr(ser, "port", None)
+    if not isinstance(port_name, str) or not port_name:
+        return False
+    with contextlib.suppress(Exception):
+        from serial.tools import list_ports
+
+        target = port_name.strip().lower()
+        for info in list_ports.comports():
+            if (info.device or "").strip().lower() == target:
+                if (info.vid, info.pid) == (0x0483, 0x5740):
+                    return True
+                meta = f"{info.description or ''} {info.manufacturer or ''}".lower()
+                if "stmicroelectronics" in meta:
+                    return True
+    return False
+
+
 def _tune_slcan_bus(bus: Any) -> None:
     """Replace python-can's byte-by-byte `serialPortOrig.read(1)` loop and enlarge Windows `usbser.sys` RX FIFO.
 
@@ -255,19 +274,29 @@ def _tune_slcan_bus(bus: Any) -> None:
     + `ClearCommError` + `GetOverlappedResult` kernel calls per 8-byte CAN frame (~70,000 IRPs/s during a 500 kbit/s
     RAM-Loader stream), capping Windows throughput around ~1,530 fps (~30 KB of a 64 KB block) and overflowing
     `usbser.sys`'s default 4 KB RX buffer even on a native USB-CDC CANable (`0x16D0:0x117E`). Reading `in_waiting`
-    bytes in one bulk `ReadFile` and enlarging `SetupComm` to 256 KB cuts Win32 syscalls >100x so 64 KB bursts arrive
-    with zero frame loss.
+    bytes in one bulk `ReadFile` and enlarging `SetupComm` to 256 KB (except on ST `0483:5740` `stmcdc.sys` where
+    `SetupComm >= 64 KiB` breaks the VCP driver) cuts Win32 syscalls >100x so 64 KB bursts arrive with zero frame loss.
     """
     ser = getattr(bus, "serialPortOrig", None)
     buf = getattr(bus, "_buffer", None)
     if ser is None or not callable(getattr(ser, "read", None)) or not isinstance(buf, bytearray):
         return
     set_buf = getattr(ser, "set_buffer_size", None)
-    if callable(set_buf):
+    if callable(set_buf) and not _is_stm32_legacy_vcp(ser):
         with contextlib.suppress(Exception):
             set_buf(rx_size=SLCAN_RX_BUFFER, tx_size=SLCAN_TX_BUFFER)
 
     from can.interfaces.slcan import error_check
+    term = getattr(bus, "LINE_TERMINATOR", b"\r")
+
+    # Clear latched Lawicel CAN RX FIFO / Data Overrun flags (`F\r`) and purge startup ACKs on real serial ports.
+    if isinstance(getattr(ser, "port", None), str) and ser.port and callable(getattr(ser, "reset_input_buffer", None)):
+        with contextlib.suppress(Exception):
+            if not getattr(bus, "_listen_only", False) and callable(getattr(ser, "write", None)):
+                ser.write(b"F" + term)
+                time.sleep(0.01)
+            ser.reset_input_buffer()
+            buf.clear()
 
     def _bulk_read(timeout: float | None) -> str | None:
         line = _pop_slcan_line(buf)
@@ -292,6 +321,54 @@ def _tune_slcan_bus(bus: Any) -> None:
 
     bus._read = _bulk_read
 
+    # Avoid pyserial's Windows `flush()` (`while out_waiting: sleep(0.05)`) which stalls back-to-back TX for 50 ms
+    # whenever usbser.sys has a packet in flight; overlapped `ser.write()` already waits for WriteFile completion.
+    # Also opportunistically drain pending RX bytes (`z\r` TX ACKs and incoming CAN frames) into `buf` during TX bursts
+    # so the STM32's tiny 1–2 KB USB-CDC IN buffer and Windows VCP RX ring never overflow while transmitting.
+    if callable(getattr(ser, "write", None)):
+        with contextlib.suppress(Exception):
+            if getattr(ser, "write_timeout", None) is None:
+                ser.write_timeout = FRAME_SEND_TIMEOUT
+
+        def _direct_write(string: str) -> None:
+            raw = string.encode("ascii") + term
+            with error_check("Could not write to serial device"):
+                waiting_pre = getattr(ser, "in_waiting", 0)
+                if isinstance(waiting_pre, int) and waiting_pre > 0:
+                    buf.extend(ser.read(waiting_pre))
+                written = ser.write(raw)
+                waiting_post = getattr(ser, "in_waiting", 0)
+                if isinstance(waiting_post, int) and waiting_post > 0:
+                    buf.extend(ser.read(waiting_post))
+            if isinstance(written, int) and written != len(raw):
+                err = can.CanOperationError(f"Incomplete SLCAN serial write ({written}/{len(raw)} B)")
+                err.delivery_uncertain = True  # type: ignore[attr-defined]
+                raise err
+
+        bus._write = _direct_write
+
+    # Guard python-can's `slcanBus._recv_internal` against BEL-aborted lines (`\x07`, e.g. `bad\x07` or `T1BFD8\x07`),
+    # corrupted hex digits, and truncated payloads (`len(data) != dlc`), discarding the corrupt single frame instead
+    # of crashing an entire flash backup with an uncaught ValueError / IndexError.
+    orig_recv_internal = getattr(bus, "_recv_internal", None)
+    line_queue = getattr(bus, "_queue", None)
+    if callable(orig_recv_internal) and line_queue is not None and callable(getattr(line_queue, "qsize", None)):
+
+        def _safe_recv_internal(timeout: float | None) -> tuple[Any, bool]:
+            string = line_queue.get_nowait() if line_queue.qsize() else bus._read(timeout)
+            if not string or not string.endswith("\r"):
+                return None, False
+            line_queue.put_nowait(string)
+            try:
+                msg, filtered = orig_recv_internal(0.0)
+            except (ValueError, IndexError, KeyError):
+                return None, False
+            if msg is not None and not getattr(msg, "is_remote_frame", False) and len(msg.data) != msg.dlc:
+                return None, False
+            return msg, filtered
+
+        bus._recv_internal = _safe_recv_internal
+
 
 # D-PDU: echoes kept on the bus between two trace writes, and `tx_echo` lines per link at most.
 ECHO_TRACE_QUEUE = 512
@@ -307,6 +384,7 @@ class J533CanLink:
     LOADER_TX_ID = 0x6F0
     LOADER_RX_ID = 0x6F1
     _untagged_read_interrupted = False
+    _rx_trace_suspended = 0
 
     @contextlib.contextmanager
     def _untagged_read(self) -> Iterator[None]:
@@ -745,8 +823,9 @@ class J533CanLink:
                 seq = (seq + 1) & 0x0F
                 offset += len(chunk)
                 sent += 1
-                if delay > 0 and offset < length:
-                    time.sleep(delay)
+                eff_delay = delay if delay > 0 else (0.00035 if getattr(self.bus, "serialPortOrig", None) is not None else 0.0)
+                if eff_delay > 0 and offset < length:
+                    time.sleep(eff_delay)
             if block_size and sent == block_size and offset < length:
                 block_size, st_min = self.receive_flow_control()
                 sent = 0  # BS applies to this block only. The sequence number spans the whole PDU.

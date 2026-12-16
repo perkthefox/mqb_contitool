@@ -35,6 +35,7 @@ from contitool.core.bcm import (
     BCM_NVM_FFB_SYNC_BASE_ID,
     BCM_UDS_RX_ID,
     BCM_UDS_TX_ID,
+    BCM_VIRGIN_IKA,
     BCM_WFS_RX_ID,
     BCM_WFS_TX_ID,
     BCM_XCP_DD_RX_ID,
@@ -1117,13 +1118,25 @@ def _hard_reset_and_wait_bcm(
                 link.drain_rx(max_frames=128, quick=True)
             if profile is not None:
                 job3_state_addr = int(profile["job3_state_addr"])
+                gfa_working_addr = int(profile.get("gfa_working_addr", 0))
+                ika_working_addr = int(profile.get("ika_working_addr", 0))
                 clean_deadline = time.monotonic() + (0.2 if fake_bus else 1.5)
                 while time.monotonic() < clean_deadline:
                     try:
                         link.xcp_connect(profile=profile, timeout=0.8)
                         st = link.xcp_read_memory(job3_state_addr, 17, timeout=0.8)
                         if len(st) == 17 and st[1:17] == bytes(16):
-                            break
+                            if fake_bus or (not gfa_working_addr and not ika_working_addr):
+                                break
+                            # Wait for the 21-tick Soft-SHE / NvM startup task to reload IKA & GFA into SRAM
+                            if gfa_working_addr:
+                                with contextlib.suppress(Exception):
+                                    if link.xcp_read_memory(gfa_working_addr, 7, timeout=0.8) != bytes(7):
+                                        break
+                            if ika_working_addr:
+                                with contextlib.suppress(Exception):
+                                    if link.xcp_read_memory(ika_working_addr, 7, timeout=0.8) != bytes(7):
+                                        break
                     except Exception:
                         pass
                     time.sleep(0.01 if fake_bus else 0.12)
@@ -1199,6 +1212,31 @@ def _backup_bcm_ffb_for_read(
     }
 
 
+def _request_wfs_80_01_with_settle_retry(
+    link: BcmCanLink,
+    pdu_80_01: bytes,
+    *,
+    timeout: float = 3.0,
+    max_attempts: int = 3,
+) -> bytes:
+    """Send WFS Ch 3 `80 01`, retrying transient `NRC 0x21`/`0x22`/`0x35`/`0x37` while NvM/Soft-SHE settles after reset."""
+    fake_bus = _is_in_memory_bus(link)
+    settle_delay = 0.01 if fake_bus else 0.35
+    attempts = max(1, int(max_attempts))
+    for attempt in range(attempts):
+        try:
+            return link.request_wfs(pdu_80_01, expected_first_byte=0xC0, timeout=timeout)
+        except UdsNegativeResponse as exc:
+            if exc.nrc not in (0x21, 0x22, 0x35, 0x37) or attempt + 1 >= attempts:
+                raise
+            time.sleep(settle_delay)
+            _enter_bcm_diagnostic_session(link, 0x01, timeout=1.2)
+            if not link.via_gateway:
+                link.send_komfort_wake_burst()
+            link.drain_rx(quick=True)
+    raise AssertionError("unreachable")
+
+
 def _restore_bcm_ffb_after_read(
     link: BcmCanLink,
     gfa_working: bytes,
@@ -1247,7 +1285,7 @@ def _restore_bcm_ffb_after_read(
     link.drain_rx(quick=True)
 
     pdu_80_01 = bcm_build_wfs_80_01(gfa_working, k_ffb)
-    resp1 = link.request_wfs(pdu_80_01, expected_first_byte=0xC0, timeout=3.0)
+    resp1 = _request_wfs_80_01_with_settle_retry(link, pdu_80_01, timeout=3.0)
     if resp1[:2] != b"\xc0\x01":
         reporter.warning(
             tr("can.bcm.k_ffb_restore_80_01_rejected_bcm", resp1=resp1.hex().upper())
@@ -1464,11 +1502,13 @@ def _read_bcm_job3_target_in_session(
     pdu_trigger = trigger_80_01_pdu if trigger_80_01_pdu is not None else (b"\x80\x01" + bytes(16))
     wfs_resp_hex = ""
     wfs_err = ""
+    wfs_last_nrc: int | None = None
     for wfs_attempt in range(2):
         try:
             wfs_resp = link.request_wfs(pdu_trigger, expected_first_byte=0xC0, timeout=3.5)
             wfs_resp_hex = wfs_resp.hex()
             wfs_err = ""
+            wfs_last_nrc = None
             break
         except TRANSPORT_ERRORS as exc:
             wfs_err = f"{type(exc).__name__}: {exc}"
@@ -1482,15 +1522,21 @@ def _read_bcm_job3_target_in_session(
             break
         except UdsNegativeResponse as exc:
             wfs_err = f"{type(exc).__name__}: {exc}"
-            if exc.nrc == 0x35 and trigger_80_01_pdu is None and wfs_attempt == 0:
-                with contextlib.suppress(Exception):
-                    cand_raw = link.xcp_read_memory(int(profile["gfa_aes_buf"]), 16, timeout=1.2)
-                    if len(cand_raw) == 16 and cand_raw not in (bytes(16), b"\xff" * 16):
-                        cand_gfa = bcm_gfa_raw_to_working(cand_raw)
-                        fb_k = getattr(link, "_bcm_fallback_k_ffb", None)
-                        cand_kffb = fb_k if (isinstance(fb_k, bytes) and len(fb_k) == 16) else (b"\x01" * 16)
-                        pdu_trigger = bcm_build_wfs_80_01(cand_gfa, cand_kffb)
-                        continue
+            wfs_last_nrc = exc.nrc
+            if wfs_attempt == 0 and exc.nrc in (0x21, 0x22, 0x35, 0x37):
+                if exc.nrc == 0x35 and trigger_80_01_pdu is None:
+                    with contextlib.suppress(Exception):
+                        cand_raw = link.xcp_read_memory(int(profile["gfa_aes_buf"]), 16, timeout=1.2)
+                        if len(cand_raw) == 16 and cand_raw not in (bytes(16), b"\xff" * 16):
+                            cand_gfa = bcm_gfa_raw_to_working(cand_raw)
+                            fb_k = getattr(link, "_bcm_fallback_k_ffb", None)
+                            cand_kffb = fb_k if (isinstance(fb_k, bytes) and len(fb_k) == 16) else (b"\x01" * 16)
+                            pdu_trigger = bcm_build_wfs_80_01(cand_gfa, cand_kffb)
+                if not link.via_gateway:
+                    link.send_komfort_wake_burst()
+                time.sleep(0.01 if _is_in_memory_bus(link) else 0.35)
+                link.drain_rx(quick=True)
+                continue
             break
         except Exception as exc:
             wfs_err = f"{type(exc).__name__}: {exc}"
@@ -1499,7 +1545,13 @@ def _read_bcm_job3_target_in_session(
         link.send_komfort_wake_burst()
 
     final_state = b""
-    poll_delays = (0.01,) if _is_in_memory_bus(link) else (0.05, 0.1, 0.2, 0.5, 1.0, 2.0)
+    if _is_in_memory_bus(link):
+        poll_delays: tuple[float, ...] = (0.01,)
+    elif wfs_last_nrc == 0x35:
+        # When WFS `80 01` returns `7F 80 01 35`, the firmware rejected before starting the scheduler (Virgin GFA == 00*16).
+        poll_delays = (0.05, 0.1)
+    else:
+        poll_delays = (0.05, 0.1, 0.2, 0.5, 1.0, 2.0)
     for delay in poll_delays:
         time.sleep(delay)
         try:
@@ -1539,7 +1591,7 @@ def _read_bcm_job3_target_in_session(
         if wfs_err:
             diag_parts.append(f"wfs_err={wfs_err}")
         diag_summary = ", ".join(diag_parts)
-        raise RuntimeError(
+        sched_err = RuntimeError(
             tr(
                 "can.bcm.crypto_job_3_scheduler_did_not_complete",
                 job3_state_addr=f'{job3_state_addr:08X}',
@@ -1547,6 +1599,9 @@ def _read_bcm_job3_target_in_session(
                 diag_summary=diag_summary,
             )
         )
+        sched_err._wfs_nrc = wfs_last_nrc  # type: ignore[attr-defined]
+        sched_err._template_sha256 = hashlib.sha256(ram_snapshot).hexdigest()  # type: ignore[attr-defined]
+        raise sched_err
 
     def _xcp_read_with_reconnect(addr: int, size: int) -> bytes:
         try:
@@ -1625,6 +1680,67 @@ def _persist_ffb_backup(
             )
 
 
+def _is_wfs_8001_gfa_unprogrammed_error(exc: BaseException) -> bool:
+    return getattr(exc, "_wfs_nrc", None) == 0x35 or "7f800135" in str(exc).lower()
+
+
+def _recover_virgin_bcm_keys_after_nrc35(
+    link: BcmCanLink,
+    profile: dict[str, Any],
+    *,
+    status_before: dict[str, Any] | None = None,
+    k_ffb_hex: str = "",
+    template_sha256: str = "",
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, str] | None:
+    """Resolve `IKA` cleanly when WFS `80 01` returns `7F 80 01 35` because `GFA` is Virgin / unprogrammed (`00*16`)."""
+    with contextlib.suppress(Exception):
+        link.xcp_connect(profile=profile, timeout=1.0)
+        gfa_aes_raw = link.xcp_read_memory(int(profile["gfa_aes_buf"]), 16, timeout=1.0)
+        if len(gfa_aes_raw) == 16 and gfa_aes_raw not in (bytes(16), b"\xff" * 16):
+            return None
+
+    ika_bytes: bytes | None = None
+    with contextlib.suppress(Exception):
+        raw_xcp_ika = link.xcp_read_memory(int(profile["ika_working_addr"]), 16, timeout=1.0)
+        if len(raw_xcp_ika) == 16 and raw_xcp_ika not in (bytes(16), b"\xff" * 16, b"\xeb" * 16):
+            ika_bytes = raw_xcp_ika
+
+    st = dict(status_before or {})
+    if ika_bytes is None and ("ika_virgin" not in st or st.get("ika_virgin") is None):
+        with contextlib.suppress(Exception):
+            st = _read_bcm_status_in_session(link, include_nvm_slots=False, profile=profile)
+    if ika_bytes is None:
+        ks_flags = st.get("ks_subfunc_flags")
+        if st.get("ika_virgin") is True or (isinstance(ks_flags, int) and (ks_flags & 0x01) == 0):
+            ika_bytes = BCM_VIRGIN_IKA
+    if ika_bytes is None:
+        return None
+
+    if not _hard_reset_and_wait_bcm(link, profile=profile):
+        reporter.warning(
+            tr("can.bcm.warning_09_bcm_did_not_confirm_hardreset")
+        )
+    clean_kffb = "" if k_ffb_hex in ("00" * 16, "ff" * 16) else k_ffb_hex
+    reporter.info(
+        tr(
+            "can.bcm.bcm_virgin_state_ika_read",
+            mask_key_hex=_mask_key_hex(ika_bytes),
+        )
+    )
+    return {
+        "ika_hex": ika_bytes.hex(),
+        "gfa_working_hex": "",
+        "gfa_raw_hex": "00" * 16,
+        "gfa_virgin": "true",
+        "k_ffb_hex": clean_kffb,
+        "last_round_key_hex": "",
+        "job3_output_hex": "",
+        "encrypted_ika_final_hex": "",
+        "template_sha256": template_sha256,
+    }
+
+
 def _read_bcm_keys_in_session(
     link: BcmCanLink,
     profile: dict[str, Any],
@@ -1644,6 +1760,7 @@ def _read_bcm_keys_in_session(
         _persist_ffb_backup(ffb_backup, output_dir=output_dir, reporter=reporter)
         _require_ffb_slots_backed_up(ffb_backup)
 
+    status_before = ffb_backup.get("status_before") or pre_status
     k_ffb_hex = ffb_backup["k_ffb"].hex() if len(ffb_backup.get("k_ffb") or b"") == 16 else ""
     ika_trigger_pdu: bytes | None = None
     pass1_gfa_working: bytes | None = None
@@ -1656,11 +1773,25 @@ def _read_bcm_keys_in_session(
         and len(ffb_backup.get("k_ffb") or b"") != 16
         and profile.get("ffb_nvm_key_addr")
     ):
-        kffb_pass = _read_bcm_job3_target_in_session(
-            link,
-            profile,
-            target_addr=int(profile["ffb_nvm_key_addr"]),
-        )
+        try:
+            kffb_pass = _read_bcm_job3_target_in_session(
+                link,
+                profile,
+                target_addr=int(profile["ffb_nvm_key_addr"]),
+            )
+        except RuntimeError as exc_p1:
+            if _is_wfs_8001_gfa_unprogrammed_error(exc_p1):
+                virgin_res = _recover_virgin_bcm_keys_after_nrc35(
+                    link,
+                    profile,
+                    status_before=status_before,
+                    k_ffb_hex=k_ffb_hex,
+                    template_sha256=str(getattr(exc_p1, "_template_sha256", "") or ""),
+                    reporter=reporter,
+                )
+                if virgin_res is not None:
+                    return virgin_res
+            raise
         ffb_backup["k_ffb"] = kffb_pass["plaintext_bytes"]
         k_ffb_hex = kffb_pass["plaintext_hex"]
         pass1_gfa_working = kffb_pass["gfa_working"]
@@ -1677,7 +1808,18 @@ def _read_bcm_keys_in_session(
             target_addr=int(profile["ika_working_addr"]),
             trigger_80_01_pdu=ika_trigger_pdu,
         )
-    except Exception:
+    except Exception as exc_ika:
+        if isinstance(exc_ika, RuntimeError) and _is_wfs_8001_gfa_unprogrammed_error(exc_ika):
+            virgin_res = _recover_virgin_bcm_keys_after_nrc35(
+                link,
+                profile,
+                status_before=status_before,
+                k_ffb_hex=k_ffb_hex,
+                template_sha256=str(getattr(exc_ika, "_template_sha256", "") or ""),
+                reporter=reporter,
+            )
+            if virgin_res is not None:
+                return virgin_res
         if preserve_ffb and len(ffb_backup.get("k_ffb") or b"") == 16:
             gfa_restore = pass1_gfa_working
             if gfa_restore is None:
@@ -1895,11 +2037,20 @@ def _read_bcm_gfa_in_session(
         and len(ffb_backup.get("k_ffb") or b"") != 16
         and profile.get("ffb_nvm_key_addr")
     ):
-        kffb_pass = _read_bcm_job3_target_in_session(
-            link,
-            profile,
-            target_addr=int(profile["ffb_nvm_key_addr"]),
-        )
+        try:
+            kffb_pass = _read_bcm_job3_target_in_session(
+                link,
+                profile,
+                target_addr=int(profile["ffb_nvm_key_addr"]),
+            )
+        except RuntimeError as exc_gfa_p1:
+            if _is_wfs_8001_gfa_unprogrammed_error(exc_gfa_p1):
+                with contextlib.suppress(Exception):
+                    _hard_reset_and_wait_bcm(link, profile=profile)
+                raise RuntimeError(
+                    tr("can.bcm.bcm_gfa_not_programmed_virgin", id=profile["id"])
+                ) from exc_gfa_p1
+            raise
         ffb_backup["k_ffb"] = kffb_pass["plaintext_bytes"]
         k_ffb_hex = kffb_pass["plaintext_hex"]
         _persist_ffb_backup(ffb_backup, output_dir=output_dir, reporter=reporter)
@@ -1934,9 +2085,13 @@ def _read_bcm_gfa_in_session(
     if not link.via_gateway:
         link.send_komfort_wake_burst()
     link.xcp_connect(profile=profile, timeout=1.2)
+    wfs_gfa_nrc: int | None = None
     try:
         wfs_resp = link.request_wfs(b"\x80\x01" + bytes(16), expected_first_byte=0xC0, timeout=3.5)
         wfs_resp_hex = wfs_resp.hex()
+    except UdsNegativeResponse as exc:
+        wfs_gfa_nrc = exc.nrc
+        wfs_resp_hex = repr(exc)
     except Exception as exc:
         wfs_resp_hex = repr(exc)
     time.sleep(0.01 if _is_in_memory_bus(link) else 0.05)
@@ -1944,6 +2099,10 @@ def _read_bcm_gfa_in_session(
     gfa_raw = link.xcp_read_memory(int(profile["gfa_aes_buf"]), 16, timeout=1.2)
     last_rk = link.xcp_read_memory(int(profile["last_round_key_addr"]), 16, timeout=1.2)
     if gfa_raw in (bytes(16), b"\xff" * 16):
+        if wfs_gfa_nrc == 0x35:
+            raise RuntimeError(
+                tr("can.bcm.bcm_gfa_not_programmed_virgin", id=profile["id"])
+            )
         raise RuntimeError(
             tr(
                 "can.bcm.gfa_buffer_0x_gfa_aes_buf_empty",
@@ -2720,7 +2879,7 @@ def can_bcm_adapt_ffb(
 
         def _run_wfs_80_01_02(cur_pdu_80_01: bytes) -> tuple[bytes, bytes, int, list[tuple[int, bytes]], bytes]:
             nonlocal norm_entries, eff_freq, pdu_80_02
-            r_80_01 = link.request_wfs(cur_pdu_80_01, expected_first_byte=0xC0, timeout=3.0)
+            r_80_01 = _request_wfs_80_01_with_settle_retry(link, cur_pdu_80_01, timeout=3.0)
             if r_80_01[:2] != b"\xc0\x01":
                 raise RuntimeError(
                     tr("can.bcm.bcm_rejected_80_01_received_r_80", r_80_01=r_80_01.hex().upper())

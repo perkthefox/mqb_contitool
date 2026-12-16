@@ -80,12 +80,14 @@ def run_full_read(screen: FpkeScreen) -> None:
         out_folder = Path(str(res.get("session_dir", sdir)))
         detected = detect_fpke_files([out_folder])
         screen.document.idauth_info = res.get("idauth")
+        eff_via_gw = bool(res.get("via_gateway", via_gw))
+        eff_gw_bridge = bool(res.get("gateway_bridged", gw_bridge)) or gw_bridge
         screen.open_from_files(
             detected,
             folder=out_folder,
             source="can",
-            via_gateway=via_gw,
-            gateway_bridge=gw_bridge,
+            via_gateway=eff_via_gw,
+            gateway_bridge=eff_gw_bridge,
             gateway_channel=gw_ch,
         )
 
@@ -139,12 +141,14 @@ def run_region_read(screen: FpkeScreen, mode: str, *, use_stream: bool = False) 
         detected = detect_fpke_files([out_folder])
         merged = dict(screen.document.files)
         merged.update(detected)
+        eff_via_gw = bool(res.get("via_gateway", via_gw))
+        eff_gw_bridge = bool(res.get("gateway_bridged", gw_bridge)) or gw_bridge
         screen.open_from_files(
             merged,
             folder=out_folder,
             source="can",
-            via_gateway=via_gw,
-            gateway_bridge=gw_bridge,
+            via_gateway=eff_via_gw,
+            gateway_bridge=eff_gw_bridge,
             gateway_channel=gw_ch,
         )
 
@@ -217,6 +221,10 @@ def adopt_written_session(
             screen.document.ident_items = merged_ident
         else:
             screen.document.ident_items = list(new_ident)
+    if "via_gateway" in res:
+        screen.document.via_gateway = bool(res["via_gateway"])
+    if res.get("gateway_bridged"):
+        screen.document.gateway_bridge = True
     screen.document.folder = out_folder
     screen.document.source = "can"
     screen.refresh()

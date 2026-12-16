@@ -205,6 +205,7 @@ from contitool.can.mrr import (
     can_mrr_restore_swap_stock,
     can_mrr_set_swap_rsa_key,
     can_mrr_status,
+    can_mrr_stil_jump_fblv,
     can_mrr_swap_status,
     can_mrr_write_keys,
 )
@@ -597,6 +598,7 @@ __all__ = [
     "can_mrr_restore_swap_stock",
     "can_mrr_set_swap_rsa_key",
     "can_mrr_status",
+    "can_mrr_stil_jump_fblv",
     "can_mrr_swap_status",
     "can_mrr_write_keys",
     "ELV_BRIDGE_RX_FILTER",

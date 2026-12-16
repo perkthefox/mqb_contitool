@@ -470,8 +470,8 @@ def test_issues_126_and_131_bcm_profiles_s_0112_and_ac_0137_static_layout() -> N
     assert s_prof["last_round_key_addr"] == 0x400066E8
     assert s_prof["last_round_key_addr"] - s_prof["gfa_aes_buf"] == 0x162
     assert s_prof["gfa_working_addr"] == 0x4000C46C
-    assert s_prof["ika_working_addr"] == 0x4000C47C
-    assert s_prof["common_key_addr"] == 0x4000C48C
+    assert s_prof["ika_working_addr"] == 0x4000C48C
+    assert s_prof["common_key_addr"] == 0x4000C49C
     assert s_prof["ffb_key_addr"] == 0x400078AE
     assert s_prof["ffb_nvm_key_addr"] == 0x400078AE
     assert s_prof["ffb_serials_addr"] == 0x400078BE
@@ -496,8 +496,8 @@ def test_issues_126_and_131_bcm_profiles_s_0112_and_ac_0137_static_layout() -> N
     assert ac_prof["last_round_key_addr"] == 0x40006F60
     assert ac_prof["last_round_key_addr"] - ac_prof["gfa_aes_buf"] == 0x162
     assert ac_prof["gfa_working_addr"] == 0x4000E4D8
-    assert ac_prof["ika_working_addr"] == 0x4000E4E8
-    assert ac_prof["common_key_addr"] == 0x4000E4F8
+    assert ac_prof["ika_working_addr"] == 0x4000E4F8
+    assert ac_prof["common_key_addr"] == 0x4000E508
     assert ac_prof["ffb_key_addr"] == 0x400084E8
     assert ac_prof["ffb_nvm_key_addr"] == 0x400084E8
     assert ac_prof["ffb_serials_addr"] == 0x400084F8
@@ -514,7 +514,7 @@ def test_issues_126_and_131_bcm_profiles_s_0112_and_ac_0137_static_layout() -> N
     assert ac_prof["queue_slots"] == 8
     assert ac_prof["queue_base_addr"] + ac_prof["queue_slots"] * 8 == ac_prof["current_queue_addr"]
 
-    for alias in ("s", "0112", "s_0112", "5Q0937084S", "5Q0937084N", "5Q0937084J", "5Q0937084E"):
+    for alias in ("s", "aa", "0112", "s_0112", "5Q0937084S", "5Q0937084N", "5Q0937084J", "5Q0937084E", "5Q0937084AA"):
         assert bcm_get_profile(alias)["id"] == "s_0112"
     for alias in (
         "ac",
@@ -1322,6 +1322,78 @@ def test_issue_215_bcm_automatic_session_report_logging_with_full_k_ffb_and_key_
     partial_txt = partial_reports[0].read_text(encoding="utf-8")
     assert "write_keys_partial" in partial_txt
     assert new_ika.hex().upper() in partial_txt
+
+
+def test_virgin_bcm_5q0937084aa_0112_read_keys_handles_wfs_8001_nrc35_cleanly(tmp_path: Path) -> None:
+    """Virgin 09 BCM (`5Q0937084AA` SW `0112`, `GFA = 00*16`, `DID 0x0440` `ika_virgin = True`, XCP guard active):
+    - `WFS 80 01` rejects immediately with `7F 80 01 35` (`NRC 0x35`) without running Crypto Job 3 (`job3_state` stays `0x03`).
+    - `can_bcm_read_keys` recovers `BCM_VIRGIN_IKA` (`03020304050607080807060504030201`), flags `gfa_virgin="true"`,
+      leaves `bus.ika` untouched, and does NOT fail with a Crypto Job 3 timeout.
+    - `can_bcm_read_gfa` raises a clear localized Virgin / unprogrammed-GFA error instead of a Job 3 timeout.
+    - `BcmScreen` populates `ed_read_ika` & `ed_write_cur_ika` with `BCM_VIRGIN_IKA`, marks `ed_read_gfa` as VIRGIN,
+      and does NOT pollute `ed_write_new_gfa` with `00*16`."""
+    from contitool.core.bcm import BCM_VIRGIN_IKA, BCM_XCP_RX_ID, BCM_XCP_TX_ID
+    from contitool.gui.app import create_window
+
+    class VirginGen1BcmBus(FakeBcmBus):
+        def __init__(self) -> None:
+            super().__init__(
+                profile_id="s_0112",
+                ika=BCM_VIRGIN_IKA,
+                gfa=b"\x00" * 16,
+                freq_code=0x03,
+            )
+            self.ika_virgin = True
+            self.cp_mismatch = 34
+            self._xcp_mta = 0
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:  # noqa: ARG002
+            # Real MPC5607B XCP memory-protection guard rejects direct SHORT_UPLOAD/UPLOAD of `ika_working_addr`
+            data = bytes(msg.data)
+            if msg.arbitration_id == BCM_XCP_TX_ID and len(data) >= 8 and data[0] == 0xF4:
+                addr = int.from_bytes(data[4:8], "big")
+                ika_addr = int(self.profile["ika_working_addr"])
+                if ika_addr <= addr < ika_addr + 16:
+                    self._enqueue_frame(BCM_XCP_RX_ID, b"\xfe\x22")
+                    return
+            super().send(msg, timeout=timeout)
+
+        def _handle_wfs(self, pdu: bytes) -> None:
+            if len(pdu) >= 2 and pdu[0] == 0x80 and pdu[1] == 0x01:
+                if self.gfa in (b"\x00" * 16, b"\xff" * 16):
+                    # Exact Virgin BCM firmware behavior: WFS 80 01 returns 7F 80 01 35 without running Job 3
+                    self._enqueue_isotp(BCM_WFS_RX_ID, b"\x7f\x80\x01\x35")
+                    return
+            super()._handle_wfs(pdu)
+
+    set_lang("ru")
+    vbus = VirginGen1BcmBus()
+    res_keys = can_bcm_read_keys("fake", interface="slcan", bus=vbus, out_root=tmp_path)
+    assert res_keys["ika_hex"] == BCM_VIRGIN_IKA.hex()
+    assert res_keys["gfa_virgin"] == "true"
+    assert res_keys["gfa_working_hex"] == ""
+    assert res_keys["gfa_raw_hex"] == "00" * 16
+    assert vbus.ika == BCM_VIRGIN_IKA  # NvM IKA untouched!
+
+    with pytest.raises(RuntimeError) as exc_gfa:
+        can_bcm_read_gfa("fake", interface="slcan", bus=vbus, out_root=tmp_path)
+    assert "VIRGIN" in str(exc_gfa.value).upper() or "00BD" in str(exc_gfa.value).upper()
+    assert "Crypto Job 3" not in str(exc_gfa.value)
+
+    app, win = create_window()
+    try:
+        win.bcm_screen.open_from_discovered(None)
+        scr = win.bcm_screen
+        scr._on_keys_read(res_keys)
+        app.processEvents()
+        assert scr.ed_read_ika.text() == BCM_VIRGIN_IKA.hex().upper()
+        assert scr.ed_write_cur_ika.text() == BCM_VIRGIN_IKA.hex().upper()
+        assert scr.ed_read_gfa.text() == ""
+        assert "VIRGIN" in scr.ed_read_gfa.placeholderText().upper() or "00BD" in scr.ed_read_gfa.placeholderText().upper()
+        assert scr.ed_write_new_gfa.text() == ""
+    finally:
+        win.close()
+
 
 
 

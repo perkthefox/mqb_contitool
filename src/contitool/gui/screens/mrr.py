@@ -44,6 +44,7 @@ from contitool.can.mrr import (
     can_mrr_restore_swap_stock,
     can_mrr_set_swap_rsa_key,
     can_mrr_status,
+    can_mrr_stil_jump_fblv,
     can_mrr_swap_status,
     can_mrr_write_keys,
 )
@@ -80,6 +81,7 @@ from contitool.core.mrr import (
     mrr_inspect_fblv_rsa_state,
     mrr_inspect_swap_rsa_check,
     mrr_inspect_swap_rsa_key,
+    mrr_is_stil_supported_part,
     mrr_parse_dflash_fee,
     mrr_patch_fblv_rsa_check,
     mrr_patch_swap_rsa_check,
@@ -388,6 +390,7 @@ class MrrFlashFrfDialog(Dialog):
         current_sw: str = "",
         warnings: list[str] | None = None,
         recovery_mode: bool = False,
+        stil_recovery: bool = False,
         via_gateway: bool = False,
         parent: QWidget | None = None,
     ) -> None:
@@ -426,7 +429,11 @@ class MrrFlashFrfDialog(Dialog):
         )
         self.body.addWidget(info_box)
 
-        if recovery_mode:
+        if stil_recovery:
+            stil_box = Callout("info")
+            stil_box.label.setText(tr("ui.mrr.bosch_stil_dialog_note"))
+            self.body.addWidget(stil_box)
+        elif recovery_mode:
             rec_box = Callout("info")
             rec_box.label.setText(
                 tr("ui.mrr.fblv_recovery_mode_application_passport_read")
@@ -509,6 +516,8 @@ class MrrScreen(UnitScreen):
         self._fblv_rsa: dict[str, Any] = {}
         self._key_file: Path | None = None
         self._offline_cflash_path: Path | None = None
+        self._frf_recovery_mode: bool = False
+        self._frf_stil_recovery: bool = False
         self._frf_allow_unsigned: bool = False
         self._dflash_fee: dict[str, Any] = {}
         self._sram_mirrors: dict[str, Any] = {}
@@ -584,6 +593,7 @@ class MrrScreen(UnitScreen):
         self._selected_frf: MrrFrfImage | None = None
         self._selected_frf_path: Path | None = None
         self._frf_recovery_mode = False
+        self._frf_stil_recovery = False
         self._frf_allow_unsigned = False
         self._last_frf_report: dict[str, Any] = {}
         self._dtcs = None
@@ -2529,13 +2539,19 @@ class MrrScreen(UnitScreen):
             tr("ui.mrr.standard_odis_programming_frf_odx_3q0_mpc5674k"),
         )
         frf = self._selected_frf
+        target_pn = (
+            (frf.part_number if frf is not None else "")
+            or str(self._passport.get("part_number") or self._passport.get("hw_part_number") or "")
+        )
+        stil_part_ok = mrr_is_stil_supported_part(target_pn, allow_unknown=True)
+        eff_recovery = bool(self._frf_recovery_mode or (self._frf_stil_recovery and stil_part_ok))
         hard_errs: list[str] = []
         soft_warns: list[str] = []
         if frf is not None:
             hard_errs, soft_warns = mrr_frf_compatibility(
                 frf,
                 self._passport,
-                recovery_mode=self._frf_recovery_mode,
+                recovery_mode=eff_recovery,
                 allow_unsigned=self._frf_allow_unsigned,
             )
             badge_txt = f"{frf.part_number} · {frf.sw_version} · {frf.mcu}"
@@ -2639,6 +2655,13 @@ class MrrScreen(UnitScreen):
         chk_rec.toggled.connect(self._on_frf_recovery_toggled)
         sec_frf.body.addWidget(chk_rec)
 
+        if stil_part_ok:
+            chk_stil = WrapCheckBox()
+            chk_stil.setText(tr("ui.mrr.bosch_stil_cold_boot_recovery_checkbox"))
+            chk_stil.setChecked(self._frf_stil_recovery)
+            chk_stil.toggled.connect(self._on_frf_stil_recovery_toggled)
+            sec_frf.body.addWidget(chk_stil)
+
         chk_unsigned = WrapCheckBox()
         chk_unsigned.setText(
             tr("ui.mrr.allow_unsigned_odx_requires_patched_fblv")
@@ -2650,6 +2673,16 @@ class MrrScreen(UnitScreen):
         if self._last_frf_report.get("complete"):
             sec_frf.body.addWidget(self._build_last_frf_summary(self._last_frf_report))
 
+        footer_btns: list[QPushButton] = []
+        if stil_part_ok:
+            btn_stil_jump = button(
+                tr("ui.mrr.jump_stil_to_fblv_btn"),
+                "GhostBtn",
+                slot=self.action_stil_jump_fblv,
+            )
+            self._register_can_btn(btn_stil_jump, needs_xcp=False)
+            footer_btns.append(btn_stil_jump)
+
         btn_flash = button(
             tr("ui.mrr.flash_frf_odx_f_over_uds"),
             "PrimaryBtn",
@@ -2659,7 +2692,8 @@ class MrrScreen(UnitScreen):
             btn_flash.setEnabled(False)
         else:
             self._register_can_btn(btn_flash, needs_xcp=False)
-        sec_frf.add_footer(btn_flash)
+        footer_btns.append(btn_flash)
+        sec_frf.add_footer(*footer_btns)
         return sec_frf
 
     def _build_last_frf_summary(self, rep: dict[str, Any]) -> QFrame:
@@ -3798,6 +3832,11 @@ class MrrScreen(UnitScreen):
         if self._key == "memory":
             self._render_page()
 
+    def _on_frf_stil_recovery_toggled(self, checked: bool) -> None:
+        self._frf_stil_recovery = bool(checked)
+        if self._key == "memory":
+            self._render_page()
+
     def _on_frf_allow_unsigned_toggled(self, checked: bool) -> None:
         self._frf_allow_unsigned = bool(checked)
         if self._key == "memory":
@@ -3856,6 +3895,71 @@ class MrrScreen(UnitScreen):
         if self._selected_frf is None:
             self.action_choose_frf()
 
+    def action_stil_jump_fblv(self) -> None:
+        if not ensure_ready(self.conn, self):
+            return
+        cur_pn = (
+            (self._selected_frf.part_number if self._selected_frf is not None else "")
+            or str(self._passport.get("part_number") or self._passport.get("hw_part_number") or "")
+        )
+        if not mrr_is_stil_supported_part(cur_pn, allow_unknown=True):
+            QMessageBox.warning(
+                self,
+                tr("ui.mrr.confirm_jump_stil_to_fblv_title"),
+                tr("can.mrr.stil_only_3q_5q", part_number=cur_pn or "unknown"),
+            )
+            return
+        if self._via_gateway:
+            QMessageBox.warning(
+                self,
+                tr("ui.mrr.confirm_jump_stil_to_fblv_title"),
+                tr("can.mrr.stil_requires_direct_bench"),
+            )
+            return
+        if self.conn.interface != "gs_usb":
+            QMessageBox.warning(
+                self,
+                tr("ui.mrr.confirm_jump_stil_to_fblv_title"),
+                tr("can.mrr.stil_requires_gs_usb", interface=self.conn.interface),
+            )
+            return
+        ans = QMessageBox.question(
+            self,
+            tr("ui.mrr.confirm_jump_stil_to_fblv_title"),
+            tr("ui.mrr.confirm_jump_stil_to_fblv_body"),
+            QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Ok,
+        )
+        if ans != QMessageBox.StandardButton.Ok:
+            return
+        s_dir = self._mrr_session_dir("mrr_stil", dumps=False)
+        if s_dir is None:
+            return
+        port, iface, _via_gw, _gw_br, _gw_ch, sw_prof = self._snapshot_routing()
+        gen = self._session_gen
+        self.runner.run_task(
+            tr("ui.mrr.jumping_bosch_stil_to_vag_fblv"),
+            lambda rep: can_mrr_stil_jump_fblv(
+                port,
+                part_number=cur_pn or None,
+                interface=iface,
+                via_gateway=False,
+                sw_profile=sw_prof,
+                session_dir=s_dir,
+                reporter=rep,
+            ),
+            on_success=lambda res, g=gen: self._on_stil_jumped_fblv(res, expected_gen=g),
+        )
+
+    def _on_stil_jumped_fblv(self, res: dict[str, Any], *, expected_gen: int | None = None) -> None:
+        if not self._callback_valid(expected_gen):
+            return
+        self._frf_recovery_mode = True
+        self._frf_stil_recovery = False
+        self.note.emit(tr("can.mrr.stil_fblv_ready"))
+        self.refresh()
+        self.changed.emit()
+
     def action_flash_frf(self) -> None:
         if not ensure_ready(self.conn, self):
             return
@@ -3863,7 +3967,29 @@ class MrrScreen(UnitScreen):
             if not self.action_choose_frf() or self._selected_frf is None:
                 return
         frf = self._selected_frf
-        recovery = bool(self._frf_recovery_mode)
+        stil_rec = bool(self._frf_stil_recovery and mrr_is_stil_supported_part(frf.part_number, allow_unknown=False))
+        if self._frf_stil_recovery and not stil_rec:
+            QMessageBox.warning(
+                self,
+                tr("ui.mrr.incompatible_firmware"),
+                tr("can.mrr.stil_only_3q_5q", part_number=frf.part_number or "unknown"),
+            )
+            return
+        if stil_rec and self._via_gateway:
+            QMessageBox.warning(
+                self,
+                tr("ui.mrr.confirm_jump_stil_to_fblv_title"),
+                tr("can.mrr.stil_requires_direct_bench"),
+            )
+            return
+        if stil_rec and self.conn.interface != "gs_usb":
+            QMessageBox.warning(
+                self,
+                tr("ui.mrr.confirm_jump_stil_to_fblv_title"),
+                tr("can.mrr.stil_requires_gs_usb", interface=self.conn.interface),
+            )
+            return
+        recovery = bool(self._frf_recovery_mode or stil_rec)
         allow_unsigned = bool(self._frf_allow_unsigned)
         hard_errs, soft_warns = mrr_frf_compatibility(
             frf,
@@ -3885,6 +4011,7 @@ class MrrScreen(UnitScreen):
                 current_sw=str(self._passport.get("sw_version") or ""),
                 warnings=soft_warns,
                 recovery_mode=recovery,
+                stil_recovery=stil_rec,
                 via_gateway=self._via_gateway,
                 parent=self,
             )
@@ -3909,6 +4036,7 @@ class MrrScreen(UnitScreen):
                 allow_mismatch=allow_mis,
                 allow_unsigned=allow_unsigned,
                 recovery_mode=recovery,
+                stil_recovery=stil_rec,
                 interface=iface,
                 via_gateway=via_gw,
                 sw_profile=sw_prof,
