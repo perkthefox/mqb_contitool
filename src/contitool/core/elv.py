@@ -380,13 +380,19 @@ def elv_is_pflash_bytes(raw: bytes | bytearray | memoryview) -> bool:
 
 
 def elv_extract_seed10_from_pflash(pflash: bytes | bytearray | memoryview) -> bytes:
-    """Derive the 10-byte Marquardt EEH LFSR seed (`seed10`) from PFLASH (`FUN_ram_00018304`).
+    """Derive the 10-byte Marquardt EEH LFSR seed (`seed10`) from PFLASH / Shadow Flash.
 
-    Accepts either a full 256 KiB PFLASH dump (extracts `0x0003FC00..0x0003FFFF`) or a standalone
-    1 KiB (`1024` B) dump of the `0x0003FC00..0x0003FFFF` seed sector.
+    Accepts:
+      - a 256 KiB Renesas V850 PFLASH dump (extracts `0x0003FC00..0x0003FFFF`),
+      - a 256 KiB ST SPC560D CodeFlash dump (returns `0xFF * 10` matching erased `0x00200000` Shadow Row),
+      - or a standalone 1 KiB (`1024` B) dump of V850 `0x0003FC00..0x0003FFFF` or SPC560D `0x00200000..0x002003FF`.
     """
+    from contitool.core.elv_spc import elv_is_spc_pflash_bytes, elv_spc_extract_seed10
+
     buf = bytes(pflash)
     if len(buf) == ELV_PFLASH_SIZE:
+        if elv_is_spc_pflash_bytes(buf):
+            return elv_spc_extract_seed10(buf)
         sector = buf[ELV_PFLASH_SEED_OFFSET : ELV_PFLASH_SEED_OFFSET + ELV_PFLASH_SEED_SIZE]
     elif len(buf) == ELV_PFLASH_SEED_SIZE:
         sector = buf
@@ -839,7 +845,12 @@ def elv_is_dflash_bytes(raw: bytes, *, seed10: bytes | str | None = None) -> boo
 
 
 def elv_parse_dflash(raw: bytes, *, seed10: bytes | str | None = None) -> dict[str, Any]:
-    """Decode and verify all 47 EEELib records of a 32 KiB or 64 KiB Marquardt 3Q0 905 861 Data Flash dump."""
+    """Decode and verify all EEELib / C90FL_EEE records of a 32 KiB or 64 KiB Marquardt ELV Data Flash dump."""
+    if len(raw) == ELV_DFLASH_RAW64K_SIZE and not elv_is_dflash_bytes(raw):
+        from contitool.core.elv_spc import elv_is_spc_dflash_bytes, elv_spc_parse_dflash
+
+        if elv_is_spc_dflash_bytes(raw):
+            return elv_spc_parse_dflash(raw, seed10=seed10)
     compact, markers, fmt = _unpack_dflash_input(raw)
     chosen, pools = _select_active_pool(compact, markers, seed10=seed10)
     eff_seed10: bytes = chosen["seed10"]
@@ -1191,6 +1202,11 @@ def elv_virginize_dflash(
     seed10: bytes | str | None = None,
 ) -> bytes:
     """Offline Virginizer (`Mode 2 -> Mode 1`): clears VIN/IDac/lockouts and sets Virgin state across all triple copies."""
+    if len(raw) == ELV_DFLASH_RAW64K_SIZE and not elv_is_dflash_bytes(raw):
+        from contitool.core.elv_spc import elv_is_spc_dflash_bytes, elv_spc_virginize_dflash
+
+        if elv_is_spc_dflash_bytes(raw):
+            return elv_spc_virginize_dflash(raw, virgin_k5=virgin_k5, seed10=seed10)
     compact, markers, _ = _unpack_dflash_input(raw)
     chosen, _ = _select_active_pool(compact, markers, seed10=seed10)
     eff_seed10: bytes = chosen["seed10"]
@@ -1247,6 +1263,20 @@ def elv_adapt_dflash(
     seed10: bytes | str | None = None,
 ) -> bytes:
     """Offline direct vehicle adapter: writes VIN, `K_5 / Slot A`, `PowerClass`, `Mode=2`, and `IDac` (or auto-learn)."""
+    if len(raw) == ELV_DFLASH_RAW64K_SIZE and not elv_is_dflash_bytes(raw):
+        from contitool.core.elv_spc import elv_is_spc_dflash_bytes, elv_spc_adapt_dflash
+
+        if elv_is_spc_dflash_bytes(raw):
+            return elv_spc_adapt_dflash(
+                raw,
+                vin=vin,
+                k5=k5,
+                power_class=power_class,
+                idac=idac,
+                config_byte=config_byte,
+                brand_byte=brand_byte,
+                seed10=seed10,
+            )
     compact, markers, _ = _unpack_dflash_input(raw)
     chosen, _ = _select_active_pool(compact, markers, seed10=seed10)
     eff_seed10: bytes = chosen["seed10"]

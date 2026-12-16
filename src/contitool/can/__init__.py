@@ -224,6 +224,7 @@ from contitool.can.elv import (
     can_elv_reset_idac,
     can_elv_status,
     can_elv_virginize,
+    can_elv_write_coding,
 )
 from contitool.can.kombi import (
     KombiCanLink,
@@ -613,6 +614,7 @@ __all__ = [
     "can_elv_reset_idac",
     "can_elv_status",
     "can_elv_virginize",
+    "can_elv_write_coding",
     "KombiCanLink",
     "can_kombi_full_read",
     "can_kombi_run_sl7_action",

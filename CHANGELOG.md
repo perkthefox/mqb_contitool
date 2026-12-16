@@ -1,5 +1,26 @@
 # Changelog / История изменений
 
+## 2.3.0-rc34 — 2026-12-16
+
+> [!IMPORTANT]
+> **RC34** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC34** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC33
+
+- **Расшифровка ключей и NvM для `2B ELV` `2Q0` / `3Q0B/C` на `ST SPC560D` (`EV_ELVMarqMQBA0`).** Реализован разбор двухблочного кольцевого контейнера `C90FL_EEE` с записями переменной длины и криптографии Marquardt EEH (34 логических блока, `data_id = 1..46`, `seed10` из `Shadow Flash 0x00200000`, расшифровка `AES-128-ECB` при `(flags & 0x06) == 0x02` и `CRC-32`). Теперь как при чтении 64 КиБ `DataFlash` по CAN (`read-dflash-spc`), так и при открытии дампа офлайн отображаются `K_5 / Slot A`, `IDp`, `IDac`, `VIN`, `PowerClass`, `Mode`, `FAZIT`, серийный номер, версия ПО, кодировка и сохранённые ошибки (`ELV_SPC_DTC_ORDER`).
+- **Офлайн-пересборка 64 КиБ `DataFlash` (`SPC560D`).** Команды обнуления (`virginize-dflash`) и привязки (`adapt-dflash`) в GUI и CLI теперь пересобирают 64 КиБ образы `C90FL_EEE` с дозаписью в активный блок, ротацией двухблочного кольца `FSL_CopyData` и пересчётом `AES-128` + `CRC-32`; дампы 64 КиБ также поддерживаются в калькуляторе синхронизации приборки `WFS5`.
+- **Онлайн-запись и автоизвлечение `K_5` из ОЗУ на `2B ELV` `SPC560D`.** Операции записи по CAN (`2E 02E2` привязка и сброс в `Virgin`, `2E 02E1` сброс `IDac`, чтение `IDp`, проверка загрузчика `10 02` + `27 11/12`) автоматически создают резервную копию 64 КиБ `DataFlash` (`0x00800000`) и подставляют текущий `K_5` без ручного ввода `--current-k5`. Если у блока индивидуальный `Shadow Flash seed10`, `K_5` автоматически извлекается из незаблокированного буфера `EEH` в ОЗУ (`0x40001A59` пассивно или в окне загрузки после `UDS 11 02`) с проверкой по `22 02F9`.
+- **Запись кодировки `2B ELV` (`UDS 2E 0600`) и подбор `ELV CS` (`22 02F9`).** В GUI и CLI (`elv write-coding`) добавлена запись 8-байтной кодировки (`10 03 -> 2E F198 -> 2E 0600 -> 22 0600`), а подбор `ELV CS` по `22 02F9` (`recover-cs`) разблокирован для защёлок `SPC560D`.
+
+### 🇬🇧 Changes since RC33
+
+- **Key & NvM Decryption for `ST SPC560D` `2Q0` / `3Q0B/C` `2B ELV` (`EV_ELVMarqMQBA0`).** Implemented variable-length `C90FL_EEE` 2-block ring parsing and Marquardt EEH NvM decryption (34 logical blocks, `data_id = 1..46`, `Shadow Flash 0x00200000` `seed10`, `(flags & 0x06) == 0x02` `AES-128-ECB`, and `CRC-32`). Both live 64 KiB CAN reads (`read-dflash-spc`) and offline dumps now display `K_5 / Slot A`, `IDp`, `IDac`, `VIN`, `PowerClass`, `Mode`, `FAZIT`, serial number, SW version, coding, and stored trouble codes (`ELV_SPC_DTC_ORDER`).
+- **Offline 64 KiB `SPC560D` `DataFlash` Rebuilding.** Offline virginization (`virginize-dflash`) and vehicle adaptation (`adapt-dflash`) in GUI and CLI now rebuild 64 KiB `C90FL_EEE` images with active-block appends, 2-block `FSL_CopyData` ring rotation, and full `AES-128` + `CRC-32` signing; 64 KiB `SPC560D` dumps are also supported in the `WFS5` Cluster Sync Calculator.
+- **Automatic `K_5` Resolution & Live RAM Recovery for `SPC560D` CAN Writes.** CAN write workflows (`2E 02E2` adapt & virginize, `2E 02E1` `IDac` reset, `IDp` readout, and `10 02` + `27 11/12` bootloader check) now automatically back up 64 KiB `DataFlash` (`0x00800000`) and resolve `current_k5` without manual `--current-k5` entry. On units with an individualized `Shadow Flash seed10`, ContiTool automatically recovers `K_5` from the unblocked `EEH` SRAM staging buffer (`0x40001A59`, passively or in the post-`UDS 11 02` boot window) and verifies it live via `22 02F9`.
+- **`2B ELV` Coding Write (`UDS 2E 0600`) & `22 02F9` `ELV CS` Recovery.** Added 8-byte coding write support (`10 03 -> 2E F198 -> 2E 0600 -> 22 0600`) in GUI and CLI (`elv write-coding`), and enabled `22 02F9` `ELV CS` recovery (`recover-cs`) on `SPC560D` units.
+
 ## 2.3.0-rc33 — 2026-12-16
 
 ### 🇷🇺 Что изменилось после RC32

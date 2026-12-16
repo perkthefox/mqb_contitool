@@ -84,6 +84,7 @@ _SECRET_SESSION_FILENAMES = frozenset({
     "bcm_report.json",
     "bcm_report.txt",
     "elv_backup_report.json",
+    "elv_spc_backup_report.json",
 })
 
 

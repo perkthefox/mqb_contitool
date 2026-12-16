@@ -28,7 +28,7 @@ from contitool.can.workflows import can_identify
 from contitool.cli.main import main as cli_main
 from contitool.core.constants import T4_ELV_BENCH_PINS
 from contitool.core.dtc import describe_elv
-from contitool.core.dtc_elv import ELV_DTC_ORDER, ELV_DTCS
+from contitool.core.dtc_elv import ELV_DTC_ORDER, ELV_DTCS, ELV_SPC_DTC_ORDER
 from contitool.core.elv import (
     ELV_02E1_CONST10,
     ELV_02F9_CONST12,
@@ -723,13 +723,18 @@ def test_elv_02f9_02e1_02e2_and_wfs5_mac_roundtrips() -> None:
 
 
 def test_elv_dtc_table_complete() -> None:
-    assert len(ELV_DTCS) == 71
+    assert len(ELV_DTCS) == 74
     assert len(ELV_DTC_ORDER) == 71
+    assert len(ELV_SPC_DTC_ORDER) == 61
     assert ELV_DTC_ORDER[0] == 0x000006
     assert ELV_DTC_ORDER[9] == 0x100100
     assert ELV_DTC_ORDER[-1] == 0xD0170F
+    assert ELV_SPC_DTC_ORDER[40] == 0xC14613
+    assert ELV_SPC_DTC_ORDER[-1] == 0xD01711
     disp, desc = describe_elv(0x100100)
     assert disp == "B11F713" and len(desc) > 5
+    disp_spc, desc_spc = describe_elv(0xC14613)
+    assert disp_spc == "U014613" and len(desc_spc) > 5
 
 
 # ────────────────────────────── 2. 32K & 64K DFLASH Offline Parsing / Patching ──────────────────────────────

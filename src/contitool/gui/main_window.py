@@ -2126,7 +2126,13 @@ class MainWindow(QMainWindow):
             df_path = self.elv_screen._dflash_path
             if df_path is not None and df_path.is_file():
                 dumps[f"loaded/{df_path.name}"] = df_path
-                for rep_name in ("elv_report.json", "elv_read_report.json", "elv_backup_report.json"):
+                for rep_name in (
+                    "elv_report.json",
+                    "elv_read_report.json",
+                    "elv_backup_report.json",
+                    "elv_spc_report.json",
+                    "elv_spc_backup_report.json",
+                ):
                     rep_p = df_path.parent / rep_name
                     if rep_p.is_file():
                         dumps[f"loaded/{rep_p.name}"] = rep_p

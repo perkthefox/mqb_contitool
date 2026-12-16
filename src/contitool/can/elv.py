@@ -79,6 +79,7 @@ from contitool.core.elv_spc import (
     ELV_VARIANTS,
     elv_spc_analyze_dflash,
     elv_spc_detect_variant,
+    elv_spc_parse_dflash,
     elv_spc_refuse_foreign_variant,
     elv_spc_require_variant,
 )
@@ -131,6 +132,12 @@ ELV_RAM_BLOCK34_ADDRS: tuple[int, ...] = (0xFFFFD4D5, 0xFFFFD53D, 0xFFFFD5A5)
 #   B (+23, 0xFFFFD4EC): [K_5[6..13]]  (1B overlap: B[0] == A[7])
 #   C (+30, 0xFFFFD4F3): [K_5[13..15], PowerClass, Config, Brand, Mode, pad0]  (1B overlap: C[0] == B[7])
 ELV_RAM_BOOT_CHUNK_ADDRS: tuple[int, int, int] = (0xFFFFD4E5, 0xFFFFD4EC, 0xFFFFD4F3)
+
+# EEH triple-copy RAM scratch buffers for Block 3 (WFS5 / K_5, 56 B = 0x38 in 104 B = 0x68 slots) on ST SPC560D
+# (0x00021C46..0x00021C5C / 0x000220BC..0x00022106, unblocked by FUN_0001E3FE in 0x4000158E..0x40002037).
+# Copy 1 (0x40001A59) is probed first because single-copy blocks (1, 5, 6, 9..33) only overwrite Copy 0 (0x400019F1).
+ELV_SPC_RAM_BLOCK3_ADDRS: tuple[int, ...] = (0x4000_1A59, 0x4000_1AC1, 0x4000_19F1)
+ELV_SPC_RAM_BOOT_CHUNK_ADDRS: tuple[int, int, int] = (0x4000_1A69, 0x4000_1A70, 0x4000_1A77)
 
 
 def _clean_ascii(raw: bytes) -> str:
@@ -882,12 +889,13 @@ def _verify_live_02f9(
     return check
 
 
-def _extract_block33_bytes(parsed: dict[str, Any] | None) -> bytes | None:
-    """Return the unencrypted Block 33 (`vaddr=0x0789`) payload from `parsed` if CRC-valid."""
+def _extract_block33_bytes(parsed: dict[str, Any] | None, *, spc: bool = False) -> bytes | None:
+    """Return the unencrypted resting EEH scratch payload (`Block 8` `0x03D9` on SPC560D, `Block 33` `0x0789` on V850) if CRC-valid."""
     if not isinstance(parsed, dict):
         return None
+    target_vaddr = 0x03D9 if spc else 0x0789
     for rec in parsed.get("records") or ():
-        if rec.get("vaddr") == 0x0789 and rec.get("crc_ok") and rec.get("data_hex"):
+        if rec.get("vaddr") == target_vaddr and rec.get("crc_ok") and rec.get("data_hex"):
             try:
                 raw = bytes.fromhex(str(rec["data_hex"]))
             except ValueError:
@@ -1309,21 +1317,24 @@ def _try_recover_block34_from_ram(
         "recovered": False,
         "source": None,
     }
+    is_spc = elv_spc_detect_variant(passport)["variant"] == ELV_VARIANT_SPC560D
     if (
-        str(passport.get("sw_version") or "").strip() != "0032"
+        (not is_spc and str(passport.get("sw_version") or "").strip() != "0032")
         or bool(passport.get("in_bootloader"))
         or bool(getattr(link, "_hw_uds", False))
         or bool(getattr(link.bus, "uds_only", False))
-        or elv_spc_detect_variant(passport)["variant"] == ELV_VARIANT_SPC560D
     ):
         return None, None, diag
+
+    scratch_addrs = ELV_SPC_RAM_BLOCK3_ADDRS if is_spc else ELV_RAM_BLOCK34_ADDRS
+    boot_chunk_addrs = ELV_SPC_RAM_BOOT_CHUNK_ADDRS if is_spc else ELV_RAM_BOOT_CHUNK_ADDRS
 
     diag["eligible"] = True
     diag["stage1_tried"] = True
 
     # ── Stage 1: Passive read of triple-copy EEH RAM scratch buffers ──
     buf0_raw: bytes | None = None
-    for buf_idx, base_addr in enumerate(ELV_RAM_BLOCK34_ADDRS):
+    for buf_idx, base_addr in enumerate(scratch_addrs):
         raw_buf = bytearray()
         read_failed = False
         for off in range(0, 56, 8):
@@ -1343,7 +1354,7 @@ def _try_recover_block34_from_ram(
         if buf_idx == 0:
             buf0_raw = buf
         flags = buf[48]
-        if (flags & 0x0B) != 0x0B:
+        if ((flags & 0x0F) != 0x0B) if is_spc else ((flags & 0x0B) != 0x0B):
             continue
         if struct.unpack_from(">I", buf, 49)[0] != elv_crc32(buf[:48] + bytes([flags])):
             continue
@@ -1403,16 +1414,16 @@ def _try_recover_block34_from_ram(
     did_02ed = raw_dids.get(0x02ED, b"")
     did_02ee = raw_dids.get(0x02EE, b"")
 
-    # Resting stale chunks (from Stage 1 Copy 0 or fresh read) + Block 33 reference chunks
+    # Resting stale chunks (from Stage 1 primary buffer or fresh read) + resting block reference chunks
     stale_chunks: list[bytes | None] = [None, None, None]
     if buf0_raw is not None and len(buf0_raw) >= 38:
         stale_chunks = [buf0_raw[16:24], buf0_raw[23:31], buf0_raw[30:38]]
     else:
-        for i, addr in enumerate(ELV_RAM_BOOT_CHUNK_ADDRS):
+        for i, addr in enumerate(boot_chunk_addrs):
             with contextlib.suppress(*TRANSPORT_ERRORS, ValueError):
                 stale_chunks[i] = link.dev_read_memory(addr, 8, timeout=0.25, retries=2)
 
-    b33_raw = _extract_block33_bytes(parsed)
+    b33_raw = _extract_block33_bytes(parsed, spc=is_spc)
     b33_chunks: tuple[bytes | None, bytes | None, bytes | None] = (
         (b33_raw[16:24], b33_raw[23:31], b33_raw[30:38]) if b33_raw is not None else (None, None, None)
     )
@@ -1525,7 +1536,7 @@ def _try_recover_block34_from_ram(
         with link.no_link_recycle():
             matched_first: bytes | None = None
             recorded_first_hex: str | None = None
-            req_target = elv_build_dev_mem_read_frame(ELV_RAM_BOOT_CHUNK_ADDRS[target_idx], 8)
+            req_target = elv_build_dev_mem_read_frame(boot_chunk_addrs[target_idx], 8)
 
             if in_mem:
                 for _ in range(16):
@@ -1578,7 +1589,7 @@ def _try_recover_block34_from_ram(
                 for next_idx in range(target_idx + 1, 3):
                     if captured[next_idx] is not None:
                         continue
-                    req_next = elv_build_dev_mem_read_frame(ELV_RAM_BOOT_CHUNK_ADDRS[next_idx], 8)
+                    req_next = elv_build_dev_mem_read_frame(boot_chunk_addrs[next_idx], 8)
                     try:
                         link.send_raw_frame(ELV_DEV_MEM_TX_ID, req_next)
                     except TRANSPORT_ERRORS:
@@ -1638,7 +1649,7 @@ def _try_recover_block34_from_ram(
                 vin_str = _clean_ascii(vin_17) if vin_17 else str(passport.get("vin") or "")
                 rec_info = {
                     "source": "ram_boot_window_1102",
-                    "addr_hex": f"0x{ELV_RAM_BLOCK34_ADDRS[0]:08X}",
+                    "addr_hex": f"0x{scratch_addrs[0]:08X}",
                     "vin": vin_str,
                     "slot_a_hex": k5.hex().upper(),
                     "power_class": pc,
@@ -1777,13 +1788,6 @@ def can_elv_recover_cs_via_02f9(
                     "2B ELV is currently in bootloader mode (DID 0x02F9 unavailable). Reset ELV back to application mode.",
                 )
             )
-        if elv_spc_detect_variant(passport) == ELV_VARIANT_SPC560D:
-            raise RuntimeError(
-                tr(
-                    "Подбор ELV CS через UDS 22 02F9 поддерживается для защёлок Marquardt V850 (3Q0/5Q0 905 861). Для защёлки SPC560D считайте Data Flash напрямую.",
-                    "ELV CS recovery via UDS 22 02F9 is supported on Marquardt V850 units (3Q0/5Q0 905 861). For SPC560D units, read Data Flash directly.",
-                )
-            )
 
         fazit_val: bytes | str = raw_dids.get(0xF17C, b"") or str(passport.get("fazit") or "")
         vin_val: bytes | str = raw_dids.get(0xF190, b"") or str(passport.get("vin") or ("-" * 17))
@@ -1913,6 +1917,77 @@ def can_elv_clear_dtc(
         "cleared": True,
         "remaining_count": len(remaining),
         "dtcs": remaining,
+    }
+
+
+def can_elv_write_coding(
+    port: str,
+    *,
+    coding: bytes | str,
+    wsc: bytes | str | None = None,
+    coding_date: bytes | str | None = None,
+    interface: str = "slcan",
+    via_gateway: bool = False,
+    gateway_bridge: bool = False,
+    gateway_channel: int = 0,
+    log_path: Path | None = None,
+    bus: Any | None = None,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, Any]:
+    """Write 8-byte Coding (`UDS 2E 0600`) to `2B ELV` (`10 03` -> `2E F198` -> `2E 0600` -> `22 0600`)."""
+    coding_b = _norm_hex_bytes(coding, 8, "coding")
+    if (coding_b[0] & 0x88) == 0x80:
+        raise ValueError(tr("can.elv.invalid_elv_coding_byte0_bit7_requires_bit3"))
+    wsc_b = _norm_hex_bytes(wsc, 6, "wsc") if wsc is not None else None
+    date_b = _norm_hex_bytes(coding_date, 3, "coding_date") if coding_date is not None else None
+
+    reporter.step(1, 3, tr("can.elv.reading_elv_passport_status"))
+    with _managed_elv_session(
+        port,
+        interface=interface,
+        log_path=log_path,
+        bus=bus,
+        via_gateway=via_gateway,
+        gateway_bridge=gateway_bridge,
+        gateway_channel=gateway_channel,
+        needs_raw_komfort=False,
+        reporter=reporter,
+    ) as (link, used_bridge):
+        passport, status, raw_dids, _ = _read_elv_passport_and_status(link, read_dtcs=False)
+        prev_coding = raw_dids.get(0x0600, b"")
+        eff_wsc = wsc_b
+        if eff_wsc is None:
+            with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+                got_wsc = link.request_uds(b"\x22\xf1\x98", 0x62, timeout=1.2)[3:]
+                if len(got_wsc) == 6 and got_wsc not in (b"\x00" * 6, b"\xff" * 6):
+                    eff_wsc = got_wsc
+        if eff_wsc is None:
+            eff_wsc = bytes.fromhex("0002A8E614BF")
+
+        reporter.step(2, 3, tr("can.elv.writing_elv_coding_2e_0600"))
+        link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
+        link.request_uds(b"\x2e\xf1\x98" + eff_wsc, 0x6E, timeout=2.0)
+        if date_b is not None:
+            with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+                link.request_uds(b"\x2e\xf1\x99" + date_b, 0x6E, timeout=2.0)
+        link.request_uds(b"\x2e\x06\x00" + coding_b, 0x6E, timeout=3.0)
+
+        reporter.step(3, 3, tr("can.elv.verifying_elv_coding_22_0600"))
+        post_coding = link.request_uds(b"\x22\x06\x00", 0x62, timeout=1.5)[3:]
+        passport["coding_hex"] = post_coding.hex().upper()
+
+    ok = post_coding == coding_b
+    return {
+        "ecu_kind": "elv",
+        "diag_addr": "2B",
+        "ok": ok,
+        "via_gateway": via_gateway,
+        "used_bridge": used_bridge,
+        "previous_coding_hex": prev_coding.hex().upper(),
+        "coding_hex": post_coding.hex().upper(),
+        "wsc_hex": eff_wsc.hex().upper(),
+        "passport": passport,
+        "status": status,
     }
 
 
@@ -2185,29 +2260,41 @@ def can_elv_read_dflash_spc(
     *,
     out_dir: Path | str | None = None,
     variant: str = ELV_VARIANT_AUTO,
+    seed10: bytes | str | None = None,
+    pflash_path: Path | str | None = None,
+    cluster_idac: bytes | str | None = None,
+    allow_ram_reset_recovery: bool = True,
     interface: str = "slcan",
     via_gateway: bool = False,
     gateway_bridge: bool = False,
     gateway_channel: int = 0,
-    read_dtcs: bool = False,
+    verify_02f9: bool = True,
+    read_dtcs: bool = True,
     log_path: Path | None = None,
     bus: Any | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
-    """Read the full 64 KiB Data Flash (`0x00800000..0x0080FFFF`) of an ST SPC560D 2B ELV over CAN.
-
-    The record format of this variant is not decoded yet, so the dump is saved raw together with a
-    structural report. `variant` may be `auto` (require identification to confirm SPC560D) or an
-    explicit `spc560d` override for units whose passport is unreadable or ambiguous.
-    """
+    """Read the full 64 KiB Data Flash (`0x00800000..0x0080FFFF`) of an ST SPC560D 2B ELV over CAN, decode EEH NvM records, and verify live `22 02F9` MAC."""
     if variant not in ELV_VARIANTS:
         allowed = ", ".join(ELV_VARIANTS)
         raise ValueError(
-            tr("can.elv.unknown_elv_variant_variant_allowed_allowed", variant=f'{variant!r}', allowed=allowed)
+            tr("can.elv.unknown_elv_variant_variant_allowed_allowed", variant=f"{variant!r}", allowed=allowed)
         )
     explicit = None if variant == ELV_VARIANT_AUTO else variant
 
+    eff_seed10: bytes | None = None
+    if pflash_path is not None:
+        eff_seed10 = elv_extract_seed10_from_pflash(Path(pflash_path).read_bytes())
+    elif seed10 is not None:
+        eff_seed10 = _norm_hex_bytes(seed10, 10, "seed10")
+    eff_cluster_idac: bytes | None = (
+        _norm_hex_bytes(cluster_idac, 2, "cluster_idac")
+        if cluster_idac is not None and str(cluster_idac).strip()
+        else None
+    )
+
     t0 = time.monotonic()
+    check_02f9: dict[str, Any] = {"verified": False, "match": False}
     with _managed_elv_session(
         port,
         interface=interface,
@@ -2220,7 +2307,7 @@ def can_elv_read_dflash_spc(
         reporter=reporter,
     ) as (link, used_bridge):
         reporter.step(1, 3, tr("can.elv.reading_elv_passport_detecting_variant"))
-        passport, status, _raw_dids, dtcs = _read_elv_passport_and_status(link, read_dtcs=read_dtcs)
+        passport, status, raw_dids, dtcs = _read_elv_passport_and_status(link, read_dtcs=read_dtcs)
         verdict = elv_spc_require_variant(passport, expected=ELV_VARIANT_SPC560D, explicit=explicit)
         if verdict.get("explicit"):
             reporter.warning(
@@ -2231,22 +2318,161 @@ def can_elv_read_dflash_spc(
                 tr(
                     "can.elv.elv_variant_confirmed_st_spc560d_marquardt_elv",
                     elv_spc_system_name=ELV_SPC_SYSTEM_NAME,
-                    items=', '.join(verdict['evidence']),
-                    elv_spc_dflash_base_addr=f'{ELV_SPC_DFLASH_BASE_ADDR:08X}',
-                    elv_spc_dflash_end_addr=f'{ELV_SPC_DFLASH_END_ADDR:08X}',
+                    items=", ".join(verdict["evidence"]),
+                    elv_spc_dflash_base_addr=f"{ELV_SPC_DFLASH_BASE_ADDR:08X}",
+                    elv_spc_dflash_end_addr=f"{ELV_SPC_DFLASH_END_ADDR:08X}",
                 )
             )
 
         reporter.step(2, 3, tr("can.elv.reading_spc560d_elv_data_flash_64_kb"))
         dflash_bytes = link.read_dflash_spc64k(reporter=reporter)
-        analysis = elv_spc_analyze_dflash(dflash_bytes)
-        reporter.warning(str(analysis.get("note") or ""))
+        raw_analysis = elv_spc_analyze_dflash(dflash_bytes, seed10=eff_seed10)
+        parsed: dict[str, Any] | None = (
+            dict(raw_analysis["dflash_parsed"])
+            if isinstance(raw_analysis.get("dflash_parsed"), dict)
+            else None
+        )
+        analysis = {k: v for k, v in raw_analysis.items() if k not in ("dflash_parsed", "records")}
         if analysis["all_erased"]:
             reporter.warning(
                 tr("can.elv.all_four_data_flash_blocks_read_back")
             )
+        elif parsed is None and analysis.get("note"):
+            reporter.warning(str(analysis["note"]))
 
         reporter.step(3, 3, tr("can.elv.saving_dump_report"))
+        if parsed is not None:
+            if parsed.get("seed10_detected"):
+                seed10_hex = str(parsed.get("seed10_hex") or "")
+                if eff_seed10 is not None:
+                    reporter.info(
+                        tr(
+                            "can.elv.applied_pflash_explicit_seed10_seed10_hex",
+                            seed10_hex=seed10_hex,
+                            crc_valid_count=parsed["crc_valid_count"],
+                            crc_total_count=parsed["crc_total_count"],
+                        )
+                    )
+                else:
+                    reporter.info(
+                        tr(
+                            "can.elv.non_default_uniform_seed10_seed10_hex_auto",
+                            seed10_hex=seed10_hex,
+                            crc_valid_count=parsed["crc_valid_count"],
+                            crc_total_count=parsed["crc_total_count"],
+                        )
+                    )
+            b34 = parsed["block34"]
+            slot_a_hex = str(b34.get("slot_a_hex") or "")
+            if b34.get("crc_ok") and len(slot_a_hex) == 32:
+                if verify_02f9:
+                    check_02f9 = _verify_live_02f9(link, bytes.fromhex(slot_a_hex), passport, raw_dids)
+                    if check_02f9.get("match"):
+                        reporter.info(
+                            tr(
+                                "can.elv.live_22_02f9_mac_verified_actual_mac",
+                                actual_mac_hex=check_02f9["actual_mac_hex"],
+                            )
+                        )
+                    elif check_02f9.get("verified"):
+                        reporter.warning(
+                            tr(
+                                "can.elv.22_02f9_mac_mismatch_expected_expected_mac",
+                                expected_mac_hex=check_02f9["expected_mac_hex"],
+                                actual_mac_hex=check_02f9["actual_mac_hex"],
+                            )
+                        )
+                if (
+                    not parsed["block04"].get("crc_ok")
+                    and not link.via_gateway
+                    and status.get("mode") == 2
+                    and status.get("power_class") is not None
+                    and status.get("idac_locked") is True
+                    and eff_cluster_idac is not None
+                ):
+                    idp_rec = _recover_idp_via_wfs5_casc(
+                        link,
+                        k5=bytes.fromhex(slot_a_hex),
+                        power_class=int(status["power_class"]),
+                        mode=2,
+                        bolt_state=parsed["block31"].get("bolt_state"),
+                        idac_locked=True,
+                        cluster_idac=eff_cluster_idac,
+                        allow_reset_idac=False,
+                        lock_cluster_idac=False,
+                        reporter=reporter,
+                    )
+                    if idp_rec.get("ok") and idp_rec.get("idp_hex"):
+                        _apply_wfs5_idp_recovery_to_parsed(parsed, idp_rec)
+            elif verify_02f9:
+                ram_rec: dict[str, Any] | None = None
+                chk: dict[str, Any] | None = None
+                ram_diag: dict[str, Any] | None = None
+                if _only_encrypted_eeh_failed(parsed):
+                    ram_rec, chk, ram_diag = _try_recover_block34_from_ram(
+                        link,
+                        passport,
+                        raw_dids,
+                        parsed=parsed,
+                        reporter=reporter,
+                        allow_reset=allow_ram_reset_recovery,
+                    )
+                    parsed["ram_recovery_diag"] = ram_diag
+                if ram_rec is not None and chk is not None:
+                    _apply_ram_recovery_to_parsed(parsed, ram_rec)
+                    check_02f9 = dict(chk)
+                    check_02f9["ram_recovered"] = True
+                    reporter.warning(
+                        tr(
+                            "can.elv.encrypted_data_flash_blocks_failed_crc_32",
+                            crc_valid_count=parsed["crc_valid_count"],
+                            crc_total_count=parsed["crc_total_count"],
+                        )
+                    )
+                    if ram_rec.get("source") == "ram_boot_window_1102":
+                        n_rst = int(ram_rec.get("resets_used") or 1)
+                        reporter.info(
+                            tr(
+                                "can.elv.k_5_block_34_recovered_ram_during",
+                                n_rst=n_rst,
+                                addr_hex=ram_rec["addr_hex"],
+                                actual_mac_hex=check_02f9["actual_mac_hex"],
+                            )
+                        )
+                    else:
+                        reporter.info(
+                            tr(
+                                "can.elv.k_5_block_34_recovered_live_eeh",
+                                addr_hex=ram_rec["addr_hex"],
+                                actual_mac_hex=check_02f9["actual_mac_hex"],
+                            )
+                        )
+                    mode_wfs5 = status.get("mode") if status.get("mode") is not None else ram_rec.get("mode")
+                    pc_wfs5 = status.get("power_class") if status.get("power_class") is not None else ram_rec.get("power_class")
+                    if (
+                        not parsed["block04"].get("crc_ok")
+                        and not link.via_gateway
+                        and mode_wfs5 == 2
+                        and pc_wfs5 is not None
+                        and status.get("idac_locked") is True
+                        and eff_cluster_idac is not None
+                    ):
+                        idp_rec = _recover_idp_via_wfs5_casc(
+                            link,
+                            k5=bytes.fromhex(ram_rec["slot_a_hex"]),
+                            power_class=int(pc_wfs5),
+                            mode=2,
+                            bolt_state=parsed["block31"].get("bolt_state"),
+                            idac_locked=True,
+                            cluster_idac=eff_cluster_idac,
+                            allow_reset_idac=False,
+                            lock_cluster_idac=False,
+                            reporter=reporter,
+                        )
+                        if idp_rec.get("ok") and idp_rec.get("idp_hex"):
+                            _apply_wfs5_idp_recovery_to_parsed(parsed, idp_rec)
+                else:
+                    check_02f9 = {"verified": False, "match": False, "skipped_reason": "block34_crc_failed"}
 
     elapsed = round(time.monotonic() - t0, 2)
     saved_files: dict[str, str] = {}
@@ -2271,8 +2497,35 @@ def can_elv_read_dflash_spc(
             "dflash_sha256": analysis["sha256"],
             "dflash_size": len(dflash_bytes),
             "dflash_analysis": analysis,
+            "verify_02f9": check_02f9,
             "dtcs": dtcs if dtcs is not None else [],
         }
+        if parsed is not None:
+            rep_obj["active_pool"] = parsed["active_pool"]
+            rep_obj["pool0_counter"] = parsed["pool0_counter"]
+            rep_obj["pool1_counter"] = parsed["pool1_counter"]
+            rep_obj["crc_valid_count"] = parsed["crc_valid_count"]
+            rep_obj["crc_total_count"] = parsed["crc_total_count"]
+            rep_obj["all_crc_ok"] = parsed["all_crc_ok"]
+            rep_obj["triple_copy_ok"] = parsed["triple_copy_ok"]
+            rep_obj["seed10_hex"] = parsed.get("seed10_hex")
+            rep_obj["seed10_detected"] = bool(parsed.get("seed10_detected", False))
+            rep_obj["encrypted_crc_valid_count"] = parsed.get("encrypted_crc_valid_count")
+            rep_obj["encrypted_crc_total_count"] = parsed.get("encrypted_crc_total_count")
+            rep_obj["encrypted_crc_ok"] = parsed.get("encrypted_crc_ok")
+            rep_obj["identity"] = parsed["identity"]
+            rep_obj["block34"] = parsed["block34"]
+            rep_obj["block04"] = parsed["block04"]
+            rep_obj["block02"] = parsed["block02"]
+            rep_obj["block31"] = parsed["block31"]
+            rep_obj["block32"] = parsed["block32"]
+            rep_obj["stored_dtcs"] = parsed["stored_dtcs"]
+            if parsed.get("ram_recovery"):
+                rep_obj["ram_recovery"] = parsed["ram_recovery"]
+            if parsed.get("ram_recovery_diag"):
+                rep_obj["ram_recovery_diag"] = parsed["ram_recovery_diag"]
+            if parsed.get("wfs5_idp_recovery"):
+                rep_obj["wfs5_idp_recovery"] = parsed["wfs5_idp_recovery"]
         rep_path = target_dir / "elv_spc_report.json"
         rep_path.write_text(json.dumps(rep_obj, indent=2, ensure_ascii=False), encoding="utf-8")
         saved_files["report"] = str(rep_path)
@@ -2289,7 +2542,8 @@ def can_elv_read_dflash_spc(
         "variant_verdict": verdict,
         "dflash_bytes": dflash_bytes,
         "dflash_analysis": analysis,
-        "dflash_parsed": None,
+        "dflash_parsed": parsed,
+        "verify_02f9": check_02f9,
         "dtcs": dtcs if dtcs is not None else [],
         "saved_files": saved_files,
     }
@@ -2436,52 +2690,100 @@ def _backup_and_resolve_current_k5(
 
     det_variant = elv_spc_detect_variant(passport)
     if det_variant["variant"] == ELV_VARIANT_SPC560D:
-        if current_k5 is None:
-            evidence = ", ".join(det_variant["evidence"]) or ELV_SPC_SYSTEM_NAME
-            raise RuntimeError(
-                tr(
-                    "can.elv.connected_elv_st_spc560d_unit_marquardt_elv",
-                    elv_spc_system_name=ELV_SPC_SYSTEM_NAME,
-                    evidence=evidence,
-                )
-            )
-        if backup_dir is not None and not link.via_gateway and not link._hw_uds:
+        need_spc_dflash = (current_k5 is None or backup_dir is not None) and not link.via_gateway and not link._hw_uds
+        if need_spc_dflash:
             try:
                 spc_bytes = link.read_dflash_spc64k(reporter=reporter)
             except (*TRANSPORT_ERRORS, RuntimeError) as exc:
+                if current_k5 is None:
+                    evidence = ", ".join(det_variant["evidence"]) or ELV_SPC_SYSTEM_NAME
+                    raise RuntimeError(
+                        tr(
+                            "can.elv.connected_elv_st_spc560d_unit_marquardt_elv",
+                            elv_spc_system_name=ELV_SPC_SYSTEM_NAME,
+                            evidence=evidence,
+                        )
+                    ) from exc
                 reporter.warning(
                     tr("can.elv.could_not_complete_64_kb_spc560d_data", exc=exc)
                 )
             else:
-                spc_an = elv_spc_analyze_dflash(spc_bytes)
-                bdir = Path(backup_dir)
-                bdir.mkdir(parents=True, exist_ok=True)
-                bin_p = bdir / "elv_dflash_spc64k_backup.bin"
-                bin_p.write_bytes(spc_bytes)
-                rep_p = bdir / "elv_spc_backup_report.json"
-                rep_p.write_text(
-                    json.dumps(
-                        {
-                            "ecu_kind": "elv",
-                            "diag_addr": "2B",
-                            "variant": ELV_VARIANT_SPC560D,
-                            "variant_verdict": det_variant,
-                            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-                            "dflash_sha256": spc_an["sha256"],
-                            "dflash_size": len(spc_bytes),
-                            "dflash_analysis": spc_an,
-                            "passport": passport,
-                            "status": status,
-                        },
-                        indent=2,
-                        ensure_ascii=False,
-                    ),
-                    encoding="utf-8",
-                )
-                saved_files["backup_dflash"] = str(bin_p)
-                saved_files["backup_report"] = str(rep_p)
-                reporter.info(
-                    tr("can.elv.spc560d_data_flash_backup_64_kb_saved", bin_p=bin_p)
+                raw_spc_an = elv_spc_analyze_dflash(spc_bytes, seed10=seed10)
+                if isinstance(raw_spc_an.get("dflash_parsed"), dict):
+                    parsed = dict(raw_spc_an["dflash_parsed"])
+                if (
+                    parsed is not None
+                    and current_k5 is None
+                    and not parsed["block34"].get("crc_ok")
+                    and _only_encrypted_eeh_failed(parsed)
+                ):
+                    ram_rec, _chk, ram_diag = _try_recover_block34_from_ram(
+                        link,
+                        passport,
+                        raw_dids,
+                        parsed=parsed,
+                        reporter=reporter,
+                        allow_reset=True,
+                    )
+                    parsed["ram_recovery_diag"] = ram_diag
+                    if ram_rec is not None:
+                        _apply_ram_recovery_to_parsed(parsed, ram_rec)
+                        reporter.info(
+                            tr("can.elv.current_k_5_recovered_ecu_ram_source", source=ram_rec["source"])
+                        )
+                spc_an = {k: v for k, v in raw_spc_an.items() if k not in ("dflash_parsed", "records")}
+                if backup_dir is not None:
+                    bdir = Path(backup_dir)
+                    bdir.mkdir(parents=True, exist_ok=True)
+                    bin_p = bdir / "elv_dflash_spc64k_backup.bin"
+                    bin_p.write_bytes(spc_bytes)
+                    rep_p = bdir / "elv_spc_backup_report.json"
+                    bkp_spc: dict[str, Any] = {
+                        "ecu_kind": "elv",
+                        "diag_addr": "2B",
+                        "variant": ELV_VARIANT_SPC560D,
+                        "variant_verdict": det_variant,
+                        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                        "dflash_sha256": spc_an["sha256"],
+                        "dflash_size": len(spc_bytes),
+                        "dflash_analysis": spc_an,
+                        "passport": passport,
+                        "status": status,
+                    }
+                    if parsed is not None:
+                        bkp_spc["crc_valid_count"] = parsed["crc_valid_count"]
+                        bkp_spc["crc_total_count"] = parsed["crc_total_count"]
+                        bkp_spc["all_crc_ok"] = parsed["all_crc_ok"]
+                        bkp_spc["block34"] = parsed["block34"]
+                        bkp_spc["block04"] = parsed["block04"]
+                        bkp_spc["block02"] = parsed["block02"]
+                        bkp_spc["block31"] = parsed["block31"]
+                        if parsed.get("ram_recovery"):
+                            bkp_spc["ram_recovery"] = parsed["ram_recovery"]
+                        if parsed.get("ram_recovery_diag"):
+                            bkp_spc["ram_recovery_diag"] = parsed["ram_recovery_diag"]
+                    rep_p.write_text(
+                        json.dumps(bkp_spc, indent=2, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                    saved_files["backup_dflash"] = str(bin_p)
+                    saved_files["backup_report"] = str(rep_p)
+                    reporter.info(
+                        tr("can.elv.spc560d_data_flash_backup_64_kb_saved", bin_p=bin_p)
+                    )
+        if current_k5 is None:
+            b34_spc = (parsed or {}).get("block34") or {}
+            if not (
+                (b34_spc.get("crc_ok") or b34_spc.get("ram_recovered"))
+                and len(str(b34_spc.get("slot_a_hex") or "")) == 32
+            ):
+                evidence = ", ".join(det_variant["evidence"]) or ELV_SPC_SYSTEM_NAME
+                raise RuntimeError(
+                    tr(
+                        "can.elv.connected_elv_st_spc560d_unit_marquardt_elv",
+                        elv_spc_system_name=ELV_SPC_SYSTEM_NAME,
+                        evidence=evidence,
+                    )
                 )
 
     v850_ambiguous_blocked = det_variant["variant"] is None and bool(
@@ -3350,8 +3652,12 @@ def can_elv_check_bootloader(
             reporter.info(
                 tr("can.elv.adapted_elv_mode_2_auto_reading_k")
             )
-            dflash_bytes = link.read_dflash_32k(reporter=reporter, passport=bl_passport or None)
-            parsed = elv_parse_dflash(dflash_bytes)
+            if elv_spc_detect_variant(bl_passport)["variant"] == ELV_VARIANT_SPC560D:
+                dflash_bytes = link.read_dflash_spc64k(reporter=reporter)
+                parsed = elv_spc_parse_dflash(dflash_bytes)
+            else:
+                dflash_bytes = link.read_dflash_32k(reporter=reporter, passport=bl_passport or None)
+                parsed = elv_parse_dflash(dflash_bytes)
             if not parsed["all_crc_ok"]:
                 raise _dflash_integrity_error(
                     parsed,

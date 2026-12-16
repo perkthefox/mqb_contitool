@@ -642,12 +642,14 @@ class ClusterSyncCalculatorDialog(Dialog):
             return
         p = Path(picked)
         try:
+            from contitool.core.elv_spc import elv_is_spc_dflash_bytes
+
             raw = p.read_bytes()
-            if not elv_is_dflash_bytes(raw):
+            if not (elv_is_dflash_bytes(raw) or elv_is_spc_dflash_bytes(raw, filename=p.name)):
                 raise ValueError(
                     tr(
-                        f"{p.name} ({len(raw)} Б) не распознан как DataFlash защёлки Marquardt V850 (32/64 КБ).",
-                        f"{p.name} ({len(raw)} B) is not recognized as a Marquardt V850 ELV DataFlash (32/64 KB).",
+                        f"{p.name} ({len(raw)} Б) не распознан как DataFlash защёлки Marquardt 2B ELV (32/64 КБ).",
+                        f"{p.name} ({len(raw)} B) is not recognized as a Marquardt 2B ELV DataFlash (32/64 KB).",
                     )
                 )
             parsed = elv_parse_dflash(raw)

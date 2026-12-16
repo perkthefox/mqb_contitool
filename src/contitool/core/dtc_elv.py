@@ -82,7 +82,23 @@ ELV_DTCS: dict[int, tuple[str, str, str]] = {
     0xD0170D: ("B20170D", "Контроль безопасности ELV: ошибка шины данных / таймаут шлюза", "ELV safety monitor: databus / gateway timeout"),
     0xD0170E: ("B20170E", "Контроль безопасности ELV: ошибка последовательности переходов КА", "ELV safety monitor: state-machine transition sequence fault"),
     0xD0170F: ("B20170F", "Контроль безопасности ELV: критический отказ интерлока запирания", "ELV safety monitor: critical locking interlock failure"),
+    # Additional MQB-A0 2Q0 SPC560D (EV_ELVMarqMQBA0) trouble codes from 0x00027448..0x00027817
+    0xC14613: ("U014613", "Шина данных: таймаут сообщения BCM / Kessy (MQB-A0)", "Databus: BCM / Kessy message timeout (MQB-A0)"),
+    0xD01710: ("B201710", "Контроль безопасности ELV: ошибка статуса блокировки / сопроцессора", "ELV safety monitor: lock status / co-processor fault"),
+    0xD01711: ("B201711", "Контроль безопасности ELV: сбой синхронизации монитора безопасности", "ELV safety monitor: safety monitor synchronization fault"),
 }
 
-# Exact firmware DTC index order (0..70) at 0x000103EC in 3Q0 905 861 SW 0032 PFLASH
-ELV_DTC_ORDER: tuple[int, ...] = tuple(ELV_DTCS.keys())
+# Exact firmware DTC index order (0..70) at 0x000103EC in 3Q0 905 861 SW 0032 PFLASH (Renesas V850)
+ELV_DTC_ORDER: tuple[int, ...] = tuple(ELV_DTCS.keys())[:71]
+
+# Exact firmware DTC index order (0..60) at 0x00027448..0x00027817 in 2Q0 905 861 SPC560D CFLASH
+ELV_SPC_DTC_ORDER: tuple[int, ...] = (
+    0x000006, 0x000007, 0x000008, 0x00000A, 0x00000C, 0x00000D, 0x00000E, 0x100000,
+    0x100001, 0x100100, 0x100110, 0x100111, 0x100112, 0x100113, 0x100114, 0x100115,
+    0x100119, 0x100200, 0x100202, 0x100203, 0x100300, 0x100400, 0x100401, 0x100402,
+    0x100403, 0xC14000, 0xC14100, 0xC14101, 0xC14601, 0xC14602, 0xC14604, 0xC14605,
+    0xC1460A, 0xC1460B, 0xC1460C, 0xC1460E, 0xC1460F, 0xC14610, 0xC14611, 0xC14612,
+    0xC14613, 0xC40100, 0xD00A00, 0xD01100, 0xD01200, 0xD01700, 0xD01701, 0xD01702,
+    0xD01703, 0xD01704, 0xD01705, 0xD01706, 0xD01707, 0xD01709, 0xD0170A, 0xD0170B,
+    0xD0170D, 0xD0170E, 0xD0170F, 0xD01710, 0xD01711,
+)

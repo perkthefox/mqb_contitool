@@ -43,6 +43,7 @@ from contitool.can import (
     can_elv_reset_idac,
     can_elv_status,
     can_elv_virginize,
+    can_elv_write_coding,
     can_fpke_full_read,
     can_fpke_read_region,
     can_fpke_write_dflash,
@@ -2961,9 +2962,10 @@ def cmd_elv(args: argparse.Namespace) -> int:
             if not getattr(args, "records", False):
                 info = {k: v for k, v in info.items() if k != "records"}
         elif elv_is_spc_dflash_bytes(raw_df, filename=df_p.name) or (force_spc and len(raw_df) == ELV_SPC_DFLASH_SIZE):
-            info = elv_spc_analyze_dflash(raw_df)
+            info = elv_spc_analyze_dflash(raw_df, seed10=eff_seed10)
+            info = {k: v for k, v in info.items() if k != "dflash_parsed"}
             if not getattr(args, "records", False):
-                info = {k: v for k, v in info.items() if k != "eee_records"}
+                info = {k: v for k, v in info.items() if k not in ("eee_records", "records")}
         else:
             info = elv_parse_dflash(raw_df, seed10=eff_seed10)
             if not getattr(args, "records", False):
@@ -3050,7 +3052,7 @@ def cmd_elv(args: argparse.Namespace) -> int:
     # ── Online CAN workflows ──
 
     needs_confirm = (
-        action in ("adapt", "virginize", "reset-idac", "clear-dtc")
+        action in ("adapt", "virginize", "reset-idac", "clear-dtc", "write-coding")
         or (action == "check-bootloader" and bool(getattr(args, "enter_programming", False)))
         or (
             action == "read-idp"
@@ -3088,6 +3090,12 @@ def cmd_elv(args: argparse.Namespace) -> int:
         _validate_u8(int(args.power_class), "--power-class")
     if getattr(args, "idac", None) is not None:
         _norm_hex_bytes(args.idac, 2, "--idac")
+    if action == "write-coding":
+        if not getattr(args, "coding", None):
+            raise ValueError(tr("cli.main.elv_write_coding_requires_coding_16_hex"))
+        _norm_hex_bytes(args.coding, 8, "--coding")
+        if getattr(args, "wsc", None) is not None:
+            _norm_hex_bytes(args.wsc, 6, "--wsc")
 
     adapt_vin: str | None = None
     adapt_k5: str | None = None
@@ -3157,18 +3165,31 @@ def cmd_elv(args: argparse.Namespace) -> int:
             if "dflash_parsed" in res and not getattr(args, "records", False):
                 res["dflash_parsed"] = {k: v for k, v in res["dflash_parsed"].items() if k != "records"}
         elif action == "read-dflash-spc":
+            eff_cl_idac = getattr(args, "idac", None)
+            if eff_cl_idac is None and getattr(args, "cluster_dflash", None):
+                cl_df_b = clean_user_path(args.cluster_dflash).read_bytes()
+                cl_cf_b = clean_user_path(args.cluster_cflash).read_bytes() if getattr(args, "cluster_cflash", None) else None
+                eff_cl_idac = elv_extract_cluster_material(cl_df_b, cl_cf_b).get("cluster_mac_id") or None
             s_dir = default_session_dir(base_out, "elv_dflash_spc")
             res = can_elv_read_dflash_spc(
                 port,
                 out_dir=s_dir,
                 variant=str(getattr(args, "variant", "auto") or "auto"),
+                seed10=eff_seed10,
+                cluster_idac=eff_cl_idac,
                 interface=args.interface,
                 via_gateway=via_gw,
                 gateway_bridge=via_gw,
                 gateway_channel=gw_ch,
+                verify_02f9=not bool(getattr(args, "no_verify_02f9", False)),
                 reporter=rep,
             )
             res = {k: v for k, v in res.items() if k != "dflash_bytes"}
+            if not getattr(args, "records", False):
+                if isinstance(res.get("dflash_parsed"), dict):
+                    res["dflash_parsed"] = {k: v for k, v in res["dflash_parsed"].items() if k != "records"}
+                if isinstance(res.get("dflash_analysis"), dict):
+                    res["dflash_analysis"] = {k: v for k, v in res["dflash_analysis"].items() if k != "eee_records"}
         elif action == "read-idp":
             eff_cl_idac = getattr(args, "idac", None)
             eff_cur_k5 = getattr(args, "current_k5", None)
@@ -3259,6 +3280,17 @@ def cmd_elv(args: argparse.Namespace) -> int:
         elif action == "clear-dtc":
             res = can_elv_clear_dtc(
                 port,
+                interface=args.interface,
+                via_gateway=via_gw,
+                gateway_bridge=via_gw,
+                gateway_channel=gw_ch,
+                reporter=rep,
+            )
+        elif action == "write-coding":
+            res = can_elv_write_coding(
+                port,
+                coding=str(args.coding),
+                wsc=getattr(args, "wsc", None),
                 interface=args.interface,
                 via_gateway=via_gw,
                 gateway_bridge=via_gw,
@@ -3897,12 +3929,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "reset-idac",
             "check-bootloader",
             "clear-dtc",
+            "write-coding",
             "inspect",
             "virginize-dflash",
             "adapt-dflash",
         ),
         help=tr("cli.main.action_status_read_dflash_read_dflash_spc"),
     )
+    p_elv.add_argument("--coding", help=tr("cli.main.elv_coding_8_bytes_16_hex"))
+    p_elv.add_argument("--wsc", help=tr("cli.main.elv_repair_shop_code_f198_12_hex"))
     p_elv.add_argument("--port", help=tr("cli.main.can_adapter_port"))
     p_elv.add_argument("--interface", choices=iface_choices, default="slcan")
     p_elv.add_argument("--via-gateway", action="store_true", help=tr("cli.main.access_elv_through_j533_gateway_diagnosis_can"))
