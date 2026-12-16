@@ -74,7 +74,7 @@ class CanConnection(QObject):
 
     @property
     def ready(self) -> bool:
-        return (bool(self.port) or self.interface in BUILTIN_TERMINATION) and (
+        return (bool(self.port) or self.interface in (*BUILTIN_TERMINATION, "gs_usb")) and (
             self.wiring_confirmed or self.interface in BUILTIN_TERMINATION
         )
 
@@ -348,7 +348,9 @@ class ConnectionDialog(Dialog):
         if saved or usable:
             self.list.setCurrentRow((saved_iface or saved or usable)[0])
         self.list.setFixedHeight(12 + min(4, len(found)) * 54)
-        if self._first_scan and self.list.currentItem() is None and self.conn.port:  # saved adapter not found
+        if self._first_scan and self.list.currentItem() is None and (
+            self.conn.port or self.conn.interface == "gs_usb"
+        ):  # saved adapter not found
             self.cmb_iface.setCurrentIndex(max(0, self.cmb_iface.findData(self.conn.interface)))
             self.ed_port.setText(self.conn.port)
             self._toggle_manual(True)
@@ -367,7 +369,9 @@ class ConnectionDialog(Dialog):
         return (a.interface, a.channel, a.title) if a else ("", "", "")
 
     def _manual_wins(self) -> bool:
-        return self._manual_open and bool(self.ed_port.text().strip() or self.cmb_iface.currentData() in ("j2534", "dpdu"))
+        return self._manual_open and bool(
+            self.ed_port.text().strip() or self.cmb_iface.currentData() in ("j2534", "dpdu", "gs_usb")
+        )
 
     def _toggle_manual(self, show: bool | None = None) -> None:
         show = not self._manual_open if show is None else show
@@ -456,7 +460,7 @@ class ConnectionDialog(Dialog):
             ))
         self.chk_driver.setToolTip(tr("ui.connection.verified_items", items=', '.join(dpdu.SUPPORTED_DRIVERS)))
         driver_ok = drv is None or self.chk_driver.isChecked()
-        picked = bool(iface) and (bool(port) or iface in ("j2534", "dpdu")) and driver_ok
+        picked = bool(iface) and (bool(port) or iface in ("j2534", "dpdu", "gs_usb")) and driver_ok
         busy = self._check is not None
         taken = self.conn.busy_reason()
         # A link check belongs to exactly one selection, including its manual interface.

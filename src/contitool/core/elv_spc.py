@@ -171,8 +171,30 @@ ELV_SPC_BLK3_IMMO_DIDS: tuple[int, int, int] = (8, 9, 10)
 ELV_SPC_BLK4_PARTNER_DIDS: tuple[int, int, int] = (11, 12, 13)
 ELV_SPC_BLK7_SERIAL_DIDS: tuple[int, int, int] = (16, 17, 18)
 ELV_SPC_BLK8_CODING_DIDS: tuple[int, int, int] = (19, 20, 21)
+ELV_SPC_BLK9_28_DTC_DIDS: tuple[int, ...] = tuple(range(22, 42))
+ELV_SPC_BLK29_DEM_DID = 42
+ELV_SPC_BLK30_DIAG_DID = 43
 ELV_SPC_BLK31_BOLT_DID = 44
 ELV_SPC_BLK32_RESET_DID = 45
+ELV_SPC_BLK33_SAFETY_DID = 46
+
+# Verified from 2Q0/3Q0 SPC560D ROM table 0x00028018..0x000281A7 (SW 0020 / 0021 / 0040):
+# Stage-5 permanent actuator lockout threshold for each of the 25 ASIL-D monitors (fault_id 0..24).
+ELV_SPC_BLK33_MONITOR_COUNT = 25
+ELV_SPC_BLK33_SENTINEL = 0x0C
+ELV_SPC_BLK33_SENTINEL_COMP = 0xF3
+ELV_SPC_BLK33_THRESHOLDS: tuple[int, ...] = (
+    5, 1, 3, 3, 5, 1, 3, 1, 1, 3, 3, 5, 1, 20, 5, 5, 3, 3, 3, 3, 15, 15, 3, 7, 5,
+)
+ELV_SPC_CLEAN_DTC_SLOT_32B = b"\xff" * 32
+ELV_SPC_CLEAN_BLK29_DEM_32B = (b"\xff" * 8) + (b"\x00" * 8) + b"\x3d\xa5" + (b"\xff" * 14)
+ELV_SPC_CLEAN_BLK33_SAFETY_64B = (
+    (b"\x00" * 29)
+    + bytes([ELV_SPC_BLK33_SENTINEL])
+    + (b"\xff" * 29)
+    + bytes([ELV_SPC_BLK33_SENTINEL_COMP])
+    + b"\x00\x00\x00\x00"
+)
 
 ELV_SPC_TRIPLE_COPY_GROUPS: tuple[tuple[str, tuple[int, int, int]], ...] = (
     ("block00_identity", ELV_SPC_BLK0_IDENT_DIDS),
@@ -889,6 +911,75 @@ def _select_valid_spc_triple_copy(
     return valid_copies[0]
 
 
+def elv_spc_decode_block33(
+    dec33: bytes | bytearray | memoryview,
+    *,
+    crc_ok: bool = True,
+) -> dict[str, Any]:
+    """Decode SPC560D `Block 33` (`dataID = 46`, 64 B ASIL-D safety counter + bitwise complement latch table).
+
+    Matches `0x00021642` (boot complement & `0x0C/0xF3` anti-tamper check), `0x000216B2` (6-stage escalation),
+    `0x000217FE..0x00021828` (flash-to-RAM unpack), and `0x00021926` (`mflr` caller LR capture at `[60:64]`).
+    """
+    buf = bytes(dec33)
+    present = len(buf) == 64
+    if not present:
+        return {
+            "present": False,
+            "crc_ok": False,
+            "integrity_ok": False,
+            "b2000_latched": False,
+            "sentinel_hex": "",
+            "sentinel_complement_hex": "",
+            "last_caller_lr": None,
+            "last_caller_lr_hex": "",
+            "latched_monitor_ids": [],
+            "nonzero_monitor_ids": [],
+            "monitors": [],
+        }
+
+    sentinel = buf[29]
+    sentinel_comp = buf[59]
+    pairs_ok = all(((buf[30 + i] | 0x80) ^ 0xFF) == (buf[i] & 0x7F) for i in range(30))
+    integrity_ok = bool(crc_ok and (sentinel & 0x7F) == ELV_SPC_BLK33_SENTINEL and pairs_ok)
+    caller_lr = struct.unpack_from(">I", buf, 60)[0]
+
+    monitors: list[dict[str, Any]] = []
+    for fid in range(ELV_SPC_BLK33_MONITOR_COUNT):
+        raw_b = buf[fid]
+        cnt = raw_b & 0x7F
+        active_last = bool(raw_b & 0x80)
+        thr = ELV_SPC_BLK33_THRESHOLDS[fid]
+        if cnt > 0 or active_last:
+            monitors.append(
+                {
+                    "fault_id": fid,
+                    "raw_byte": raw_b,
+                    "raw_hex": f"0x{raw_b:02X}",
+                    "count": cnt,
+                    "threshold": thr,
+                    "latched": cnt >= thr,
+                    "active_last_cycle": active_last,
+                }
+            )
+
+    latched_ids = [int(m["fault_id"]) for m in monitors if m["latched"]]
+    nonzero_ids = [int(m["fault_id"]) for m in monitors]
+    return {
+        "present": True,
+        "crc_ok": bool(crc_ok),
+        "integrity_ok": integrity_ok,
+        "b2000_latched": bool(not integrity_ok or latched_ids),
+        "sentinel_hex": f"0x{sentinel:02X}",
+        "sentinel_complement_hex": f"0x{sentinel_comp:02X}",
+        "last_caller_lr": caller_lr,
+        "last_caller_lr_hex": f"0x{caller_lr:08X}" if caller_lr else "",
+        "latched_monitor_ids": latched_ids,
+        "nonzero_monitor_ids": nonzero_ids,
+        "monitors": monitors,
+    }
+
+
 def _has_nvm_eeh_records(active_records: dict[int, dict[str, Any]]) -> bool:
     """Return True if at least one active `C90FL_EEE` record matches the SPC560D EEH NvM table size."""
     for did, rec in active_records.items():
@@ -1088,6 +1179,11 @@ def elv_spc_parse_dflash(
     dec8 = _best_block(ELV_SPC_BLK8_CODING_DIDS)
     dec31 = _best_block((ELV_SPC_BLK31_BOLT_DID,))
     dec32 = _best_block((ELV_SPC_BLK32_RESET_DID,))
+    dec33 = _best_block((ELV_SPC_BLK33_SAFETY_DID,))
+    block33_info = elv_spc_decode_block33(
+        dec33,
+        crc_ok=bool(crc_ok_by_did.get(ELV_SPC_BLK33_SAFETY_DID, False)),
+    )
 
     part_number = _clean_ascii(dec0[0:11]) if len(dec0) >= 11 else ""
     hw_part_number = _clean_ascii(dec0[25:36]) if len(dec0) >= 36 else ""
@@ -1270,6 +1366,7 @@ def elv_spc_parse_dflash(
             "reset_counter": reset_counter,
             "dem_fault_mask_hex": dem_fault_mask_hex,
         },
+        "block33": block33_info,
         "stored_dtcs": stored_dtcs,
         "records": records_out,
     }
@@ -1394,6 +1491,7 @@ def elv_spc_analyze_dflash(
         out["block02"] = nvm_parsed["block02"]
         out["block31"] = nvm_parsed["block31"]
         out["block32"] = nvm_parsed["block32"]
+        out["block33"] = nvm_parsed["block33"]
         out["stored_dtcs"] = nvm_parsed["stored_dtcs"]
         out["records"] = nvm_parsed["records"]
         out["dflash_parsed"] = nvm_parsed
@@ -1434,6 +1532,7 @@ def elv_spc_update_dflash_records(
     *,
     seed10: bytes | str | None = None,
     compact_clean: bool = False,
+    default_flags_override: dict[int, int] | None = None,
 ) -> bytes:
     """Update EEH NvM records in a 64 KiB ST SPC560D `C90FL_EEE` Data Flash dump (`FSL_WriteEeprom` + `FSL_CopyData`).
 
@@ -1502,7 +1601,8 @@ def elv_spc_update_dflash_records(
         if old_rec is not None and len(old_rec["payload"]) == fsize:
             pl = old_rec["payload"]
             return pl[plain_len], pl[plain_len + 5 : fsize]
-        return dfl, b"\xff\xff\xff"
+        eff_dfl = default_flags_override[did] if (default_flags_override and did in default_flags_override) else dfl
+        return eff_dfl, b"\xff\xff\xff"
 
     new_payloads: dict[int, bytes] = {}
     for did, new_plain_raw in sorted(updates_by_data_id.items()):
@@ -1703,3 +1803,70 @@ def elv_spc_adapt_dflash(
     for did in ELV_SPC_BLK4_PARTNER_DIDS:
         updates[did] = bytes(new_dec4)
     return elv_spc_update_dflash_records(buf, updates, seed10=eff_seed10, compact_clean=compact_clean)
+
+
+def elv_spc_repair_b2000_dflash(
+    raw: bytes | bytearray | memoryview,
+    *,
+    seed10: bytes | str | None = None,
+    compact_clean: bool = False,
+) -> bytes:
+    """Clear latched `B200000` / `B11F7xx` ASIL-D counters (`Block 33`) and DEM slots (`Blocks 9..29, 32`) in a 64 KiB SPC560D dump.
+
+    Replicates Marquardt's `UDS 10 4F -> 14 FF FF FF` EOL reset (`0x00014D40` + `0x000158C2` + `0x00021A46`) offline:
+      * rebuilds `Block 33` (`dataID = 46`) with 29 zeroed counters, `0x0C` sentinel, 29 `0xFF` bitwise complements,
+        `0xF3` complement sentinel, and cleared `0x00000000` caller `LR` (passing `0x00021642` boot integrity check);
+      * erases all 20 DEM fault slots (`Blocks 9..28`, `dataID = 22..41` -> `0xFF * 32`);
+      * resets `Block 29` (`dataID = 42`) DEM status bitmasks (`0xFF * 8`, `0x00 * 8`, `lastFailedDTC = 0x3D`, `0xA5`);
+      * clears the 8-byte cumulative DEM fault mask in `Block 32` (`dataID = 45`) while preserving `reset_counter`;
+      * leaves `Blocks 0..8, 30, 31` (`Immo K_5`, `VIN`, `FAZIT`, `coding`, `IDp/IDac`, and physical bolt position) untouched.
+    """
+    from contitool.core.elv import _norm_hex_bytes, elv_is_dflash_bytes
+
+    buf = bytes(raw)
+    if elv_is_dflash_bytes(buf) or len(buf) != ELV_SPC_DFLASH_SIZE:
+        raise ValueError(tr("core.elv_spc.b2000_offline_repair_requires_64kb_spc560d"))
+
+    parsed_blocks = [
+        _parse_spc_eee_block(
+            buf[idx * ELV_SPC_DFLASH_BLOCK_SIZE : (idx + 1) * ELV_SPC_DFLASH_BLOCK_SIZE],
+            idx,
+        )
+        for idx in range(ELV_SPC_DFLASH_BLOCK_COUNT)
+    ]
+    if not _is_c90fl_eee_blocks(parsed_blocks):
+        raise ValueError(tr("core.elv_spc.b2000_offline_repair_requires_64kb_spc560d"))
+
+    ring = _resolve_spc_eee_ring(parsed_blocks)
+    active = ring["active_records"]
+    if not _has_nvm_eeh_records(active) or not any(did in active for did in ELV_SPC_BLK3_IMMO_DIDS):
+        raise ValueError(tr("core.elv_spc.b2000_offline_repair_missing_immo_records"))
+
+    explicit_seed = _norm_hex_bytes(seed10, 10, "seed10") if seed10 is not None else None
+    eff_seed10, _ = _resolve_spc_seed10(active, explicit_seed)
+
+    dec32 = _select_valid_spc_triple_copy((ELV_SPC_BLK32_RESET_DID,), active, eff_seed10)
+    reset_cnt = dec32[0] if (dec32 is not None and len(dec32) >= 1) else 0x00
+    tail32_5 = dec32[11:16] if (dec32 is not None and len(dec32) == 16) else (b"\xff" * 5)
+    clean_blk32 = bytes([reset_cnt]) + (b"\x00" * 10) + tail32_5
+
+    updates: dict[int, bytes] = {did: ELV_SPC_CLEAN_DTC_SLOT_32B for did in ELV_SPC_BLK9_28_DTC_DIDS}
+    updates[ELV_SPC_BLK29_DEM_DID] = ELV_SPC_CLEAN_BLK29_DEM_32B
+    updates[ELV_SPC_BLK32_RESET_DID] = clean_blk32
+    updates[ELV_SPC_BLK33_SAFETY_DID] = ELV_SPC_CLEAN_BLK33_SAFETY_64B
+
+    for did in updates:
+        old_rec = active.get(did)
+        info = _SPC_NVM_BY_DATA_ID.get(did)
+        if old_rec is not None and info is not None and len(old_rec["payload"]) == info[3]:
+            if (old_rec["payload"][info[3] - 8] & 0x06) == 0x02:
+                if _select_valid_spc_triple_copy(ELV_SPC_BLK3_IMMO_DIDS, active, eff_seed10) is None:
+                    raise ValueError(tr("core.elv.none_3_copies_block_34_0x07d1_0x0809"))
+
+    return elv_spc_update_dflash_records(
+        buf,
+        updates,
+        seed10=eff_seed10,
+        compact_clean=compact_clean,
+        default_flags_override={did: 0x01 for did in updates},
+    )

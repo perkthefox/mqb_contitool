@@ -8,6 +8,7 @@ import contextlib
 import ctypes
 import json
 from pathlib import Path
+import re
 import sys
 import threading
 import time
@@ -118,19 +119,62 @@ def validate_consecutive_frame(cf: bytes, remaining: int, rx_id: int) -> None:
         ))
 
 
+def _normalize_gs_usb_open_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Normalize string `channel` values (`"0"`, `""`, `"can0"`, `"bus:addr"`) to integers for `GsUsbBus`.
+
+    `python-can`'s `GsUsbBus.__init__` assigns `index = channel` when `index/bus/address` are omitted and
+    evaluates `if len(devs) <= index:`, which raises `TypeError: '<=' not supported between instances of 'int' and 'str'`
+    whenever `channel` is passed as a `str`.
+    """
+    call_kwargs = dict(kwargs)
+    raw_ch = call_kwargs.get("channel")
+    port_str = "" if raw_ch is None else str(raw_ch).strip()
+    if port_str.upper().startswith("COM") or port_str.startswith(("/dev/tty", "/dev/cu.")):
+        raise RuntimeError(
+            tr("can.transport.port_port_str_virtual_com_serial_port", port_str=port_str)
+        )
+    if (
+        call_kwargs.get("index") is not None
+        or call_kwargs.get("bus") is not None
+        or call_kwargs.get("address") is not None
+    ):
+        return call_kwargs
+    if isinstance(raw_ch, int) and not isinstance(raw_ch, bool):
+        if raw_ch < 0:
+            raise RuntimeError(
+                tr("can.transport.invalid_gs_usb_channel_port_str_specify", port_str=str(raw_ch))
+            )
+        call_kwargs["channel"] = raw_ch
+        call_kwargs["index"] = raw_ch
+        return call_kwargs
+    if not port_str:
+        call_kwargs["channel"] = 0
+        call_kwargs["index"] = 0
+        return call_kwargs
+    m_idx = re.fullmatch(r"(?:(?:can|gs_usb|usb|ch(?:annel)?):?)?(\d+)", port_str, re.IGNORECASE | re.ASCII)
+    if m_idx is not None:
+        idx = int(m_idx.group(1), 10)
+        call_kwargs["channel"] = idx
+        call_kwargs["index"] = idx
+        return call_kwargs
+    m_ba = re.fullmatch(r"(\d+):(\d+)", port_str, re.ASCII)
+    if m_ba is not None:
+        call_kwargs["channel"] = port_str
+        call_kwargs["bus"] = int(m_ba.group(1), 10)
+        call_kwargs["address"] = int(m_ba.group(2), 10)
+        return call_kwargs
+    raise RuntimeError(
+        tr("can.transport.invalid_gs_usb_channel_port_str_specify", port_str=port_str)
+    )
+
+
 def _validate_and_open_can_bus(kwargs: dict[str, Any]) -> Any:
     """Open `can.interface.Bus(**kwargs)` with clear diagnostics for SLCAN vs gs_usb port/driver mismatches (#55)."""
     interface = str(kwargs.get("interface") or "")
     port_str = str(kwargs.get("channel") or "").strip()
-    if interface == "gs_usb" and (
-        port_str.upper().startswith("COM")
-        or port_str.startswith(("/dev/tty", "/dev/cu."))
-    ):
-        raise RuntimeError(
-            tr("can.transport.port_port_str_virtual_com_serial_port", port_str=port_str)
-        )
+    call_kwargs = _normalize_gs_usb_open_kwargs(kwargs) if interface == "gs_usb" else kwargs
     try:
-        return can.interface.Bus(**kwargs)
+        return can.interface.Bus(**call_kwargs)
     except (ModuleNotFoundError, ImportError) as exc:
         if interface == "gs_usb" or "usb" in str(exc).lower():
             raise RuntimeError(
@@ -141,6 +185,12 @@ def _validate_and_open_can_bus(kwargs: dict[str, Any]) -> Any:
         if interface == "gs_usb" and port_str and not port_str.isdigit():
             raise RuntimeError(
                 tr("can.transport.invalid_gs_usb_channel_port_str_specify", port_str=port_str)
+            ) from exc
+        raise
+    except Exception as exc:
+        if interface == "gs_usb" and exc.__class__.__name__ == "NoBackendError":
+            raise RuntimeError(
+                tr("can.transport.interface_gs_usb_candlelight_requires_pyusb_libusb", exc=exc)
             ) from exc
         raise
 

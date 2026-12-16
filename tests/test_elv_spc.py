@@ -14,8 +14,10 @@ from contitool.can.elv import (
     _backup_and_resolve_current_k5,
     can_elv_adapt,
     can_elv_check_bootloader,
+    can_elv_clear_dtc,
     can_elv_read_dflash_spc,
     can_elv_read_idp,
+    can_elv_reset_b2000,
     can_elv_reset_idac,
     can_elv_virginize,
     can_elv_write_coding,
@@ -37,6 +39,8 @@ from contitool.core.elv import (
 from contitool.core.elv_spc import (
     ELV_SPC_ASAM_ODX,
     ELV_SPC_BLK8_CODING_DIDS,
+    ELV_SPC_BLK33_SAFETY_DID,
+    ELV_SPC_CLEAN_BLK33_SAFETY_64B,
     ELV_SPC_DEFAULT_SEED10,
     ELV_SPC_DFLASH_BASE_ADDR,
     ELV_SPC_DFLASH_BLOCK_BASES,
@@ -69,6 +73,7 @@ from contitool.core.elv_spc import (
     elv_spc_extract_seed10,
     elv_spc_parse_dflash,
     elv_spc_refuse_foreign_variant,
+    elv_spc_repair_b2000_dflash,
     elv_spc_require_variant,
     elv_spc_update_dflash_records,
     elv_spc_virginize_dflash,
@@ -998,9 +1003,38 @@ class _FakeSpcElvBus:
         orig_handle_uds = self._inner._handle_uds
 
         def _spc_handle_uds(req: bytes) -> None:
-            if len(req) >= 2 and req[0] == 0x11 and not self._inner.in_bootloader and req[1] in (0x01, 0x02):
+            if len(req) == 2 and req[0] == 0x10 and req[1] == 0x4F and not self._inner.in_bootloader:
+                self._inner.session = 0x4F
+                self._inner._send_isotp(b"\x50\x4f\x00\x32\x01\xf4")
+                return
+            if len(req) == 4 and req[0] == 0x14 and req[1:4] == b"\xff\xff\xff" and not self._inner.in_bootloader:
+                b33_cur = (self._inner.parsed.get("block33") or {})
+                has_perm = any(
+                    (0x000006 <= code <= 0x00000E) or (0x100000 <= code <= 0x100115)
+                    for code, _st in self._inner.dtcs
+                )
+                if self._inner.session == 0x4F:
+                    self._inner.dtcs = []
+                    self._inner.dflash = bytearray(
+                        elv_spc_repair_b2000_dflash(bytes(self._inner.dflash), seed10=self._inner.seed10)
+                    )
+                    self._inner.parsed = elv_parse_dflash(bytes(self._inner.dflash), seed10=self._inner.seed10)
+                    self._inner._send_isotp(b"\x54")
+                    return
+                if has_perm or b33_cur.get("b2000_latched"):
+                    # Exact 0x00014BC6 -> rc=0x18 -> 0x000118EE behavior: aborts clear pass, returns fake 0x54 OK
+                    self._inner._send_isotp(b"\x54")
+                    return
+            if len(req) >= 2 and req[0] == 0x11 and not self._inner.in_bootloader:
+                if req[1] != 0x02:
+                    # Exact 0x00011892 behavior: SPC560D Application Mode only accepts 11 02 (KeyOffOnReset)
+                    self._inner._send_isotp(b"\x7f\x11\x12")
+                    return
                 # Post-reset EEH_Init window: 0x40001A59 transiently holds decrypted Block 3 before Block 8 overwrites it
                 self.boot_window_reads_left = 4
+                b33_boot = (self._inner.parsed.get("block33") or {})
+                if b33_boot.get("b2000_latched") and not any(c == 0x00000C for c, _s in self._inner.dtcs):
+                    self._inner.dtcs.insert(0, (0x00000C, 0x89))
             if len(req) >= 3 and req[0] == 0x22:
                 did = (req[1] << 8) | req[2]
                 if did == 0xF198:
@@ -1445,3 +1479,169 @@ def test_spc560d_custom_shadow_seed10_auto_ram_recovery_over_can(tmp_path: Path)
     )
     assert out_adp["ok"] is True
     assert out_adp["verify_02f9"]["match"] is True
+
+
+def test_spc560d_b2000_block33_decode_offline_repair_can_10_4f_cli_and_gui(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify Block 33 ASIL-D latch decoding, offline 64 KiB Data Flash B2000 repair, live CAN 10 4F reset, CLI, and GUI."""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QFileDialog, QLabel
+    from contitool.gui.app import create_window
+    from test_elv import make_synth_elv_dflash
+
+    # Build a faulted 2Q0905861B 64 KiB dump matching real hardware failure (#7, #11, #12 saturated to 0xFF, LR=0x0001876C)
+    base_64k = _make_spc560d_full_nvm_64k()
+    faulted_b33 = bytearray(ELV_SPC_CLEAN_BLK33_SAFETY_64B)
+    for fid in (7, 11, 12):
+        faulted_b33[fid] = 0xFF
+        faulted_b33[30 + fid] = 0x00
+    struct.pack_into(">I", faulted_b33, 60, 0x0001_876C)
+
+    b2000_slot = bytearray(b"\xff" * 32)
+    b2000_slot[0:5] = bytes([0x04, 0x00, 0x89, 0xFF, 0x01])  # dtc_idx=4 -> 0x00000C (B200000)
+    hall_slot = bytearray(b"\xff" * 32)
+    hall_slot[0:5] = bytes([0x0A, 0x00, 0x89, 0xFF, 0x01])  # dtc_idx=10 -> 0x100110 (B11F711)
+    faulted_b32 = bytes.fromhex("03FFCF0140000000000000FFFFFFFFFF")
+
+    faulted_64k = elv_spc_update_dflash_records(
+        base_64k,
+        {
+            23: bytes(b2000_slot),
+            24: bytes(hall_slot),
+            45: faulted_b32,
+            ELV_SPC_BLK33_SAFETY_DID: bytes(faulted_b33),
+        },
+    )
+    p_before = elv_spc_parse_dflash(faulted_64k)
+    assert p_before["all_crc_ok"] is True
+    assert p_before["block33"]["integrity_ok"] is True
+    assert p_before["block33"]["b2000_latched"] is True
+    assert p_before["block33"]["latched_monitor_ids"] == [7, 11, 12]
+    assert p_before["block33"]["last_caller_lr_hex"] == "0x0001876C"
+    assert any(d["display"] == "B200000" for d in p_before["stored_dtcs"])
+
+    # Anti-tamper check: corrupted complement triggers integrity_ok=False & b2000_latched=True
+    tampered_b33 = bytearray(faulted_b33)
+    tampered_b33[0] = 0x05  # complement tampered_b33[30] left at 0xFF
+    tampered_64k = elv_spc_update_dflash_records(base_64k, {ELV_SPC_BLK33_SAFETY_DID: bytes(tampered_b33)})
+    p_tampered = elv_spc_parse_dflash(tampered_64k)
+    assert p_tampered["block33"]["integrity_ok"] is False
+    assert p_tampered["block33"]["b2000_latched"] is True
+
+    # 1. Offline Data Flash repair (CLI + direct API): clears Block 33, Blocks 9..29 & Block 32 while preserving Immo & Bolt
+    p_in = tmp_path / "elv_faulted_spc64k.bin"
+    p_out = tmp_path / "elv_repaired_spc64k.bin"
+    p_in.write_bytes(faulted_64k)
+    assert cli_main(["elv", "repair-b2000-dflash", "--dflash", str(p_in), "-o", str(p_out)]) == 0
+    capsys.readouterr()
+
+    p_after = elv_spc_parse_dflash(p_out.read_bytes())
+    assert p_after["all_crc_ok"] is True and p_after["crc_valid_count"] == 46
+    assert p_after["block33"]["integrity_ok"] is True
+    assert p_after["block33"]["b2000_latched"] is False
+    assert p_after["block33"]["latched_monitor_ids"] == []
+    assert p_after["block33"]["last_caller_lr"] == 0
+    assert p_after["stored_dtcs"] == []
+    assert p_after["block32"]["reset_counter"] == 3
+    assert p_after["block32"]["dem_fault_mask_hex"] == "0000000000000000"
+    assert p_after["block34"] == p_before["block34"]
+    assert p_after["block04"] == p_before["block04"]
+    assert p_after["block31"] == p_before["block31"]
+    assert p_after["identity"] == p_before["identity"]
+
+    # Rejects 32 KiB V850 EEELib dumps cleanly
+    with pytest.raises(ValueError, match="64"):
+        elv_spc_repair_b2000_dflash(make_synth_elv_dflash())
+
+    # 2. Live CAN UDS: standard `can_elv_clear_dtc` receives fake 0x54 and leaves B200000 latched;
+    #    `can_elv_reset_b2000` enters `10 4F`, clears DEM + Block 33, reboots (`11 01`), and leaves 0 DTCs!
+    bus = _FakeSpcElvBus(faulted_64k)
+    bus._inner.dtcs = [(0x00000C, 0x89), (0x100110, 0x89), (0x00000A, 0x89), (0xC14613, 0x09)]
+
+    res_std = can_elv_clear_dtc("FAKE0", bus=bus, reporter=NULL_REPORTER)
+    assert res_std["remaining_count"] == 4  # aborted by 0x08 permanent flag in Default Session
+
+    res_4f = can_elv_reset_b2000("FAKE0", bus=bus, reporter=NULL_REPORTER)
+    assert res_4f["b2000_reset"] is True
+    assert res_4f["session_4f_accepted"] is True
+    assert res_4f["hard_reset_performed"] is True
+    assert res_4f["before_count"] == 4
+    assert res_4f["remaining_count"] == 0
+    assert res_4f["b2000_remaining"] is False
+    assert elv_spc_parse_dflash(bytes(bus.dflash))["block33"]["b2000_latched"] is False
+
+    # Firmware rejecting `10 4F` with NRC 0x12 surfaces a clean RuntimeError
+    from test_elv import FakeElvBus
+
+    v850_bus = FakeElvBus(make_synth_elv_dflash())
+    orig_v850_uds = v850_bus._handle_uds
+
+    def _reject_10_4f(req: bytes) -> None:
+        if req == b"\x10\x4f":
+            v850_bus._send_isotp(b"\x7f\x10\x12")
+            return
+        orig_v850_uds(req)
+
+    v850_bus._handle_uds = _reject_10_4f  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="10 4F"):
+        can_elv_reset_b2000("FAKE0", bus=v850_bus, reporter=NULL_REPORTER)
+
+    # 3. Headless GUI ElvScreen shows "B2000" nav pill + saturated monitors (#7, #11, #12) and saves repaired dump
+    app, win = create_window()
+    try:
+        win._load_paths([p_in])
+        app.processEvents()
+        assert win._active_screen == "elv"
+        assert win.elv_screen.nav_rows["dtc"].pill.text() == "B2000"
+        win.elv_screen.select("dtc")
+        app.processEvents()
+        dtc_page = win.elv_screen.page_area.widget()
+        assert dtc_page is not None
+        dtc_texts = "\n".join(lbl.text() for lbl in dtc_page.findChildren(QLabel))
+        assert "#7, #11, #12" in dtc_texts
+        assert "0x0001876C" in dtc_texts
+
+        gui_out = tmp_path / "gui_repaired_spc64k.bin"
+        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_a, **_kw: (str(gui_out), ""))
+        win.elv_screen.action_offline_repair_b2000()
+        assert gui_out.is_file()
+        assert elv_spc_parse_dflash(gui_out.read_bytes())["block33"]["b2000_latched"] is False
+
+        # Live CAN reset in GUI clears stale in-memory Block 33 latch banner while preserving extracted K_5
+        import time
+        from PySide6.QtWidgets import QMessageBox
+        import contitool.gui.screens.elv as elv_gui_mod
+
+        win.elv_screen._offline_mode = False
+        win.conn.interface, win.conn.port, win.conn.wiring_confirmed = "slcan", "FAKE0", True
+        monkeypatch.setattr(QMessageBox, "question", lambda *_a, **_kw: QMessageBox.StandardButton.Ok)
+        gui_bus = _FakeSpcElvBus(faulted_64k)
+        gui_bus._inner.dtcs = [(0x00000C, 0x89), (0x100110, 0x89)]
+        monkeypatch.setattr(
+            elv_gui_mod,
+            "can_elv_reset_b2000",
+            lambda port, **kw: can_elv_reset_b2000(
+                port,
+                bus=gui_bus,
+                reporter=kw.get("reporter", NULL_REPORTER),
+            ),
+        )
+        win.elv_screen.action_can_reset_b2000()
+        deadline = time.monotonic() + 5.0
+        while win.runner.is_busy and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        app.processEvents()
+        assert not win.runner.is_busy
+        assert win.elv_screen.nav_rows["dtc"].pill.text() != "B2000"
+        assert win.elv_screen._dflash_parsed is not None
+        assert win.elv_screen._dflash_parsed["block33"]["b2000_latched"] is False
+        assert win.elv_screen.current_k5_hex == "102132435465768798A9BACBDCEDFE0F"
+    finally:
+        win.close()
+        app.processEvents()

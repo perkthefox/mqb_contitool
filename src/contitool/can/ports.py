@@ -172,6 +172,38 @@ def _serial_title(p: DetectedCanPort) -> str:
     return p.description
 
 
+def discover_gs_usb() -> list[FoundAdapter]:
+    """Discover connected `gs_usb` (CANable candleLight / Geschwister Schneider) USB CAN adapters."""
+    try:
+        from gs_usb.gs_usb import GsUsb
+        import usb.util
+
+        devs = GsUsb.scan()
+    except Exception:  # noqa: BLE001 - optional pyusb/libusb backend may be absent
+        return []
+    out: list[FoundAdapter] = []
+    for idx, dev in enumerate(devs):
+        raw_usb = getattr(dev, "gs_usb", None)
+        try:
+            prod = ""
+            try:
+                prod = str(getattr(raw_usb, "product", "") or "").strip()
+            except Exception:  # noqa: BLE001 - Windows WinUSB string descriptor read may fail without permissions
+                prod = ""
+            title = prod or "CANable candleLight"
+            bus_no = getattr(raw_usb, "bus", None)
+            addr_no = getattr(raw_usb, "address", None)
+            loc = f" · USB {bus_no}:{addr_no}" if (bus_no is not None and addr_no is not None) else ""
+            out.append(FoundAdapter("gs_usb", str(idx), title, f"gs_usb · #{idx}{loc}"))
+        finally:
+            if raw_usb is not None:
+                try:
+                    usb.util.dispose_resources(raw_usb)
+                except Exception:  # noqa: BLE001
+                    pass
+    return out
+
+
 def discover_adapters() -> list[FoundAdapter]:
     """Everything that looks like a CAN adapter: SLCAN serial ports, J2534 drivers, PEAK / Kvaser / Vector / SocketCAN."""
     from contitool.can.canhacker import is_ambiguous_stm32_vcp
@@ -204,6 +236,7 @@ def discover_adapters() -> list[FoundAdapter]:
     for d in discover_j2534():
         problem = "" if d.usable else tr("can.ports.bits_bit_driver_not_usable", bits=d.bits)
         found.append(FoundAdapter("j2534", d.name, d.name, " · ".join(filter(None, ("J2534", d.vendor))), problem))
+    found.extend(discover_gs_usb())
     can_log = logging.getLogger("can")
     level = can_log.level
     can_log.setLevel(logging.ERROR)  # "Kvaser canlib is unavailable" etc. just means not installed

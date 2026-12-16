@@ -2028,6 +2028,171 @@ def can_elv_clear_dtc(
     }
 
 
+def can_elv_reset_b2000(
+    port: str,
+    *,
+    hard_reset: bool = True,
+    interface: str = "slcan",
+    via_gateway: bool = False,
+    gateway_bridge: bool = False,
+    gateway_channel: int = 0,
+    log_path: Path | None = None,
+    bus: Any | None = None,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, Any]:
+    """Reset permanent `B200000` / `B11F7xx` ASIL-D latches on `2Q0 / 3Q0 B-C` (`SPC560D`) ELVs over UDS (`10 4F -> 14 FF FF FF`).
+
+    Verified in `EV_ELVMarqMQBA0` (`SW 0020`, `SW 0021`, `SW 0040`):
+      1. `UDS 10 4F` enters Marquardt's EOL/Development session without `0x27` SecurityAccess (`0x000117CC`).
+      2. After >=60 ms so cyclic task `0x0001EE08` propagates `*0x40000609 = 0x4F`, `UDS 14 FF FF FF`
+         bypasses DEM `0x08` permanent flags (`0x00014BC6`) and invokes `0x00021A46`, zeroing all 25 ASIL-D
+         counters (`0x00` / `0xFF` complements) and queuing `Block 33` (`NvM 0x66`, `dataID = 46`) to Data Flash.
+      3. Holding session `0x4F` alive (`3E 00`) for ~750 ms lets `0x0002185C` commit `Blocks 9..29` & `Block 33`
+         to `C90FL_EEE` before `UDS 11 02` (`KeyOffOnReset`, `0x00011892`) reboots `SPC560D` + `RL78` with Stage 3/5 RAM latches cleared.
+    """
+    reporter.step(1, 4, tr("can.elv.b2000_step1_probing_elv_reading_dtcs"))
+    with _managed_elv_session(
+        port,
+        interface=interface,
+        log_path=log_path,
+        bus=bus,
+        via_gateway=via_gateway,
+        gateway_bridge=gateway_bridge,
+        gateway_channel=gateway_channel,
+        needs_raw_komfort=False,
+        reporter=reporter,
+    ) as (link, used_bridge):
+        in_mem = _is_in_memory_bus(link)
+        ok, in_bl = link.probe_uds_channel(timeout=0.9)
+        if not ok and not link.via_gateway and not link._hw_uds:
+            link.send_elv_wake_burst(count=4)
+            ok, in_bl = link.probe_uds_channel(timeout=1.1)
+        if not ok:
+            raise RuntimeError(tr("can.elv.elv_2b_not_responding_uds"))
+        if in_bl:
+            raise RuntimeError(tr("can.elv.b2000_cannot_reset_in_bootloader"))
+
+        passport: dict[str, str] = {}
+        for k_key, did in (
+            ("part_number", 0xF187),
+            ("sw_version", 0xF189),
+            ("hw_part_number", 0xF191),
+            ("system_name", 0xF197),
+            ("asam_odx", 0xF19E),
+        ):
+            with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+                raw_d = link.request_uds(bytes([0x22, (did >> 8) & 0xFF, did & 0xFF]), 0x62, timeout=0.9)[3:]
+                txt_d = _clean_ascii(raw_d)
+                if txt_d:
+                    passport[k_key] = txt_d
+
+        det_variant = elv_spc_detect_variant(passport)
+        before_dtcs = _read_elv_dtcs_in_session(link)
+
+        reporter.step(2, 4, tr("can.elv.b2000_step2_entering_10_4f_clearing_block33"))
+        in_4f = False
+        hard_reset_ok = False
+        try:
+            with reporter.uninterruptible():
+                try:
+                    sess_resp = link.request_uds(b"\x10\x4f", 0x50, timeout=2.0)
+                except UdsNegativeResponse as exc:
+                    raise RuntimeError(
+                        tr("can.elv.b2000_session_4f_rejected", nrc=f"0x{exc.nrc:02X}")
+                    ) from exc
+                if len(sess_resp) < 2 or sess_resp[1] != 0x4F:
+                    raise UnexpectedUdsResponse(f"Unexpected UDS 10 4F response: {sess_resp.hex()}")
+                in_4f = True
+
+                # Wait >=75 ms (+ one 3E 00 roundtrip) so cyclic task 0x0001EE08 updates *0x40000609 = 0x4F before 14 FF FF FF
+                if not in_mem:
+                    time.sleep(0.08)
+                with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+                    link.request_uds(b"\x3e\x00", 0x7E, timeout=1.0)
+
+                link.request_uds(b"\x14\xff\xff\xff", 0x54, timeout=4.0)
+
+                reporter.step(3, 4, tr("can.elv.b2000_step3_committing_nvm_rebooting"))
+                # Keep session 0x4F alive for ~750 ms while background NvM manager (0x0002185C) commits Blocks 9..29 & Block 33
+                for _ in range(3):
+                    if not in_mem:
+                        time.sleep(0.25)
+                    with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+                        link.request_uds(b"\x3e\x00", 0x7E, timeout=1.0)
+
+                if hard_reset:
+                    # SPC560D Application Mode (`0x00011892`) only accepts `11 02` (KeyOffOnReset); `11 01` returns NRC 0x12.
+                    try:
+                        link.request_uds(b"\x11\x02", 0x51, timeout=3.0)
+                        hard_reset_ok = True
+                    except UdsNegativeResponse as exc_1102:
+                        if exc_1102.nrc == 0x12:
+                            try:
+                                link.request_uds(b"\x11\x01", 0x51, timeout=3.0)
+                                hard_reset_ok = True
+                            except UdsNegativeResponse as exc_1101:
+                                reporter.warning(
+                                    tr("can.elv.b2000_ecu_reset_rejected", nrc=f"0x{exc_1101.nrc:02X}")
+                                )
+                            except (*TRANSPORT_ERRORS, UnexpectedUdsResponse):
+                                pass
+                        else:
+                            reporter.warning(
+                                tr("can.elv.b2000_ecu_reset_rejected", nrc=f"0x{exc_1102.nrc:02X}")
+                            )
+                    except (*TRANSPORT_ERRORS, UnexpectedUdsResponse):
+                        pass
+
+                    if hard_reset_ok:
+                        in_4f = False
+                        if not in_mem:
+                            time.sleep(0.45)
+                        post_ok = False
+                        for attempt in range(3):
+                            if not in_mem and not link.via_gateway and not link._hw_uds:
+                                link.send_elv_wake_burst(count=3 if attempt == 0 else 4)
+                                time.sleep(0.05)
+                            post_ok, _ = link.probe_uds_channel(timeout=1.2)
+                            if post_ok:
+                                break
+                            if not in_mem:
+                                time.sleep(0.25)
+                        if not post_ok:
+                            raise RuntimeError(tr("can.elv.elv_2b_not_responding_uds"))
+                if not hard_reset_ok:
+                    with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+                        link.request_uds(b"\x10\x01", 0x50, timeout=1.5)
+                        in_4f = False
+        finally:
+            if in_4f and not hard_reset_ok:
+                with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+                    link.request_uds(b"\x10\x01", 0x50, timeout=1.2)
+
+        reporter.step(4, 4, tr("can.elv.checking_remaining_dtcs"))
+        remaining = _read_elv_dtcs_in_session(link)
+
+    b2000_left = any(str(d.get("display") or "").upper().startswith("B2000") for d in remaining)
+    if b2000_left:
+        reporter.warning(tr("can.elv.b2000_still_present_hardware_fault_likely"))
+    else:
+        reporter.info(tr("can.elv.b2000_reset_complete_remaining", count=len(remaining)))
+
+    return {
+        "cleared": True,
+        "b2000_reset": True,
+        "session_4f_accepted": True,
+        "hard_reset_performed": hard_reset_ok,
+        "used_bridge": used_bridge,
+        "passport": passport,
+        "variant": det_variant.get("variant"),
+        "before_count": len(before_dtcs),
+        "before_dtcs": before_dtcs,
+        "remaining_count": len(remaining),
+        "b2000_remaining": b2000_left,
+        "dtcs": remaining,
+    }
+
+
 def can_elv_write_coding(
     port: str,
     *,
@@ -2627,6 +2792,7 @@ def can_elv_read_dflash_spc(
             rep_obj["block02"] = parsed["block02"]
             rep_obj["block31"] = parsed["block31"]
             rep_obj["block32"] = parsed["block32"]
+            rep_obj["block33"] = parsed["block33"]
             rep_obj["stored_dtcs"] = parsed["stored_dtcs"]
             if parsed.get("ram_recovery"):
                 rep_obj["ram_recovery"] = parsed["ram_recovery"]
@@ -2866,6 +3032,7 @@ def _backup_and_resolve_current_k5(
                         bkp_spc["block04"] = parsed["block04"]
                         bkp_spc["block02"] = parsed["block02"]
                         bkp_spc["block31"] = parsed["block31"]
+                        bkp_spc["block33"] = parsed["block33"]
                         if parsed.get("ram_recovery"):
                             bkp_spc["ram_recovery"] = parsed["ram_recovery"]
                         if parsed.get("ram_recovery_diag"):

@@ -425,3 +425,84 @@ def test_gs_usb_scan_then_reopen_releases_owned_device_only(monkeypatch, shutdow
     read.close()
     assert events == ["open", "shutdown", "dispose"] * 2
     assert not claimed
+
+
+def test_gs_usb_string_channel_opens_real_gsusbbus_and_stil_jump_without_typeerror(monkeypatch) -> None:
+    """Regression test: `GsUsbBus.__init__` compares `len(devs) <= index`; string ports (`"0"`, `""`, `"can0"`) must convert to `int`."""
+    import can.interfaces.gs_usb as gs_mod
+    from contitool.can.mrr import can_mrr_stil_jump_fblv
+    from contitool.can.ports import discover_gs_usb
+
+    class _FakeCap:
+        fclk_can = 48_000_000
+        tseg1_min = 1
+        tseg1_max = 16
+        tseg2_min = 1
+        tseg2_max = 8
+        sjw_max = 4
+        brp_min = 1
+        brp_max = 1024
+        brp_inc = 1
+
+    class _FakeRawUsb:
+        product = "CANable candleLight"
+        bus = 1
+        address = 7
+
+    class _FakeGsUsbHandle:
+        def __init__(self) -> None:
+            self.gs_usb = _FakeRawUsb()
+            self.device_capability = _FakeCap()
+            self.device_flags = 0
+            self.timings: list[tuple[int, int, int, int, int]] = []
+            self.rx: list[Any] = []
+
+        def set_timing(self, prop_seg: int, phase_seg1: int, phase_seg2: int, sjw: int, brp: int) -> bool:
+            self.timings.append((prop_seg, phase_seg1, phase_seg2, sjw, brp))
+            return True
+
+        def start(self, flags: int = 0) -> None:
+            self.device_flags = flags
+
+        def stop(self) -> None:
+            pass
+
+        def send(self, frame: Any) -> bool:
+            # Answer 0x757 10 02 probe immediately with 0x7C1 50 02 (already in VAG FBLv)
+            if getattr(frame, "can_id", None) == 0x757:
+                from gs_usb.gs_usb_frame import GsUsbFrame
+
+                ans = GsUsbFrame(can_id=0x7C1, data=bytes([0x06, 0x50, 0x02, 0x00, 0x32, 0x01, 0xF4, 0x55]))
+                ans.echo_id = 0xFFFF_FFFF
+                self.rx.append(ans)
+            return True
+
+        def read(self, frame: Any, timeout_ms: int) -> bool:
+            if not self.rx:
+                return False
+            src = self.rx.pop(0)
+            frame.can_id = src.can_id
+            frame.can_dlc = src.can_dlc
+            frame.data = src.data
+            frame.echo_id = src.echo_id
+            frame.timestamp_us = 0
+            return True
+
+    fake_dev = _FakeGsUsbHandle()
+    monkeypatch.setattr(gs_mod.GsUsb, "scan", classmethod(lambda cls: [fake_dev]))
+    monkeypatch.setattr("gs_usb.gs_usb.GsUsb.scan", classmethod(lambda cls: [fake_dev]))
+    monkeypatch.setattr("usb.util.dispose_resources", lambda _dev: None)
+
+    found_gs = discover_gs_usb()
+    assert len(found_gs) == 1
+    assert found_gs[0].interface == "gs_usb" and found_gs[0].channel == "0"
+
+    for ch_str in ("0", "", "can0", "gs_usb:0"):
+        res = can_mrr_stil_jump_fblv(ch_str, part_number="3QF907572A", interface="gs_usb")
+        assert res["complete"] is True
+        assert res["stil_recovery"]["fblv_session_entered"] is True
+
+    with pytest.raises(RuntimeError, match="gs_usb"):
+        J533CanLink("invalid_port", interface="gs_usb")
+    with pytest.raises(RuntimeError, match="gs_usb"):
+        J533CanLink("-1", interface="gs_usb")

@@ -235,10 +235,12 @@ def test_visible_len_annotation_and_parser_flags() -> None:
         ns = ap.parse_args(cmd_argv)
         assert ns.allow_dpdu_driver is True
 
-    # elv --enter-programming help mentions 11 01, not 11 02
+    # elv --enter-programming (bootloader 10 02) mentions 11 01, not 11 02; --no-reset (app 10 4F) mentions 11 02
     sub_actions = next(a for a in ap._actions if a.dest == "cmd").choices
-    elv_help = sub_actions["elv"].format_help()
-    assert "11 01" in elv_help and "11 02" not in elv_help
+    enter_prog_help = str(next(a.help for a in sub_actions["elv"]._actions if "--enter-programming" in a.option_strings))
+    assert "11 01" in enter_prog_help and "11 02" not in enter_prog_help
+    no_reset_help = str(next(a.help for a in sub_actions["elv"]._actions if "--no-reset" in a.option_strings))
+    assert "11 02" in no_reset_help
 
 
 def test_cli_sign_fsc_vcrn_separators_and_parameterize_rejects_fpa_schema(

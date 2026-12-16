@@ -1,5 +1,24 @@
 # Changelog / История изменений
 
+## 2.3.0-rc37 — 2026-12-16
+
+> [!IMPORTANT]
+> **RC37** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC37** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC36
+
+- **Сброс нестираемой защёлки `B200000` / `B11F7xx` по CAN / OBD-II на `2B ELV` `2Q0 / 3Q0B-C` (`ST SPC560D`, `EV_ELVMarqMQBA0`).** В GUI (**Ошибки (DTC)** -> **Сброс B2000 (10 4F)**) и CLI (`elv reset-b2000 -y`) добавлен штатный сервисный сброс Marquardt (`UDS 10 4F -> 14 FF FF FF` -> ожидание записи `C90FL_EEE` -> `UDS 11 02 KeyOffOnReset`), работающий как напрямую по Komfort CAN, так и в автомобиле через шлюз `19 J533`. Сброс обнуляет все 25 аварийных счётчиков ASIL-D в `Block 33` (`dataID = 46`), стирает перманентные ошибки с флагом `0x08` и снимает защёлку Stage 3/5 в ОЗУ, не затрагивая `Immo K_5`, `VIN`, `FAZIT`, привязку к приборке (`IDp/IDac`), кодировку (`0x0600`) и статус ригеля (`Block 31`).
+- **Декодирование `Block 33` и офлайн-ремонт 64 КиБ `DataFlash` (`SPC560D`).** Анализ и экран `2B ELV` теперь расшифровывают `Block 33` (номера насыщенных мониторов `0xFF`, проверка комплементов `0x0C / 0xF3`, адрес последнего вызова `LR`, индикатор `B2000` в навигации), а кнопка **Сохранить дамп со сброшенным B2000 (.bin)…** и команда `elv repair-b2000-dflash` пересобирают чистые `Block 33`, `Blocks 9..29` и `Block 32` в 64 КиБ дампе офлайн с сохранением всех ключей и синхронизации.
+- **Исправление адаптеров `gs_usb` (CANable candleLight) и перевода радара `13 ACC` из Bosch `STIL 5.6` в `VAG FBLv`.** Исправлена ошибка `TypeError: '<=' not supported between instances of 'int' and 'str'` в `python-can` `GsUsbBus` при передаче строкового канала (`"0"`, `""`, `"can0"`, `"bus:addr"`), а также добавлено автообнаружение USB-адаптеров `gs_usb` в диалоге подключения и `can ports` с корректным освобождением WinUSB-дескрипторов в Windows.
+
+### 🇬🇧 Changes since RC36
+
+- **Live CAN / OBD-II `B200000` / `B11F7xx` ASIL-D Latch Reset for `2Q0 / 3Q0B-C` `2B ELV` (`ST SPC560D`, `EV_ELVMarqMQBA0`).** Added Marquardt's EOL safety-latch reset (`UDS 10 4F -> 14 FF FF FF` -> `C90FL_EEE` NvM commit hold -> `UDS 11 02 KeyOffOnReset`) in GUI (**Faults (DTC)** -> **Reset B2000 (10 4F)**) and CLI (`elv reset-b2000 -y`), working both on direct Komfort CAN and in-vehicle through `19 J533`. Zeroes all 25 ASIL-D counters in `Block 33` (`dataID = 46`), clears permanent `0x08`-flagged DTCs, and reboots `SPC560D` + `RL78` without touching `Immo K_5`, `VIN`, `FAZIT`, cluster binding (`IDp/IDac`), coding (`0x0600`), or bolt position (`Block 31`).
+- **Offline `Block 33` Decoding & 64 KiB `SPC560D` `DataFlash` `B2000` Repair.** `2B ELV` analysis and GUI now decode `Block 33` (saturated `0xFF` monitor IDs, `0x0C / 0xF3` complement integrity, saved caller `LR`, and a `B2000` nav badge), while **Save B2000-repaired dump (.bin)…** and `elv repair-b2000-dflash` rebuild clean `Block 33`, `Blocks 9..29`, and `Block 32` records offline while preserving all immobilizer keys and synchronization data.
+- **`gs_usb` (CANable candleLight) Channel Normalization & `13 ACC` Bosch `STIL 5.6` -> `VAG FBLv` Fix.** Fixed `TypeError: '<=' not supported between instances of 'int' and 'str'` in `python-can` `GsUsbBus` when opening string channel specifiers (`"0"`, `""`, `"can0"`, `"bus:addr"`), and added automatic `gs_usb` USB adapter discovery in the connection dialog and `can ports` with proper Windows WinUSB handle disposal.
+
 ## 2.3.0-rc36 — 2026-12-16
 
 > [!IMPORTANT]

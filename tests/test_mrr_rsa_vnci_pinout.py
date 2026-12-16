@@ -142,6 +142,7 @@ def test_vnci_instability_warning_detection_and_gui_visibility(monkeypatch) -> N
     saved_qsettings = {k: settings.value(k) for k in ("can/interface", "can/port", "can/title")}
     app, win = create_window()
     try:
+        win.conn.interface, win.conn.port, win.conn.title = "slcan", "", ""
         monkeypatch.setattr(
             connection,
             "discover_adapters",

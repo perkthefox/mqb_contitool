@@ -40,6 +40,7 @@ from contitool.can import (
     can_elv_read_dflash_spc,
     can_elv_read_idp,
     can_elv_recover_cs_via_02f9,
+    can_elv_reset_b2000,
     can_elv_reset_idac,
     can_elv_status,
     can_elv_virginize,
@@ -78,6 +79,7 @@ from contitool.can import (
     can_write_dflash,
     can_write_uflash,
     default_session_dir,
+    discover_gs_usb,
     discover_j2534,
     discover_serial_ports,
     verify_fpke_self_tests,
@@ -140,6 +142,7 @@ from contitool.core import (
     elv_is_spc_dflash_bytes,
     elv_parse_dflash,
     elv_spc_analyze_dflash,
+    elv_spc_repair_b2000_dflash,
     elv_virginize_dflash,
     erase_zdc_block,
     export_mqb_immo_bin,
@@ -1077,14 +1080,17 @@ def cmd_can(args: argparse.Namespace) -> int:
         from contitool.can import dpdu
 
         ports = discover_serial_ports()
+        gs_devs = discover_gs_usb()
         passthru = discover_j2534()
         pdu_apis = dpdu.discover_dpdu()
-        if not ports and not passthru and not pdu_apis:
+        if not ports and not gs_devs and not passthru and not pdu_apis:
             print(tr("cli.main.no_adapters_detected_usb_com_ports_j2534"))
             return 0
         for p in ports:
             tag = "★ CAN" if p.is_likely_can else "  USB"
             print(f"{tag}  {p.device:<36}  {p.description}")
+        for g in gs_devs:
+            print(f"GSUSB  {g.channel:<36}  {g.title} ({g.detail})")
         for d in passthru:
             note = "" if d.usable else tr("cli.main.bits_bit_driver_not_usable", bits=d.bits)
             print(f"J2534  {d.name:<36}  {d.dll}{note}")
@@ -1095,7 +1101,7 @@ def cmd_can(args: argparse.Namespace) -> int:
             print(f"D-PDU  {api['name']:<36}  {api['version'] or '?'}{note}")
         return 0
 
-    if not args.port and args.interface not in ("j2534", "dpdu"):  # these pick the installed driver themselves
+    if not args.port and args.interface not in ("j2534", "dpdu", "gs_usb"):  # these pick the installed driver themselves
         raise ValueError(
             tr("cli.main.specify_adapter_port_via_port_list_available")
         )
@@ -1617,7 +1623,7 @@ def cmd_fpke(args: argparse.Namespace) -> int:
                 interface=args.interface,
             )
         )
-    if not args.port and args.interface != "dpdu":
+    if not args.port and args.interface not in ("dpdu", "gs_usb"):
         raise ValueError(
             tr("cli.main.specify_native_can_adapter_port_via_port")
         )
@@ -1802,7 +1808,7 @@ def cmd_kombi(args: argparse.Namespace) -> int:
             print(tr("cli.main.transfer_plan_saved_out_p", out_p=out_p))
         return 0
 
-    if not args.port and args.interface not in ("j2534", "dpdu"):
+    if not args.port and args.interface not in ("j2534", "dpdu", "gs_usb"):
         raise ValueError(
             tr("cli.main.specify_can_adapter_port_via_port_list")
         )
@@ -1887,7 +1893,7 @@ def cmd_bcm(args: argparse.Namespace) -> int:
         raise ValueError(
             tr("cli.main.current_ika_required_bcm_write_keys")
         )
-    if not args.port and args.interface not in ("j2534", "dpdu"):
+    if not args.port and args.interface not in ("j2534", "dpdu", "gs_usb"):
         raise ValueError(
             tr("cli.main.specify_can_adapter_port_via_port_list")
         )
@@ -2347,7 +2353,7 @@ def cmd_mrr(args: argparse.Namespace) -> int:
                 tr("cli.main.o_output_cannot_be_combined_region_all")
             )
 
-    if not args.port and args.interface not in ("j2534", "dpdu"):
+    if not args.port and args.interface not in ("j2534", "dpdu", "gs_usb"):
         raise ValueError(
             tr("cli.main.specify_can_adapter_port_via_port_list")
         )
@@ -2745,7 +2751,7 @@ def cmd_ars4b(args: argparse.Namespace) -> int:
             tr("cli.main.ars4b_action_changes_radar_keys_firmware_pass", action=action)
         )
 
-    if not args.port and args.interface not in ("j2534", "dpdu"):
+    if not args.port and args.interface not in ("j2534", "dpdu", "gs_usb"):
         raise ValueError(
             tr("cli.main.specify_can_adapter_port_via_port_list")
         )
@@ -3057,10 +3063,31 @@ def cmd_elv(args: argparse.Namespace) -> int:
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return 0
 
+    if action == "repair-b2000-dflash":
+        if not (args.dflash and args.output):
+            raise ValueError(
+                tr("cli.main.elv_repair_b2000_dflash_requires_dflash_output")
+            )
+        in_p = clean_user_path(args.dflash)
+        out_p = clean_user_path(args.output)
+        if in_p.resolve() == out_p.resolve():
+            raise ValueError(tr("cli.main.refusing_overwrite_input_dump"))
+        new_raw = elv_spc_repair_b2000_dflash(
+            in_p.read_bytes(),
+            seed10=eff_seed10,
+        )
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_bytes(new_raw)
+        summary = elv_parse_dflash(new_raw, seed10=eff_seed10)
+        summary = {k: v for k, v in summary.items() if k != "records"}
+        summary["output_path"] = str(out_p)
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 0
+
     # ── Online CAN workflows ──
 
     needs_confirm = (
-        action in ("adapt", "virginize", "reset-idac", "clear-dtc", "write-coding")
+        action in ("adapt", "virginize", "reset-idac", "clear-dtc", "reset-b2000", "write-coding")
         or (action == "check-bootloader" and bool(getattr(args, "enter_programming", False)))
         or (
             action == "read-idp"
@@ -3080,7 +3107,7 @@ def cmd_elv(args: argparse.Namespace) -> int:
             tr("cli.main.elv_action_modifies_live_state_2b_elv", action=action)
         )
 
-    if not args.port and args.interface not in ("j2534", "dpdu"):
+    if not args.port and args.interface not in ("j2534", "dpdu", "gs_usb"):
         raise ValueError(
             tr("cli.main.specify_can_adapter_port_via_port_list")
         )
@@ -3292,6 +3319,18 @@ def cmd_elv(args: argparse.Namespace) -> int:
                 via_gateway=via_gw,
                 gateway_bridge=via_gw,
                 gateway_channel=gw_ch,
+                reporter=rep,
+            )
+        elif action == "reset-b2000":
+            s_dir = default_session_dir(base_out, "elv_reset_b2000")
+            res = can_elv_reset_b2000(
+                port,
+                hard_reset=not bool(getattr(args, "no_reset", False)),
+                interface=args.interface,
+                via_gateway=via_gw,
+                gateway_bridge=via_gw,
+                gateway_channel=gw_ch,
+                log_path=s_dir / "can.jsonl",
                 reporter=rep,
             )
         elif action == "write-coding":
@@ -3939,10 +3978,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "reset-idac",
             "check-bootloader",
             "clear-dtc",
+            "reset-b2000",
             "write-coding",
             "inspect",
             "virginize-dflash",
             "adapt-dflash",
+            "repair-b2000-dflash",
         ),
         help=tr("cli.main.action_status_read_dflash_read_dflash_spc"),
     )
@@ -3977,6 +4018,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=tr("cli.main.unit_variant_read_dflash_spc_auto_require"),
     )
     p_elv.add_argument("--no-verify-02f9", action="store_true", help=tr("cli.main.skip_live_22_02f9_mac_check_after"))
+    p_elv.add_argument("--no-reset", action="store_true", help=tr("cli.main.elv_no_reset_help"))
     p_elv.add_argument("--enter-programming", action="store_true", help=tr("cli.main.check_bootloader_enter_10_02_test_securityaccess"))
     p_elv.add_argument("--records", action="store_true", help=tr("cli.main.include_full_list_all_47_eeelib_records"))
     p_elv.add_argument("-y", "--yes", action="store_true", help=tr("cli.main.confirm_live_write_reset_2b_elv_adapt"))

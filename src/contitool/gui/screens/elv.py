@@ -35,6 +35,7 @@ from contitool.can.elv import (
     can_elv_read_dflash,
     can_elv_read_dflash_spc,
     can_elv_read_idp,
+    can_elv_reset_b2000,
     can_elv_reset_idac,
     can_elv_status,
     can_elv_virginize,
@@ -70,7 +71,10 @@ from contitool.core.elv_spc import (
     elv_is_spc_dflash_bytes,
     elv_is_spc_pflash_bytes,
     elv_spc_analyze_dflash,
+    elv_spc_decode_block33,
     elv_spc_detect_variant,
+    elv_spc_repair_b2000_dflash,
+    ELV_SPC_CLEAN_BLK33_SAFETY_64B,
 )
 from contitool.core.fpke import is_fpke_dflash
 from contitool.core.kombi import is_kombi_dflash
@@ -1175,6 +1179,7 @@ class ElvScreen(UnitScreen):
                 "block02": dict(data.get("block02") or {}),
                 "block31": dict(data.get("block31") or {}),
                 "block32": dict(data.get("block32") or {}),
+                "block33": dict(data.get("block33") or {}),
                 "stored_dtcs": list(data.get("stored_dtcs") or []),
                 "records": list(data.get("records") or []),
             }
@@ -1662,13 +1667,17 @@ class ElvScreen(UnitScreen):
             set_pill(self.nav_rows["status"].pill, "—", "muted")
 
         # Page 4: DTC pill
+        b33_latched = bool(((self._dflash_parsed or {}).get("block33") or {}).get("b2000_latched"))
         if self._dtcs is None:
             n_stored = len((self._dflash_parsed or {}).get("stored_dtcs") or [])
-            set_pill(
-                self.nav_rows["dtc"].pill,
-                tr("ui.elv.n_stored_dump", n_stored=n_stored) if n_stored else "—",
-                "warn" if n_stored else "muted",
-            )
+            if b33_latched:
+                set_pill(self.nav_rows["dtc"].pill, "B2000", "err")
+            else:
+                set_pill(
+                    self.nav_rows["dtc"].pill,
+                    tr("ui.elv.n_stored_dump", n_stored=n_stored) if n_stored else "—",
+                    "warn" if n_stored else "muted",
+                )
         elif len(self._dtcs) == 0:
             set_pill(self.nav_rows["dtc"].pill, tr("common.none"), "ok")
         else:
@@ -1839,7 +1848,8 @@ class ElvScreen(UnitScreen):
         elif self._key == "dtc":
             btn_read_dtc = button(tr("common.read_fault_codes"), "PrimaryBtn", slot=self.action_read_status)
             btn_clear_dtc = button(tr("common.clear_fault_codes"), "DangerBtn", slot=self.action_clear_dtc)
-            for b in (btn_read_dtc, btn_clear_dtc):
+            btn_reset_b2000 = button(tr("ui.elv.reset_b2000_can_10_4f"), "DangerBtn", slot=self.action_can_reset_b2000)
+            for b in (btn_read_dtc, btn_clear_dtc, btn_reset_b2000):
                 b.setEnabled(not busy)
                 b.setCursor(Qt.CursorShape.PointingHandCursor)
                 head_row.addWidget(b)
@@ -3080,7 +3090,73 @@ class ElvScreen(UnitScreen):
 
         lay.addWidget(sec)
 
-        # ── Card 2: Stored DTC Slots from Data Flash (Blocks 9..28) ──
+        # ── Card 2: ASIL-D Safety Latch & B2000 Recovery (2Q0 / 3Q0 B-C SPC560D Block 33) ──
+        busy = self.runner.is_busy
+        b33 = (self._dflash_parsed or {}).get("block33")
+        has_spc_dump = bool(
+            self._dflash_bytes is not None
+            and len(self._dflash_bytes) == ELV_SPC_DFLASH_SIZE
+            and self._spc_dflash_analysis is not None
+        )
+        sec_b33 = self._compact_section(
+            tr("ui.elv.b2000_safety_latch_section_title"),
+            tr("ui.elv.b2000_safety_latch_section_desc"),
+        )
+        if isinstance(b33, dict) and b33.get("present"):
+            latched = bool(b33.get("b2000_latched"))
+            latched_ids = [f"#{int(i)}" for i in (b33.get("latched_monitor_ids") or [])]
+            nonzero_ids = [f"#{int(i)}" for i in (b33.get("nonzero_monitor_ids") or [])]
+            lr_hex = str(b33.get("last_caller_lr_hex") or "")
+            if latched:
+                sec_b33.head.addWidget(status_readout(tr("ui.elv.b2000_badge_latched"), "err"))
+                box_b33 = Callout("err")
+                mon_txt = ", ".join(latched_ids or nonzero_ids) or "—"
+                lr_suffix = f" · LR {lr_hex}" if lr_hex else ""
+                integ_ok = bool(b33.get("integrity_ok"))
+                if integ_ok:
+                    box_b33.label.setText(
+                        tr("ui.elv.b2000_callout_latched_monitors", monitors=mon_txt, lr_suffix=lr_suffix)
+                    )
+                else:
+                    box_b33.label.setText(tr("ui.elv.b2000_callout_corrupt_block33"))
+                sec_b33.body.addWidget(box_b33)
+            else:
+                sec_b33.head.addWidget(status_readout(tr("ui.elv.b2000_badge_clean"), "ok"))
+                box_b33 = Callout("ok")
+                mon_note = (
+                    tr("ui.elv.b2000_callout_clean_with_minor", monitors=", ".join(nonzero_ids))
+                    if nonzero_ids
+                    else tr("ui.elv.b2000_callout_clean")
+                )
+                box_b33.label.setText(mon_note)
+                sec_b33.body.addWidget(box_b33)
+        else:
+            sec_b33.head.addWidget(status_readout("UDS 10 4F · Block 33", "info"))
+            sec_b33.body.addWidget(hint(tr("ui.elv.b2000_hint_no_spc_dump")))
+
+        b33_btns = ActionRow()
+        b33_btns.setSpacing(8)
+        btn_b2000_can = button(
+            tr("ui.elv.reset_b2000_over_can_btn"),
+            "DangerBtn",
+            slot=self.action_can_reset_b2000,
+        )
+        btn_b2000_can.setEnabled(not busy)
+        btn_b2000_can.setCursor(Qt.CursorShape.PointingHandCursor)
+        b33_btns.addWidget(btn_b2000_can)
+
+        btn_b2000_off = button(
+            tr("ui.elv.save_b2000_repaired_bin_btn"),
+            "InlineBtn",
+            slot=self.action_offline_repair_b2000,
+        )
+        btn_b2000_off.setEnabled(not busy and has_spc_dump)
+        btn_b2000_off.setCursor(Qt.CursorShape.PointingHandCursor)
+        b33_btns.addWidget(btn_b2000_off)
+        sec_b33.body.addLayout(b33_btns)
+        lay.addWidget(sec_b33)
+
+        # ── Card 3: Stored DTC Slots from Data Flash (Blocks 9..28) ──
         stored = (self._dflash_parsed or {}).get("stored_dtcs") or []
         if stored:
             sec_st = self._compact_section(
@@ -4225,6 +4301,99 @@ class ElvScreen(UnitScreen):
             ),
             on_success=_done,
         )
+
+    def action_can_reset_b2000(self) -> None:
+        if self.runner.is_busy or not ensure_ready(self.conn, self):
+            return
+        ans = QMessageBox.question(
+            self,
+            tr("ui.elv.confirm_b2000_can_title"),
+            tr("ui.elv.confirm_b2000_can_body"),
+            QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Ok,
+        )
+        if ans != QMessageBox.StandardButton.Ok or self.runner.is_busy:
+            return
+
+        s_dir = self._create_session_dir("elv_reset_b2000", dumps=False)
+        log_p = (s_dir / "can.jsonl") if s_dir is not None else None
+        port, iface = self.conn.port, self.conn.interface
+        via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
+        gen = self._session_gen
+
+        def _done(res: dict[str, Any]) -> None:
+            if not _qt_valid(self) or not self._is_open or self._session_gen != gen:
+                return
+            if isinstance(res.get("passport"), dict):
+                self._passport.update({k: v for k, v in res["passport"].items() if v not in (None, "")})
+            self._dtcs = list(res.get("dtcs") or [])
+            if not res.get("b2000_remaining") and not self._offline_mode:
+                clean_b33 = elv_spc_decode_block33(ELV_SPC_CLEAN_BLK33_SAFETY_64B, crc_ok=True)
+                if isinstance(self._dflash_parsed, dict):
+                    if isinstance(self._dflash_parsed.get("block33"), dict) and self._dflash_parsed["block33"].get("present"):
+                        self._dflash_parsed["block33"] = dict(clean_b33)
+                    self._dflash_parsed["stored_dtcs"] = []
+                if isinstance(self._spc_dflash_analysis, dict):
+                    if isinstance(self._spc_dflash_analysis.get("block33"), dict) and self._spc_dflash_analysis["block33"].get("present"):
+                        self._spc_dflash_analysis["block33"] = dict(clean_b33)
+                    self._spc_dflash_analysis["stored_dtcs"] = []
+                if self.current_k5_hex and not self._draft_cur_k5:
+                    self._draft_cur_k5 = self.current_k5_hex.upper()
+                self._dflash_bytes = None
+                self._dflash_path = None
+            self._refresh_all()
+            self.changed.emit()
+            if res.get("b2000_remaining"):
+                QMessageBox.warning(
+                    self,
+                    tr("ui.elv.confirm_b2000_can_title"),
+                    tr("can.elv.b2000_still_present_hardware_fault_likely"),
+                )
+            self.note.emit(tr("ui.elv.b2000_can_reset_completed_note"))
+
+        self.runner.run_task(
+            tr("ui.elv.reset_b2000_task_title"),
+            lambda rep: can_elv_reset_b2000(
+                port,
+                hard_reset=True,
+                interface=iface,
+                via_gateway=via_gw,
+                gateway_bridge=gw_br,
+                gateway_channel=gw_ch,
+                log_path=log_p,
+                reporter=rep,
+            ),
+            on_success=_done,
+        )
+
+    def action_offline_repair_b2000(self) -> None:
+        if self._dflash_bytes is None:
+            return
+        self._sync_drafts()
+        try:
+            rebuilt = elv_spc_repair_b2000_dflash(self._dflash_bytes, seed10=self._active_seed10)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, tr("ui.elv.b2000_offline_repair_error_title"), str(exc))
+            return
+
+        out, _ = QFileDialog.getSaveFileName(
+            self,
+            tr("ui.elv.save_b2000_repaired_dflash_dialog_title"),
+            "elv_b2000_repaired_spc64k.bin",
+            "Binary (*.bin)",
+        )
+        if not out:
+            return
+        try:
+            Path(out).write_bytes(rebuilt)
+        except OSError as exc:
+            QMessageBox.warning(
+                self,
+                tr("ui.elv.file_save_error"),
+                tr("ui.elv.could_not_save_file_exc", exc=exc),
+            )
+            return
+        self.note.emit(tr("ui.elv.b2000_repaired_dflash_saved_out", out=out))
 
     def action_write_coding(self) -> None:
         if self.runner.is_busy or not ensure_ready(self.conn, self):
