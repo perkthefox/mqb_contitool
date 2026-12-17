@@ -5234,7 +5234,7 @@ def fpke_prepare_additive_coil_learning(
     # Read current EEL 0x67 RAM mirror (37 bytes) and preserve existing learned key IDs
     r67_raw = bytearray(fpke_read_memory_0x23(link, r67_base, 37))
     if len(r67_raw) != 37 or r67_raw == bytearray(b"\xaa" * 37):
-        r67_raw = bytearray(b"\xff" * 32 + bytes([target_allowed, cur_learned & 0x0F, 0, 0, 0]))
+        r67_raw = bytearray(b"\xff" * 32 + bytes([target_allowed, cur_learned & 0x0F, 0x00, 0x00, 0x80]))
         for idx, disp_id in enumerate(live_ids[:cur_learned]):
             if len(disp_id) == 8:
                 r67_raw[idx * 4 : (idx + 1) * 4] = bytes.fromhex(disp_id)[::-1]
@@ -5250,6 +5250,11 @@ def fpke_prepare_additive_coil_learning(
             r67_raw[slot * 4 : (slot + 1) * 4] = b"\xff\xff\xff\xff"
         r67_raw[0x20] = target_allowed
         r67_raw[0x21] = (r67_raw[0x21] & 0xF0) | (cur_learned & 0x0F)
+        # Match firmware learning-open (`0x0013A544` k=1): reset UHF FFB queue counter (`+0x22`), clear failed
+        # FFB slot mask (`+0x23`, B128B00), and arm Channel 3 FFB sync-pending flag (`+0x24 = 0x80`).
+        r67_raw[0x22] = 0x00
+        r67_raw[0x23] = 0x00
+        r67_raw[0x24] = 0x80
 
     # Read current EEL 0x68 flags/mode/key_over_can bytes at +0x42..+0x4B (10 bytes)
     r68_tail = bytearray(fpke_read_memory_0x23(link, r68_base + 0x42, 10))
@@ -5258,14 +5263,16 @@ def fpke_prepare_additive_coil_learning(
         r68_tail = bytearray([0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x01, 0x00])
         link._saved_coil_key_flags = None
     else:
-        if r68_tail[0] == 0xFF:
+        if r68_tail[0] in (0xAA, 0xFF):
             r68_tail[0] = 0x01
         else:
             r68_tail[0] |= 0x01  # 0x52FA bit 0 := 1 (S0/S1 present in 0x69)
         r68_tail[1:7] = b"\x00" * 6  # clear any lockout counters in RAM
         r68_tail[7] = 0x05           # 0x5301 := 5 (additive key learning mode 5; stays in 5 when learned < allowed)
+        if r68_tail[8] in (0xAA, 0xFF):
+            r68_tail[8] = 0x01
         orig_5303 = r68_tail[9]
-        if orig_5303 == 0xFF:
+        if orig_5303 in (0xAA, 0xFF):
             r68_tail[9] = 0x00
             link._saved_coil_key_flags = None
         else:
@@ -5279,6 +5286,16 @@ def fpke_prepare_additive_coil_learning(
     # Write S0||S1 to EEL 0x69 RAM, updated EEL 0x67 RAM, and EEL 0x68 tail to RAM via 0x3D
     fpke_write_memory_0x3d(link, r69_base, s0 + s1)
     fpke_write_memory_0x3d(link, r67_base, bytes(r67_raw))
+    if r67_base - r68_base == 0x4E:
+        with contextlib.suppress(Exception):
+            fpke_write_memory_0x3d(link, r67_base + 0x25, b"\x00" * 119)
+    with contextlib.suppress(Exception):
+        active_prof = _resolve_link_profile(link)
+        for p_dict in FPKE_PROFILES.values():
+            if int(p_dict["ram_eel68_addr"]) == r68_base:
+                active_prof = p_dict
+                break
+        fpke_write_memory_0x3d(link, int(active_prof["ram_slots_flag_addr"]), b"\x00")
     fpke_write_memory_0x3d(link, r68_base + 0x42, bytes(r68_tail))
     link._active_coil_learn_mode = 5
     link._active_coil_kc = None
@@ -5353,8 +5370,27 @@ def fpke_start_coil_key_learning(
             tr("can.fpke.class_0_02e3_02f7_lockout_timer_active", st_02ef=st_02ef[0])
         )
 
-    # V850E2 17 Kombi (`FUN_ram_00175718`) enforces `P[0x42] <= 8` and has only 6 partner slots (`0..5`).
-    eff_partner_mask = (partner_mask & 0x3F) if getattr(link, "ecu_kind", "") == "kombi" else partner_mask
+    # 6-partner V850E2 Kombi (`SW 2220 / 2210 / 2318`, `eel66 <= 17` or `DID 0x02EE` < 10 payload bytes, `0x00175796`)
+    # checks `P[0x42] <= 8` without `& 0x0F`; 8-partner V850E2 Kombi (`SW 0310 / 0312 / 4191`, `eel66 >= 22` and
+    # 10-byte `DID 0x02EE`, `0x00194C50`) decodes `P[0x42]` bits 6..7 (`75 OCU` / `VTS`).
+    eff_partner_mask = partner_mask & 0xFF
+    if getattr(link, "ecu_kind", "") == "kombi" and (eff_partner_mask & 0xC0) != 0:
+        has_8_partners = True
+        with contextlib.suppress(Exception):
+            from contitool.can.kombi import _get_link_kombi_profile
+
+            k_prof = _get_link_kombi_profile(link)
+            if int((k_prof.get("eel_ids") or {}).get(0x0066, 22)) <= 17:
+                has_8_partners = False
+        if has_8_partners:
+            try:
+                r_02ee_probe = link.request_uds(b"\x22\x02\xee", 0x62, timeout=2.0)
+                if len(r_02ee_probe) < 13:
+                    has_8_partners = False
+            except Exception:
+                has_8_partners = False
+        if not has_8_partners:
+            eff_partner_mask &= 0x3F
     req_02f7, _plain = build_fpke_02f7_payload(
         vin=vin,
         s0=s0,
@@ -5370,7 +5406,30 @@ def fpke_start_coil_key_learning(
     reporter.info(
         tr("can.fpke.sending_adaptation_block_2e_02f7_87_b", allowed_keys=allowed_keys)
     )
-    link.request_uds(req_02f7, 0x6E, timeout=8.0)
+    try:
+        link.request_uds(req_02f7, 0x6E, timeout=8.0)
+    except UdsNegativeResponse as exc_02f7:
+        if (
+            getattr(link, "ecu_kind", "") == "kombi"
+            and (eff_partner_mask & 0xC0) != 0
+            and exc_02f7.sid == 0x2E
+            and exc_02f7.nrc == 0x31
+        ):
+            req_02f7_6p, _ = build_fpke_02f7_payload(
+                vin=vin,
+                s0=s0,
+                s1=s1,
+                current_kc=kc,
+                power_class=power_class,
+                allowed_keys=allowed_keys,
+                partner_mask=eff_partner_mask & 0x3F,
+                key_flags=key_flags,
+                status_5302=status_5302,
+                force_local_coil=True,
+            )
+            link.request_uds(req_02f7_6p, 0x6E, timeout=8.0)
+        else:
+            raise
     if key_flags & 0x80:
         link._saved_coil_key_flags = (None, key_flags & 0xFF)
     else:
@@ -5394,6 +5453,59 @@ def fpke_start_coil_key_learning(
 
 class OwnLockedKeyMissingSyncError(RuntimeError):
     """Raised when a locked transponder matches 16-byte `CS` (`02EE` `0xBC`), but fails 32-byte `Slot A/B` (`Dealer Sync`) `CRC-32`."""
+
+
+def _fpke_probe_own_locked_key_missing_sync(
+    link: FpkeCanLink,
+    *,
+    kc_hex: str = "",
+    reporter: OperationReporter = NULL_REPORTER,
+) -> bool:
+    """Return `True` if RH850 `FPK_E` `Job 7` (`1A`/`1B`) rejected an own-locked key (`02EE == 0xBC`) with missing/invalid `Slot A/B`."""
+    from contitool.core.fpke import fpke_verify_s0_s1
+
+    has_l8 = bool(getattr(link, "level8_active", False))
+    if not has_l8:
+        with contextlib.suppress(Exception):
+            has_l8 = fpke_check_level8(link) is not None
+    if not has_l8 and (not getattr(link, "via_gateway", False) or getattr(link, "gateway_burst", None) is not None):
+        with contextlib.suppress(Exception):
+            fpke_ensure_level8(link, wake_seconds=1.2, reporter=reporter)
+            has_l8 = bool(link.level8_active or fpke_check_level8(link) is not None)
+    if not has_l8:
+        return False
+    with contextlib.suppress(Exception):
+        link.request_uds(b"\x10\x60", 0x50, timeout=2.0)
+        try:
+            eff_kc_hex = kc_hex
+            if not eff_kc_hex:
+                saved_kc = getattr(link, "_active_coil_kc", None)
+                if isinstance(saved_kc, (bytes, bytearray)) and len(saved_kc) == 16:
+                    eff_kc_hex = bytes(saved_kc).hex()
+            _, r68_base, _ = _detect_fpke_nvm_ram_bases(link, eff_kc_hex)
+            active_prof = _resolve_link_profile(link)
+            for p_dict in FPKE_PROFILES.values():
+                if int(p_dict["ram_eel68_addr"]) == r68_base:
+                    active_prof = p_dict
+                    break
+            slots_flag = fpke_read_memory_0x23(link, int(active_prof["ram_slots_flag_addr"]), 1)[0]
+            if (slots_flag & 0x03) != 0x03:
+                return True
+            raw_crc_ab = fpke_read_memory_0x23(link, r68_base + 0x36, 8)
+            raw_s0_s1 = fpke_read_memory_0x23(link, int(active_prof["ram_s0_addr"]), 32)
+            exp_crc_a, exp_crc_b = raw_crc_ab[:4], raw_crc_ab[4:8]
+            if (
+                len(raw_s0_s1) != 32
+                or exp_crc_a in (b"\x00" * 4, b"\xff" * 4, b"\xaa" * 4)
+                or exp_crc_b in (b"\x00" * 4, b"\xff" * 4, b"\xaa" * 4)
+            ):
+                return False
+            ver_s0 = fpke_verify_s0_s1(raw_s0_s1[:16], raw_s0_s1[16:32], exp_crc_a, exp_crc_b)
+            return not ver_s0["valid"]
+        finally:
+            with contextlib.suppress(Exception):
+                link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+    return False
 
 
 def _register_own_locked_0x9911_key_in_eel67(
@@ -5708,6 +5820,10 @@ def fpke_learn_next_key_on_coil(
                             raise OwnLockedKeyMissingSyncError(
                                 tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25_cs_only_no_sync", coil_id=coil_id)
                             ) from exc
+                    elif _fpke_probe_own_locked_key_missing_sync(link, kc_hex=kc_hex, reporter=reporter):
+                        raise OwnLockedKeyMissingSyncError(
+                            tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25_cs_only_no_sync", coil_id=coil_id)
+                        ) from exc
                     raise RuntimeError(
                         tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25_own_locked", coil_id=coil_id)
                     ) from exc
@@ -6032,6 +6148,13 @@ def fpke_finish_coil_key_learning(
             key_crc_hex = r_02fa[4:8].hex().upper()
 
     poll = fpke_coil_poll_transponder(link, reporter=reporter)
+    still_learning = poll.get("mode_family") in (3, "learning") or (
+        poll.get("mode_family") == 2 and int(poll.get("remaining_keys") or 0) > 0
+    )
+    if not direct_l8_finalized and still_learning:
+        if _direct_l8_exit_learning_mode():
+            link._saved_coil_key_flags = None
+            poll = fpke_coil_poll_transponder(link, reporter=reporter)
     msg = tr("can.fpke.key_learning_completed_mode_1_s0_s1", learned_keys=poll['learned_keys'])
     reporter.success(msg)
     return {

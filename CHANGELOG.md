@@ -1,5 +1,24 @@
 # Changelog / История изменений
 
+## 2.3.0-rc42 — 2026-12-17
+
+> [!IMPORTANT]
+> **RC42** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC42** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC41
+
+- **Исправлено обучение новых (незаписанных) ключей на всех `V850E2 17 Kombi` в режиме `1A (Mode 5)` и восстановление ранее «полузалоченных» чипов.** Устранено смещение `+1` байта флага `immo_flags` (`EEL 0x0068` `payload + 0x42` / `rec[0x44]`) и 6 таймеров блокировки (`payload + 0x43..+0x48` / `DID 0x02EF`) в `kombi_prepare_additive_coil_learning`, `_direct_sl7_exit_learning_mode`, `parse_fpke_immo_config` и `apply_kombi_dflash_edits`. Ранее бит `0` флага `immo_flags` («`S0/S1` загружены в `EEL 0x0069`») оставался `0`, из-за чего `Job 7` записывал и лочил только `K_c` (`CS`), а затем прерывал запись `Slot A / Slot B` с `NRC 0x25` (`02EE = 0xBC`). Теперь новые чистые ключи обучаются с первой попытки, а ранее недозаписанные ключи с залоченным `CS` и незалоченными `Slot A / Slot B` полностью дообучаются повторным запуском `1A` → `40 01`.
+- **Сброс очереди радиоканала `Job 9` (`EEL 0x0067[0x22..0x24]` + `EEL 0x006A`) и защита старых радиоключей `09 BCM` в режиме `1A`.** При входе в дообучение `1A (Mode 5)` на `17 Kombi` и `17 FPK_E` теперь инициализируются `ffb_queue_count = 0`, `failed_ffb_slot_mask = 0`, `ch3_ffb_sync_pending = 0x80`, обнуляется буфер `EEL 0x006A` и очищается `ram_slots_flag_addr`, как в штатной прошивке (`0x00194526` / `0x0013A544`). При завершении `1A` с сохранёнными старыми ключами и включённой галкой `80 01` диалог предупреждает о перезаписи старых пультов в `09 BCM` и предлагает безопасно завершить обучение через `80 00` с последующим слиянием пультов в `09 BCM -> Адаптировать FFB по 17`.
+- **Сохранение `KESSY` на `SW 2220 / 2210 / 2318`, партнёров `75 OCU / VTS` в `2E 02F7` и диагностика `RH850 FPK_E`.** Исправлено чтение битов `key_over_can` (`0x80`) и `restart_window_disabled` (`0x40`) из `EEL 0x0068[0x41]` на 6-партнёрных `Kombi` (чтобы `1B` / `ClusterLearningDialog` не терял `KESSY`), сохранение `75 OCU / VTS` в `2E 02F7` на 8-партнёрных `Kombi` (`SW 0310 / 0312 / 4191`) с авто-фоллбэком `& 0x3F` при `NRC 0x31`, а также добавлены диагностика `OwnLockedKeyMissingSyncError` и авто-выход из режима обучения для `RH850 FPK_E`.
+
+### 🇬🇧 Changes since RC41
+
+- **Fixed Blank-Key Learning in `1A (Mode 5)` on All `V850E2 17 Kombi` Clusters & Recovery of Previously Half-Locked Chips.** Corrected the `+1`-byte offset of `immo_flags` (`EEL 0x0068` `payload + 0x42` / `rec[0x44]`) and all 6 lockout timers (`payload + 0x43..+0x48` / `DID 0x02EF`) across `kombi_prepare_additive_coil_learning`, `_direct_sl7_exit_learning_mode`, `parse_fpke_immo_config`, and `apply_kombi_dflash_edits`. Previously, `immo_flags` bit 0 (`S0/S1` valid in `EEL 0x0069`) remained `0`, causing `Job 7` to write and lock `K_c` (`CS`) first and then abort with `NRC 0x25` (`02EE = 0xBC`) before programming `Slot A / Slot B`. Brand-new blank keys now bind cleanly on the first attempt, and keys previously interrupted after `CS` lock complete programming (`Slot A / Slot B` + `0x9911` + `EEL 0x0067 / 0x006A`) on `1A` → `40 01`.
+- **Firmware-Faithful `Job 9` UHF Queue Initialization (`EEL 0x0067[0x22..0x24]` + `EEL 0x006A`) & `09 BCM` Remote Preservation Guard in `1A`.** Entering `1A (Mode 5)` on both `17 Kombi` and `17 FPK_E` now resets `ffb_queue_count = 0`, `failed_ffb_slot_mask = 0`, `ch3_ffb_sync_pending = 0x80`, zeroes `EEL 0x006A`, and clears `ram_slots_flag_addr` (matching firmware `0x00194526` / `0x0013A544`). When finishing `1A` with preserved existing keys while `80 01` is checked, `ClusterLearningDialog` now warns that direct `80 01` overwrites existing `09 BCM` remotes and offers to finish safely with `80 00` for additive merging via `09 BCM -> Adapt FFB from 17`.
+- **Preserved `SW 2220 / 2210 / 2318` `KESSY` Flags, `75 OCU / VTS` Partner Bits in `2E 02F7`, and `RH850 FPK_E` Diagnostics.** Decoded `key_over_can` (`0x80`) and `restart_window_disabled` (`0x40`) from `EEL 0x0068[0x41]` on 6-partner `Kombi` layouts so `ClusterLearningDialog` preserves `KESSY` across `1B (2E 02F7)`, preserved `75 OCU / VTS` (`0x40 / 0x80`) in `2E 02F7` on 8-partner `Kombi` (`SW 0310 / 0312 / 4191`) with automatic `& 0x3F` fallback on `NRC 0x31`, and added `OwnLockedKeyMissingSyncError` probing plus post-`80 00` `still_learning` exit handling on `RH850 FPK_E`.
+
 ## 2.3.0-rc41 — 2026-12-17
 
 > [!IMPORTANT]

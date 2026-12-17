@@ -4479,7 +4479,7 @@ def kombi_prepare_additive_coil_learning(
 
     r67_payload = bytearray(rec_67_orig[2:39])
     if len(r67_payload) != 37 or r67_payload == bytearray(b"\xaa" * 37) or r67_payload == bytearray(b"\x00" * 37):
-        r67_payload = bytearray(b"\xff" * 32 + bytes([target_allowed, cur_learned & 0x0F, 0, 0, 0]))
+        r67_payload = bytearray(b"\xff" * 32 + bytes([target_allowed, cur_learned & 0x0F, 0x00, 0x00, 0x80]))
         for idx, disp_id in enumerate(live_ids[:cur_learned]):
             if len(disp_id) == 8:
                 r67_payload[idx * 4 : (idx + 1) * 4] = bytes.fromhex(disp_id)[::-1]
@@ -4494,6 +4494,11 @@ def kombi_prepare_additive_coil_learning(
             r67_payload[slot * 4 : (slot + 1) * 4] = b"\xff\xff\xff\xff"
         r67_payload[0x20] = target_allowed
         r67_payload[0x21] = (r67_payload[0x21] & 0xF0) | (cur_learned & 0x0F)
+        # Match firmware learning-open (`0x00194526` k=1): reset UHF FFB queue counter (`+0x22`), clear failed
+        # FFB slot mask (`+0x23`, B128B00), and arm Channel 3 FFB sync-pending flag (`+0x24 = 0x80`).
+        r67_payload[0x22] = 0x00
+        r67_payload[0x23] = 0x00
+        r67_payload[0x24] = 0x80
 
     staged_68 = (
         prof["sw_profile"] == "2220"
@@ -4502,19 +4507,22 @@ def kombi_prepare_additive_coil_learning(
     )
     r68_payload_len = _kombi_staged_eel_payload_len(0x0068, eel_ids) if staged_68 else (eel_ids[0x0068] - 2)
     r68_payload = bytearray(rec_68_orig[2 : 2 + r68_payload_len])
-    # V850E2 Kombi EEL 0x0068 payload layout (verified @ 0x000B002C on SW 0310/0312 & 0x000A3AF6 on SW 2220):
-    #   +0x42 (rec+0x44): extra config byte (preserve; normalize 0xFF/0xAA -> 0x00)
-    #   +0x43 (rec+0x45): immo_flags (bit 0 := 1 -> S0/S1 valid in EEL 0x0069; checked before writing Sync0/Sync1 & LOCK!)
-    #   +0x44..+0x48 (rec+0x46..+0x4A): 5 lockout timers
+    # V850E2 Kombi EEL 0x0068 payload layout (verified via NvM 0x4D field table @ 0x000CC6C8..0x000CC7E6 on SW 0310
+    # and @ 0x000A37B4..0x000A3854 / 0x000A3AF6 on SW 2220; V850E2 `81 0f` ld.bu disp16 bit 0 is in word0 bit 5 = 0):
+    #   +0x41 (rec+0x43): extra config byte (preserve; normalize 0xFF/0xAA -> 0x00)
+    #   +0x42 (rec+0x44): immo_flags (bit 0 := 1 -> S0/S1 valid in EEL 0x0069; checked by Job 7 before writing Slot A/B!)
+    #   +0x43..+0x48 (rec+0x45..+0x4A): 6 lockout timers (DID 0x02EF)
     #   +0x49 (rec+0x4B): immo_mode (5 = additive key learning mode)
+    if r68_payload[0x41] in (0xAA, 0xFF):
+        r68_payload[0x41] = 0x00
     if r68_payload[0x42] in (0xAA, 0xFF):
-        r68_payload[0x42] = 0x00
-    if r68_payload[0x43] in (0xAA, 0xFF):
-        r68_payload[0x43] = 0x01
+        r68_payload[0x42] = 0x01
     else:
-        r68_payload[0x43] |= 0x01  # immo_flags bit 0 := 1 (S0/S1 present in EEL 0x0069)
-    r68_payload[0x44:0x49] = b"\x00" * 5  # clear 5 lockout counters without touching immo_flags at +0x43
+        r68_payload[0x42] |= 0x01  # immo_flags bit 0 := 1 (S0/S1 present in EEL 0x0069)
+    r68_payload[0x43:0x49] = b"\x00" * 6  # clear all 6 lockout timers (DID 0x02EF) without touching immo_flags at +0x42
     r68_payload[0x49] = 0x05  # immo_mode := 5 (additive key learning mode 5)
+    if len(r68_payload) > 0x4A and r68_payload[0x4A] in (0xAA, 0xFF):
+        r68_payload[0x4A] = 0x01
 
     kessy_saved = False
     if kessy_off < len(r68_payload):
@@ -4559,18 +4567,34 @@ def kombi_prepare_additive_coil_learning(
         if isinstance(pending_fde3, set):
             pending_fde3.discard(0x0067)
 
+        if 0x006A in eel_ids:
+            with contextlib.suppress(Exception):
+                r6a_len = _kombi_staged_eel_payload_len(0x006A, eel_ids)
+                fpke_write_memory_0x3d(
+                    link,
+                    KOMBI_EEL_VIRTUAL_BASE | (0x006A << 8) | 0x02,
+                    b"\x00" * r6a_len,
+                    timeout=6.0,
+                )
+                kombi_nvm_reload_block(link, _kombi_nvm_block_for_eel(prof, 0x006A))
+                if isinstance(pending_fde3, set):
+                    pending_fde3.discard(0x006A)
+
         # Populate live RAM mirrors & Slot A/B buffers while immo_mode == 0 in RAM
-        # (2E FD 3A 00 4E only updates r69_base, NOT s0_addr / flag_addr, so we must populate s0_addr and flag_addr=0x03,
-        #  and also write r68_base+0x43..0x49 + kessy_off so 0x000B002C sees immo_flags bit 0 == 1 immediately in RAM!)
+        # (2E FD 3A only stages into ram_staging_addr except 0x004D immo_mode, so we also write r69_base, r67_base,
+        #  r6a_base, and r68_base+0x42..0x49 + kessy_off so Job 7 & Job 9 see immo_flags bit 0 == 1 and queue_count == 0
+        #  immediately in RAM; clear flag_addr := 0x00 matching firmware 0x00198BCC(5) before Job 7).
         if not prof.get("auto_discovered_ram") or prof.get("secdata_derived"):
+            r6a_base = (r68_base + 75) if int(eel_ids.get(0x0066, 22)) <= 17 else (r67_base + 37)
             ram_writes: list[tuple[int, bytes]] = [
                 (r69_base, s0 + s1),
                 (r67_base, bytes(r67_payload)),
-                (r68_base + 0x43, bytes(r68_payload[0x43:0x49])),
+                (r6a_base, b"\x00" * 119),
+                (r68_base + 0x42, bytes(r68_payload[0x42:0x49])),
                 (slot_a_addr, slot_a),
                 (slot_b_addr, slot_b),
                 (s0_addr, s0 + s1),
-                (flag_addr, b"\x03"),
+                (flag_addr, b"\x00"),
             ]
             if kessy_off < len(r68_payload):
                 ram_writes.append((r68_base + kessy_off, bytes([r68_payload[kessy_off]])))
@@ -4876,13 +4900,13 @@ def kombi_finish_coil_key_learning(
                     rec_67[0x22] = learned_cnt
                 rec_67[0x25] = 0x00  # clear failed-UHF slot mask so B128B00 does not stay latched
             if len(rec_68) > 0x4B:
+                if rec_68[0x43] in (0xAA, 0xFF):
+                    rec_68[0x43] = 0x00
                 if rec_68[0x44] in (0xAA, 0xFF):
                     rec_68[0x44] = 0x00
-                if rec_68[0x45] in (0xAA, 0xFF):
-                    rec_68[0x45] = 0x00
                 else:
-                    rec_68[0x45] &= ~0x01  # clear immo_flags bit 0 (rec+0x45 / payload+0x43, S0/S1 erased)
-                rec_68[0x46:0x4B] = b"\x00" * 5
+                    rec_68[0x44] &= ~0x01  # clear immo_flags bit 0 (rec+0x44 / payload+0x42, S0/S1 erased)
+                rec_68[0x45:0x4B] = b"\x00" * 6
                 rec_68[0x4B] = 0x01  # immo_mode := 1 (normal mode)
             if eff_restore_flags is not None and (eff_restore_flags & 0x80) and 2 + kessy_off < len(rec_68):
                 cur_b = rec_68[2 + kessy_off]
@@ -4919,6 +4943,20 @@ def kombi_finish_coil_key_learning(
                 kombi_nvm_reload_block(link, _kombi_nvm_block_for_eel(prof, 0x0067))
                 if isinstance(pending_fde3, set):
                     pending_fde3.discard(0x0067)
+                if not prof.get("auto_discovered_ram") or prof.get("secdata_derived"):
+                    r67_b = int(prof["ram_eel67_addr"])
+                    r68_b = int(prof["ram_eel68_addr"])
+                    r69_b = int(prof["ram_eel69_addr"])
+                    exit_ram_writes: list[tuple[int, bytes]] = [
+                        (r69_b, b"\xaa" * 32),
+                        (r67_b, bytes(rec_67[2:39])),
+                        (r68_b + 0x42, bytes(rec_68[0x44:0x4B])),
+                    ]
+                    if 2 + kessy_off < len(rec_68):
+                        exit_ram_writes.append((r68_b + kessy_off, bytes([rec_68[2 + kessy_off]])))
+                    for w_addr, w_data in exit_ram_writes:
+                        with contextlib.suppress(Exception):
+                            fpke_write_memory_0x3d(link, w_addr, w_data, timeout=3.0)
                 fpke_write_memory_0x3d(
                     link,
                     KOMBI_EEL_VIRTUAL_BASE | (0x0068 << 8) | 0x02,

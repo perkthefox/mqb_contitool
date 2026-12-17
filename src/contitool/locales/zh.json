@@ -6914,6 +6914,8 @@
     "ui.dialog.cluster.sign_fpk_e_firmware_block_odx": "为 ODX 中的 FPK_E 固件块签名",
     "ui.dialog.cluster.stored_fault_occurred_earlier": "历史故障 — 曾经发生",
     "ui.dialog.cluster_learning.activating_additive_learning_mode_5_ram_keeping": "正在 RAM 中启用增配模式 5（保留现有钥匙）",
+    "ui.dialog.cluster_learning.additive_ch3_overwrite_warn_body": "在增量学习模式 5（1A）下，原有 {preserved_keys} 把钥匙未在 125 kHz LF 线圈上扫描，因此 EEL 0x006A 仅包含新添加的钥匙。\n\n若现在直接发送通道 3 同步（80 01），09 BCM 将仅写入新钥匙并擦除原有钥匙的 UHF 遥控数据。\n\n• 点击“是”（推荐）以 80 00 安全结束学习（将新遥控保留在 EEL 0x006A 中），随后进入 09 BCM -> FFB 遥控钥匙 -> 通过 CAN 读取 17 仪表并匹配 FFB，自动合并原有与新增遥控。\n• 点击“否”仍强制发送 80 01。",
+    "ui.dialog.cluster_learning.additive_ch3_overwrite_warn_title": "保留 09 BCM 原有遥控钥匙（推荐使用 80 00）",
     "ui.dialog.cluster_learning.command_2e_02f7_will_erase_all_existing": "命令 2E 02F7 将擦除组合仪表中存储的全部应答器钥匙（EEL 0x67 learned_keys = 0）！\n\n警告：2E 02F7 清空 0x67 后，仪表固件 (2E 02E1 40 00) 仅接受空白未锁定 MQB48 芯片 (0x01F bit 1 = 1) 或从未学习过的经销商预编码新钥匙 (0x060 = 0x8801)。任何已学习过的钥匙（包括原车原厂钥匙，0x060 = 0x9911）均会被以 NRC 0x25 拒绝，且不会重新生成 0x6A 遥控队列！\n\n如需保留现有钥匙并添加新钥匙，请点击“否”改用“1A. 添加新钥匙（模式 5）”。\n\n确定擦除现有钥匙并学习 {target_n} 把空白/新钥匙（2E 02F7）？",
     "ui.dialog.cluster_learning.crc_b_match_0x68": "CRC A/B 与 0x68 一致",
     "ui.dialog.cluster_learning.crc_b_mismatch": "CRC A/B 不匹配！",

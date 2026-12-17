@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 from pathlib import Path
 import struct
+import time
 from typing import Any
 import zlib
 
@@ -2093,9 +2094,9 @@ def test_kombi_5na920850b_s0_s1_dealer_key_sync_immo_flags_offset_and_mode_exit(
     """V850E2 Kombi VDD (`5NA920850B` SW 0310):
     1) 32-byte Megamos AES dealer-key sync <-> (S0, S1) round-trip under K_c;
     2) `5NA920850*` RAM profile maps to `0xFEDD6138` / `0xFEDC84AC` / `0xFEDC88E8`;
-    3) `immo_flags` is at `rec_68[0x45]` (`r68_payload[0x43]`, `0xFEDC892B`) — NOT `rec_68[0x44]`,
-       and `kombi_prepare_additive_coil_learning` writes bit 0 = 1 to both EEL `0x0068+0x45` and RAM `0xFEDC892B`;
-    4) `kombi_finish_coil_key_learning` clears `rec_68[0x45]` bit 0 and exits `Key mode 1-1` (`immo_mode = 1`)
+    3) `immo_flags` is at `rec_68[0x44]` (`r68_payload[0x42]`, `0xFEDC892A`) and 6 timers at `rec_68[0x45:0x4B]`,
+       and `kombi_prepare_additive_coil_learning` writes bit 0 = 1 to both EEL `0x0068+0x44` and RAM `0xFEDC892A`;
+    4) `kombi_finish_coil_key_learning` clears `rec_68[0x44]` bit 0 and exits `Key mode 1-1` (`immo_mode = 1`)
        even when `2E 02E1 00 00 80 00` returns positive `0x6E` while leaving the cluster in mode 5;
     5) `ClusterLearningDialog(..., kombi_mode=True)` passes `ecu_kind='kombi'` to link callbacks and decodes
        a 64-hex `Dealer Sync` pasted into `ed_s0`."""
@@ -2131,8 +2132,8 @@ def test_kombi_5na920850b_s0_s1_dealer_key_sync_immo_flags_offset_and_mode_exit(
     assert prof["ram_immo_mode_addr"] == 0xFEDC8931
     assert prof["ram_eel68_addr"] == 0xFEDC88E8
 
-    # 3) Build 5NA920850B EEL records with rec_68[0x44]=0x03 (extra config byte), rec_68[0x45]=0x04 (cp_deferred),
-    # and non-zero lockout timers at rec_68[0x46:0x4B]
+    # 3) Build 5NA920850B EEL records with rec_68[0x43]=0x03 (extra config byte), rec_68[0x44]=0x04 (cp_deferred),
+    # and 6 non-zero lockout timers at rec_68[0x45:0x4B]
     sl6_key = bytes.fromhex("112233445566778899aabbccddeeff10")
     sl7_key = bytes.fromhex("2132435465768798a9bacbdcedfe0f10")
     fd11_id = bytes.fromhex("10000000000000000000000000005a")
@@ -2153,9 +2154,9 @@ def test_kombi_5na920850b_s0_s1_dealer_key_sync_immo_flags_offset_and_mode_exit(
     r68_init[0x28:0x38] = kc  # Dash CS / K_c in EEL 0x0068+0x28..0x37
     r68_init[0x38:0x3C] = crc_a_le
     r68_init[0x3C:0x40] = crc_b_le
-    r68_init[0x44] = 0x03  # r68_payload[0x42] config byte (must NOT be mistaken for immo_flags!)
-    r68_init[0x45] = 0x04  # r68_payload[0x43] immo_flags: bit 2 = cp_deferred, bit 0 = 0
-    r68_init[0x46:0x4B] = bytes([5, 4, 3, 2, 1])  # 5 lockout timers
+    r68_init[0x43] = 0x03  # r68_payload[0x41] config byte (preserved)
+    r68_init[0x44] = 0x04  # r68_payload[0x42] immo_flags: bit 2 = cp_deferred, bit 0 = 0
+    r68_init[0x45:0x4B] = bytes([6, 5, 4, 3, 2, 1])  # 6 lockout timers (DID 0x02EF)
     r68_init[0x4B] = 0x01  # immo_mode = 1
     recs[0x0068] = bytes(r68_init)
 
@@ -2164,7 +2165,7 @@ def test_kombi_5na920850b_s0_s1_dealer_key_sync_immo_flags_offset_and_mode_exit(
     assert parsed_init["immo_config"]["immo_flags"] == 0x04
     assert parsed_init["immo_config"]["s0_s1_stored_in_0x69"] is False
     assert parsed_init["immo_config"]["cp_deferred"] is True
-    assert parsed_init["immo_config"]["lockout_counters"] == [5, 4, 3, 2, 1]
+    assert parsed_init["immo_config"]["lockout_counters"] == [6, 5, 4, 3, 2, 1]
 
     df_edited = apply_kombi_dflash_edits(
         df_init,
@@ -2176,7 +2177,7 @@ def test_kombi_5na920850b_s0_s1_dealer_key_sync_immo_flags_offset_and_mode_exit(
     assert parsed_edited["immo_config"]["immo_flags"] == 0x05
     assert parsed_edited["immo_config"]["s0_s1_stored_in_0x69"] is True
     assert parsed_edited["immo_config"]["cp_deferred"] is True
-    assert parsed_edited["immo_config"]["lockout_counters"] == [0, 0, 0, 0, 0]
+    assert parsed_edited["immo_config"]["lockout_counters"] == [0, 0, 0, 0, 0, 0]
 
     # 4) Live coil learning on 5NA920850B SW 0310 fake link verifying RAM 0xFEDC892B (0xFEDC88E8 + 0x43) bit 0 = 1
     # and automatic exit from Key mode 1-1 when 2E 02E1 00 00 80 00 returns 0x6E without changing immo_mode!
@@ -2276,9 +2277,9 @@ def test_kombi_5na920850b_s0_s1_dealer_key_sync_immo_flags_offset_and_mode_exit(
                 k_idx = int.from_bytes(req[1:3], "big") - 0x02E5
                 raw_id = self.records[0x0067][2 + k_idx * 4 : 6 + k_idx * 4]
                 return req[:3].replace(b"\x22", b"\x62", 1) + raw_id[::-1]
-            if req == b"\x2e\x02\xe1\x00\x00\x40\x00":
-                # Exact firmware gate @ 0x00214F02 -> 0x000B002C(): checks RAM[0xFEDC88E8 + 0x43] & 1!
-                if self.ram_r68[0x43] & 0x01:
+            if req in (b"\x2e\x02\xe1\x00\x00\x40\x00", b"\x2e\x02\xe1\x00\x00\x40\x01"):
+                # Firmware gate (`0x000CCA50` / `0x000A3AF6`): checks RAM[r68_base + 0x42] & 1!
+                if self.ram_r68[0x42] & 0x01:
                     self.dealer_key_programmed = True
                 return b"\x6e\x02\xe1"
             if req == b"\x2e\x02\xe1\x00\x00\x80\x00":
@@ -2333,21 +2334,23 @@ def test_kombi_5na920850b_s0_s1_dealer_key_sync_immo_flags_offset_and_mode_exit(
         wake_seconds=0.0,
     )
     assert prep["ok"] is True
-    assert link_850.records[0x0068][0x44] == 0x03  # preserved!
-    assert (link_850.records[0x0068][0x45] & 0x01) == 0x01  # immo_flags bit 0 set!
-    assert link_850.records[0x0068][0x46:0x4B] == b"\x00" * 5
-    assert (link_850.ram_r68[0x43] & 0x01) == 0x01  # RAM 0xFEDC892B bit 0 set so 0x000B002C() returns 1!
+    assert link_850.records[0x0068][0x43] == 0x03  # preserved!
+    assert (link_850.records[0x0068][0x44] & 0x01) == 0x01  # immo_flags bit 0 set!
+    assert link_850.records[0x0068][0x45:0x4B] == b"\x00" * 6
+    assert (link_850.ram_r68[0x42] & 0x01) == 0x01  # RAM 0xFEDC892A bit 0 set!
+    assert link_850.records[0x0067][0x24:0x27] == bytes([0x00, 0x00, 0x80])  # UHF FFB queue reset
+    assert link_850.records[0x006A][2:] == b"\x00" * 119
 
-    # Trigger 2E 02E1 00 00 40 00 -> cluster writes Sync0/Sync1/LOCK because RAM[0xFEDC892B] & 1 == 1
-    link_850.request_uds(b"\x2e\x02\xe1\x00\x00\x40\x00")
+    # Trigger 2E 02E1 00 00 40 01 -> cluster writes Slot A/B + 0x9911 because RAM[0xFEDC892A] & 1 == 1
+    link_850.request_uds(b"\x2e\x02\xe1\x00\x00\x40\x01")
     assert link_850.dealer_key_programmed is True
 
     fin = kombi_finish_coil_key_learning(link_850, sl7_key=sl7_key)  # type: ignore[arg-type]
     assert fin["ok"] is True
     assert link_850.ram_immo_mode == 0x01
     assert fin["poll"]["mode_family"] == 2
-    assert (link_850.records[0x0068][0x45] & 0x01) == 0x00  # S0/S1 staging flag cleared on exit!
-    assert link_850.records[0x0068][0x44] == 0x03  # extra byte still untouched!
+    assert (link_850.records[0x0068][0x44] & 0x01) == 0x00  # S0/S1 staging flag cleared on exit!
+    assert link_850.records[0x0068][0x43] == 0x03  # extra byte still untouched!
 
     # 5) ClusterLearningDialog kombi_mode passes ecu_kind="kombi" and decodes 64-hex Dealer Sync paste
     app, win = create_window()
@@ -2392,6 +2395,10 @@ def test_kombi_5na920850b_s0_s1_dealer_key_sync_immo_flags_offset_and_mode_exit(
         assert sync32.hex().upper() in dlg.lbl_slots_preview.text()
         dlg.close()
     finally:
+        cleanup_deadline = time.monotonic() + 3.0
+        while win.runner.is_busy and time.monotonic() < cleanup_deadline:
+            app.processEvents()
+            time.sleep(0.01)
         win.close()
 
 
@@ -2550,6 +2557,453 @@ def test_kombi_in_vehicle_40_percent_kl15_standstill_guard_and_post_fde3_reauth_
         assert turb_link.records[afeid] == orig_recs[afeid]
     assert rep_turb["secrets"]["fd11_identifier"] == orig_fd11_id.hex()
     assert rep_turb["secrets"]["metadata"]["odometer_km"] == 3464
+
+
+def test_kombi_blank_key_job7_job9_half_locked_recovery_02f7_ocu_and_kessy_2220(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify firmware-faithful Job 7 + Job 9 blank-key learning, half-locked key completion, 2E 02F7 partner bits, and SW 2220 KESSY flags."""
+    from PySide6.QtWidgets import QMessageBox
+    from contitool.can.fpke import fpke_learn_next_key_on_coil, fpke_start_coil_key_learning
+    from contitool.can.kombi import kombi_finish_coil_key_learning, kombi_prepare_additive_coil_learning
+    from contitool.core.bcm import (
+        bcm_derive_k_ffb,
+        bcm_encrypt_ffb_key_record,
+        bcm_extract_cluster_ffb_material,
+        bcm_merge_cluster_and_bcm_ffb_keys,
+    )
+    from contitool.core.fpke import aes128_ecb_decrypt, fpke_slots_from_s0_s1, fpke_verify_s0_s1
+    from contitool.gui.app import create_window
+    from contitool.gui.cluster.services import ClusterServices
+    from contitool.gui.dialogs.cluster_learning import ClusterLearningDialog
+
+    kc = bytes.fromhex("33445566778899aabbccddeeff001122")
+    s0 = bytes.fromhex("11223344556677889900aabbccddeeff")
+    s1 = bytes.fromhex("ffeeddccbbaa00998877665544332211")
+    slot_a, slot_b = fpke_slots_from_s0_s1(s0, s1)
+    crc_a_le = struct.pack("<I", zlib.crc32(slot_a) & 0xFFFFFFFF)
+    crc_b_le = struct.pack("<I", zlib.crc32(slot_b) & 0xFFFFFFFF)
+    sl6_key = bytes.fromhex("112233445566778899aabbccddeeff10")
+    sl7_key = bytes.fromhex("2132435465768798a9bacbdcedfe0f10")
+    fd11_id = bytes.fromhex("10000000000000000000000000005a")
+
+    recs = _build_records_for_table(
+        EEL_KOMBI_0310_IDS,
+        vin="TMBJJ7NE9J0123456",
+        part_number="5JA920740B  ",
+        sw_version="0310",
+        fd11_id=fd11_id,
+        sl6_key=sl6_key,
+        sl7_key=sl7_key,
+        r68_kessy_byte=0x00,
+    )
+    r68 = bytearray(recs[0x0068])
+    r68[0x28:0x38] = kc
+    r68[0x38:0x3C] = crc_a_le
+    r68[0x3C:0x40] = crc_b_le
+    r68[0x40] = 0x37
+    r68[0x41] = 0x61  # MSG_1 (0x01) + ELV (0x20) + OCU (0x40)
+    r68[0x44] = 0x00  # immo_flags: S0/S1 erased in normal mode 1
+    r68[0x45:0x4B] = b"\x00" * 6
+    r68[0x4B] = 0x01  # immo_mode = 1
+    recs[0x0068] = bytes(r68)
+
+    # Start with 2 learned keys and stale 0xFF queue_count/mask in EEL 0x0067
+    r67 = bytearray(struct.pack("<H", 39) + b"\xff" * 37)
+    r67[0x02:0x06] = bytes.fromhex("1016BCF6")[::-1]
+    r67[0x06:0x0A] = bytes.fromhex("1016BC26")[::-1]
+    r67[0x22] = 0x02
+    r67[0x23] = 0x02
+    r67[0x24] = 0xFF  # stale uninitialized queue_count
+    r67[0x25] = 0x04  # stale B128B00 mask
+    r67[0x26] = 0x00
+    recs[0x0067] = bytes(r67)
+
+    class _TransponderChip:
+        def __init__(self, uid_hex: str, uhf_serial_le: bytes, rolling_cnt: int, *, cs_locked: bool = False) -> None:
+            self.uid_hex = uid_hex
+            self.uhf_serial_le = uhf_serial_le
+            self.rolling_cnt = rolling_cnt
+            self.cs: bytes | None = kc if cs_locked else None
+            self.cs_locked = cs_locked
+            self.slot_a: bytes | None = None
+            self.slot_b: bytes | None = None
+            self.slots_locked = False
+
+    class _FirmwareJob7KombiLink:
+        ecu_kind = "kombi"
+
+        def __init__(self) -> None:
+            self.records = {k: bytes(v) for k, v in recs.items()}
+            self.via_gateway = False
+            self.level8_active = False
+            self._last_ident_pn = "5JA920740B"
+            self._last_ident_sw = "0310"
+            self._last_ident_vin = "TMBJJ7NE9J0123456"
+            self._kombi_sl7_key = sl7_key
+            self._kombi_fd11_id_15b = fd11_id
+            self.session = 0x01
+            self.sl_level = 0
+            self.ram_immo_mode = 0x01
+            self.ram_r67 = bytearray(self.records[0x0067][2:39])
+            self.ram_r68 = bytearray(self.records[0x0068][2:78])
+            self.ram_r69 = bytearray(self.records[0x0069][2:34])
+            self.ram_r6a = bytearray(self.records[0x006A][2:121])
+            self.ram_staging = bytearray(256)
+            self.chip: _TransponderChip | None = None
+            self.reject_6bit_02f7_once = False
+            self.last_02f7_plain: bytes = b""
+            self.nvm_to_eel = {nvm_id: (eid, plen) for eid, (nvm_id, plen) in KOMBI_NVM_STAGED_EEL_MAP.items()}
+
+        def start_keepalive(self, _s: float = 0.0) -> None:
+            return None
+
+        def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+            if req == b"\x10\x60":
+                self.session = 0x60
+                return b"\x50\x60\x00\x32\x00\xc8"
+            if req == b"\x10\x03":
+                self.session = 0x03
+                return b"\x50\x03\x00\x32\x00\xc8"
+            if req == b"\x22\xf1\x87":
+                return b"\x62\xf1\x875JA920740B  "
+            if req == b"\x22\xf1\x89":
+                return b"\x62\xf1\x890310"
+            if req == b"\x2e\xfd\x11\x0e":
+                return b"\x6e\xfd\x11\x00\x00\x00"
+            if req == b"\x2e\xfd\x11\x08\x00":
+                sub = self.records[0x0063][0x02:0x16]
+                self.ram_staging[: len(sub)] = sub
+                return b"\x6e\xfd\x11"
+            if req[:4] == b"\x2e\xfd\x11\x0a":
+                idx = req[4]
+                r63, r64 = self.records[0x0063], self.records[0x0064]
+                sub = {
+                    1: r63[0x16:0x2A],
+                    2: r63[0x2A:0x3E],
+                    3: r63[0x3E:0x52],
+                    4: r63[0x76:0x7E],
+                    5: r64[0x02:0x16],
+                    6: r64[0x16:0x2A],
+                }[idx]
+                self.ram_staging[: len(sub)] = sub
+                return b"\x6e\xfd\x11"
+            if req == b"\x2e\xfd\x11\x06":
+                sub = self.records[0x0063][0x52:0x76]
+                self.ram_staging[: len(sub)] = sub
+                return b"\x6e\xfd\x11"
+            if req[:4] == b"\x2e\xfd\x11\x03":
+                return b"\x6e\xfd\x11" + bytes(range(8)) + fd11_id
+            if req[:4] == b"\x2e\xfd\x11\x04":
+                self.sl_level = 7
+                return b"\x6e\xfd\x11"
+            if req == b"\x2e\xfd\x11\x01":
+                return bytes([0x6E, 0xFD, 0x11, self.sl_level])
+            if req[:3] == b"\x2e\xfd\x3a" and len(req) == 5:
+                nvm_blk = int.from_bytes(req[3:5], "big")
+                if nvm_blk in self.nvm_to_eel:
+                    eid, plen = self.nvm_to_eel[nvm_blk]
+                    self.ram_staging[:plen] = self.records[eid][2 : 2 + plen]
+                if nvm_blk == 0x004D:
+                    self.ram_immo_mode = self.records[0x0068][0x4B]
+                    self.ram_r68[0x49] = self.ram_immo_mode
+                return b"\x6e\xfd\x3a\x01"
+            if req == b"\x22\x02\xe4":
+                uid_b = bytes.fromhex(self.chip.uid_hex) if self.chip else b"\x00\x00\x00\x00"
+                return b"\x62\x02\xe4" + uid_b
+            if req == b"\x22\x02\xed":
+                allowed = self.ram_r67[0x20] & 0x0F
+                learned = self.ram_r67[0x21] & 0x0F
+                rem = max(0, allowed - learned)
+                life_st = 1 if self.ram_immo_mode == 0 else (2 if self.ram_immo_mode == 1 else 3)
+                return bytes([0x62, 0x02, 0xED, life_st, 1, 3, self.ram_r68[0x3E], learned, rem, rem, 0, 0, 0])
+            if req == b"\x22\x02\xef":
+                return b"\x62\x02\xef" + bytes(self.ram_r68[0x43:0x49])
+            if req == b"\x22\x02\xe0":
+                return b"\x62\x02\xe0\xaa\xbb\xcc\xdd"
+            if req == b"\x22\x02\xee":
+                b0 = 0x00
+                if self.chip is not None:
+                    uid_le = bytes.fromhex(self.chip.uid_hex)[::-1]
+                    learned = self.ram_r67[0x21] & 0x0F
+                    in_list = any(self.ram_r67[i * 4 : (i + 1) * 4] == uid_le for i in range(learned))
+                    b0 = 0x1C
+                    if self.chip.cs == kc:
+                        b0 |= 0x80
+                    if self.chip.cs_locked:
+                        b0 |= 0x20
+                    if in_list:
+                        b0 |= 0x40
+                return bytes([0x62, 0x02, 0xEE, b0, 0x00, 0, 0, 0, 0, 0, 0, 0, 0])
+            if len(req) == 3 and req[0] == 0x22 and 0x02E5 <= int.from_bytes(req[1:3], "big") <= 0x02EC:
+                k_idx = int.from_bytes(req[1:3], "big") - 0x02E5
+                raw_id = self.ram_r67[k_idx * 4 : (k_idx + 1) * 4]
+                return req[:3].replace(b"\x22", b"\x62", 1) + raw_id[::-1]
+            if req[:3] == b"\x2e\x02\xf7" and len(req) == 87:
+                plain = aes128_ecb_decrypt(kc, req[3:83])
+                if self.reject_6bit_02f7_once and plain[0x42] > 8:
+                    self.reject_6bit_02f7_once = False
+                    raise UdsNegativeResponse(0x2E, 0x31, b"\x7f\x2e\x31")
+                self.last_02f7_plain = plain
+                self.ram_immo_mode = 0x02
+                self.ram_r68[0x42] |= 0x01
+                self.ram_r68[0x49] = 0x02
+                self.ram_r67[0x20] = plain[0x42] & 0x0F
+                self.ram_r67[0x21] = 0x00
+                self.ram_r67[0x22:0x25] = bytes([0x00, 0x00, 0x80])
+                return b"\x6e\x02\xf7"
+            if req == b"\x2e\x02\xe1\x00\x00\x40\x01":
+                if self.chip is None or self.ram_immo_mode not in (2, 4, 5):
+                    raise UdsNegativeResponse(0x2E, 0x22, b"\x7f\x2e\x22")
+                # Exact Job 7 Stage 1 (s8..s12): if unlocked, write K_c and lock word 0x01F bit 1 BEFORE checking immo_flags!
+                if not self.chip.cs_locked:
+                    self.chip.cs = kc
+                    self.chip.cs_locked = True
+                elif self.chip.cs != kc:
+                    raise UdsNegativeResponse(0x2E, 0x25, b"\x7f\x2e\x25")
+                # Exact Job 7 Stage 2 (s17, 0x00199D0E -> 0x000CCA50): requires (ram_r68[0x42] & 1) == 1!
+                if (self.ram_r68[0x42] & 0x01) == 0 or self.chip.slots_locked:
+                    raise UdsNegativeResponse(0x2E, 0x25, b"\x7f\x2e\x25")
+                sa_9, sb_9 = fpke_slots_from_s0_s1(bytes(self.ram_r69[:16]), bytes(self.ram_r69[16:32]))
+                self.chip.slot_a = sa_9
+                self.chip.slot_b = sb_9
+                self.chip.slots_locked = True
+                cur_lrn = self.ram_r67[0x21] & 0x0F
+                self.ram_r67[cur_lrn * 4 : (cur_lrn + 1) * 4] = bytes.fromhex(self.chip.uid_hex)[::-1]
+                new_lrn = cur_lrn + 1
+                self.ram_r67[0x21] = (self.ram_r67[0x21] & 0xF0) | new_lrn
+                # Exact Job 9 (0x00198C40): checks queue_count = ram_r67[0x22] < 7 and writes 17 B to EEL 0x006A
+                q_cnt = self.ram_r67[0x22]
+                if q_cnt < 7:
+                    k_ffb = bcm_derive_k_ffb(kc)
+                    c16 = bcm_encrypt_ffb_key_record(
+                        k_ffb,
+                        self.chip.uhf_serial_le,
+                        rolling_counter=self.chip.rolling_cnt,
+                        freq_code=0x03,
+                    )
+                    self.ram_r6a[q_cnt * 17 : (q_cnt + 1) * 17] = bytes([new_lrn]) + c16
+                    self.ram_r67[0x22] = q_cnt + 1
+                self.records[0x0067] = struct.pack("<H", 39) + bytes(self.ram_r67)
+                self.records[0x006A] = struct.pack("<H", 121) + bytes(self.ram_r6a)
+                return b"\x6e\x02\xe1"
+            if req == b"\x2e\x02\xe1\x00\x00\x80\x00":
+                lrn = self.ram_r67[0x21] & 0x0F
+                self.ram_r67[0x20] = lrn
+                self.ram_r68[0x42] &= ~0x01
+                self.ram_r68[0x49] = 0x01
+                self.ram_immo_mode = 0x01
+                self.ram_r69[:] = b"\xaa" * 32
+                self.records[0x0067] = struct.pack("<H", 39) + bytes(self.ram_r67)
+                mut68 = bytearray(self.records[0x0068])
+                mut68[2:78] = self.ram_r68
+                self.records[0x0068] = bytes(mut68)
+                self.records[0x0069] = struct.pack("<H", 34) + bytes(self.ram_r69)
+                return b"\x6e\x02\xe1"
+            if req[:2] == b"\x23\x44" and len(req) == 10:
+                addr, sz = struct.unpack(">II", req[2:10])
+                if 0xFEDD5508 <= addr and addr + sz <= 0xFEDD5508 + 256:
+                    off = addr - 0xFEDD5508
+                    return b"\x63" + bytes(self.ram_staging[off : off + sz])
+                if addr == 0xFEDC8075 and sz == 1:
+                    return bytes([0x63, self.ram_immo_mode])
+                if (addr >> 16) == 0xEF00:
+                    blk = (addr >> 8) & 0xFF
+                    off = addr & 0xFF
+                    return b"\x63" + self.records[blk][off : off + sz]
+            if req[:2] == b"\x3d\x44" and len(req) > 10:
+                addr, sz = struct.unpack(">II", req[2:10])
+                payload = req[10 : 10 + sz]
+                if (addr >> 16) == 0xEF00:
+                    blk = (addr >> 8) & 0xFF
+                    off = addr & 0xFF
+                    mut = bytearray(self.records[blk])
+                    mut[off : off + sz] = payload
+                    self.records[blk] = bytes(mut)
+                    return b"\x7d"
+                if 0xFEDC802C <= addr and addr + sz <= 0xFEDC802C + 76:
+                    off = addr - 0xFEDC802C
+                    self.ram_r68[off : off + sz] = payload
+                    return b"\x7d"
+                if 0xFEDC807A <= addr and addr + sz <= 0xFEDC807A + 37:
+                    off = addr - 0xFEDC807A
+                    self.ram_r67[off : off + sz] = payload
+                    return b"\x7d"
+                if 0xFEDC7F90 <= addr and addr + sz <= 0xFEDC7F90 + 32:
+                    off = addr - 0xFEDC7F90
+                    self.ram_r69[off : off + sz] = payload
+                    return b"\x7d"
+                if 0xFEDC809F <= addr and addr + sz <= 0xFEDC809F + 119:
+                    off = addr - 0xFEDC809F
+                    self.ram_r6a[off : off + sz] = payload
+                    return b"\x7d"
+                if (addr >> 16) in (0xFEDC, 0xFEDD):
+                    return b"\x7d"
+            raise UdsNegativeResponse(req[0], 0x31, b"\x7f")
+
+    sim = _FirmwareJob7KombiLink()
+
+    # 1) Brand-new blank key (#3) learns cleanly in 1A (Mode 5) AND populates EEL 0x006A despite prior stale queue_count=0xFF!
+    blank_chip = _TransponderChip("55AA1122", bytes.fromhex("78563412"), 19, cs_locked=False)
+    sim.chip = blank_chip
+    prep = kombi_prepare_additive_coil_learning(
+        sim,  # type: ignore[arg-type]
+        s0_hex=s0.hex(),
+        s1_hex=s1.hex(),
+        kc_hex=kc.hex(),
+        allowed_keys=4,  # set target=4: we will also recover half-locked key #4 in the same or next session!
+        expected_crc_a_le=crc_a_le.hex(),
+        expected_crc_b_le=crc_b_le.hex(),
+        sl7_key=sl7_key,
+        wake_seconds=0.0,
+    )
+    assert prep["ok"] is True
+    assert (sim.ram_r68[0x42] & 0x01) == 0x01
+    assert sim.ram_r68[0x43:0x49] == b"\x00" * 6  # DID 0x02EF[0] Class-0 lockout timer is 0, NOT 1!
+
+    res_k3 = fpke_learn_next_key_on_coil(sim, kc_hex=kc.hex(), sl7_key=sl7_key)  # type: ignore[arg-type]
+    assert res_k3["learned_keys"] == 3
+    assert res_k3["learned_key_ids"] == ["1016BCF6", "1016BC26", "55AA1122"]
+    assert blank_chip.cs_locked is True and blank_chip.slots_locked is True
+    assert blank_chip.slot_a == slot_a and blank_chip.slot_b == slot_b
+
+    # 2) Half-locked key `90D59A27` (CS locked to this cluster's K_c by an interrupted attempt, Slot A/B still unlocked)
+    # finishes programming Slot A/B + 0x9911 + EEL 0x0067 + EEL 0x006A cleanly on `40 01`!
+    half_locked_90d5 = _TransponderChip("90D59A27", bytes.fromhex("efcdab89"), 7, cs_locked=True)
+    sim.chip = half_locked_90d5
+    res_k4 = fpke_learn_next_key_on_coil(sim, kc_hex=kc.hex(), sl7_key=sl7_key)  # type: ignore[arg-type]
+    assert res_k4["learned_keys"] == 4
+    assert res_k4["learned_key_ids"] == ["1016BCF6", "1016BC26", "55AA1122", "90D59A27"]
+    assert half_locked_90d5.slots_locked is True
+    assert half_locked_90d5.slot_a == slot_a and half_locked_90d5.slot_b == slot_b
+
+    fin = kombi_finish_coil_key_learning(sim, sync_channel3=False, kc_hex=kc.hex(), sl7_key=sl7_key)  # type: ignore[arg-type]
+    assert fin["ok"] is True
+    assert fin["learned_keys"] == 4
+
+    # Verify EEL 0x006A holds slots #3 and #4, and `bcm_merge_cluster_and_bcm_ffb_keys` merges existing BCM slots #1 & #2 + new #3 & #4!
+    df_after = build_kombi_eel_dflash(sim.records)
+    mat = bcm_extract_cluster_ffb_material(df_after, freq_code=0x03)
+    assert [k["slot_number"] for k in mat["valid_ffb_keys"]] == [3, 4]
+    existing_bcm_slots = [
+        {"slot": 1, "populated": True, "display_id": "A1000001", "serial_le_hex": "010000a1", "rolling_counter": 5400},
+        {"slot": 2, "populated": True, "display_id": "A2000002", "serial_le_hex": "020000a2", "rolling_counter": 3100},
+    ]
+    merged, origin = bcm_merge_cluster_and_bcm_ffb_keys(mat, existing_bcm_slots, freq_code=0x03)
+    assert origin == "cluster_6a_plus_bcm"
+    assert [(m["slot_number"], m["display_id"]) for m in merged] == [
+        (1, "A1000001"),
+        (2, "A2000002"),
+        (3, "12345678"),
+        (4, "89ABCDEF"),
+    ]
+
+    # 3) 2E 02F7 (`1B`) preserves OCU (`0x40`, bit 7 of P[0x42]) on 8-partner Kombi, and retries with `& 0x3F` on 6-partner NRC 0x31!
+    res_02f7_8p = fpke_start_coil_key_learning(
+        sim,  # type: ignore[arg-type]
+        vin="TMBJJ7NE9J0123456",
+        s0_hex=s0.hex(),
+        s1_hex=s1.hex(),
+        kc_hex=kc.hex(),
+        power_class=0x37,
+        allowed_keys=2,
+        partner_mask=0x61,
+        expected_crc_a_le=crc_a_le.hex(),
+        expected_crc_b_le=crc_b_le.hex(),
+    )
+    assert res_02f7_8p["ok"] is True
+    assert sim.last_02f7_plain[0x42] == (0x80 | 2)  # OCU (0x40 -> P[0x42] bit 7) preserved!
+
+    sim.reject_6bit_02f7_once = True
+    res_02f7_6p = fpke_start_coil_key_learning(
+        sim,  # type: ignore[arg-type]
+        vin="TMBJJ7NE9J0123456",
+        s0_hex=s0.hex(),
+        s1_hex=s1.hex(),
+        kc_hex=kc.hex(),
+        power_class=0x37,
+        allowed_keys=2,
+        partner_mask=0x61,
+        expected_crc_a_le=crc_a_le.hex(),
+        expected_crc_b_le=crc_b_le.hex(),
+    )
+    assert res_02f7_6p["ok"] is True
+    assert sim.last_02f7_plain[0x42] == 2  # automatic fallback to 6-partner mask succeeded!
+
+    # 4) SW 2220 KESSY dump (`r68[0x41] = 0xA3`) preserves `_key_flags == 0x80` in ClusterLearningDialog,
+    # and `1A` + `chk_sync_ch3` prompts and switches safely to `80 00` when user confirms `Yes`!
+    recs_2220 = _build_records_for_table(
+        EEL_KOMBI_2220_IDS,
+        vin="WAUZZZ8V4FA123456",
+        part_number="8V0920860E  ",
+        sw_version="2220",
+        fd11_id=fd11_id,
+        sl6_key=sl6_key,
+        sl7_key=sl7_key,
+        r68_kessy_byte=0xA3,  # KESSY (0x80) + ELV (0x20) + GSG (0x02) + MSG_1 (0x01)
+    )
+    r68_2220 = bytearray(recs_2220[0x0068])
+    r68_2220[0x28:0x38] = kc
+    r68_2220[0x38:0x3C] = crc_a_le
+    r68_2220[0x3C:0x40] = crc_b_le
+    r68_2220[0x41] = 0xA3  # SW 2220 packs KESSY (0x80) + 6-bit partner mask (0x23) at rec_68[0x41]
+    r68_2220[0x4D:] = b"\xff" * (len(r68_2220) - 0x4D)
+    recs_2220[0x0068] = bytes(r68_2220)
+    info_2220 = analyze_kombi_dflash(build_kombi_eel_dflash(recs_2220, eel_ids=EEL_KOMBI_2220_IDS))
+    assert info_2220["immo_config"]["partners_mask"] == 0x23
+    assert info_2220["immo_config"]["key_over_can"] is True
+    assert info_2220["immo_config"]["key_transport_raw"] == 0x80
+
+    app, win = create_window()
+    try:
+        finish_sync_args: list[bool] = []
+        svc = ClusterServices(
+            active_link=lambda *_a, **_kw: sim,
+            open_link=lambda *_a, **_kw: sim,
+            ensure_ready=lambda *_a, **_kw: True,
+            run_dialog=lambda *_a, **_kw: 0,
+            validate=fpke_verify_s0_s1,
+            finish=lambda _lnk, *, sync_channel3=False, **_kw: (
+                finish_sync_args.append(bool(sync_channel3)) or {"ok": True, "learned_keys": 3, "learned_key_ids": []}
+            ),
+        )
+
+        class _Dlg2220(ClusterLearningDialog):
+            services = staticmethod(lambda: svc)
+
+        dlg = _Dlg2220(
+            win.conn,
+            win.runner,
+            dflash_info=info_2220,
+            part_number="8V0920860E",
+            kombi_mode=False,
+            parent=win,
+        )
+        assert dlg._key_flags == 0x80
+        dlg._active_coil_learn_mode = 5
+        dlg._additive_preserved_keys = 2
+        dlg.chk_sync_ch3.setChecked(True)
+        monkeypatch.setattr(
+            QMessageBox,
+            "question",
+            lambda *_a, **_kw: QMessageBox.StandardButton.Yes,
+        )
+        dlg.run_finish_learning()
+        deadline = time.monotonic() + 3.0
+        while dlg.runner.is_busy and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        app.processEvents()
+        assert dlg.chk_sync_ch3.isChecked() is False
+        assert finish_sync_args == [False]
+        dlg.close()
+    finally:
+        cleanup_deadline = time.monotonic() + 3.0
+        while win.runner.is_busy and time.monotonic() < cleanup_deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        win.close()
+
 
 
 

@@ -103,7 +103,12 @@ class ClusterLearningDialog(Dialog):
         self._fd11_id_hex = str(dflash_info.get("fd11_identifier") or "").lower()
         self._power_class = int(immo_cfg.get("power_class") or 0)
         self._partner_mask = int(immo_cfg.get("partners_mask") or 0x01)
-        self._key_flags = int(immo_cfg.get("key_transport_raw") or 0x00)
+        raw_kt = immo_cfg.get("key_transport_raw")
+        if raw_kt is None:
+            raw_kt = (0x80 if immo_cfg.get("key_over_can") else 0x00) | (
+                0x40 if immo_cfg.get("restart_window_disabled") else 0x00
+            )
+        self._key_flags = int(raw_kt or 0x00)
         self._status_5302 = int(immo_cfg.get("identity_counter") or 0x00)
         self._expected_crc_a = str(slots.get("A_crc32_le") or "").upper()
         self._expected_crc_b = str(slots.get("B_crc32_le") or "").upper()
@@ -129,6 +134,7 @@ class ClusterLearningDialog(Dialog):
         self.conn = conn
         self.runner = runner
         self._active_coil_learn_mode: int | None = None
+        self._additive_preserved_keys: int = 0
         self._on_s0_s1_cached = on_s0_s1_cached
         self._on_learned_keys_synced = on_learned_keys_synced
         build_form(
@@ -484,6 +490,7 @@ class ClusterLearningDialog(Dialog):
             if not _qt_valid(self):
                 return
             self._active_coil_learn_mode = 5
+            self._additive_preserved_keys = int(res.get("preserved_keys") or 0)
             self._set_status(str(res.get("summary") or ""), "ok")
 
         def _prepare_fn(lnk: Any, rep: Any) -> dict[str, Any]:
@@ -541,6 +548,7 @@ class ClusterLearningDialog(Dialog):
             if not _qt_valid(self):
                 return
             self._active_coil_learn_mode = 2
+            self._additive_preserved_keys = 0
             self._set_status(str(res.get("summary") or ""), "ok")
 
         self._run_l8_task(
@@ -585,6 +593,7 @@ class ClusterLearningDialog(Dialog):
             if not _qt_valid(self):
                 return
             self._active_coil_learn_mode = 3
+            self._additive_preserved_keys = 0
             self._set_status(str(res.get("summary") or ""), "ok")
 
         self._run_l8_task(
@@ -622,14 +631,35 @@ class ClusterLearningDialog(Dialog):
         )
 
     def run_finish_learning(self) -> None:
+        if self.runner.is_busy:
+            return
         services = self.services()
         sync_ch3 = self.chk_sync_ch3.isChecked()
+        if sync_ch3 and self._active_coil_learn_mode == 5 and self._additive_preserved_keys > 0:
+            ans = QMessageBox.question(
+                self,
+                tr("ui.dialog.cluster_learning.additive_ch3_overwrite_warn_title"),
+                tr(
+                    "ui.dialog.cluster_learning.additive_ch3_overwrite_warn_body",
+                    preserved_keys=self._additive_preserved_keys,
+                ),
+                QMessageBox.StandardButton.Yes
+                | QMessageBox.StandardButton.No
+                | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Yes,
+            )
+            if ans == QMessageBox.StandardButton.Cancel or self.runner.is_busy:
+                return
+            if ans == QMessageBox.StandardButton.Yes:
+                self.chk_sync_ch3.setChecked(False)
+                sync_ch3 = False
         is_kombi = self._kombi_mode
 
         def done(res: dict[str, Any]) -> None:
             if not _qt_valid(self):
                 return
             self._active_coil_learn_mode = None
+            self._additive_preserved_keys = 0
             self._set_status(str(res.get("summary") or ""), "ok")
             learned_ids = list(res.get("learned_key_ids") or [])
             learned_cnt = int(res.get("learned_keys") or len(learned_ids))

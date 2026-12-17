@@ -1994,12 +1994,12 @@ def apply_kombi_dflash_edits(
         )
         if partners_mask is not None:
             if is_2220:
-                cur_kessy = 0x00 if r68[0x41] == 0xFF else (r68[0x41] & 0x80)
-                r68[0x41] = cur_kessy | (int(partners_mask) & 0x7F)
+                cur_kessy = 0x00 if r68[0x41] == 0xFF else (r68[0x41] & 0xC0)
+                r68[0x41] = cur_kessy | (int(partners_mask) & 0x3F)
             else:
                 r68[0x41] = int(partners_mask) & 0xFF
         if clear_lockouts:
-            r68[0x46:0x4B] = b"\x00" * 5
+            r68[0x45:0x4B] = b"\x00" * 6
         if immo_mode is not None:
             r68[0x4B] = int(immo_mode) & 0xFF
             if r68[0x4C] == 0xFF:
@@ -2093,7 +2093,7 @@ def apply_kombi_dflash_edits(
             r67[0x26] = 0
         updates[0x67] = bytes(r67)
 
-    # 3b. EEL 0x69 (34 B): Temporary slot secret S0 / S1 and synchronized EEL 0x68[0x45] (payload+0x43) bit 0 flag
+    # 3b. EEL 0x69 (34 B): Temporary slot secret S0 / S1 and synchronized EEL 0x68[0x44] (payload+0x42) bit 0 flag
     if slot_s0_hex is not None or slot_s1_hex is not None:
         r69 = _base_record(0x69)
         if slot_s0_hex is not None:
@@ -2103,10 +2103,10 @@ def apply_kombi_dflash_edits(
         updates[0x69] = bytes(r69)
         s0_s1_present = r69[0x02:0x12] != b"\xff" * 16 or r69[0x12:0x22] != b"\xff" * 16
         r68_sync = bytearray(updates[0x68]) if 0x68 in updates else _base_record(0x68)
-        cur_flags = 0x00 if r68_sync[0x45] == 0xFF else r68_sync[0x45]
+        cur_flags = 0x00 if r68_sync[0x44] in (0xAA, 0xFF) else r68_sync[0x44]
         new_flags = (cur_flags | 0x01) if s0_s1_present else (cur_flags & ~0x01)
-        if r68_sync[0x45] != new_flags or 0x68 in updates:
-            r68_sync[0x45] = new_flags
+        if r68_sync[0x44] != new_flags or 0x68 in updates:
+            r68_sync[0x44] = new_flags
             updates[0x68] = bytes(r68_sync)
 
     # 4. EEL 0x6B (50 B) & 0x6D (18 B): V850E2 Component Protection keys & status

@@ -2400,20 +2400,20 @@ def parse_fpke_immo_config(
     )
     raw_41 = r68[0x41] if (r68 is not None and len(r68) > 0x41 and r68[0x41] != 0xFF) else 0
     if is_sw2220_layout:
-        partners_mask = raw_41 & 0x7F
-        key_transport = None
+        partners_mask = raw_41 & 0x3F
+        key_transport = raw_41 & 0xC0
         key_over_can = bool(raw_41 & 0x80)
-        restart_window_disabled = False
+        restart_window_disabled = bool(raw_41 & 0x40)
     else:
         partners_mask = raw_41
         key_transport = r68[0x4D] if (r68 is not None and len(r68) > 0x4D and r68[0x4D] != 0xFF) else None
         key_over_can = bool(key_transport & 0x80) if key_transport is not None else False
         restart_window_disabled = bool(key_transport & 0x40) if key_transport is not None else False
     lf_cfg = r68[0x42] if (r68 is not None and len(r68) > 0x42) else None
-    flags_off = 0x45 if (is_kombi or is_sw2220_layout) else 0x44
+    flags_off = 0x44
     cp_def_mask = 0x04 if (is_kombi or is_sw2220_layout) else 0x02
     immo_flags = r68[flags_off] if (r68 is not None and len(r68) > flags_off) else None
-    lockouts = list(r68[flags_off + 1 : 0x4B]) if (r68 is not None and len(r68) >= 0x4B) else []
+    lockouts = list(r68[0x45:0x4B]) if (r68 is not None and len(r68) >= 0x4B) else []
     immo_mode = r68[0x4B] if (r68 is not None and len(r68) > 0x4B and r68[0x4B] != 0xFF) else None
     identity_cnt = r68[0x4C] if (r68 is not None and len(r68) > 0x4C and r68[0x4C] != 0xFF) else None
     status_5b = (
