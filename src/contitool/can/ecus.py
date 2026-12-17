@@ -483,6 +483,29 @@ def _read_ident_dids(
         value = text.strip() if text and all(32 <= ord(ch) < 127 for ch in text) else raw.hex().upper()
         ident.append({"did": f"{did:04X}", "label_ru": ru, "label_en": en, "value": value})
         reporter.can_log(f"  {did:04X} {localized(ru, en)}: {value}")
+
+    # Best-effort engine-bonnet (hood) contact check on the BCM (09, UDS rx 0x778).
+    # On MQB the cluster can withhold the SL 7 SecurityAccess seed (27 03) while the bonnet
+    # is closed, so a bonnet-closed Kombi DataFlash read can die as an unexplained UDS timeout.
+    # The gate is not absolute: opening the bonnet latches the tamper-unlock for the session,
+    # so a read can still succeed with the bonnet closed again. Surface it here — during
+    # Check-connection / Scan — as an advisory hint. DID 0x1961 Bonnet_Contact_Switch (measured
+    # on 565920790F): open = 0xF1 (bit 0 = 1), closed = 0xF0 (bit 0 = 0). No reply / NRC / any
+    # error -> ignore.
+    if getattr(link, "UDS_RX_ID", None) == 0x778:
+        from contitool.can.transport import UdsNegativeResponse
+
+        with contextlib.suppress(*LINK_ERRORS, UdsNegativeResponse):
+            bonnet = link.request_uds(b"\x22\x19\x61", 0x62, timeout=1.0)[3:]
+            if bonnet and not (bonnet[0] & 0x01):
+                reporter.warning(tr(
+                    "Контакт капота (BCM 09, DID 1961) замкнут — капот закрыт. Если чтение SL 7 не "
+                    "удаётся, откройте капот и повторите — при закрытом капоте приборка может не "
+                    "выдавать сид SecurityAccess (27 03).",
+                    "Engine bonnet contact (BCM 09, DID 1961) reads closed. If an SL 7 read fails, open "
+                    "the bonnet and retry — the cluster can withhold the SecurityAccess seed (27 03) "
+                    "while the bonnet is closed.",
+                ))
     return ident
 
 

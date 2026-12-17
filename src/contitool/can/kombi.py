@@ -2236,6 +2236,62 @@ def kombi_read_all_eel_in_session(
     return dflash_64k, eel_logical_bytes, meta
 
 
+# Engine-bonnet (hood) contact DID on the MQB BCM (09). The cluster can withhold the SL 7
+# SecurityAccess seed (27 03) while the bonnet is closed, so a bonnet-closed Kombi read can
+# die as an unexplained UDS timeout. Not absolute: opening the bonnet latches the tamper-
+# unlock for the session. Measured on 565920790F: open = 0xF1 (bit 0 = 1), closed = 0xF0
+# (bit 0 = 0).
+KOMBI_BCM_BONNET_DID = 0x1961
+_BCM_UDS_TX_ID = 0x70E
+_BCM_UDS_RX_ID = 0x778
+
+
+def _preflight_warn_bonnet_closed(link: Any, *, reporter: OperationReporter = NULL_REPORTER) -> None:
+    """Best-effort check of the BCM (09) engine-bonnet contact before an SL 7 read.
+
+    Temporarily re-addresses the link to 09, reads DID 0x1961 (Bonnet_Contact_Switch), and if
+    the bonnet reads closed advises opening it should the read fail, then restores the cluster
+    addressing. No reply / NRC / any error is ignored — this never affects the read. A routed
+    read to 09 works on software / native-CAN links; on a hardware D-PDU link bound to the
+    cluster (VAS 6154 / VNCI) it may not reach 09, in which case this silently does nothing and
+    the 27 03 timeout hint applies.
+    """
+    tx0 = getattr(link, "UDS_TX_ID", None)
+    rx0 = getattr(link, "UDS_RX_ID", None)
+    pad0 = getattr(link, "UDS_FC_PAD", None)
+    try:
+        link.UDS_TX_ID = _BCM_UDS_TX_ID
+        link.UDS_RX_ID = _BCM_UDS_RX_ID
+        with contextlib.suppress(Exception):
+            link.UDS_FC_PAD = 0xAA
+        bonnet = b""
+        with contextlib.suppress(UdsNegativeResponse, TimeoutError, RuntimeError, OSError, ValueError):
+            with contextlib.suppress(UdsNegativeResponse, TimeoutError, RuntimeError, OSError, ValueError):
+                link.request_uds(b"\x10\x03", 0x50, timeout=1.0)
+            bonnet = link.request_uds(bytes([0x22, KOMBI_BCM_BONNET_DID >> 8, KOMBI_BCM_BONNET_DID & 0xFF]), 0x62, timeout=1.0)[3:]
+        if bonnet and not (bonnet[0] & 0x01):
+            reporter.warning(tr(
+                "Контакт капота (BCM 09, DID 1961) замкнут — капот закрыт. Если чтение SL 7 не удаётся, "
+                "откройте капот и повторите — при закрытом капоте приборка может не выдавать сид "
+                "SecurityAccess (27 03). Открытие и закрытие капота может снять блокировку на эту сессию.",
+                "Engine bonnet contact (BCM 09, DID 1961) reads closed. If an SL 7 read fails, open the "
+                "bonnet and retry — the cluster can withhold the SecurityAccess seed (27 03) while the "
+                "bonnet is closed. Opening then closing the bonnet can latch the unlock for the session.",
+            ))
+    except OperationCancelledError:
+        raise
+    except Exception:
+        pass
+    finally:
+        if tx0 is not None:
+            link.UDS_TX_ID = tx0
+        if rx0 is not None:
+            link.UDS_RX_ID = rx0
+        if pad0 is not None:
+            with contextlib.suppress(Exception):
+                link.UDS_FC_PAD = pad0
+
+
 def can_kombi_full_read(
     port: str,
     *,
@@ -2290,7 +2346,19 @@ def can_kombi_full_read(
                 total_steps,
                 tr("can.kombi.establishing_fd11_supplier_level_7_sl_7"),
             )
-            sl7_info = kombi_ensure_sl7(link, wake_seconds=wake_seconds, reporter=reporter)
+            _preflight_warn_bonnet_closed(link, reporter=reporter)
+            try:
+                sl7_info = kombi_ensure_sl7(link, wake_seconds=wake_seconds, reporter=reporter)
+            except TimeoutError:
+                reporter.warning(tr(
+                    "Приборка не ответила на запрос сида SL 7 (27 03). Частая причина — закрытый капот: "
+                    "при закрытом капоте приборка может не выдавать сид SecurityAccess. Откройте капот и "
+                    "повторите (проверьте BCM 09, DID 1961).",
+                    "The cluster did not answer the SL 7 seed request (27 03). A common cause is a closed "
+                    "engine bonnet — the cluster can withhold the SecurityAccess seed while the bonnet is "
+                    "closed. Open the bonnet and retry (check BCM 09, DID 1961).",
+                ))
+                raise
             if not ident:
                 sup = _check_kombi_link_support(link, reporter=reporter)
                 prof = _get_link_kombi_profile(link)
