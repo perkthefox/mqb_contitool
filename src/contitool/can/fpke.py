@@ -5392,6 +5392,10 @@ def fpke_start_coil_key_learning(
     }
 
 
+class OwnLockedKeyMissingSyncError(RuntimeError):
+    """Raised when a locked transponder matches 16-byte `CS` (`02EE` `0xBC`), but fails 32-byte `Slot A/B` (`Dealer Sync`) `CRC-32`."""
+
+
 def _register_own_locked_0x9911_key_in_eel67(
     link: FpkeCanLink,
     coil_id: str,
@@ -5404,9 +5408,9 @@ def _register_own_locked_0x9911_key_in_eel67(
     """Register a cryptographically verified own-locked `0x9911` aftermarket key (`02EE` `0xBC`) in `EEL 0x0067` during `Mode 3`.
 
     Genuine VAG factory keys (`0xBB11` / `0x8811`) pass `Mode 3` (`Job 6` + `Job 8`) natively over `2E 02E1`.
-    Previously cluster-learned aftermarket blank transponders (`word_0x060 == 0x9911`) authenticate `K_c` + `Slot A/B`
-    (`02EE` `transponder_own_unlisted == True`), so only `s26` (`word_0x060`) blocks `55BA.0`. Appending the verified
-    4-byte key UID into the next free `EEL 0x0067` slot keeps the aftermarket key working in the immobilizer.
+    Because `DID 0x02EE` (`0xBC`) checks only 16-byte `K_c` (`CS`) + `LOCK` and NOT 32-byte `Slot A/B` (`Dealer Sync`),
+    we MUST verify `ram_slots_flag_addr & 0x03 == 0x03` and `CRC-32(Slot A/B)` against `EEL 0x0068` before registering
+    the UID in `EEL 0x0067`, rejecting `CS`-only pre-locked transponders that would trigger `SAFE` on `KL.15`.
     """
     clean_id = "".join(coil_id.split()).upper()
     if len(clean_id) != 8 or clean_id in ("00000000", "FFFFFFFF"):
@@ -5422,7 +5426,10 @@ def _register_own_locked_0x9911_key_in_eel67(
             reporter=reporter,
         )
 
-    has_l8 = bool(getattr(link, "level8_active", False) or fpke_check_level8(link) is not None)
+    has_l8 = bool(getattr(link, "level8_active", False))
+    if not has_l8:
+        with contextlib.suppress(Exception):
+            has_l8 = fpke_check_level8(link) is not None
     if not has_l8 and (not getattr(link, "via_gateway", False) or getattr(link, "gateway_burst", None) is not None):
         with contextlib.suppress(Exception):
             fpke_ensure_level8(link, wake_seconds=1.5, reporter=reporter)
@@ -5431,7 +5438,7 @@ def _register_own_locked_0x9911_key_in_eel67(
         return False
 
     key_le = bytes.fromhex(clean_id)[::-1]
-    with contextlib.suppress(Exception):
+    try:
         link.request_uds(b"\x10\x60", 0x50, timeout=2.0)
         try:
             eff_kc_hex = kc_hex
@@ -5439,7 +5446,31 @@ def _register_own_locked_0x9911_key_in_eel67(
                 saved_kc = getattr(link, "_active_coil_kc", None)
                 if isinstance(saved_kc, (bytes, bytearray)) and len(saved_kc) == 16:
                     eff_kc_hex = bytes(saved_kc).hex()
-            r67_base, _, _ = _detect_fpke_nvm_ram_bases(link, eff_kc_hex)
+            r67_base, r68_base, _ = _detect_fpke_nvm_ram_bases(link, eff_kc_hex)
+            active_prof = _resolve_link_profile(link)
+            for p_dict in FPKE_PROFILES.values():
+                if int(p_dict["ram_eel68_addr"]) == r68_base:
+                    active_prof = p_dict
+                    break
+            slots_flag = fpke_read_memory_0x23(link, int(active_prof["ram_slots_flag_addr"]), 1)[0]
+            if (slots_flag & 0x03) != 0x03:
+                raise OwnLockedKeyMissingSyncError(
+                    tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25_cs_only_no_sync", coil_id=clean_id)
+                )
+            raw_crc_ab = fpke_read_memory_0x23(link, r68_base + 0x36, 8)
+            raw_s0_s1 = fpke_read_memory_0x23(link, int(active_prof["ram_s0_addr"]), 32)
+            exp_crc_a, exp_crc_b = raw_crc_ab[:4], raw_crc_ab[4:8]
+            if (
+                len(raw_s0_s1) != 32
+                or exp_crc_a in (b"\x00" * 4, b"\xff" * 4, b"\xaa" * 4)
+                or exp_crc_b in (b"\x00" * 4, b"\xff" * 4, b"\xaa" * 4)
+            ):
+                return False
+            ver_s0 = fpke_verify_s0_s1(raw_s0_s1[:16], raw_s0_s1[16:32], exp_crc_a, exp_crc_b)
+            if not ver_s0["valid"]:
+                raise OwnLockedKeyMissingSyncError(
+                    tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25_cs_only_no_sync", coil_id=clean_id)
+                )
             r67_raw = bytearray(fpke_read_memory_0x23(link, r67_base, 37))
             if len(r67_raw) != 37 or r67_raw == bytearray(b"\xaa" * 37):
                 return False
@@ -5459,7 +5490,10 @@ def _register_own_locked_0x9911_key_in_eel67(
         finally:
             with contextlib.suppress(Exception):
                 link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
-    return False
+    except OwnLockedKeyMissingSyncError:
+        raise
+    except Exception:
+        return False
 
 
 def fpke_start_relearn_existing_keys_mode3(
@@ -5547,14 +5581,18 @@ def fpke_start_relearn_existing_keys_mode3(
                     "poll": diag_poll,
                 }
             if coil_id and tp_locked and tp_var_ok and not tp_known:
-                if _register_own_locked_0x9911_key_in_eel67(
-                    link,
-                    coil_id,
-                    kc_hex=kc_clean,
-                    sl7_key=sl7_key,
-                    expected_fd11_id=expected_fd11_id,
-                    reporter=reporter,
-                ):
+                try:
+                    registered = _register_own_locked_0x9911_key_in_eel67(
+                        link,
+                        coil_id,
+                        kc_hex=kc_clean,
+                        sl7_key=sl7_key,
+                        expected_fd11_id=expected_fd11_id,
+                        reporter=reporter,
+                    )
+                except OwnLockedKeyMissingSyncError as sync_exc:
+                    raise OwnLockedKeyMissingSyncError(str(sync_exc)) from exc
+                if registered:
                     own_0x9911_recovered = True
                     mode3_committed = True
                 else:
@@ -5611,6 +5649,7 @@ def fpke_learn_next_key_on_coil(
     link: FpkeCanLink,
     *,
     param: int = 0x01,
+    kc_hex: str = "",
     sl7_key: bytes | str | None = None,
     expected_fd11_id: str | None = None,
     reporter: OperationReporter = NULL_REPORTER,
@@ -5638,15 +5677,37 @@ def fpke_learn_next_key_on_coil(
             tp_known = bool(diag_poll.get("transponder_known")) if diag_poll else False
             tp_var_ok = bool(diag_poll.get("transponder_var_ok")) if diag_poll else False
             if coil_id and tp_locked and tp_var_ok and not tp_known:
-                if getattr(link, "_active_coil_learn_mode", None) == 3 and _register_own_locked_0x9911_key_in_eel67(
-                    link,
-                    coil_id,
-                    sl7_key=sl7_key,
-                    expected_fd11_id=expected_fd11_id,
-                    reporter=reporter,
-                ):
-                    own_0x9911_recovered = True
+                if getattr(link, "_active_coil_learn_mode", None) == 3:
+                    try:
+                        registered = _register_own_locked_0x9911_key_in_eel67(
+                            link,
+                            coil_id,
+                            kc_hex=kc_hex,
+                            sl7_key=sl7_key,
+                            expected_fd11_id=expected_fd11_id,
+                            reporter=reporter,
+                        )
+                    except OwnLockedKeyMissingSyncError as sync_exc:
+                        raise OwnLockedKeyMissingSyncError(str(sync_exc)) from exc
+                    if registered:
+                        own_0x9911_recovered = True
+                    else:
+                        raise RuntimeError(
+                            tr("can.fpke.mode3_own_locked_0x9911_needs_direct_access", coil_id=coil_id)
+                        ) from exc
                 else:
+                    if getattr(link, "ecu_kind", "") == "kombi":
+                        from contitool.can.kombi import _kombi_probe_own_locked_key_missing_sync
+
+                        if _kombi_probe_own_locked_key_missing_sync(
+                            link,
+                            sl7_key=sl7_key,
+                            expected_fd11_id=expected_fd11_id,
+                            reporter=reporter,
+                        ):
+                            raise OwnLockedKeyMissingSyncError(
+                                tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25_cs_only_no_sync", coil_id=coil_id)
+                            ) from exc
                     raise RuntimeError(
                         tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25_own_locked", coil_id=coil_id)
                     ) from exc

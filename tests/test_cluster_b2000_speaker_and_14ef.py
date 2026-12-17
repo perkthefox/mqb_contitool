@@ -568,13 +568,19 @@ def test_odis_mode3_relearn_existing_locked_keys_and_0x9911_recovery_and_dialog(
     from PySide6.QtWidgets import QApplication
 
     from contitool.can.fpke import (
+        OwnLockedKeyMissingSyncError,
         fpke_finish_coil_key_learning,
         fpke_learn_next_key_on_coil,
         fpke_start_relearn_existing_keys_mode3,
     )
     from contitool.can.kombi import kombi_finish_coil_key_learning
     from contitool.can.transport import UdsNegativeResponse
-    from contitool.core.fpke import build_fpke_02e1_request
+    from contitool.core.fpke import build_fpke_02e1_request, fpke_slots_from_s0_s1
+    from contitool.core.kombi import (
+        KOMBI_RAM_SLOTS_FLAG_ADDR,
+        KOMBI_RAM_SLOT_A_ADDR,
+        KOMBI_RAM_SLOT_B_ADDR,
+    )
     from contitool.gui.dialogs.cluster_learning import ClusterLearningDialog
 
     kc = bytes.fromhex("9f97b4750592cbefbe47f55f89591f3e")
@@ -589,8 +595,20 @@ def test_odis_mode3_relearn_existing_locked_keys_and_0x9911_recovery_and_dialog(
             self.key_ids: list[str] = ["0A046B5F", "0A0358E0"]
             self.coil_key_id = "0A046B5F"
             self.coil_is_0x9911 = False
+            self.coil_has_valid_sync = True
             self.lockout_minutes = 0
             self.sent_02e1: list[bytes] = []
+            s0_valid = bytes.fromhex("e57b643f7b92c4273a7372462864533c")
+            s1_valid = bytes.fromhex("1b7e9e407d18896394550d5859bd7caa")
+            self.records[0x0069] = struct.pack("<H", 34) + s0_valid + s1_valid
+            self.valid_slot_a, self.valid_slot_b = fpke_slots_from_s0_s1(s0_valid, s1_valid)
+            r68_init = bytearray(self.records[0x0068])
+            r68_init[0x38:0x3C] = struct.pack("<I", zlib.crc32(self.valid_slot_a) & 0xFFFFFFFF)
+            r68_init[0x3C:0x40] = struct.pack("<I", zlib.crc32(self.valid_slot_b) & 0xFFFFFFFF)
+            self.records[0x0068] = bytes(r68_init)
+            self.ram_slot_a = bytearray(self.valid_slot_a)
+            self.ram_slot_b = bytearray(self.valid_slot_b)
+            self.ram_slots_flag = 0x03
 
         def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:
             resp = self.uds_request(req, timeout=timeout)
@@ -604,19 +622,40 @@ def test_odis_mode3_relearn_existing_locked_keys_and_0x9911_recovery_and_dialog(
             v = (int.from_bytes(self.challenge, "big") + 1) & 0xFFFFFFFF
             self.challenge[:] = v.to_bytes(4, "big")
 
+        def _simulate_lf_slot_read(self) -> None:
+            # Mirrors firmware `0x0019655C..0x00196634`: always decrypts Slot A into `ram_slot_a`;
+            # only updates `ram_slot_b` and `ram_slots_flag` when `CRC-32(Slot A)` matches `EEL 0x0068`.
+            if self.coil_has_valid_sync:
+                self.ram_slot_a[:] = self.valid_slot_a
+                self.ram_slot_b[:] = self.valid_slot_b
+                self.ram_slots_flag = 0x03
+            else:
+                self.ram_slot_a[:] = b"\xde\xad\xbe\xef" * 4
+
         def uds_request(self, req: bytes, timeout: float = 2.0) -> bytes:
+            if req[:2] == bytes.fromhex("2344") and len(req) == 10:
+                addr, size = struct.unpack(">II", req[2:10])
+                if addr in (KOMBI_RAM_SLOT_A_ADDR, KOMBI_RAM_SLOT_B_ADDR, KOMBI_RAM_SLOTS_FLAG_ADDR):
+                    if self.sl_level < 7 or self.ram_immo_mode != 0:
+                        return bytes.fromhex("7f2333")
+                    if addr == KOMBI_RAM_SLOT_A_ADDR and size == 16:
+                        return b"\x63" + bytes(self.ram_slot_a)
+                    if addr == KOMBI_RAM_SLOT_B_ADDR and size == 16:
+                        return b"\x63" + bytes(self.ram_slot_b)
+                    if addr == KOMBI_RAM_SLOTS_FLAG_ADDR and size == 1:
+                        return bytes([0x63, self.ram_slots_flag])
             if req == b"\x22\x02\xe0":
                 return b"\x62\x02\xe0" + bytes(self.challenge)
             if req == b"\x22\x02\xed":
-                life_state = 3 if self.immo_mode == 3 else 2
+                life_state = 3 if self.immo_mode in (3, 4, 5) else 2
                 learned = len(self.key_ids)
-                rem = max(0, self.allowed_keys - learned) if self.immo_mode == 3 else 0
-                return b"\x62\x02\xed" + bytes([life_state, 1, 1, 0xFE, learned, 0, rem, 0, 0, 0])
+                rem = max(0, self.allowed_keys - learned) if self.immo_mode in (2, 3, 4, 5) else 0
+                return b"\x62\x02\xed" + bytes([life_state, 1, 1, 0xFE, learned, rem if self.immo_mode != 3 else 0, rem if self.immo_mode == 3 else 0, 0, 0, 0])
             if req == b"\x22\x02\xef":
                 return b"\x62\x02\xef" + bytes([0x00, self.lockout_minutes, 0x00, 0x00, 0x00, 0x00])
             if req == b"\x22\x02\xee":
                 if self.coil_is_0x9911 and self.coil_key_id not in self.key_ids:
-                    st = 0xBC  # transponder_own_unlisted = True
+                    st = 0xBC  # transponder_own_unlisted = True (02EE checks ONLY 16 B CS + LOCK, NOT 32 B Sync!)
                 else:
                     st = 0xAF if self.coil_key_id in self.key_ids else 0x05
                 return b"\x62\x02\xee" + bytes([st, 0x01, 0x03, len(self.key_ids)])
@@ -642,7 +681,8 @@ def test_odis_mode3_relearn_existing_locked_keys_and_0x9911_recovery_and_dialog(
                     self._roll_challenge()
                     self.immo_mode = 3
                     self.allowed_keys = param
-                    if self.coil_is_0x9911:
+                    self._simulate_lf_slot_read()
+                    if self.coil_is_0x9911 or not self.coil_has_valid_sync:
                         self.key_ids = []
                         return b"\x7f\x2e\x25"
                     self.key_ids = [self.coil_key_id] if self.coil_key_id else []
@@ -651,8 +691,9 @@ def test_odis_mode3_relearn_existing_locked_keys_and_0x9911_recovery_and_dialog(
                     # Exact firmware check at 0x0013A774: Mode 3 REQUIRES param == 0x01!
                     if self.immo_mode == 3 and param != 0x01:
                         return b"\x7f\x2e\x31"
-                    if self.coil_is_0x9911:
-                        # Job 6 returns NRC 0x25 on 0x9911 after reading Slot A/B + Job 8 UHF into 0x006A
+                    self._simulate_lf_slot_read()
+                    if self.coil_is_0x9911 or not self.coil_has_valid_sync:
+                        # Job 6/7 returns NRC 0x25 on locked 0x9911 or CS-only locked key without valid 32 B Sync
                         return b"\x7f\x2e\x25"
                     if self.coil_key_id and self.coil_key_id not in self.key_ids:
                         self.key_ids.append(self.coil_key_id)
@@ -703,9 +744,10 @@ def test_odis_mode3_relearn_existing_locked_keys_and_0x9911_recovery_and_dialog(
     assert res_fin["poll"]["mode_family"] == 2
     assert [p[5:] for p in sim.sent_02e1[-2:]] == [b"\x02\x02", b"\x80\x02"]
 
-    # 5. Re-enter Mode 3 with an aftermarket `0x9911` own-locked key (`DEADBEEF`, `02EE == 0xBC`) on Kombi SL 7
+    # 5. Re-enter Mode 3 with an aftermarket `0x9911` own-locked key (`DEADBEEF`, `02EE == 0xBC`, valid 32 B Sync) on Kombi SL 7
     sim.coil_key_id = "DEADBEEF"
     sim.coil_is_0x9911 = True
+    sim.coil_has_valid_sync = True
     res_9911 = fpke_start_relearn_existing_keys_mode3(sim, kc_hex=kc.hex(), allowed_keys=1)  # type: ignore[arg-type]
     assert res_9911["own_locked_0x9911_recovered"] is True
     assert bytes.fromhex("DEADBEEF")[::-1] in sim.records[0x0067]
@@ -716,9 +758,41 @@ def test_odis_mode3_relearn_existing_locked_keys_and_0x9911_recovery_and_dialog(
     assert res_fpke_fin["poll"]["mode_family"] == 2
     assert build_fpke_02e1_request(0x02, 0x01, kc=kc, challenge_r=bytes(4))[:3] == b"\x2e\x02\xe1"
 
-    # 6. Headless GUI check: `btn_relearn_mode3` is enabled with ONLY `K_c` (empty `S0 / S1`)!
+    # 5b. Key `90D59A27` pre-locked externally with 16 B CS ONLY (WITHOUT 32 B Dealer Sync, e.g. 5JA920740B SW 2318):
+    # `22 02EE` returns `0xBC` (`CS` match + locked), MUST NEVER be appended to `EEL 0x0067` (which would leave `SAFE`),
+    # and MUST raise `OwnLockedKeyMissingSyncError` in BOTH `1A` (`Mode 5`) and `1C` (`Mode 3`, even with stale `slots_flag == 0x03`)!
+    rec67_2keys = bytearray(b"\x27\x00" + bytes.fromhex("F6BC161026BC1610") + (b"\xff" * 24) + bytes([3, 2, 0, 0, 0]))
+    sim.records[0x0067] = bytes(rec67_2keys)
+    rec68_mode5 = bytearray(sim.records[0x0068])
+    rec68_mode5[0x4B] = 0x05
+    sim.records[0x0068] = bytes(rec68_mode5)
+    sim.immo_mode = 5
+    sim.allowed_keys = 3
+    sim.key_ids = ["1016BCF6", "1016BC26"]
+    sim.coil_key_id = "90D59A27"
+    sim.coil_is_0x9911 = True
+    sim.coil_has_valid_sync = False
+    sim.ram_slots_flag = 0x03  # stale flag from `kombi_prepare_additive_coil_learning` or earlier working key!
+    sim._active_coil_learn_mode = 5
+    with pytest.raises(OwnLockedKeyMissingSyncError, match=r"90D59A27.*Dealer Sync|90D59A27.*SAFE"):
+        fpke_learn_next_key_on_coil(sim, kc_hex=kc.hex())  # type: ignore[arg-type]
+    assert bytes.fromhex("90D59A27")[::-1] not in sim.records[0x0067]
+    assert (sim.records[0x0067][2 + 0x21] & 0x0F) == 2
+
+    with pytest.raises(OwnLockedKeyMissingSyncError, match=r"90D59A27.*Dealer Sync|90D59A27.*SAFE"):
+        fpke_start_relearn_existing_keys_mode3(sim, kc_hex=kc.hex(), allowed_keys=3)  # type: ignore[arg-type]
+    assert bytes.fromhex("90D59A27")[::-1] not in sim.records[0x0067]
+    assert (sim.records[0x0067][2 + 0x21] & 0x0F) == 2
+
+    # 6. Headless GUI check: `btn_relearn_mode3` is enabled with ONLY `K_c` (empty `S0 / S1`),
+    # and `FpkeScreen` post-learn working dump sync unlinks `ContiTool_edited/` without `contextlib` NameError!
+    from pathlib import Path
+    import tempfile
+    from typing import Any
+    from unittest.mock import patch
+    from contitool.core.kombi import build_kombi_eel_dflash
     from contitool.gui.connection import CanConnection
-    from contitool.gui.screens.fpke import FpkeCoilKeyLearnDialog
+    from contitool.gui.screens.fpke import FpkeCoilKeyLearnDialog, FpkeScreen
     from contitool.gui.worker import OperationRunner
 
     _app = QApplication.instance() or QApplication([])
@@ -745,3 +819,27 @@ def test_odis_mode3_relearn_existing_locked_keys_and_0x9911_recovery_and_dialog(
         assert dlg.btn_prepare_additive.isEnabled() is False
     finally:
         dlg.close()
+
+    with tempfile.TemporaryDirectory() as td:
+        orig_path = Path(td) / "kombi_dflash.bin"
+        df_bytes = build_kombi_eel_dflash(sim.records)
+        orig_path.write_bytes(df_bytes)
+        screen = FpkeScreen(conn, runner)
+        screen.open_from_files({"dflash": orig_path})
+        notes: list[str] = []
+        screen.note.connect(notes.append)
+        captured_cb: dict[str, Any] = {}
+
+        def _fake_run(self_dlg: FpkeCoilKeyLearnDialog) -> int:
+            captured_cb["sync"] = self_dlg._on_learned_keys_synced
+            self_dlg.close()
+            return 0
+
+        with patch("contitool.gui.screens.fpke.run_dialog", _fake_run):
+            screen.open_coil_key_learn_dialog()
+        assert callable(captured_cb.get("sync"))
+        captured_cb["sync"](["1016BCF6", "1016BC26", "90D59A27"], 3, 3)
+        assert not any("contextlib" in n for n in notes), notes
+        assert screen.document.working_dflash_path == orig_path
+        assert not (Path(td) / "ContiTool_edited" / "kombi_dflash.bin").exists()
+        screen.close()

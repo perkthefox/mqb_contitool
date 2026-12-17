@@ -4538,6 +4538,9 @@ def kombi_prepare_additive_coil_learning(
             full_records[eid] = struct.pack("<H", sz) + (b"\xff" * (sz - 2))
     backup_df = build_kombi_eel_dflash(full_records, eel_ids=eel_ids)
 
+    if "nvm_block_delta" not in prof:
+        _discover_kombi_nvm_block_delta(link, prof, reporter=reporter)
+
     with kombi_temporary_immo_mode0(
         link,
         restore_mode=5,
@@ -4612,19 +4615,16 @@ def kombi_prepare_additive_coil_learning(
     }
 
 
-def _kombi_register_own_locked_0x9911_key_in_eel67(
+def _kombi_probe_own_locked_key_missing_sync(
     link: FpkeCanLink,
-    coil_id: str,
     *,
     sl7_key: bytes | str | None = None,
     expected_fd11_id: str | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> bool:
-    """Register a cryptographically verified own-locked `0x9911` aftermarket key (`02EE` `0xBC`) in `EEL 0x0067` at `SL 7`."""
-    clean_id = "".join(coil_id.split()).upper()
-    if len(clean_id) != 8 or clean_id in ("00000000", "FFFFFFFF"):
+    """Return `True` if `Job 7` (`1A`/`1B`) decrypted `Slot A` into `ram_slot_a_addr` and its `CRC-32` failed against `EEL 0x0068`."""
+    if getattr(link, "via_gateway", False) and getattr(link, "gateway_burst", None) is None:
         return False
-    key_le = bytes.fromhex(clean_id)[::-1]
     with contextlib.suppress(Exception):
         kombi_ensure_sl7(
             link,
@@ -4640,12 +4640,82 @@ def _kombi_register_own_locked_0x9911_key_in_eel67(
             ):
                 link._kombi_fe30_checked = True
                 _discover_live_kombi_eel_layout(link, prof, reporter=reporter)
+            if prof.get("auto_discovered_ram") and not prof.get("secdata_derived"):
+                return False
+            eel_ids: dict[int, int] = dict(prof["eel_ids"])
+            affected = _read_fde3_affected_records_in_session(link, prof, reporter=reporter)
+            rec_68 = affected.get(0x0068, b"")
+            if len(rec_68) < 0x40:
+                return False
+            exp_crc_a = rec_68[0x38:0x3C]
+            if exp_crc_a in (b"\x00" * 4, b"\xff" * 4):
+                return False
+            cur_mode = rec_68[0x4B] if len(rec_68) > 0x4B and rec_68[0x4B] in (1, 2, 3, 4, 5) else 5
+            full_records = dict(affected)
+            for eid, sz in eel_ids.items():
+                if eid not in full_records:
+                    full_records[eid] = struct.pack("<H", sz) + (b"\xff" * (sz - 2))
+            backup_df = build_kombi_eel_dflash(full_records, eel_ids=eel_ids)
+            with kombi_temporary_immo_mode0(
+                link,
+                restore_mode=cur_mode,
+                backup_dflash=backup_df,
+                reporter=reporter,
+            ):
+                raw_slot_a = fpke_read_memory_0x23(link, int(prof["ram_slot_a_addr"]), 16)
+            if len(raw_slot_a) != 16:
+                return False
+            if raw_slot_a in (b"\x00" * 16, b"\xff" * 16, b"\xaa" * 16):
+                return True
+            return struct.pack("<I", zlib.crc32(raw_slot_a) & 0xFFFFFFFF) != exp_crc_a
+        finally:
+            with contextlib.suppress(Exception):
+                link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+    return False
+
+
+def _kombi_register_own_locked_0x9911_key_in_eel67(
+    link: FpkeCanLink,
+    coil_id: str,
+    *,
+    sl7_key: bytes | str | None = None,
+    expected_fd11_id: str | None = None,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> bool:
+    """Register a cryptographically verified own-locked `0x9911` aftermarket key (`02EE` `0xBC`) in `EEL 0x0067` during `Mode 3` at `SL 7`."""
+    from contitool.can.fpke import OwnLockedKeyMissingSyncError
+
+    clean_id = "".join(coil_id.split()).upper()
+    if len(clean_id) != 8 or clean_id in ("00000000", "FFFFFFFF"):
+        return False
+    key_le = bytes.fromhex(clean_id)[::-1]
+    try:
+        kombi_ensure_sl7(
+            link,
+            sl7_key=sl7_key,
+            expected_fd11_id=expected_fd11_id,
+            wake_seconds=0.8,
+            reporter=reporter,
+        )
+        try:
+            prof = _get_link_kombi_profile(link)
+            if (prof.get("auto_discovered_ram") or not prof.get("secdata_derived")) and not getattr(
+                link, "_kombi_fe30_checked", False
+            ):
+                link._kombi_fe30_checked = True
+                _discover_live_kombi_eel_layout(link, prof, reporter=reporter)
+            if prof.get("auto_discovered_ram") and not prof.get("secdata_derived"):
+                return False
             eel_ids: dict[int, int] = dict(prof["eel_ids"])
             r67_base = int(prof["ram_eel67_addr"])
             affected = _read_fde3_affected_records_in_session(link, prof, reporter=reporter)
             rec_67 = bytearray(affected[0x0067])
             rec_68 = affected[0x0068]
-            if len(rec_67) < 39:
+            if len(rec_67) < 39 or len(rec_68) < 0x40:
+                return False
+            exp_crc_a = rec_68[0x38:0x3C]
+            exp_crc_b = rec_68[0x3C:0x40]
+            if exp_crc_a in (b"\x00" * 4, b"\xff" * 4) or exp_crc_b in (b"\x00" * 4, b"\xff" * 4):
                 return False
             r67_payload = bytearray(rec_67[2:39])
             cur_allowed = r67_payload[0x20]
@@ -4664,6 +4734,8 @@ def _kombi_register_own_locked_0x9911_key_in_eel67(
                 if eid not in full_records:
                     full_records[eid] = struct.pack("<H", sz) + (b"\xff" * (sz - 2))
             backup_df = build_kombi_eel_dflash(full_records, eel_ids=eel_ids)
+            if "nvm_block_delta" not in prof:
+                _discover_kombi_nvm_block_delta(link, prof, reporter=reporter)
             with kombi_temporary_immo_mode0(
                 link,
                 restore_mode=cur_mode,
@@ -4671,12 +4743,28 @@ def _kombi_register_own_locked_0x9911_key_in_eel67(
                 skip_restore_eids=frozenset({0x0067}),
                 reporter=reporter,
             ) as mode_state:
+                # Firmware 0x00195408 (`22 02EE`) checks ONLY `K_c` (`CS`) + `LOCK`, NOT `Slot A / Slot B` (`0x070..0x07F`),
+                # whereas normal `KL.15` startup (`0x0019809E`) lights `SAFE` (WFS 0x12) unless BOTH `Slot A` and `Slot B`
+                # match `EEL 0x0068` `CRC_A` & `CRC_B`. Verify decrypted `Slot A/B` RAM before modifying `EEL 0x0067`!
+                if prof.get("immo_mode0_unlock_method") != "fde3_sl7_restore":
+                    slots_flag = fpke_read_memory_0x23(link, int(prof["ram_slots_flag_addr"]), 1)[0]
+                    if (slots_flag & 0x03) != 0x03:
+                        raise OwnLockedKeyMissingSyncError(
+                            tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25_cs_only_no_sync", coil_id=clean_id)
+                        )
+                raw_slot_a = fpke_read_memory_0x23(link, int(prof["ram_slot_a_addr"]), 16)
+                raw_slot_b = fpke_read_memory_0x23(link, int(prof["ram_slot_b_addr"]), 16)
+                s0_ab, s1_ab = fpke_s0_s1_from_slots(raw_slot_a, raw_slot_b)
+                ver_ab = fpke_verify_s0_s1(s0_ab, s1_ab, exp_crc_a, exp_crc_b)
+                if not ver_ab["valid"]:
+                    raise OwnLockedKeyMissingSyncError(
+                        tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25_cs_only_no_sync", coil_id=clean_id)
+                    )
                 pending_fde3 = mode_state.get("pending_fde3_restore")
                 fpke_write_memory_0x3d(link, KOMBI_EEL_VIRTUAL_BASE | (0x0067 << 8) | 0x02, bytes(r67_payload), timeout=6.0)
                 kombi_nvm_reload_block(link, _kombi_nvm_block_for_eel(prof, 0x0067))
-                if not prof.get("auto_discovered_ram") or prof.get("secdata_derived"):
-                    with contextlib.suppress(Exception):
-                        fpke_write_memory_0x3d(link, r67_base, bytes(r67_payload), timeout=3.0)
+                with contextlib.suppress(Exception):
+                    fpke_write_memory_0x3d(link, r67_base, bytes(r67_payload), timeout=3.0)
                 if isinstance(pending_fde3, set):
                     pending_fde3.discard(0x0067)
             reporter.info(tr("can.fpke.own_locked_0x9911_key_registered_eel67", coil_id=clean_id))
@@ -4684,7 +4772,10 @@ def _kombi_register_own_locked_0x9911_key_in_eel67(
         finally:
             with contextlib.suppress(Exception):
                 link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
-    return False
+    except OwnLockedKeyMissingSyncError:
+        raise
+    except Exception:
+        return False
 
 
 def kombi_finish_coil_key_learning(
@@ -4810,6 +4901,8 @@ def kombi_finish_coil_key_learning(
                 if eid not in full_records:
                     full_records[eid] = struct.pack("<H", sz) + (b"\xff" * (sz - 2))
             backup_df = build_kombi_eel_dflash(full_records, eel_ids=eel_ids)
+            if "nvm_block_delta" not in prof:
+                _discover_kombi_nvm_block_delta(link, prof, reporter=reporter)
             with kombi_temporary_immo_mode0(
                 link,
                 restore_mode=1,

@@ -128,6 +128,7 @@ class ClusterLearningDialog(Dialog):
         )
         self.conn = conn
         self.runner = runner
+        self._active_coil_learn_mode: int | None = None
         self._on_s0_s1_cached = on_s0_s1_cached
         self._on_learned_keys_synced = on_learned_keys_synced
         build_form(
@@ -305,6 +306,19 @@ class ClusterLearningDialog(Dialog):
         services = self.services()
         if self.runner.is_busy:
             return
+        saved_learn_mode = self._active_coil_learn_mode
+        saved_kc_bytes = (
+            bytes.fromhex(self._kc_hex)
+            if len(self._kc_hex) == 32 and all(c in "0123456789ABCDEF" for c in self._kc_hex)
+            else None
+        )
+
+        def _seed_link_state(lnk: Any) -> None:
+            if saved_learn_mode is not None and getattr(lnk, "_active_coil_learn_mode", None) is None:
+                lnk._active_coil_learn_mode = saved_learn_mode
+            if saved_kc_bytes is not None and getattr(lnk, "_active_coil_kc", None) is None:
+                lnk._active_coil_kc = saved_kc_bytes
+
         if (self.via_gateway or (self.conn.interface or "slcan") == "dpdu") and needs_level8 and not self._kombi_mode:
             if not services.ensure_ready(self.conn, self):
                 return
@@ -315,9 +329,13 @@ class ClusterLearningDialog(Dialog):
             gw_ch = self.gateway_channel
 
             def task(rep: Any) -> dict[str, Any]:
+                def _wrapped(lnk: Any, inner_rep: Any) -> dict[str, Any]:
+                    _seed_link_state(lnk)
+                    return fn(lnk, inner_rep)
+
                 return can_fpke_run_level8_action(
                     port,
-                    fn,
+                    _wrapped,
                     interface=iface,
                     via_gateway=via_gw,
                     gateway_bridge=gw_br,
@@ -334,6 +352,7 @@ class ClusterLearningDialog(Dialog):
                 from contitool.can.kombi import _managed_kombi_session
 
                 with _managed_kombi_session(port, interface=iface, keep_open=False, via_gateway=True) as lnk:
+                    _seed_link_state(lnk)
                     return fn(lnk, rep)
         else:
             params = self._prepare_link_params()
@@ -349,6 +368,7 @@ class ClusterLearningDialog(Dialog):
                     if existing is not None
                     else services.open_link(port, interface=iface, via_gateway=via_gw, ecu_kind=ecu_kind)
                 )
+                _seed_link_state(lnk)
                 return fn(lnk, rep)
 
         self.runner.run_task(
@@ -463,6 +483,7 @@ class ClusterLearningDialog(Dialog):
         def done(res: dict[str, Any]) -> None:
             if not _qt_valid(self):
                 return
+            self._active_coil_learn_mode = 5
             self._set_status(str(res.get("summary") or ""), "ok")
 
         def _prepare_fn(lnk: Any, rep: Any) -> dict[str, Any]:
@@ -519,6 +540,7 @@ class ClusterLearningDialog(Dialog):
         def done(res: dict[str, Any]) -> None:
             if not _qt_valid(self):
                 return
+            self._active_coil_learn_mode = 2
             self._set_status(str(res.get("summary") or ""), "ok")
 
         self._run_l8_task(
@@ -562,6 +584,7 @@ class ClusterLearningDialog(Dialog):
         def done(res: dict[str, Any]) -> None:
             if not _qt_valid(self):
                 return
+            self._active_coil_learn_mode = 3
             self._set_status(str(res.get("summary") or ""), "ok")
 
         self._run_l8_task(
@@ -589,6 +612,7 @@ class ClusterLearningDialog(Dialog):
             lambda lnk, rep: fpke_learn_next_key_on_coil(
                 lnk,
                 param=0x01,
+                kc_hex=self._kc_hex,
                 sl7_key=self._fd11_l7_hex or None,
                 expected_fd11_id=self._fd11_id_hex or None,
                 reporter=rep,
@@ -605,6 +629,7 @@ class ClusterLearningDialog(Dialog):
         def done(res: dict[str, Any]) -> None:
             if not _qt_valid(self):
                 return
+            self._active_coil_learn_mode = None
             self._set_status(str(res.get("summary") or ""), "ok")
             learned_ids = list(res.get("learned_key_ids") or [])
             learned_cnt = int(res.get("learned_keys") or len(learned_ids))

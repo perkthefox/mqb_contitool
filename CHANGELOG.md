@@ -1,5 +1,24 @@
 # Changelog / История изменений
 
+## 2.3.0-rc41 — 2026-12-17
+
+> [!IMPORTANT]
+> **RC41** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC41** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC40
+
+- **Криптографическая проверка слотов `Slot A / Slot B` (`32 Б Dealer Sync`) и диагностика «полузалоченных» чипов при обучении ключей на `17 Kombi` и `17 FPK_E`.** Поскольку диагностический DID `22 02EE` (`0xBC`) проверяет только 16-байтный `CS` (`K_c`) и первый лок `0x01F`, но не читает страницы пользовательской синхры `0x070..0x07F` (`Slot A / Slot B`) и финальный лок `0x060` (`0x9911`), добавлена обязательная сверка расшифрованных в ОЗУ приборки буферов `Slot A / Slot B` по `CRC-32` против `EEL 0x0068` (и флага `ram_slots_flag_addr & 0x03 == 0x03`). Неподходящие/неотформатированные чипы (`ID48` вместо `Megamos AES MQB48`, сырые `XT27 / KD48` без профиля `MQB48`, либо дилер-ключи, залоченные только с 16 Б `CS` без 32 Б `Dealer Sync`) больше никогда не дописываются в `EEL 0x0067` (что оставляло `SAFE` на панели) и сразу диагностируются с точной причиной и инструкцией разблокировки.
+- **Уточнение смещения блоков `NvM` (`nvm_block_delta`) и сохранение состояния сессии катушки LF через шлюз `19 J533`.** В процедурах подготовки дообучения `1A`, восстановления `0x9911` в `1C` (`ODIS Mode 3`) и завершения обучения на `17 Kombi` добавлено автоопределение `nvm_block_delta` перед `2E FD 3A`, а в диалоге обучения ключей (`ClusterLearningDialog`) сохраняется активный режим обучения (`1A / 1B / 1C`) и `K_c` между пошаговыми операциями при работе через шлюз (`via_gateway=True`).
+- **Исправлена синхронизация рабочей копии дампа после завершения обучения ключей (`80 00 / 02 <N>`).** Добавлен пропущенный импорт `contextlib` в `FpkeScreen`, из-за которого при обновлении локальной рабочей копии дампа появлялось предупреждение `name 'contextlib' is not defined`.
+
+### 🇬🇧 Changes since RC40
+
+- **Cryptographic `Slot A / Slot B` (`32 B Dealer Sync`) Verification & Half-Locked Transponder Diagnostics on `17 Kombi` and `17 FPK_E`.** Because diagnostic DID `22 02EE` (`0xBC`) checks only the 16-byte `CS` (`K_c`) and `0x01F` secret-key lock without validating user-sync pages `0x070..0x07F` (`Slot A / Slot B`) or final lock word `0x060` (`0x9911`), ContiTool now verifies the cluster's decrypted `Slot A / Slot B` RAM buffers against `EEL 0x0068` `CRC-32` (and `ram_slots_flag_addr & 0x03 == 0x03`). Wrong/unformatted chips (plain `ID48` instead of `Megamos AES MQB48`, raw `XT27 / KD48` not generated as `MQB48`, or dealer keys pre-locked with 16 B `CS` only without 32 B `Dealer Sync`) are blocked from entering `EEL 0x0067` (preventing `SAFE` on `KL.15`) and immediately report a dedicated diagnostic message with unlock/re-format guidance.
+- **`17 Kombi` `nvm_block_delta` Auto-Discovery & Gateway LF-Coil Session State Persistence.** Added automatic `nvm_block_delta` discovery prior to `2E FD 3A` NvM reloads in `1A` additive preparation, `1C` (`ODIS Mode 3`) `0x9911` recovery, and learning-exit routines, and persisted the active coil learning mode (`1A / 1B / 1C`) and `K_c` across `via_gateway=True` (`keep_open=False`) steps in `ClusterLearningDialog`.
+- **Fixed Post-Learning Working Dump Sync Warning.** Added missing `import contextlib` in `FpkeScreen`, fixing the `name 'contextlib' is not defined` warning after completing LF coil key learning (`80 00 / 02 <N>`).
+
 ## 2.3.0-rc40 — 2026-12-17
 
 > [!IMPORTANT]
