@@ -7,7 +7,7 @@ J533 Komfort CAN `ch0` bridge for 29-bit `0x1BFD8A0B -> 0x1BFD8A0A` Data Flash b
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 import contextlib
 from datetime import datetime, timezone
 import hashlib
@@ -71,14 +71,21 @@ from contitool.core.elv import (
 )
 from contitool.core.elv_spc import (
     ELV_SPC_DFLASH_BASE_ADDR,
+    ELV_SPC_DFLASH_BLOCK_SIZE,
     ELV_SPC_DFLASH_END_ADDR,
     ELV_SPC_DFLASH_SIZE,
+    ELV_SPC_EEE_BLOCK_HEADER_SIZE,
+    ELV_SPC_EEE_MAX_DATA_ID,
+    ELV_SPC_EEE_RECORD_PROG_COMPLETE,
+    ELV_SPC_EEE_RECORD_TRANS_VALID,
+    ELV_SPC_EEE_RECORD_VALID,
     ELV_SPC_SYSTEM_NAME,
     ELV_VARIANT_AUTO,
     ELV_VARIANT_SPC560D,
     ELV_VARIANTS,
     elv_spc_analyze_dflash,
     elv_spc_detect_variant,
+    elv_spc_eee_record_stride,
     elv_spc_parse_dflash,
     elv_spc_refuse_foreign_variant,
     elv_spc_require_variant,
@@ -133,11 +140,12 @@ ELV_RAM_BLOCK34_ADDRS: tuple[int, ...] = (0xFFFFD4D5, 0xFFFFD53D, 0xFFFFD5A5)
 #   C (+30, 0xFFFFD4F3): [K_5[13..15], PowerClass, Config, Brand, Mode, pad0]  (1B overlap: C[0] == B[7])
 ELV_RAM_BOOT_CHUNK_ADDRS: tuple[int, int, int] = (0xFFFFD4E5, 0xFFFFD4EC, 0xFFFFD4F3)
 
-# EEH triple-copy RAM scratch buffers for Block 3 (WFS5 / K_5, 56 B = 0x38 in 104 B = 0x68 slots) on ST SPC560D
-# (0x00021C46..0x00021C5C / 0x000220BC..0x00022106, unblocked by FUN_0001E3FE in 0x4000158E..0x40002037).
-# Copy 1 (0x40001A59) is probed first because single-copy blocks (1, 5, 6, 9..33) only overwrite Copy 0 (0x400019F1).
-ELV_SPC_RAM_BLOCK3_ADDRS: tuple[int, ...] = (0x4000_1A59, 0x4000_1AC1, 0x4000_19F1)
-ELV_SPC_RAM_BOOT_CHUNK_ADDRS: tuple[int, int, int] = (0x4000_1A69, 0x4000_1A70, 0x4000_1A77)
+# EEH triple-copy RAM scratch buffers for Block 3 (56 B = 0x38 in 104 B = 0x68 slots) on ST SPC560D
+# (SW 0020 / 0021 / 0040: slot 0 at 0x400019F1 is processed first during EEH_ReadAll before slot 1/2).
+ELV_SPC_RAM_BLOCK3_ADDRS: tuple[int, ...] = (0x4000_19F1, 0x4000_1A59, 0x4000_1AC1)
+ELV_SPC_RAM_BOOT_CHUNK_ADDRS: tuple[int, int, int] = (0x4000_1A01, 0x4000_1A08, 0x4000_1A0F)
+# Non-overlapping 8-byte K_5 halves inside SPC560D Block 3 (+0x11 = K_5[0..7], +0x19 = K_5[8..15]):
+ELV_SPC_RAM_K5_CHUNK_ADDRS: tuple[int, int] = (0x4000_1A02, 0x4000_1A0A)
 
 
 def _clean_ascii(raw: bytes) -> str:
@@ -1013,6 +1021,183 @@ def _extract_block33_bytes(parsed: dict[str, Any] | None, *, spc: bool = False) 
     return None
 
 
+def _build_spc_k5_filters(
+    parsed: dict[str, Any] | None,
+    dflash_bytes: bytes | None,
+    *,
+    passport: dict[str, Any] | None = None,
+    raw_dids: dict[int, bytes] | None = None,
+) -> tuple[
+    tuple[set[bytes], set[bytes]],
+    tuple[set[bytes], set[bytes]],
+    tuple[set[bytes], set[bytes]],
+    list[tuple[int, int]],
+]:
+    """Collect known on-flash 8-byte slices at K_5 offsets (17, 25) and unencrypted Block 3 CRC-32 trailers."""
+    known: tuple[set[bytes], set[bytes]] = (set(), set())
+    early: tuple[set[bytes], set[bytes]] = (set(), set())
+    later_raw: tuple[set[bytes], set[bytes]] = (set(), set())
+    b3_trailers: list[tuple[int, int]] = []
+    offs = (17, 25)
+
+    def _add_b3_trailer(flags_val: int, stored_crc_val: int) -> None:
+        item = (flags_val & 0xFF, stored_crc_val & 0xFFFF_FFFF)
+        if item not in b3_trailers:
+            b3_trailers.append(item)
+
+    def _register_slot(data_id: int, slot_104: bytes) -> None:
+        img = slot_104[:0x68].ljust(0x68, b"\xff")
+        for idx, off in enumerate(offs):
+            sl = img[off : off + 8]
+            if sl not in (b"\xff" * 8, b"\x00" * 8):
+                known[idx].add(sl)
+                if data_id <= 10:
+                    early[idx].add(sl)
+                else:
+                    later_raw[idx].add(sl)
+            for k in range(1, 8):
+                part = sl[:k] + (b"\xff" * (8 - k))
+                if part not in (b"\xff" * 8, b"\x00" * 8):
+                    known[idx].add(part)
+
+    if parsed is None and dflash_bytes and len(dflash_bytes) == ELV_SPC_DFLASH_SIZE:
+        with contextlib.suppress(Exception):
+            parsed = elv_spc_parse_dflash(dflash_bytes)
+
+    if isinstance(parsed, dict):
+        for rec in parsed.get("records") or ():
+            did = int(rec.get("data_id") or 0)
+            if not (1 <= did <= ELV_SPC_EEE_MAX_DATA_ID):
+                continue
+            if did in (8, 9, 10) and rec.get("present", True):
+                if rec.get("flags") is not None and rec.get("stored_crc") is not None:
+                    with contextlib.suppress(ValueError, TypeError):
+                        _add_b3_trailer(int(rec["flags"]), int(rec["stored_crc"]))
+            if did not in (8, 9, 10) and rec.get("crc_ok") and rec.get("data_hex") and rec.get("stored_crc") is not None:
+                try:
+                    pt = bytes.fromhex(str(rec["data_hex"]))
+                    fl = int(rec.get("flags") or 0) & 0xFF
+                    crc_b = struct.pack(">I", int(rec["stored_crc"]) & 0xFFFF_FFFF)
+                    _register_slot(did, pt + bytes([fl]) + crc_b + b"\xff\xff\xff")
+                except (ValueError, TypeError, struct.error):
+                    pass
+            if dflash_bytes and len(dflash_bytes) == ELV_SPC_DFLASH_SIZE and rec.get("raw64k_offset_hex"):
+                try:
+                    roff = int(str(rec["raw64k_offset_hex"]), 16)
+                    vlen = int(rec.get("vlen") or 0)
+                    if 0 <= roff and roff + 8 + vlen <= len(dflash_bytes) and 8 <= vlen <= 0x68:
+                        raw_slot = dflash_bytes[roff + 8 : roff + 8 + vlen]
+                        if did not in (8, 9, 10) or (len(raw_slot) >= 49 and (raw_slot[48] & 0x06) == 0x02):
+                            _register_slot(did, raw_slot)
+                except (ValueError, TypeError):
+                    pass
+
+    valid_b3_by_did: dict[int, tuple[int, int]] = {}
+    fallback_b3_by_did: dict[int, tuple[int, int]] = {}
+    if dflash_bytes and len(dflash_bytes) == ELV_SPC_DFLASH_SIZE:
+        for blk_base in range(0, ELV_SPC_DFLASH_SIZE, ELV_SPC_DFLASH_BLOCK_SIZE):
+            pos = blk_base + ELV_SPC_EEE_BLOCK_HEADER_SIZE
+            blk_end = blk_base + ELV_SPC_DFLASH_BLOCK_SIZE
+            while pos + 8 <= blk_end:
+                st, did, dsize = struct.unpack_from(">IHH", dflash_bytes, pos)
+                if st == 0xFFFF_FFFF and did == 0xFFFF and dsize == 0xFFFF:
+                    break
+                if not (1 <= did <= ELV_SPC_EEE_MAX_DATA_ID and 8 <= dsize <= 0x100):
+                    break
+                stride = elv_spc_eee_record_stride(dsize)
+                if pos + stride > blk_end:
+                    break
+                if dsize <= 0x68:
+                    raw_slot = dflash_bytes[pos + 8 : pos + 8 + dsize]
+                    if did not in (8, 9, 10) or (len(raw_slot) >= 49 and (raw_slot[48] & 0x06) == 0x02):
+                        _register_slot(did, raw_slot)
+                    if did in (8, 9, 10) and dsize == 56:
+                        tr_pair = (raw_slot[48], struct.unpack_from(">I", raw_slot, 49)[0])
+                        if st == ELV_SPC_EEE_RECORD_VALID:
+                            valid_b3_by_did[did] = tr_pair
+                        elif st in (ELV_SPC_EEE_RECORD_PROG_COMPLETE, ELV_SPC_EEE_RECORD_TRANS_VALID):
+                            fallback_b3_by_did[did] = tr_pair
+                pos += stride
+
+    if not b3_trailers:
+        src_b3 = valid_b3_by_did or fallback_b3_by_did
+        for did3 in (8, 9, 10):
+            if did3 in src_b3:
+                _add_b3_trailer(*src_b3[did3])
+
+    # Pre-filter known decrypted Block 0 fields (F191 hw_part_number @ +25..+33, F197 system_name @ +13..+25)
+    # when Block 0 is AES-encrypted with a custom seed10 on SW 0021 / 0040.
+    hw_pn_b = b""
+    if isinstance(raw_dids, dict) and raw_dids.get(0xF191):
+        hw_pn_b = bytes(raw_dids[0xF191])
+    elif isinstance(passport, dict) and passport.get("hw_part_number"):
+        hw_pn_b = str(passport["hw_part_number"]).encode("ascii", errors="ignore")
+    if hw_pn_b:
+        hw_sl = hw_pn_b[:11].ljust(11, b" ")[:8]
+        if hw_sl not in (b"\xff" * 8, b"\x00" * 8):
+            known[1].add(hw_sl)
+            early[1].add(hw_sl)
+
+    sys_b = b""
+    if isinstance(raw_dids, dict) and raw_dids.get(0xF197):
+        sys_b = bytes(raw_dids[0xF197])
+    elif isinstance(passport, dict) and passport.get("system_name"):
+        sys_b = str(passport["system_name"]).encode("ascii", errors="ignore")
+    if sys_b:
+        sys_sl = sys_b[:12].ljust(12, b" ")[4:12]
+        if sys_sl not in (b"\xff" * 8, b"\x00" * 8):
+            known[0].add(sys_sl)
+            early[0].add(sys_sl)
+
+    post_b3: tuple[set[bytes], set[bytes]] = (
+        later_raw[0] - early[0],
+        later_raw[1] - early[1],
+    )
+    return known, early, post_b3, b3_trailers
+
+
+def _verify_spc_k5_against_trailers(
+    k5_16: bytes,
+    *,
+    vin_candidates: Sequence[bytes],
+    pc: int,
+    brand: int,
+    mode: int,
+    cfg_bit7: int | None,
+    b3_trailers: Sequence[tuple[int, int]],
+) -> int | None:
+    """Return matching Block 3 `config` byte if `k5_16` reproduces any stored SPC560D Block 3 CRC-32 trailer."""
+    valid_vins = [v for v in vin_candidates if len(v) == 17]
+    if len(k5_16) != 16 or not valid_vins or not b3_trailers:
+        return None
+    if cfg_bit7 is not None:
+        bit7 = cfg_bit7 & 0x80
+        cfg_order = [
+            bit7,
+            *[c for c in range(256) if c != bit7 and (c & 0x80) == bit7],
+            *[c for c in range(256) if (c & 0x80) != bit7],
+        ]
+    else:
+        cfg_order = [0x80, 0x00, *[c for c in range(256) if c not in (0x00, 0x80)]]
+
+    buf = bytearray(49)
+    buf[17:33] = k5_16
+    buf[33] = pc & 0xFF
+    buf[35] = brand & 0xFF
+    buf[36] = mode & 0xFF
+    for vin_b in valid_vins:
+        buf[0:17] = vin_b
+        for fl, scrc in b3_trailers:
+            buf[48] = fl & 0xFF
+            for pad_byte in (0x00, 0xFF):
+                buf[37:48] = bytes([pad_byte]) * 11
+                for cfg in cfg_order:
+                    buf[34] = cfg
+                    if elv_crc32(buf) == scrc:
+                        return cfg
+    return None
+
+
 def _only_encrypted_eeh_failed(parsed: dict[str, Any]) -> bool:
     """Return True when all unencrypted EEH records passed CRC-32 and only AES-encrypted records failed."""
     total = int(parsed.get("crc_total_count") or 0)
@@ -1408,10 +1593,11 @@ def _try_recover_block34_from_ram(
     raw_dids: dict[int, bytes],
     *,
     parsed: dict[str, Any] | None = None,
+    dflash_bytes: bytes | None = None,
     reporter: OperationReporter = NULL_REPORTER,
     allow_reset: bool = True,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any]]:
-    """Read SW 0032 EEH Block 34 RAM service buffers (passive + post-`11 02` init window) and verify via `22 02F9`."""
+    """Read EEH Block 34 / SPC560D Block 3 RAM service buffers (passive + post-`11 02` init window) and verify via `22 02F9`."""
     diag: dict[str, Any] = {
         "eligible": False,
         "stage1_tried": False,
@@ -1442,6 +1628,7 @@ def _try_recover_block34_from_ram(
 
     # ── Stage 1: Passive read of triple-copy EEH RAM scratch buffers ──
     buf0_raw: bytes | None = None
+    stage1_bufs: dict[int, bytes] = {}
     for buf_idx, base_addr in enumerate(scratch_addrs):
         raw_buf = bytearray()
         read_failed = False
@@ -1459,6 +1646,7 @@ def _try_recover_block34_from_ram(
             continue
 
         buf = bytes(raw_buf)
+        stage1_bufs[base_addr] = buf
         if buf_idx == 0:
             buf0_raw = buf
         flags = buf[48]
@@ -1522,51 +1710,6 @@ def _try_recover_block34_from_ram(
     did_02ed = raw_dids.get(0x02ED, b"")
     did_02ee = raw_dids.get(0x02EE, b"")
 
-    # Resting stale chunks (from Stage 1 primary buffer or fresh read) + resting block reference chunks
-    stale_chunks: list[bytes | None] = [None, None, None]
-    if buf0_raw is not None and len(buf0_raw) >= 38:
-        stale_chunks = [buf0_raw[16:24], buf0_raw[23:31], buf0_raw[30:38]]
-    else:
-        for i, addr in enumerate(boot_chunk_addrs):
-            with contextlib.suppress(*TRANSPORT_ERRORS, ValueError):
-                stale_chunks[i] = link.dev_read_memory(addr, 8, timeout=0.25, retries=2)
-
-    b33_raw = _extract_block33_bytes(parsed, spc=is_spc)
-    b33_chunks: tuple[bytes | None, bytes | None, bytes | None] = (
-        (b33_raw[16:24], b33_raw[23:31], b33_raw[30:38]) if b33_raw is not None else (None, None, None)
-    )
-
-    captured: list[bytes | None] = [None, None, None]
-
-    def _validate_chunk(idx: int, data: bytes) -> bool:
-        if len(data) != 8:
-            return False
-        if data == b"\xff" * 8 or data == b"\x00" * 8:
-            return False
-        if stale_chunks[idx] is not None and data == stale_chunks[idx]:
-            return False
-        if b33_chunks[idx] is not None and data == b33_chunks[idx]:
-            return False
-        if idx == 0:
-            if expected_vin_last is not None and data[0] != expected_vin_last:
-                return False
-            return True
-        if idx == 1:
-            if captured[0] is not None and data[0] != captured[0][7]:
-                return False
-            return True
-        if idx == 2:
-            if captured[1] is not None and data[0] != captured[1][7]:
-                return False
-            if len(did_02ed) >= 4:
-                if data[3] != did_02ed[3] or data[5] != did_02ed[1] or data[6] != did_02ed[0]:
-                    return False
-            if len(did_02ee) >= 2:
-                if (data[4] & 0x80) != (did_02ee[1] & 0x80):
-                    return False
-            return True
-        return False
-
     def _recv_mem_reply(timeout_s: float) -> bytes | None:
         if in_mem:
             for _ in range(32):
@@ -1593,7 +1736,416 @@ def _try_recover_block34_from_ram(
             if msg.arbitration_id == ELV_DEV_MEM_RX_ID and len(raw) >= 8:
                 return raw[:8]
 
+    if is_spc:
+        # SPC560D 2-chunk early-boot EEH_ReadAll capture (+0x11 = K_5[0:8], +0x19 = K_5[8:16])
+        # paired with offline verification against unencrypted Block 3 (data_id 8..10) CRC-32 trailers.
+        spc_stale_by_slot: dict[int, list[bytes | None]] = {}
+        for slot_addr in ELV_SPC_RAM_BLOCK3_ADDRS[:2]:
+            s_buf = stage1_bufs.get(slot_addr)
+            if s_buf is not None and len(s_buf) >= 33:
+                spc_stale_by_slot[slot_addr] = [s_buf[17:25], s_buf[25:33]]
+            else:
+                stale_pair: list[bytes | None] = [None, None]
+                for i, off in enumerate((0x11, 0x19)):
+                    with contextlib.suppress(*TRANSPORT_ERRORS, ValueError):
+                        stale_pair[i] = link.dev_read_memory(slot_addr + off, 8, timeout=0.25, retries=2)
+                spc_stale_by_slot[slot_addr] = stale_pair
+
+        spc_known_k5, spc_early_k5, spc_post_b3_k5, spc_b3_trailers = _build_spc_k5_filters(
+            parsed,
+            dflash_bytes,
+            passport=passport,
+            raw_dids=raw_dids,
+        )
+        b33_spc = _extract_block33_bytes(parsed, spc=True)
+        if b33_spc is not None and len(b33_spc) >= 33:
+            spc_known_k5[0].add(b33_spc[17:25])
+            spc_known_k5[1].add(b33_spc[25:33])
+
+        vin_cands: list[bytes] = []
+        if len(vin_17) == 17:
+            vin_cands.append(vin_17)
+        if (len(did_02ed) >= 1 and did_02ed[0] == 0x01) or not vin_cands:
+            for v_fb in (b"-" * 17, b"\xff" * 17, b"\x00" * 17):
+                if v_fb not in vin_cands:
+                    vin_cands.append(v_fb)
+
+        def _validate_spc_k5_chunk(idx: int, data: bytes, slot_addr: int) -> bool:
+            if len(data) != 8 or data in (b"\xff" * 8, b"\x00" * 8):
+                return False
+            stale_pair = spc_stale_by_slot.get(slot_addr)
+            if stale_pair is not None and stale_pair[idx] is not None and data == stale_pair[idx]:
+                return False
+            if data in spc_known_k5[idx]:
+                return False
+            if idx == 0 and data[4:8] == b"\xff\xff\xff\xff":
+                return False
+            return True
+
+        def _is_spc_post_b3_k5(idx: int, data: bytes) -> bool:
+            if data in spc_post_b3_k5[idx]:
+                return True
+            return (
+                idx == 0
+                and len(data) == 8
+                and data != b"\xff" * 8
+                and data[4:8] == b"\xff\xff\xff\xff"
+                and data not in spc_early_k5[0]
+            )
+
+        spc_cands: tuple[list[bytes], list[bytes]] = ([], [])
+        tested_pairs: set[tuple[bytes, bytes]] = set()
+        can_verify_crc = bool(spc_b3_trailers) and bool(vin_cands) and len(did_02ed) >= 4
+        cfg_bit7: int | None = (did_02ee[1] & 0x80) if len(did_02ee) >= 2 else None
+        live_02f9_tries = 0
+        max_spc_resets = 18
+        max_spc_slot0_no_progress = 6
+        max_spc_no_progress = 6
+        resets_used = 0
+        no_progress_streak = 0
+        active_slot_idx = 0
+        last_slot_base = ELV_SPC_RAM_BLOCK3_ADDRS[0]
+
+        def _build_spc_rec_info(k5_val: bytes, cfg_val: int, addr_base: int) -> dict[str, Any]:
+            pc_val = did_02ed[3] if len(did_02ed) >= 4 else 0
+            brand_val = did_02ed[1] if len(did_02ed) >= 2 else 0
+            mode_val = (
+                did_02ed[0]
+                if len(did_02ed) >= 1
+                else (raw_dids[0x1105][0] if raw_dids.get(0x1105) else 0)
+            )
+            vin_str = _clean_ascii(vin_17) if vin_17 else str(passport.get("vin") or "")
+            return {
+                "source": "ram_boot_window_1102",
+                "addr_hex": f"0x{addr_base:08X}",
+                "vin": vin_str,
+                "slot_a_hex": k5_val.hex().upper(),
+                "power_class": pc_val,
+                "power_class_hex": f"0x{pc_val:02X}",
+                "config": cfg_val,
+                "config_hex": f"0x{cfg_val:02X}",
+                "brand": brand_val,
+                "brand_hex": f"0x{brand_val:02X}",
+                "mode": mode_val,
+                "resets_used": resets_used,
+                "k5_verified_02f9": True,
+            }
+
+        for reset_idx in range(1, max_spc_resets + 1):
+            reporter.check_cancelled()
+            if not spc_cands[0]:
+                target_idx = 0
+            elif not spc_cands[1]:
+                target_idx = 1
+            else:
+                target_idx = (reset_idx - 1) % 2
+
+            if active_slot_idx == 0 and reset_idx > 12:
+                active_slot_idx = 1
+                no_progress_streak = 0
+            slot_base = ELV_SPC_RAM_BLOCK3_ADDRS[active_slot_idx]
+            last_slot_base = slot_base
+            chunk_addr = slot_base + (0x11 if target_idx == 0 else 0x19)
+
+            link._maybe_recycle_tx()
+            link.drain_rx(quick=True)
+
+            reset_ok = False
+            for attempt in range(2):
+                try:
+                    link.request_uds(b"\x11\x02", 0x51, timeout=1.5)
+                    reset_ok = True
+                    break
+                except UdsNegativeResponse as exc:
+                    if attempt == 0 and not in_mem and exc.nrc in (0x21, 0x22, 0x37):
+                        time.sleep(0.15)
+                        continue
+                    diag["reset_nrc"] = f"0x{exc.nrc:02X}"
+                    reporter.warning(
+                        tr("can.elv.elv_rejected_uds_11_02_keyoffonreset_nrc", nrc=f"{exc.nrc:02X}")
+                    )
+                    return None, None, diag
+                except (*TRANSPORT_ERRORS, UnexpectedUdsResponse) as exc:
+                    diag["last_reset_error"] = str(exc)
+                    if attempt == 0 and not in_mem:
+                        time.sleep(0.25)
+                        if not link.via_gateway:
+                            with contextlib.suppress(*TRANSPORT_ERRORS):
+                                link.send_elv_wake_burst(2)
+                        continue
+                    break
+
+            if not reset_ok:
+                break
+
+            resets_used = reset_idx
+            diag["resets_tried"] = resets_used
+            reset_t0 = time.perf_counter()
+            cands_before = len(spc_cands[0]) + len(spc_cands[1])
+
+            if not in_mem:
+                # SPC560D SWT timeout is ~7.8 ms and Block 3 runs near the start of EEH_ReadAll (~12..25 ms).
+                # Step the initial guard delay by 170 us across resets using perf_counter spin-pacing so Windows
+                # 15.6 ms OS timer ticks cannot oversleep past the Block 3 window.
+                init_guard_s = 0.0045 + ((reset_idx - 1) % 5) * 0.00017
+                guard_end = reset_t0 + init_guard_s
+                while time.perf_counter() < guard_end:
+                    pass
+            link.drain_rx(quick=True)
+
+            with link.no_link_recycle():
+                matched_in_reset: list[bytes] = []
+                recorded_first_hex: str | None = None
+                recorded_last_hex: str | None = None
+                spc_tx_sent = 0
+                spc_rx_seen = 0
+                req_target = elv_build_dev_mem_read_frame(chunk_addr, 8)
+
+                if in_mem:
+                    for _ in range(48):
+                        link.send_raw_frame(ELV_DEV_MEM_TX_ID, req_target)
+                        spc_tx_sent += 1
+                        got = _recv_mem_reply(0.0)
+                        if got is None:
+                            continue
+                        spc_rx_seen += 1
+                        if recorded_first_hex is None:
+                            recorded_first_hex = got.hex().upper()
+                        recorded_last_hex = got.hex().upper()
+                        if _validate_spc_k5_chunk(target_idx, got, slot_base):
+                            if got not in matched_in_reset:
+                                matched_in_reset.append(got)
+                            if got not in spc_cands[target_idx]:
+                                spc_cands[target_idx].append(got)
+                            continue
+                        if _is_spc_post_b3_k5(target_idx, got):
+                            break
+                else:
+                    poll_deadline = reset_t0 + 0.060
+                    last_tx_t = 0.0
+                    saw_post_b3 = False
+                    post_b3_drain_until = 0.0
+                    with link.suspend_rx_trace():
+                        while time.perf_counter() < poll_deadline:
+                            now = time.perf_counter()
+                            if saw_post_b3 and now >= post_b3_drain_until:
+                                break
+                            inflight = spc_tx_sent - spc_rx_seen
+                            if not saw_post_b3:
+                                if spc_rx_seen == 0:
+                                    min_probe_gap = 0.0018 if spc_tx_sent < 2 else 0.0015
+                                    tx_due = spc_tx_sent < 24 and (now - last_tx_t) >= min_probe_gap
+                                else:
+                                    pace_s = 0.00065 if inflight < 6 else 0.0016
+                                    tx_due = (now - last_tx_t) >= pace_s
+                                if tx_due:
+                                    try:
+                                        link.send_raw_frame(ELV_DEV_MEM_TX_ID, req_target)
+                                        spc_tx_sent += 1
+                                        last_tx_t = time.perf_counter()
+                                    except TRANSPORT_ERRORS:
+                                        time.sleep(0.002)
+
+                            wait_slice = 0.00035 if spc_rx_seen > 0 else 0.0005
+                            first_poll = True
+                            while True:
+                                rem = poll_deadline - time.perf_counter()
+                                if rem <= 0.0:
+                                    break
+                                msg = link.bus.recv(timeout=min(wait_slice, rem) if first_poll else 0.0)
+                                first_poll = False
+                                if msg is None:
+                                    break
+                                raw = bytes(msg.data)
+                                link.rx_frames += 1
+                                if msg.arbitration_id != ELV_DEV_MEM_RX_ID or len(raw) < 8:
+                                    continue
+                                got = raw[:8]
+                                spc_rx_seen += 1
+                                if recorded_first_hex is None:
+                                    recorded_first_hex = got.hex().upper()
+                                recorded_last_hex = got.hex().upper()
+                                if _validate_spc_k5_chunk(target_idx, got, slot_base):
+                                    if got not in matched_in_reset:
+                                        matched_in_reset.append(got)
+                                    if got not in spc_cands[target_idx]:
+                                        spc_cands[target_idx].append(got)
+                                elif (
+                                    not saw_post_b3
+                                    and (time.perf_counter() - reset_t0) >= 0.011
+                                    and _is_spc_post_b3_k5(target_idx, got)
+                                ):
+                                    saw_post_b3 = True
+                                    post_b3_drain_until = min(poll_deadline, time.perf_counter() + 0.004)
+
+                        if spc_tx_sent > spc_rx_seen:
+                            pending = spc_tx_sent - spc_rx_seen
+                            flush_deadline = time.perf_counter() + 0.0045
+                            while pending > 0 and time.perf_counter() < flush_deadline:
+                                rem_f = flush_deadline - time.perf_counter()
+                                if rem_f <= 0.0:
+                                    break
+                                msg_f = link.bus.recv(timeout=min(0.0008, rem_f))
+                                if msg_f is None:
+                                    continue
+                                raw_f = bytes(msg_f.data)
+                                link.rx_frames += 1
+                                if msg_f.arbitration_id == ELV_DEV_MEM_RX_ID and len(raw_f) >= 8:
+                                    pending -= 1
+                                    spc_rx_seen += 1
+                                    got_f = raw_f[:8]
+                                    recorded_last_hex = got_f.hex().upper()
+                                    if _validate_spc_k5_chunk(target_idx, got_f, slot_base):
+                                        if got_f not in matched_in_reset:
+                                            matched_in_reset.append(got_f)
+                                        if got_f not in spc_cands[target_idx]:
+                                            spc_cands[target_idx].append(got_f)
+
+                    for cand_rx in matched_in_reset:
+                        link._write_trace("rx", ELV_DEV_MEM_RX_ID, 8, cand_rx)
+
+                diag["first_replies"].append(
+                    {
+                        "reset": reset_idx,
+                        "target": target_idx,
+                        "addr_hex": f"0x{chunk_addr:08X}",
+                        "reply": recorded_first_hex,
+                        "last_reply": recorded_last_hex,
+                        "rx_count": spc_rx_seen,
+                        "matched": bool(matched_in_reset),
+                    }
+                )
+
+            if not in_mem:
+                link._drain_dev_mem_quiet(quiet_window=0.015, max_wait=0.06)
+                rem_settle = 0.095 - (time.perf_counter() - reset_t0)
+                time.sleep(max(0.025, rem_settle))
+            link.drain_rx(quick=True)
+
+            diag["chunks_captured"] = (1 if spc_cands[0] else 0) + (1 if spc_cands[1] else 0)
+            diag["spc_candidate_counts"] = [len(spc_cands[0]), len(spc_cands[1])]
+            cands_after = len(spc_cands[0]) + len(spc_cands[1])
+            if cands_after > cands_before:
+                no_progress_streak = 0
+            else:
+                no_progress_streak += 1
+
+            if spc_cands[0] and spc_cands[1]:
+                for cand_a in spc_cands[0]:
+                    for cand_b in spc_cands[1]:
+                        pair = (cand_a, cand_b)
+                        if pair in tested_pairs:
+                            continue
+                        tested_pairs.add(pair)
+                        k5 = cand_a + cand_b
+                        matched_cfg: int | None = None
+                        if can_verify_crc:
+                            matched_cfg = _verify_spc_k5_against_trailers(
+                                k5,
+                                vin_candidates=vin_cands,
+                                pc=did_02ed[3],
+                                brand=did_02ed[1],
+                                mode=did_02ed[0],
+                                cfg_bit7=cfg_bit7,
+                                b3_trailers=spc_b3_trailers,
+                            )
+                            if matched_cfg is None:
+                                continue
+                            diag["crc_trailer_verified"] = True
+                        elif live_02f9_tries >= 8:
+                            continue
+
+                        reporter.check_cancelled()
+                        live_02f9_tries += 1
+                        if not in_mem and not link.via_gateway:
+                            with contextlib.suppress(*TRANSPORT_ERRORS):
+                                link.send_elv_wake_burst(1)
+                        chk = _verify_live_02f9(link, k5, passport, raw_dids)
+                        if chk.get("verified") is True and chk.get("match") is True:
+                            eff_cfg = matched_cfg if matched_cfg is not None else (cfg_bit7 if cfg_bit7 is not None else 0x80)
+                            rec_info = _build_spc_rec_info(k5, eff_cfg, slot_base)
+                            diag["recovered"] = True
+                            diag["source"] = "ram_boot_window_1102"
+                            return rec_info, chk, diag
+                        diag["verify_02f9_mismatch"] = True
+
+            if active_slot_idx == 0 and no_progress_streak >= max_spc_slot0_no_progress:
+                active_slot_idx = 1
+                no_progress_streak = 0
+                continue
+            if no_progress_streak >= max_spc_no_progress:
+                break
+
+        # Fallback: if Block 3 on flash used non-standard padding bytes (neither 0x00*11 nor 0xFF*11),
+        # directly check up to 4 candidate pairs via live UDS 22 02F9 before giving up.
+        if can_verify_crc and not diag.get("crc_trailer_verified") and spc_cands[0] and spc_cands[1]:
+            fallback_pairs = [(a, b) for a in spc_cands[0] for b in spc_cands[1]][:4]
+            for cand_a, cand_b in fallback_pairs:
+                reporter.check_cancelled()
+                k5 = cand_a + cand_b
+                if not in_mem and not link.via_gateway:
+                    with contextlib.suppress(*TRANSPORT_ERRORS):
+                        link.send_elv_wake_burst(1)
+                chk = _verify_live_02f9(link, k5, passport, raw_dids)
+                if chk.get("verified") is True and chk.get("match") is True:
+                    eff_cfg = cfg_bit7 if cfg_bit7 is not None else 0x80
+                    rec_info = _build_spc_rec_info(k5, eff_cfg, last_slot_base)
+                    diag["recovered"] = True
+                    diag["source"] = "ram_boot_window_1102"
+                    return rec_info, chk, diag
+                diag["verify_02f9_mismatch"] = True
+
+        return None, None, diag
+
+    # Resting stale chunks (from Stage 1 primary buffer or fresh read) + resting block reference chunks
+    stale_chunks: list[bytes | None] = [None, None, None]
+    if buf0_raw is not None and len(buf0_raw) >= 38:
+        stale_chunks = [buf0_raw[16:24], buf0_raw[23:31], buf0_raw[30:38]]
+    else:
+        for i, addr in enumerate(boot_chunk_addrs):
+            with contextlib.suppress(*TRANSPORT_ERRORS, ValueError):
+                stale_chunks[i] = link.dev_read_memory(addr, 8, timeout=0.25, retries=2)
+
+    b33_raw = _extract_block33_bytes(parsed, spc=False)
+    b33_chunks: tuple[bytes | None, bytes | None, bytes | None] = (
+        (b33_raw[16:24], b33_raw[23:31], b33_raw[30:38]) if b33_raw is not None else (None, None, None)
+    )
+
+    captured: list[bytes | None] = [None, None, None]
+
+    def _validate_chunk(idx: int, data: bytes) -> bool:
+        if len(data) != 8:
+            return False
+        if data == b"\xff" * 8 or data == b"\x00" * 8:
+            return False
+        if stale_chunks[idx] is not None and data == stale_chunks[idx]:
+            return False
+        if b33_chunks[idx] is not None and data == b33_chunks[idx]:
+            return False
+        if idx == 0:
+            if expected_vin_last is not None and data[0] != expected_vin_last:
+                return False
+            return True
+        if idx == 1:
+            if captured[0] is not None and data[0] != captured[0][7]:
+                return False
+            if captured[2] is not None and data[7] != captured[2][0]:
+                return False
+            return True
+        if idx == 2:
+            if captured[1] is not None and data[0] != captured[1][7]:
+                return False
+            if len(did_02ed) >= 4:
+                if data[3] != did_02ed[3] or data[5] != did_02ed[1] or data[6] != did_02ed[0]:
+                    return False
+            if len(did_02ee) >= 2:
+                if (data[4] & 0x80) != (did_02ee[1] & 0x80):
+                    return False
+            return True
+        return False
+
     max_resets = 5
+    max_no_progress = 3
     resets_used = 0
     no_progress_streak = 0
 
@@ -1636,8 +2188,8 @@ def _try_recover_block34_from_ram(
         reset_t0 = time.monotonic()
         chunks_before = sum(1 for c in captured if c is not None)
 
-        # Wait 40 ms so the 10 ms ECU reset task completes before polling begins
         if not in_mem:
+            # Wait 40 ms on V850 SW 0032 so the 10 ms ECU reset task completes before polling begins.
             time.sleep(0.040)
         link.drain_rx(quick=True)
 
@@ -1779,7 +2331,7 @@ def _try_recover_block34_from_ram(
             diag["chunks_captured"] = 0
             no_progress_streak += 1
 
-        if no_progress_streak >= 3:
+        if no_progress_streak >= max_no_progress:
             break
 
     return None, None, diag
@@ -2687,6 +3239,7 @@ def can_elv_read_dflash_spc(
                         passport,
                         raw_dids,
                         parsed=parsed,
+                        dflash_bytes=dflash_bytes,
                         reporter=reporter,
                         allow_reset=allow_ram_reset_recovery,
                     )
@@ -3003,6 +3556,7 @@ def _backup_and_resolve_current_k5(
                         passport,
                         raw_dids,
                         parsed=parsed,
+                        dflash_bytes=spc_bytes,
                         reporter=reporter,
                         allow_reset=True,
                     )

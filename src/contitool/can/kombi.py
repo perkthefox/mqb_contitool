@@ -30,6 +30,8 @@ from typing import Any
 
 from contitool.can.fpke import (
     FpkeCanLink,
+    _is_broken_serial_bus_error,
+    _is_cluster_b2000_dtc_entry,
     _link_uses_hw_uds,
     _reenter_session_1060,
     atomic_write,
@@ -152,6 +154,10 @@ def _managed_kombi_session(
             from contitool.can.diagnostics import annotate_can_failure
 
             annotate_can_failure(exc, lnk)
+            if bus is None and _is_broken_serial_bus_error(exc):
+                lnk._bus_broken = True
+                with contextlib.suppress(Exception):
+                    close_active_fpke_link()
             raise
     else:
         with FpkeCanLink(
@@ -3432,6 +3438,118 @@ def kombi_temporary_immo_mode0(
             )
 
 
+def _kombi_execute_verified_ecu_reset(
+    link: FpkeCanLink,
+    *,
+    wake_seconds: float = 1.5,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, Any]:
+    """Send UDS `0x11` (`11 02` / `11 01`) after NvM/FEE settle while preserving `SL 7`, retrying transient `NRC 0x72`/`0x21`/`0x22`."""
+    fake_bus = _is_fake_test_bus(link)
+    if not fake_bus:
+        with contextlib.suppress(Exception):
+            link.request_uds(b"\x3e\x00", 0x7E, timeout=1.0)
+        _sleep_cancelable(0.45, reporter)
+        with contextlib.suppress(Exception):
+            link.drain_rx(quick=True)
+
+    subfn_plan: list[int] = [0x02, 0x02, 0x01, 0x01, 0x03]
+    accepted_subfn: int | None = None
+    last_nrc: int | None = None
+    tried_sa1_reauth = False
+    tried_ext_session = False
+
+    idx = 0
+    while idx < len(subfn_plan):
+        subfn = subfn_plan[idx]
+        idx += 1
+        try:
+            link.request_uds(bytes([0x11, subfn]), 0x51, timeout=4.0)
+            accepted_subfn = subfn
+            break
+        except UdsNegativeResponse as exc:
+            last_nrc = exc.nrc
+            if exc.nrc in (0x72, 0x21, 0x22):
+                _sleep_cancelable(0.01 if fake_bus else 0.45, reporter)
+                with contextlib.suppress(Exception):
+                    link.request_uds(b"\x3e\x00", 0x7E, timeout=1.0)
+                continue
+            if exc.nrc in (0x12, 0x31):
+                if subfn == 0x02 and 0x01 in subfn_plan[idx:]:
+                    while idx < len(subfn_plan) and subfn_plan[idx] == 0x02:
+                        idx += 1
+                continue
+            if exc.nrc in (0x33, 0x7E, 0x7F):
+                if exc.nrc in (0x7E, 0x7F) and not tried_ext_session:
+                    tried_ext_session = True
+                    idx = max(0, idx - 1)
+                    with contextlib.suppress(Exception):
+                        link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
+                    continue
+                if not tried_sa1_reauth:
+                    tried_sa1_reauth = True
+                    idx = max(0, idx - 1)
+                    with contextlib.suppress(Exception):
+                        sa1_delta = KOMBI_SA1_DELTA
+                        with contextlib.suppress(Exception):
+                            sa1_delta = int(_get_link_kombi_profile(link).get("sa1_delta", KOMBI_SA1_DELTA))
+                        link.request_uds(b"\x10\x4f", 0x50, timeout=1.5)
+                        s_resp = link.request_uds(b"\x27\x03", 0x67, timeout=1.5)
+                        if len(s_resp) == 6:
+                            seed_u32 = int.from_bytes(s_resp[2:6], "big")
+                            if seed_u32 != 0:
+                                key_b = ((seed_u32 + sa1_delta) & 0xFFFFFFFF).to_bytes(4, "big")
+                                link.request_uds(b"\x27\x04" + key_b, 0x67, timeout=1.5)
+                    continue
+                if not tried_ext_session:
+                    tried_ext_session = True
+                    idx = max(0, idx - 1)
+                    with contextlib.suppress(Exception):
+                        link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
+                    continue
+            continue
+        except Exception:
+            if not fake_bus:
+                _sleep_cancelable(0.6, reporter)
+                if not kombi_check_sl7(link, timeout=0.8):
+                    accepted_subfn = subfn
+                    break
+            continue
+
+    link.level8_active = False
+    if fake_bus:
+        if wake_seconds > 0:
+            time.sleep(min(0.05, max(0.01, wake_seconds * 0.05)))
+    else:
+        boot_wait = max(1.2, min(2.2, wake_seconds * 0.9)) if wake_seconds > 0 else 1.2
+        _sleep_cancelable(boot_wait, reporter)
+        with contextlib.suppress(Exception):
+            link.drain_rx(quick=True)
+        # If FD11 SL 7 is still active after the wait, the MCU did not reboot yet — issue UDS 11 01 HardReset.
+        if accepted_subfn is not None and kombi_check_sl7(link, timeout=0.8):
+            _sleep_cancelable(0.45, reporter)
+            with contextlib.suppress(Exception):
+                link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
+            with contextlib.suppress(Exception):
+                link.request_uds(b"\x11\x01", 0x51, timeout=4.0)
+                accepted_subfn = 0x01
+            _sleep_cancelable(1.2, reporter)
+            with contextlib.suppress(Exception):
+                link.drain_rx(quick=True)
+        link.level8_active = False
+
+    if accepted_subfn is None and not fake_bus:
+        nrc_txt = f"0x{last_nrc:02X}" if last_nrc is not None else "timeout"
+        reporter.warning(tr("can.kombi.ecu_reset_rejected_manual_power_cycle", nrc=nrc_txt))
+
+    method = f"uds_11_{accepted_subfn:02x}" if accepted_subfn is not None else "uds_11_rejected"
+    return {
+        "method": method,
+        "reset_accepted": accepted_subfn is not None,
+        "last_nrc": f"0x{last_nrc:02X}" if last_nrc is not None else None,
+    }
+
+
 def _verification_failure_message(eid: int, *, current: bool, readback: Path) -> str:
     """Explain a failed readback without exposing the record or private filesystem paths."""
     heading = tr("can.kombi.post_write_verification_failed_eel_record_0x", eid=f"{eid:02X}")
@@ -3771,19 +3889,42 @@ def can_kombi_write_dflash(
                                     ram_meters_addr = int(prof["ram_odo_meters_addr"])
                                     ram_dpool_addr = int(prof["ram_odo_dpool_addr"])
                                     retain_dpool_addr = int(prof["retain_odo_dpool_addr"])
-                                    kombi_nvm_reload_block(link, KOMBI_NVM_BLOCK_ODO)
-                                    if 0x0035 in eel_updates:
+                                    nvm_delta = int(prof.get("nvm_block_delta", 0) or 0)
+                                    odo_nvm_blk = max(1, KOMBI_NVM_BLOCK_ODO + nvm_delta)
+                                    kombi_nvm_reload_block(link, odo_nvm_blk)
+                                    if 0x0035 in eel_updates and nvm_delta == 0:
                                         kombi_nvm_reload_block(link, KOMBI_NVM_BLOCK_ODO_REPAIR)
+                                    wrote_ram_odo = False
+                                    wrote_retain_odo = False
                                     if not prof.get("auto_discovered_ram"):
                                         fpke_write_memory_0x3d(link, ram_meters_addr, m_bytes, timeout=3.0)
                                         fpke_write_memory_0x3d(link, ram_dpool_addr, m_bytes, timeout=3.0)
                                         fpke_write_memory_0x3d(link, retain_dpool_addr, m_bytes, timeout=3.0)
+                                        wrote_ram_odo = True
+                                        wrote_retain_odo = True
+                                    else:
+                                        before_km = (before_info.get("odometer") or {}).get("odometer_km")
+                                        if isinstance(before_km, int) and before_km >= 10:
+                                            with contextlib.suppress(Exception):
+                                                ret_raw = _read_chunked_0x23(link, 0xFF760200, 0x600, chunk_size=128)
+                                                lo_m = before_km * 1000
+                                                hi_m = (before_km + 2) * 1000
+                                                hits = [
+                                                    0xFF760200 + off
+                                                    for off in range(0, len(ret_raw) - 3, 4)
+                                                    if lo_m <= int.from_bytes(ret_raw[off : off + 4], "little") < hi_m
+                                                ]
+                                                if 1 <= len(hits) <= 2:
+                                                    retain_dpool_addr = hits[0]
+                                                    for h_addr in hits:
+                                                        fpke_write_memory_0x3d(link, h_addr, m_bytes, timeout=2.0)
+                                                    wrote_retain_odo = True
                                     odometer_sync_meta = {
                                         "target_km": int(target_km),
                                         "target_meters": target_meters,
-                                        "ram_meters_addr": f"0x{ram_meters_addr:08X}",
-                                        "dpool_ram_addr": f"0x{ram_dpool_addr:08X}",
-                                        "retention_ram_addr": f"0x{retain_dpool_addr:08X}",
+                                        "ram_meters_addr": f"0x{ram_meters_addr:08X}" if wrote_ram_odo else None,
+                                        "dpool_ram_addr": f"0x{ram_dpool_addr:08X}" if wrote_ram_odo else None,
+                                        "retention_ram_addr": f"0x{retain_dpool_addr:08X}" if wrote_retain_odo else None,
                                     }
                                     reporter.can_log(
                                         tr(
@@ -3848,17 +3989,17 @@ def can_kombi_write_dflash(
                     )
 
             reset_info: dict[str, Any] | None = None
-            if reset_after and eel_updates:
+            if reset_after:
                 reporter.step(
                     5,
                     total_steps,
                     tr("can.kombi.restarting_instrument_cluster_uds_11_02"),
                 )
-                with contextlib.suppress(Exception):
-                    link.request_uds(b"\x11\x02", 0x51, timeout=2.0)
-                link.level8_active = False
-                if wake_seconds > 0:
-                    time.sleep(min(1.5, max(0.2, wake_seconds * 0.6)))
+                rst_res = _kombi_execute_verified_ecu_reset(
+                    link,
+                    wake_seconds=wake_seconds,
+                    reporter=reporter,
+                )
                 post_odo_km: int | None = None
                 if 0x0060 in eel_updates:
                     with contextlib.suppress(Exception):
@@ -3867,7 +4008,7 @@ def can_kombi_write_dflash(
                             val24 = int.from_bytes(r_odo[3:6], "big")
                             if val24 != 0xFFFFFF:
                                 post_odo_km = val24
-                reset_info = {"method": "uds_11_02", "odometer_2203_km": post_odo_km}
+                reset_info = {**rst_res, "odometer_2203_km": post_odo_km}
 
             readback_secrets = analyze_kombi_dflash(dflash_readback)
             elapsed_s = round(time.monotonic() - started, 3)
@@ -3930,9 +4071,21 @@ def _trigger_kombi_coil_slot_poll(
         reporter.can_log(
             tr("can.kombi.triggering_fresh_lf_coil_poll_uds_11")
         )
+        # V850E2 Kombi (e.g. SW 0570 / 4191) rejects UDS 0x11 in 10 4F / 10 60 with NRC 0x7E unless switched to 10 03 first.
         with contextlib.suppress(Exception):
-            link.request_uds(b"\x11\x02", 0x51, timeout=2.0)
-        link.level8_active = False
+            link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
+        reset_ok = False
+        for rst_sub in (b"\x11\x02", b"\x11\x01"):
+            try:
+                link.request_uds(rst_sub, 0x51, timeout=2.0)
+                reset_ok = True
+                break
+            except UdsNegativeResponse:
+                continue
+            except Exception:
+                break
+        if reset_ok:
+            link.level8_active = False
 
     if wait_seconds <= 0:
         return
@@ -3945,27 +4098,33 @@ def _trigger_kombi_coil_slot_poll(
         return
 
     has_send = hasattr(link, "send_frame")
-    deadline = time.monotonic() + wait_seconds
-    cnt = 0
-    phase = 0
-    while time.monotonic() < deadline:
-        reporter.check_cancelled()
-        if has_send:
-            # Toggle 0x3C0 byte 2 between 0x03 (KL_S|KL_15) and 0x83 (KL_S|KL_15|WFS_Freigabe_Anf bit 7 -> event 0x905/0x975 -> FUN_ram_0017cd38(1))
-            b2 = 0x83 if (phase >= 2 and phase % 4 != 0) else 0x03
-            frame_3c0 = bytearray(build_fpke_drive_frame(0x3C0, cnt, kl15=True))
-            frame_3c0[2] = b2
-            from contitool.can.fpke import fpke_e2e_crc
+    pause_fn = getattr(link, "paused_keepalive", None)
+    pause_ctx = pause_fn() if callable(pause_fn) else contextlib.nullcontext()
+    with pause_ctx:
+        deadline = time.monotonic() + wait_seconds
+        cnt = 0
+        phase = 0
+        while time.monotonic() < deadline:
+            reporter.check_cancelled()
+            if has_send:
+                if phase % 4 == 0:
+                    with contextlib.suppress(Exception):
+                        link.send_frame(FPKE_NM_WAKE_ID, FPKE_NM_WAKE_DATA, extended=True)
+                # Toggle 0x3C0 byte 2 between 0x03 (KL_S|KL_15) and 0x83 (KL_S|KL_15|WFS_Freigabe_Anf bit 7 -> event 0x905/0x975 -> FUN_ram_0017cd38(1))
+                b2 = 0x83 if (phase >= 2 and phase % 4 != 0) else 0x03
+                frame_3c0 = bytearray(build_fpke_drive_frame(0x3C0, cnt, kl15=True))
+                frame_3c0[2] = b2
+                from contitool.can.fpke import fpke_e2e_crc
 
-            frame_3c0[0] = fpke_e2e_crc(0x3C0, frame_3c0)
-            with contextlib.suppress(Exception):
-                link.send_frame(0x3C0, bytes(frame_3c0), extended=False)
-            cnt = (cnt + 1) & 0x0F
-            phase += 1
-        rem = deadline - time.monotonic()
-        if rem <= 0:
-            break
-        time.sleep(min(0.08, max(0.01, rem)))
+                frame_3c0[0] = fpke_e2e_crc(0x3C0, frame_3c0)
+                with contextlib.suppress(Exception):
+                    link.send_frame(0x3C0, bytes(frame_3c0), extended=False)
+                cnt = (cnt + 1) & 0x0F
+                phase += 1
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            time.sleep(min(0.08, max(0.01, rem)))
 
 
 def kombi_extract_live_s0_s1_from_coil(
@@ -4215,6 +4374,20 @@ def kombi_extract_live_s0_s1_from_coil(
         return hit
 
     unit_label = _kombi_unit_label(link, prof)
+    diag_own_unlisted_id: str | None = None
+    with contextlib.suppress(Exception):
+        diag_poll = fpke_coil_poll_transponder(link, reporter=NULL_REPORTER)
+        if diag_poll.get("transponder_own_unlisted") and diag_poll.get("coil_key_id"):
+            diag_own_unlisted_id = str(diag_poll["coil_key_id"])
+    if diag_own_unlisted_id:
+        raise RuntimeError(
+            tr(
+                "can.fpke.slots_b_not_loaded_own_unlisted_key",
+                coil_id=diag_own_unlisted_id,
+                last_slots_flag=last_slots_flag,
+                last_recog_state=last_recog_state,
+            )
+        )
     raise RuntimeError(
         tr(
             "can.kombi.slots_b_not_loaded_unit_ram_yet",
@@ -4406,6 +4579,12 @@ def kombi_prepare_additive_coil_learning(
         mode_state["eel68_written"] = True
         if isinstance(pending_fde3, set):
             pending_fde3.discard(0x0068)
+    link._active_coil_learn_mode = 5
+    link._active_coil_kc = None
+    kc_clean_add = "".join(kc_hex.split())
+    if len(kc_clean_add) == 32:
+        with contextlib.suppress(ValueError):
+            link._active_coil_kc = bytes.fromhex(kc_clean_add)
 
     poll = fpke_coil_poll_transponder(link, reporter=reporter)
     free_slots = max(0, target_allowed - cur_learned)
@@ -4433,21 +4612,114 @@ def kombi_prepare_additive_coil_learning(
     }
 
 
+def _kombi_register_own_locked_0x9911_key_in_eel67(
+    link: FpkeCanLink,
+    coil_id: str,
+    *,
+    sl7_key: bytes | str | None = None,
+    expected_fd11_id: str | None = None,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> bool:
+    """Register a cryptographically verified own-locked `0x9911` aftermarket key (`02EE` `0xBC`) in `EEL 0x0067` at `SL 7`."""
+    clean_id = "".join(coil_id.split()).upper()
+    if len(clean_id) != 8 or clean_id in ("00000000", "FFFFFFFF"):
+        return False
+    key_le = bytes.fromhex(clean_id)[::-1]
+    with contextlib.suppress(Exception):
+        kombi_ensure_sl7(
+            link,
+            sl7_key=sl7_key,
+            expected_fd11_id=expected_fd11_id,
+            wake_seconds=0.8,
+            reporter=reporter,
+        )
+        try:
+            prof = _get_link_kombi_profile(link)
+            if (prof.get("auto_discovered_ram") or not prof.get("secdata_derived")) and not getattr(
+                link, "_kombi_fe30_checked", False
+            ):
+                link._kombi_fe30_checked = True
+                _discover_live_kombi_eel_layout(link, prof, reporter=reporter)
+            eel_ids: dict[int, int] = dict(prof["eel_ids"])
+            r67_base = int(prof["ram_eel67_addr"])
+            affected = _read_fde3_affected_records_in_session(link, prof, reporter=reporter)
+            rec_67 = bytearray(affected[0x0067])
+            rec_68 = affected[0x0068]
+            if len(rec_67) < 39:
+                return False
+            r67_payload = bytearray(rec_67[2:39])
+            cur_allowed = r67_payload[0x20]
+            cur_learned = r67_payload[0x21] & 0x0F
+            if not (1 <= cur_allowed <= 8) or cur_learned >= cur_allowed:
+                return False
+            for slot in range(cur_learned):
+                if bytes(r67_payload[slot * 4 : (slot + 1) * 4]) == key_le:
+                    return True
+            r67_payload[cur_learned * 4 : (cur_learned + 1) * 4] = key_le
+            new_learned = cur_learned + 1
+            r67_payload[0x21] = (r67_payload[0x21] & 0xF0) | (new_learned & 0x0F)
+            cur_mode = rec_68[0x4B] if len(rec_68) > 0x4B and rec_68[0x4B] in (2, 3, 4, 5) else 3
+            full_records = dict(affected)
+            for eid, sz in eel_ids.items():
+                if eid not in full_records:
+                    full_records[eid] = struct.pack("<H", sz) + (b"\xff" * (sz - 2))
+            backup_df = build_kombi_eel_dflash(full_records, eel_ids=eel_ids)
+            with kombi_temporary_immo_mode0(
+                link,
+                restore_mode=cur_mode,
+                backup_dflash=backup_df,
+                skip_restore_eids=frozenset({0x0067}),
+                reporter=reporter,
+            ) as mode_state:
+                pending_fde3 = mode_state.get("pending_fde3_restore")
+                fpke_write_memory_0x3d(link, KOMBI_EEL_VIRTUAL_BASE | (0x0067 << 8) | 0x02, bytes(r67_payload), timeout=6.0)
+                kombi_nvm_reload_block(link, _kombi_nvm_block_for_eel(prof, 0x0067))
+                if not prof.get("auto_discovered_ram") or prof.get("secdata_derived"):
+                    with contextlib.suppress(Exception):
+                        fpke_write_memory_0x3d(link, r67_base, bytes(r67_payload), timeout=3.0)
+                if isinstance(pending_fde3, set):
+                    pending_fde3.discard(0x0067)
+            reporter.info(tr("can.fpke.own_locked_0x9911_key_registered_eel67", coil_id=clean_id))
+            return True
+        finally:
+            with contextlib.suppress(Exception):
+                link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+    return False
+
+
 def kombi_finish_coil_key_learning(
     link: FpkeCanLink,
     *,
     sync_channel3: bool = False,
     restore_key_flags: int | None = None,
+    kc_hex: str = "",
     sl7_key: bytes | str | None = None,
     expected_fd11_id: str | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
-    """Step 3 of LF coil key learning on V850E2 `17 Kombi VDD`: send `2E 02E1 00 00 80 00` (or `80 01`) to exit learning mode (`mode -> 1`)."""
+    """Step 3 of LF coil key learning on V850E2 `17 Kombi VDD`: finalize `mode -> 1` via `80 00/01` or ODIS `Mode 3` `02 <N>` (+ `80 02`)."""
+    from contitool.can.fpke import _try_exit_learning_via_02e1_02
+
     if not link.via_gateway:
         link.start_keepalive()
 
+    kc_bytes: bytes | None = None
+    kc_clean = "".join(kc_hex.split())
+    if len(kc_clean) == 32:
+        with contextlib.suppress(ValueError):
+            kc_bytes = bytes.fromhex(kc_clean)
+    if kc_bytes is None:
+        saved_kc = getattr(link, "_active_coil_kc", None)
+        if isinstance(saved_kc, (bytes, bytearray)) and len(saved_kc) == 16:
+            kc_bytes = bytes(saved_kc)
+
     saved_pair = getattr(link, "_saved_coil_key_flags", None)
-    eff_restore_flags = restore_key_flags if restore_key_flags is not None else (saved_pair[1] if saved_pair else None)
+    is_mode3 = getattr(link, "_active_coil_learn_mode", None) == 3
+    eff_restore_flags = (
+        None
+        if is_mode3
+        else (restore_key_flags if restore_key_flags is not None else (saved_pair[1] if saved_pair else None))
+    )
 
     link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
     param = 0x01 if sync_channel3 else 0x00
@@ -4455,6 +4727,8 @@ def kombi_finish_coil_key_learning(
     used_fallback_80_00 = False
     promoted_mode2 = False
     direct_sl7_finalized = False
+    exited_via_02 = False
+    synced_ch3_via_80_02 = False
 
     def _promote_mode2_if_needed(exc: Exception) -> bool:
         nonlocal promoted_mode2
@@ -4505,10 +4779,11 @@ def kombi_finish_coil_key_learning(
             affected = _read_fde3_affected_records_in_session(link, prof, reporter=reporter)
             rec_67 = bytearray(affected[0x0067])
             rec_68 = bytearray(affected[0x0068])
-            if len(rec_67) >= 0x25:
+            if len(rec_67) >= 0x26:
                 learned_cnt = rec_67[0x23] & 0x0F
                 if 0 < learned_cnt <= 8:
                     rec_67[0x22] = learned_cnt
+                rec_67[0x25] = 0x00  # clear failed-UHF slot mask so B128B00 does not stay latched
             if len(rec_68) > 0x4B:
                 if rec_68[0x44] in (0xAA, 0xFF):
                     rec_68[0x44] = 0x00
@@ -4565,37 +4840,63 @@ def kombi_finish_coil_key_learning(
         return False
 
     kessy_restored = False
-    try:
-        link.request_uds(req, 0x6E, timeout=20.0 if sync_channel3 else 8.0)
-    except Exception as exc:
-        if _promote_mode2_if_needed(exc):
-            try:
-                link.request_uds(req, 0x6E, timeout=20.0 if sync_channel3 else 8.0)
-            except Exception:
-                if sync_channel3:
+    if is_mode3 and kc_bytes is not None:
+        with contextlib.suppress(Exception):
+            exited_via_02, synced_ch3_via_80_02, fb_no_ch3 = _try_exit_learning_via_02e1_02(
+                link,
+                kc_bytes,
+                sync_channel3=sync_channel3,
+                already_mode1_ok=True,
+                reporter=reporter,
+            )
+            if fb_no_ch3:
+                used_fallback_80_00 = True
+
+    if not exited_via_02:
+        try:
+            link.request_uds(req, 0x6E, timeout=20.0 if sync_channel3 else 8.0)
+        except Exception as exc:
+            with contextlib.suppress(Exception):
+                exited_via_02, synced_ch3_via_80_02, fb_no_ch3 = _try_exit_learning_via_02e1_02(
+                    link,
+                    kc_bytes,
+                    sync_channel3=sync_channel3,
+                    reporter=reporter,
+                )
+                if fb_no_ch3:
+                    used_fallback_80_00 = True
+            if not exited_via_02:
+                if _promote_mode2_if_needed(exc):
                     try:
-                        link.request_uds(build_fpke_02e1_request(0x80, 0x00), 0x6E, timeout=8.0)
-                        used_fallback_80_00 = True
+                        link.request_uds(req, 0x6E, timeout=20.0 if sync_channel3 else 8.0)
                     except Exception:
+                        if sync_channel3:
+                            try:
+                                link.request_uds(build_fpke_02e1_request(0x80, 0x00), 0x6E, timeout=8.0)
+                                used_fallback_80_00 = True
+                            except Exception:
+                                if not _direct_sl7_exit_learning_mode():
+                                    raise
+                        else:
+                            if not _direct_sl7_exit_learning_mode():
+                                raise
+                else:
+                    if sync_channel3:
+                        reporter.info(
+                            tr("common.node_0x0e_bcm_09_did_not_answer")
+                        )
+                        try:
+                            link.request_uds(build_fpke_02e1_request(0x80, 0x00), 0x6E, timeout=8.0)
+                            used_fallback_80_00 = True
+                        except Exception:
+                            if not _direct_sl7_exit_learning_mode():
+                                raise
+                    else:
                         if not _direct_sl7_exit_learning_mode():
                             raise
-                else:
-                    if not _direct_sl7_exit_learning_mode():
-                        raise
-        else:
-            if sync_channel3:
-                reporter.info(
-                    tr("common.node_0x0e_bcm_09_did_not_answer")
-                )
-                try:
-                    link.request_uds(build_fpke_02e1_request(0x80, 0x00), 0x6E, timeout=8.0)
-                    used_fallback_80_00 = True
-                except Exception:
-                    if not _direct_sl7_exit_learning_mode():
-                        raise
-            else:
-                if not _direct_sl7_exit_learning_mode():
-                    raise
+
+    link._active_coil_learn_mode = None
+    link._active_coil_kc = None
 
     needs_kessy_restore = eff_restore_flags is not None and bool(eff_restore_flags & 0x80) and not kessy_restored
     if needs_kessy_restore:
@@ -4647,7 +4948,10 @@ def kombi_finish_coil_key_learning(
         link._saved_coil_key_flags = None
 
     poll = fpke_coil_poll_transponder(link, reporter=reporter)
-    if not direct_sl7_finalized and poll.get("mode_family") in (2, 3, "learning"):
+    still_learning = poll.get("mode_family") in (3, "learning") or (
+        poll.get("mode_family") == 2 and int(poll.get("remaining_keys") or 0) > 0
+    )
+    if not direct_sl7_finalized and still_learning:
         # If 2E 02E1 80 00 returned positive 0x6E without exiting Key mode X-Y (e.g. mode 5 / learned < target),
         # finalize immo_mode := 1 directly via SL 7 so the cluster never remains stuck on "Key mode X-Y".
         if _direct_sl7_exit_learning_mode():
@@ -4664,6 +4968,8 @@ def kombi_finish_coil_key_learning(
         "learned_key_ids": poll["learned_key_ids"],
         "mode_family": poll["mode_family"],
         "sync_channel3_requested": sync_channel3,
+        "exited_via_mode3_02": exited_via_02,
+        "synced_channel3_via_80_02": synced_ch3_via_80_02,
         "used_fallback_80_00": used_fallback_80_00,
         "promoted_mode2_to_mode5": promoted_mode2,
         "direct_sl7_finalized": direct_sl7_finalized,
@@ -4692,12 +4998,134 @@ def kombi_run_procedure(
         )
         reporter.success(msg)
         return {"procedure": proc_id, "ok": True, "summary": msg, "details": info}
+    if proc_id == "reset_b2000":
+        return kombi_reset_b2000(link, wake_seconds=wake_seconds, reporter=reporter)
     return fpke_run_procedure(link, proc_id, wake_seconds=wake_seconds, reporter=reporter)
+
+
+def kombi_reset_b2000(
+    link: FpkeCanLink,
+    *,
+    wake_seconds: float = 1.5,
+    reset_after: bool = True,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, Any]:
+    """Erase non-eraseable `B2000` fault events on `17 Kombi VDD` via `FD11 SL 7` + `2E FD FF 02 <event_id> 00`."""
+    if not link.via_gateway:
+        link.start_keepalive()
+    before_dtc = fpke_run_procedure(link, "read_dtc", reporter=NULL_REPORTER)
+    before_b2000 = [d for d in before_dtc.get("dtcs", []) if _is_cluster_b2000_dtc_entry(d)]
+
+    # 1. Clear all normal eraseable DTCs first so only non-eraseable B2000 slots survive.
+    with contextlib.suppress(Exception):
+        link.request_uds(b"\x14\xff\xff\xff", 0x54, timeout=3.0)
+
+    # 2. Authenticate FD11 Supplier Level 7 in session 10 60 and run ERS_vEraseEEC via 2E FDFF 02 <ev> 00.
+    sl7_info = kombi_ensure_sl7(link, wake_seconds=wake_seconds, reporter=reporter)
+    link.request_uds(b"\x10\x60", 0x50, timeout=2.0)
+
+    target_events = (0, 1, 2, 3, 4, 5, 119, 121, 122, 173, 174)
+    erased_events: list[int] = []
+    try:
+        for ev in target_events:
+            reporter.check_cancelled()
+            with contextlib.suppress(Exception):
+                link.request_uds(bytes([0x2E, 0xFD, 0xFF, 0x02, ev, 0x00]), 0x6E, timeout=2.0)
+                erased_events.append(ev)
+
+        # Built-in V850E2 SA1 fallback for event 5 (0xA00049 B200049 safety LED circuit): key = (seed + 0x62EF) mod 2^32.
+        if 5 not in erased_events and any(int(d.get("code_int") or 0) == 0xA00049 for d in before_b2000):
+            with contextlib.suppress(Exception):
+                link.request_uds(b"\x10\x4f", 0x50, timeout=2.0)
+                s_resp = link.request_uds(b"\x27\x03", 0x67, timeout=2.0)
+                if len(s_resp) == 6:
+                    seed_val = int.from_bytes(s_resp[2:6], "big")
+                    if seed_val != 0:
+                        key_b = ((seed_val + 0x62EF) & 0xFFFFFFFF).to_bytes(4, "big")
+                        link.request_uds(b"\x27\x04" + key_b, 0x67, timeout=2.0)
+                        erased_events.append(5)
+    finally:
+        with contextlib.suppress(Exception):
+            link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
+
+    with contextlib.suppress(Exception):
+        link.request_uds(b"\x14\xff\xff\xff", 0x54, timeout=3.0)
+
+    is_test_bus = _is_fake_test_bus(link)
+    if reset_after:
+        _kombi_execute_verified_ecu_reset(link, wake_seconds=1.6, reporter=reporter)
+        with contextlib.suppress(Exception):
+            link.request_uds(b"\x10\x03", 0x50, timeout=2.5)
+
+    try:
+        after_dtc = fpke_run_procedure(link, "read_dtc", reporter=NULL_REPORTER)
+    except Exception:
+        if not reset_after:
+            raise
+        _sleep_cancelable(0.02 if is_test_bus else 1.2, reporter)
+        with contextlib.suppress(Exception):
+            link.request_uds(b"\x10\x03", 0x50, timeout=2.5)
+        after_dtc = fpke_run_procedure(link, "read_dtc", reporter=NULL_REPORTER)
+    after_all = list(after_dtc.get("dtcs") or [])
+    after_b2000 = [d for d in after_all if _is_cluster_b2000_dtc_entry(d)]
+
+    if not after_b2000:
+        msg = tr("can.fpke.b2000_faults_cleared_verified", count=len(before_b2000))
+        reporter.success(msg)
+    elif any(int(d.get("code_int") or 0) == 0xA00044 for d in after_b2000):
+        msg = tr("can.fpke.b2000_speaker_fault_reasserted_after_reset")
+        reporter.warning(msg)
+    else:
+        rem_codes = ", ".join(f"{d['display']} ({d['code']})" for d in after_b2000)
+        msg = tr("can.fpke.b2000_remaining_after_reset", codes=rem_codes)
+        reporter.warning(msg)
+
+    return {
+        "procedure": "reset_b2000",
+        "ok": not after_b2000,
+        "summary": msg,
+        "before_b2000": before_b2000,
+        "after_b2000": after_b2000,
+        "dtcs": after_all,
+        "erased_event_ids": erased_events,
+        "sw_profile": sl7_info.get("sw_profile"),
+    }
+
+
+def can_kombi_reset_b2000(
+    port: str,
+    *,
+    interface: str = "slcan",
+    via_gateway: bool = False,
+    gateway_bridge: bool = False,  # noqa: ARG001
+    gateway_channel: int = 0,  # noqa: ARG001
+    keep_open: bool = True,
+    reset_after: bool = True,
+    wake_seconds: float = 1.5,
+    bus: Any | None = None,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, Any]:
+    """Open or reuse a `17 Kombi VDD` CAN session (direct or via gateway) and erase `B2000` faults."""
+    return can_kombi_run_sl7_action(
+        port,
+        lambda lnk, rep: kombi_reset_b2000(
+            lnk,
+            wake_seconds=wake_seconds,
+            reset_after=reset_after,
+            reporter=rep,
+        ),
+        interface=interface,
+        via_gateway=via_gateway,
+        keep_open=keep_open,
+        bus=bus,
+        reporter=reporter,
+    )
 
 
 __all__ = [
     "KombiCanLink",
     "can_kombi_full_read",
+    "can_kombi_reset_b2000",
     "can_kombi_run_sl7_action",
     "can_kombi_write_dflash",
     "close_active_fpke_link",
@@ -4712,6 +5140,7 @@ __all__ = [
     "kombi_nvm_reload_block",
     "kombi_prepare_additive_coil_learning",
     "kombi_read_all_eel_in_session",
+    "kombi_reset_b2000",
     "kombi_run_procedure",
     "kombi_temporary_immo_mode0",
     "open_or_reuse_fpke_link",

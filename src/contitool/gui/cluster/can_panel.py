@@ -41,6 +41,7 @@ class ClusterCanPanel(QWidget):
     state_changed = Signal()
     dtc_cleared = Signal(str)
     dtc_clear_failed = Signal()
+    dtc_reset_partial = Signal(str, list)
 
     # Supplied by the concrete Qt entry point in screens.fpke.
     services: ClassVar[Callable[[], ClusterServices]]
@@ -186,7 +187,7 @@ class ClusterCanPanel(QWidget):
         services = self.services()
         port = self.conn.port
         iface = self.conn.interface or "slcan"
-        via_gw = bool(self.via_gateway or (iface == "dpdu" and not self._kombi_mode))
+        via_gw = bool(self.via_gateway or (iface == "dpdu" and not self.kombi_mode))
         existing = self._active_cluster_link(port or None, iface or None)
         if existing is not None and existing.via_gateway == via_gw:
             return existing, port, iface, via_gw
@@ -195,7 +196,7 @@ class ClusterCanPanel(QWidget):
         if not _qt_valid(self):
             return None
         eff_iface = self.conn.interface or "slcan"
-        eff_via_gw = bool(self.via_gateway or (eff_iface == "dpdu" and not self._kombi_mode))
+        eff_via_gw = bool(self.via_gateway or (eff_iface == "dpdu" and not self.kombi_mode))
         return None, self.conn.port, eff_iface, eff_via_gw
 
     def _set_status(self, text: str, tone: str = "info") -> None:
@@ -510,6 +511,16 @@ class ClusterCanPanel(QWidget):
         )
         return None
 
+    def _reset_b2000_sync(self) -> str | None:
+        """Reset cluster non-eraseable B2000 faults asynchronously via OperationRunner."""
+        if self.runner.is_busy:
+            self.dtc_clear_failed.emit()
+            return None
+        self._run_proc("reset_b2000", tr("ui.cluster.controls.reset_b2000"))
+        if not self.runner.is_busy:
+            self.dtc_clear_failed.emit()
+        return None
+
     def show_dtc_dialog(self) -> None:
         services = self.services()
         if not self._last_dtcs or not _qt_valid(self):
@@ -517,7 +528,9 @@ class ClusterCanPanel(QWidget):
         dlg = FpkeDtcDialog(
             self._last_dtcs,
             part_number=self._part_number,
+            family=self._ecu_kind(),
             clear_callback=self._clear_dtcs_sync,
+            reset_b2000_callback=self._reset_b2000_sync,
             parent=self.window(),
         )
 
@@ -527,6 +540,7 @@ class ClusterCanPanel(QWidget):
 
         self.dtc_cleared.connect(dlg.finish_clear)
         self.dtc_clear_failed.connect(dlg.reset_clear_button)
+        self.dtc_reset_partial.connect(dlg.show_partial_result)
         self.runner.operation_finished.connect(_on_op_done)
         try:
             services.run_dialog(dlg)
@@ -535,6 +549,8 @@ class ClusterCanPanel(QWidget):
                 self.dtc_cleared.disconnect(dlg.finish_clear)
             with contextlib.suppress(RuntimeError, TypeError):
                 self.dtc_clear_failed.disconnect(dlg.reset_clear_button)
+            with contextlib.suppress(RuntimeError, TypeError):
+                self.dtc_reset_partial.disconnect(dlg.show_partial_result)
             with contextlib.suppress(RuntimeError, TypeError):
                 self.runner.operation_finished.disconnect(_on_op_done)
 
@@ -548,7 +564,7 @@ class ClusterCanPanel(QWidget):
                 kombi_run_procedure,
             )
 
-            if self.via_gateway and proc_id in ("ensure_sl7", "ensure_level8"):
+            if self.via_gateway and proc_id in ("ensure_sl7", "ensure_level8", "reset_b2000"):
                 if not services.ensure_ready(self.conn, self) or not _qt_valid(self):
                     return
                 port = self.conn.port
@@ -577,8 +593,8 @@ class ClusterCanPanel(QWidget):
                     )
                     return kombi_run_procedure(lnk, proc_id, reporter=rep)
         else:
-            needs_l8 = proc_id == "ensure_level8"
-            if self.via_gateway and needs_l8:
+            needs_l8 = proc_id in ("ensure_level8", "reset_b2000")
+            if (self.via_gateway or (self.conn.interface or "slcan") == "dpdu") and needs_l8:
                 if not services.ensure_ready(self.conn, self) or not _qt_valid(self):
                     return
                 port = self.conn.port
@@ -616,15 +632,19 @@ class ClusterCanPanel(QWidget):
 
         def done(res: dict[str, Any]) -> None:
             summary = str(res.get("summary", title))
-            dtcs = list(res.get("dtcs") or []) if proc_id == "read_dtc" else []
-            tone = "warn" if (proc_id == "read_dtc" and dtcs) else "ok"
-            if proc_id in ("read_dtc", "clear_dtc") and dtcs_sink is not None:
-                dtcs_sink(dtcs if proc_id == "read_dtc" else [])
+            dtcs = list(res.get("dtcs") or []) if proc_id in ("read_dtc", "reset_b2000") else []
+            tone = (
+                "warn"
+                if ((proc_id == "read_dtc" and dtcs) or (proc_id == "reset_b2000" and not res.get("ok", True)))
+                else "ok"
+            )
+            if proc_id in ("read_dtc", "clear_dtc", "reset_b2000") and dtcs_sink is not None:
+                dtcs_sink(dtcs if proc_id in ("read_dtc", "reset_b2000") else [])
             if sink is not None:
                 sink(summary, tone)
             if not _qt_valid(self):
                 return
-            if proc_id == "read_dtc":
+            if proc_id in ("read_dtc", "reset_b2000"):
                 self._last_dtcs = dtcs
                 if _qt_valid(self.btn_dtc_details):
                     self.btn_dtc_details.setVisible(bool(dtcs))
@@ -633,6 +653,11 @@ class ClusterCanPanel(QWidget):
                 if _qt_valid(self.btn_dtc_details):
                     self.btn_dtc_details.setVisible(False)
             self._set_status(summary, tone)
+            if proc_id == "reset_b2000":
+                if res.get("ok", True):
+                    self.dtc_cleared.emit(summary)
+                else:
+                    self.dtc_reset_partial.emit(summary, dtcs)
             if (
                 proc_id == "read_dtc"
                 and dtcs

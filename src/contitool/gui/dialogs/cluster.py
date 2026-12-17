@@ -25,7 +25,7 @@ from shiboken6 import isValid as _qt_valid
 from contitool.gui.diagnostics import display_fault
 from contitool.gui.dialogs.crypto import key_selector
 from contitool.gui.theme import mono_font, set_tone
-from contitool.gui.widgets.page import Dialog, Section, button
+from contitool.gui.widgets.page import Callout, Dialog, Section, button
 from contitool.i18n import localized, source_pair, tr
 
 
@@ -183,6 +183,7 @@ class FpkeDtcDialog(Dialog):
         part_number: str = "83A920700E",
         family: str = "fpke",
         clear_callback: Callable[[], str | None] | None = None,
+        reset_b2000_callback: Callable[[], str | None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         rows = [display_fault(item, family) for item in dtcs]
@@ -195,34 +196,39 @@ class FpkeDtcDialog(Dialog):
             stored_count=len(stored),
         )
         super().__init__(parent, tr("common.fault_codes"), subtitle, width=720)
+        self._part_number = part_number
+        self._family = family
         self._dtcs = rows
         self._clear_callback = clear_callback
+        self._reset_b2000_callback = reset_b2000_callback
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.body.setContentsMargins(22, 16, 22, 14)
         self.body.setSpacing(10)
 
-        if active:
-            self.body.addWidget(
-                self._build_dtc_group(
-                    tr("ui.dialog.cluster.active_fault_present_now"),
-                    active,
-                    is_active=True,
-                )
-            )
-        if stored:
-            self.body.addWidget(
-                self._build_dtc_group(
-                    tr("ui.dialog.cluster.stored_fault_occurred_earlier"),
-                    stored,
-                    is_active=False,
-                )
-            )
+        self._partial_banner = Callout("warn")
+        self._partial_banner.setVisible(False)
+        self.body.addWidget(self._partial_banner)
+        self._groups_widgets: list[QWidget] = []
+        self._populate_dtc_groups(active, stored)
 
         btn_copy = button(tr("common.copy"), slot=self._copy_all)
         left_btns: list[QWidget] = [btn_copy]
         if clear_callback is not None:
             self.btn_clear = button(tr("common.clear_fault_codes"), "DangerBtn", slot=self._on_clear)
             left_btns.append(self.btn_clear)
+        has_b2000 = any(
+            str(d.get("display") or "").upper().startswith("B2000")
+            or str(d.get("code") or "").upper().startswith("0XA0")
+            or str(d.get("code") or "").upper() == "0X0100E4"
+            for d in rows
+        )
+        if reset_b2000_callback is not None and has_b2000:
+            self.btn_reset_b2000 = button(
+                tr("ui.dialog.cluster.reset_b2000_fdff"),
+                "PrimaryBtn",
+                slot=self._on_reset_b2000,
+            )
+            left_btns.append(self.btn_reset_b2000)
         self.finish(*left_btns, cancel_text=tr("common.close"))
         self.resize(740, min(580, max(340, self.height() + 8)))
         self._fit_screen()
@@ -282,6 +288,41 @@ class FpkeDtcDialog(Dialog):
         if cb is not None:
             cb.setText(self.format_plain_text())
 
+    def _populate_dtc_groups(self, active: list[dict[str, Any]], stored: list[dict[str, Any]]) -> None:
+        for w in self._groups_widgets:
+            self.body.removeWidget(w)
+            w.deleteLater()
+        self._groups_widgets.clear()
+        if active:
+            w_act = self._build_dtc_group(
+                tr("ui.dialog.cluster.active_fault_present_now"),
+                active,
+                is_active=True,
+            )
+            self.body.addWidget(w_act)
+            self._groups_widgets.append(w_act)
+        if stored:
+            w_sto = self._build_dtc_group(
+                tr("ui.dialog.cluster.stored_fault_occurred_earlier"),
+                stored,
+                is_active=False,
+            )
+            self.body.addWidget(w_sto)
+            self._groups_widgets.append(w_sto)
+
+    def show_partial_result(self, summary: str, dtcs: list[dict[str, Any]]) -> None:
+        self.reset_clear_button()
+        if not _qt_valid(self):
+            return
+        if summary and _qt_valid(self._partial_banner):
+            self._partial_banner.label.setText(summary)
+            self._partial_banner.setVisible(True)
+        rows = [display_fault(item, self._family) for item in dtcs]
+        self._dtcs = rows
+        active = [d for d in rows if d.get("active")]
+        stored = [d for d in rows if not d.get("active")]
+        self._populate_dtc_groups(active, stored)
+
     def finish_clear(self, msg: str) -> None:
         if _qt_valid(self) and msg:
             self.cleared.emit(msg)
@@ -290,12 +331,27 @@ class FpkeDtcDialog(Dialog):
     def reset_clear_button(self) -> None:
         if _qt_valid(self) and hasattr(self, "btn_clear") and _qt_valid(self.btn_clear):
             self.btn_clear.setEnabled(True)
+        if _qt_valid(self) and hasattr(self, "btn_reset_b2000") and _qt_valid(self.btn_reset_b2000):
+            self.btn_reset_b2000.setEnabled(True)
+
+    def _disable_action_buttons(self) -> None:
+        if hasattr(self, "btn_clear") and _qt_valid(self.btn_clear):
+            self.btn_clear.setEnabled(False)
+        if hasattr(self, "btn_reset_b2000") and _qt_valid(self.btn_reset_b2000):
+            self.btn_reset_b2000.setEnabled(False)
 
     def _on_clear(self) -> None:
         if self._clear_callback is None:
             return
-        if hasattr(self, "btn_clear") and _qt_valid(self.btn_clear):
-            self.btn_clear.setEnabled(False)
+        self._disable_action_buttons()
         msg = self._clear_callback()
+        if msg:
+            self.finish_clear(msg)
+
+    def _on_reset_b2000(self) -> None:
+        if self._reset_b2000_callback is None:
+            return
+        self._disable_action_buttons()
+        msg = self._reset_b2000_callback()
         if msg:
             self.finish_clear(msg)

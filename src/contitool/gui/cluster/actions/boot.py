@@ -18,8 +18,10 @@ from contitool.core.crypto import (
     save_rsa1024_keypair_bundle,
 )
 from contitool.core.fpke import (
+    analyze_cluster_speaker_patch,
     analyze_fpke_cflash_bootloader,
     analyze_fpke_dflash,
+    apply_cluster_speaker_patch,
     apply_fpke_cflash_rsa_patch,
     apply_fpke_dflash_fbl_rsa_key,
     sign_fpke_odx_datablock,
@@ -312,16 +314,21 @@ def apply_cflash_engineering_bootloader(screen: FpkeScreen, *, restore_stock: bo
 
 
 def save_cflash_as(screen: FpkeScreen) -> Path | None:
-    """Export the current working `Cflash.bin` image to a user-chosen file."""
+    """Export the current working `Cflash.bin` / `Pflash.bin` image to a user-chosen file."""
     if screen.document.cflash_bytes is None:
         return None
     default_dir = screen.document.folder or (
         screen.document.orig_cflash_path.parent if screen.document.orig_cflash_path else Path.home()
     )
-    state = (screen.document.cflash_boot_info or {}).get("state")
-    if state == "engineering":
+    b_state = (screen.document.cflash_boot_info or {}).get("state")
+    spk_state = (screen.document.cflash_speaker_info or {}).get("state")
+    if spk_state == "speaker_disabled" and b_state == "engineering":
+        suffix = "Cflash_engineering_no_speaker.bin"
+    elif spk_state == "speaker_disabled":
+        suffix = "Cflash_no_speaker.bin"
+    elif b_state == "engineering":
         suffix = "Cflash_engineering.bin"
-    elif state == "stock":
+    elif b_state == "stock" or spk_state == "stock":
         suffix = "Cflash_stock.bin"
     else:
         suffix = "Cflash_opened.bin"
@@ -329,7 +336,7 @@ def save_cflash_as(screen: FpkeScreen) -> Path | None:
         screen,
         tr("ui.cluster.boot.save_codeflash_dump_2_mb"),
         str(default_dir / f"{screen.part_number}_{suffix}"),
-        "CodeFlash 2 MB (*.bin);;All files (*)",
+        "CodeFlash / PFlash (*.bin);;All files (*)",
     )
     if not dest:
         return None
@@ -349,3 +356,222 @@ def save_cflash_as(screen: FpkeScreen) -> Path | None:
         screen.document.files["cflash"] = out_path
     screen.note.emit(tr("ui.cluster.boot.codeflash_dump_saved_out_path", out_path=out_path))
     return out_path
+
+
+def load_cflash_for_speaker(screen: FpkeScreen, path: Path | None = None) -> None:
+    """Load an `FPK_E` (`2 MB`) or `Kombi` (`2-4 MB`) CodeFlash / PFlash dump for speaker self-test patching."""
+    if path is None:
+        picked, _ = QFileDialog.getOpenFileName(
+            screen,
+            tr("ui.cluster.repair.select_codeflash_pflash_dump"),
+            str(screen.document.folder or Path.home()),
+            "CodeFlash / PFlash (*.bin);;All files (*)",
+        )
+        if not picked:
+            return
+        path = Path(picked)
+    try:
+        raw = path.read_bytes()
+        spk_info = analyze_cluster_speaker_patch(raw)
+    except Exception as exc:
+        QMessageBox.warning(
+            screen,
+            tr("ui.cluster.boot.invalid_codeflash_file"),
+            str(exc),
+        )
+        return
+    screen.document.orig_cflash_path = path
+    screen.document.orig_cflash_bytes = raw
+    screen.document.working_cflash_path = path
+    screen.document.cflash_dirty = False
+    screen._set_cflash_bytes(raw)
+    screen.document.files["cflash"] = path
+    if screen.document.working_dflash_bytes is not None:
+        with contextlib.suppress(Exception):
+            screen.document.dflash_info = screen._analyze_dflash(
+                screen.document.working_dflash_bytes,
+                screen.document.cflash_bytes,
+            )
+    screen.refresh()
+    screen.changed.emit()
+    screen.note.emit(
+        tr(
+            "ui.cluster.repair.loaded_codeflash_speaker_offsets",
+            path_name=path.name,
+            sample_off=spk_info["sample_func_offset"],
+            finish_off=spk_info["finish_func_offset"],
+        )
+    )
+
+
+def apply_cflash_speaker_patch(screen: FpkeScreen, *, restore_stock: bool = False) -> None:
+    """Disable (or restore) the internal speaker self-test (`0xA00044` `B200041`) in `Cflash.bin` / `Pflash.bin`."""
+    if screen.document.cflash_bytes is None:
+        return
+    try:
+        patched_cf, after_info = apply_cluster_speaker_patch(
+            screen.document.cflash_bytes,
+            restore_stock=restore_stock,
+        )
+    except Exception as exc:
+        QMessageBox.warning(
+            screen,
+            tr("ui.cluster.repair.speaker_patch_error"),
+            str(exc),
+        )
+        return
+
+    out_path: Path | None = None
+    needs_save_prompt = False
+    reverted_to_orig = (
+        screen.document.orig_cflash_bytes is not None and patched_cf == screen.document.orig_cflash_bytes
+    )
+    if reverted_to_orig:
+        old_work = screen.document.working_cflash_path
+        if (
+            old_work is not None
+            and old_work != screen.document.orig_cflash_path
+            and old_work.parent.name == "ContiTool_edited"
+        ):
+            with contextlib.suppress(OSError):
+                old_work.unlink()
+        screen.document.working_cflash_path = screen.document.orig_cflash_path
+        screen.document.cflash_dirty = False
+        if screen.document.orig_cflash_path is not None:
+            screen.document.files["cflash"] = screen.document.orig_cflash_path
+            out_path = screen.document.orig_cflash_path
+    elif screen.document.folder is not None and screen.document.folder.is_dir():
+        edit_dir = screen.document.folder / "ContiTool_edited"
+        base_cf = screen.document.orig_cflash_path or screen.document.files.get("cflash")
+        out_name = base_cf.name if base_cf is not None else "Cflash.bin"
+        out_path = edit_dir / out_name
+        try:
+            atomic_write(out_path, patched_cf)
+        except OSError as exc:
+            QMessageBox.warning(
+                screen,
+                tr("ui.cluster.boot.failed_save_cflash_bin"),
+                str(exc),
+            )
+            return
+        screen.document.working_cflash_path = out_path
+        screen.document.files["cflash"] = out_path
+        screen.document.cflash_dirty = False
+    else:
+        screen.document.cflash_dirty = True
+        needs_save_prompt = True
+
+    screen._set_cflash_bytes(patched_cf)
+    screen.refresh()
+    screen.changed.emit()
+    if needs_save_prompt:
+        saved = screen.save_cflash_as()
+        if saved is not None:
+            out_path = saved
+    offs_str = ", ".join(after_info["patch_offsets"])
+    crc_cnt = after_info["memcheck_active_covering_count"]
+    if restore_stock:
+        msg = tr(
+            "ui.cluster.repair.speaker_selftest_restored_msg",
+            offs_str=offs_str,
+            crc_cnt=crc_cnt,
+            out_path=f": {out_path}" if out_path else "",
+        )
+    else:
+        msg = tr(
+            "ui.cluster.repair.speaker_selftest_disabled_msg",
+            offs_str=offs_str,
+            crc_cnt=crc_cnt,
+            out_path=f": {out_path}" if out_path else "",
+        )
+    screen.note.emit(msg)
+
+
+def repair_dflash_b2000(screen: FpkeScreen, *, clear_all_dtcs: bool = False) -> None:
+    """Clear latched `B2000` slots and repair EEL consistency in the open `DataFlash` dump."""
+    df_bytes, cf_bytes = screen._own_dflash_and_cflash()
+    if df_bytes is None or screen.runner.is_busy:
+        return
+    try:
+        patched_df, rep = screen._repair_b2000_dflash(
+            df_bytes,
+            cf_bytes,
+            clear_all_dtcs=clear_all_dtcs,
+        )
+    except Exception as exc:
+        QMessageBox.warning(
+            screen,
+            tr("ui.cluster.repair.b2000_dflash_repair_error"),
+            str(exc),
+        )
+        return
+    if not rep.get("changed"):
+        screen.note.emit(tr("ui.cluster.repair.b2000_dflash_already_clean"))
+        return
+    ids_txt = ", ".join(rep.get("updated_eel_ids") or [])
+    screen._commit_dflash_bytes(
+        patched_df,
+        tr(
+            "ui.cluster.repair.b2000_dflash_repaired_note",
+            slot_count=len(rep.get("cleared_slots") or []),
+            eel_ids=ids_txt,
+        ),
+    )
+
+
+def run_can_reset_b2000(screen: FpkeScreen) -> None:
+    """Erase non-eraseable `B2000` faults on the connected `17 FPK_E` or `17 Kombi` over CAN (`2E FDFF`)."""
+    if screen.runner.is_busy:
+        return
+    if not screen.require_connection() or not _qt_valid(screen):
+        return
+    if screen._write_blocked():
+        return
+    gen = screen._session_gen
+    port = screen.conn.port
+    iface = screen.conn.interface or "slcan"
+    via_gw = bool(screen.document.via_gateway)
+    gw_br = screen.document.gateway_bridge
+    gw_ch = screen.document.gateway_channel
+    rec_prof = screen.document.recovery_sw_profile
+    is_kombi = screen._is_kombi_mode()
+
+    def task(rep: Any) -> dict[str, Any]:
+        if is_kombi:
+            from contitool.can.kombi import can_kombi_reset_b2000
+
+            return can_kombi_reset_b2000(
+                port,
+                interface=iface,
+                via_gateway=via_gw,
+                keep_open=not via_gw,
+                reporter=rep,
+            )
+        from contitool.can.fpke import can_fpke_reset_b2000
+
+        return can_fpke_reset_b2000(
+            port,
+            interface=iface,
+            via_gateway=via_gw,
+            gateway_bridge=gw_br,
+            gateway_channel=gw_ch,
+            keep_open=not via_gw,
+            sw_profile=rec_prof,
+            reporter=rep,
+        )
+
+    def done(res: dict[str, Any]) -> None:
+        if not (_qt_valid(screen) and screen.document.is_open and screen._session_gen == gen):
+            return
+        summary = str(res.get("summary") or tr("can.fpke.b2000_faults_cleared_verified", count=0))
+        tone = "ok" if res.get("ok", True) else "warn"
+        screen._record_can_dtcs(list(res.get("dtcs") or []))
+        screen._record_can_status(summary, tone)
+        screen.note.emit(summary)
+        screen.refresh()
+
+    screen.runner.run_task(
+        tr("ui.cluster.repair.resetting_b2000_over_can"),
+        task,
+        on_success=lambda res: QTimer.singleShot(0, lambda r=res: done(r)),
+    )

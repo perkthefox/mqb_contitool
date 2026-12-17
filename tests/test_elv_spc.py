@@ -1798,3 +1798,309 @@ def test_spc560d_3q0905861b_file_identity_16k_shadow_flash_and_sealed_ram_diagno
     finally:
         win.close()
         app.processEvents()
+
+
+def test_spc560d_sw0020_3q0905861b_early_boot_ram_k5_recovery_and_virginize(tmp_path: Path) -> None:
+    """Verify SW 0020 (3Q0905861B) 2-chunk Copy 0 (0x400019F1) streaming K_5 recovery + Block 3 CRC-32 trailer check + Virgin."""
+    import time
+    import can
+    from contitool.core.elv import ELV_DEV_MEM_RX_ID, ELV_DEV_MEM_TX_ID, elv_crc32
+
+    custom_seed = bytes.fromhex("3C4D5E6F708192A3B4C5")
+    raw_3q0 = _make_spc560d_full_nvm_64k(
+        seed10=custom_seed,
+        part_number="3Q0905861B",
+        hw_part_number="3Q0905861B",
+        hw_version="H05",
+        sw_version="0020",
+        block0_unencrypted=True,
+    )
+    parsed_true = elv_parse_dflash(raw_3q0, seed10=custom_seed)
+    true_b34 = parsed_true["block34"]
+    true_k5_hex = true_b34["slot_a_hex"]
+    assert len(true_k5_hex) == 32
+
+    # Build a second image whose Block 3 uses real ECU `0x00 * 11` padding (as produced by firmware EEH_Write)
+    b3_zero_pad_pt = (
+        true_b34["vin"].encode("ascii")[:17].ljust(17, b"-")
+        + bytes.fromhex(true_k5_hex)
+        + bytes([true_b34["power_class"], true_b34["config"], true_b34["brand"], true_b34["mode"]])
+        + (b"\x00" * 11)
+    )
+    raw_3q0_zero_pad = elv_spc_update_dflash_records(
+        raw_3q0,
+        {8: b3_zero_pad_pt, 9: b3_zero_pad_pt, 10: b3_zero_pad_pt},
+        seed10=custom_seed,
+    )
+
+    def _slot_104_from_plaintext(pt: bytes, flags: int) -> bytes:
+        crc = elv_crc32(pt + bytes([flags]))
+        return (pt + bytes([flags]) + struct.pack(">I", crc) + b"\xff\xff\xff").ljust(0x68, b"\xff")
+
+    def _raw_onflash_slot_104(dflash_img: bytes, data_id: int) -> bytes:
+        p_img = elv_parse_dflash(dflash_img, seed10=custom_seed)
+        rec = next(r for r in p_img["records"] if r["data_id"] == data_id)
+        roff = int(str(rec["raw64k_offset_hex"]), 16)
+        vlen = int(rec["vlen"])
+        return dflash_img[roff + 8 : roff + 8 + vlen].ljust(0x68, b"\xff")
+
+    b0_slot = _raw_onflash_slot_104(raw_3q0_zero_pad, 1)
+    b2_cipher_slot = _raw_onflash_slot_104(raw_3q0_zero_pad, 5)
+    b3_cipher_slot = _raw_onflash_slot_104(raw_3q0_zero_pad, 8)
+    b30_slot = _raw_onflash_slot_104(raw_3q0_zero_pad, 43)
+    b32_slot = _raw_onflash_slot_104(raw_3q0_zero_pad, 45)
+    noisy_transient_slot = (bytes.fromhex("A55A112233445566778899AABBCCDDEE") * 7)[:0x68]
+
+    def _b3_plaintext_slot(bus_obj: _FakeSpcElvBus, *, pad_byte: int = 0xFF) -> bytes:
+        b34 = bus_obj.parsed["block34"]
+        pt = (
+            b34["vin"].encode("ascii")[:17].ljust(17, b"-")
+            + bytes.fromhex(b34["slot_a_hex"])
+            + bytes([b34["power_class"], b34["config"], b34["brand"], b34["mode"]])
+            + (bytes([pad_byte]) * 11)
+        )
+        return _slot_104_from_plaintext(pt, 0x0B)
+
+    # 1. In-memory multi-reset test (`0x00 * 11` firmware Block 3 padding):
+    #    Before Block 3 plaintext appears, Copy 0 (0x400019F1) exposes erased 0xFF, Block 0, Block 2 ciphertext,
+    #    an unknown transient RAM sample, and Block 3 raw ciphertext; only ONE read per reset sees decrypted Block 3
+    #    before Block 30 / Block 32 overwrite the scratch slots. Offline Block 3 CRC-32 trailer filtering rejects
+    #    the transient sample without false 22 02F9 probes and completes recovery in 2 resets.
+    class _SequentialSw0020SpcBus(_FakeSpcElvBus):
+        def __init__(self) -> None:
+            super().__init__(raw_3q0_zero_pad, seed10=custom_seed)
+            self.stage_queue: list[bytes] = []
+            self.reset_count = 0
+            orig_uds = self._inner._handle_uds
+
+            def _sw0020_uds(req: bytes) -> None:
+                orig_uds(req)
+                if len(req) >= 2 and req[0] == 0x11 and req[1] == 0x02:
+                    self.reset_count += 1
+                    self.boot_window_reads_left = 0
+                    self.stage_queue = [
+                        b"\xff" * 0x68,
+                        b0_slot,
+                        b2_cipher_slot,
+                        noisy_transient_slot,
+                        b3_cipher_slot,
+                        _b3_plaintext_slot(self, pad_byte=0x00),  # single 8-byte read window per reset!
+                        b30_slot,
+                        b32_slot,
+                    ]
+
+            self._inner._handle_uds = _sw0020_uds  # type: ignore[method-assign]
+
+        def _current_eeh_scratch_1a59(self) -> bytes:
+            if self.stage_queue:
+                return self.stage_queue.pop(0)
+            return b32_slot if (self.reset_count % 2 == 0) else b30_slot
+
+    seq_bus = _SequentialSw0020SpcBus()
+    vir_seq = can_elv_virginize(
+        "FAKE0",
+        backup_dir=tmp_path / "sw0020_seq_bkp",
+        bus=seq_bus,
+        reporter=NULL_REPORTER,
+    )
+    assert vir_seq["ok"] is True
+    assert vir_seq["post_status"]["mode"] == 0x01
+    assert vir_seq["virgin_k5_hex"] == true_k5_hex
+    assert seq_bus.reset_count == 2
+    bkp_rep = json.loads((tmp_path / "sw0020_seq_bkp" / "elv_spc_backup_report.json").read_text(encoding="utf-8"))
+    assert bkp_rep["ram_recovery_diag"]["crc_trailer_verified"] is True
+    assert bkp_rep["ram_recovery_diag"]["verify_02f9_mismatch"] is False
+
+    # 2. Wall-clock streaming test (`0xFF * 11` Block 3 padding, composition wrapper without `rx_queue`
+    #    so `_is_in_memory_bus` is False): Block 3 plaintext is ONLY present 13..18.5 ms after `11 02`
+    #    (vanishes long before the old 40 ms V850 sleep), with background 17 Kombi frames interleaved in RX.
+    b3_cipher_ff = _raw_onflash_slot_104(raw_3q0, 8)
+    b30_ff = _raw_onflash_slot_104(raw_3q0, 43)
+    b32_ff = _raw_onflash_slot_104(raw_3q0, 45)
+
+    class _TimedSw0020SpcBus:
+        def __init__(self) -> None:
+            self._spc = _FakeSpcElvBus(raw_3q0, seed10=custom_seed)
+            self.last_reset_t: float | None = None
+            self.polls_since_reset: int = 0
+            orig_uds = self._spc._inner._handle_uds
+
+            def _timed_uds(req: bytes) -> None:
+                orig_uds(req)
+                if len(req) >= 2 and req[0] == 0x11 and req[1] == 0x02:
+                    self._spc.boot_window_reads_left = 0
+                    self.last_reset_t = time.perf_counter()
+                    self.polls_since_reset = 0
+
+            self._spc._inner._handle_uds = _timed_uds  # type: ignore[method-assign]
+
+        def shutdown(self) -> None:
+            self._spc.shutdown()
+
+        def recv(self, timeout: float | None = None) -> object:
+            if self._spc._inner.rx_queue:
+                return self._spc._inner.rx_queue.popleft()
+            if timeout and timeout > 0:
+                time.sleep(min(timeout, 0.0005))
+            return None
+
+        def send(self, msg: object, timeout: float | None = None) -> None:
+            cmsg = msg
+            aid = getattr(cmsg, "arbitration_id")
+            data = bytes(getattr(cmsg, "data"))
+            if (
+                aid == ELV_DEV_MEM_TX_ID
+                and len(data) == 8
+                and data[5:8] == b"42B"
+                and self.last_reset_t is not None
+            ):
+                addr = struct.unpack_from("<I", data, 0)[0]
+                length = data[4]
+                if 1 <= length <= 8 and 0x4000_19F1 <= addr <= 0x4000_1B29 - length:
+                    dt = 0.0048 + self.polls_since_reset * 0.00075
+                    self.polls_since_reset += 1
+                    # 0..10.5 ms: SWT reset + bootloader silence (plus background 17 Kombi chatter)
+                    if dt < 0.0105:
+                        self._spc._inner.rx_queue.append(
+                            can.Message(arbitration_id=0x585, data=b"\x00" * 8, is_extended_id=False)
+                        )
+                        return
+                    slot_off = (addr - 0x4000_19F1) % 0x68
+                    if dt < 0.0130:
+                        slot = b3_cipher_ff
+                    elif dt < 0.0185:
+                        slot = _b3_plaintext_slot(self._spc, pad_byte=0xFF)
+                    elif dt < 0.0260:
+                        slot = b30_ff
+                    else:
+                        slot = b32_ff
+                    # Interleave an unrelated Kombi frame ahead of the 42B reply
+                    self._spc._inner.rx_queue.append(
+                        can.Message(arbitration_id=0x3BE, data=b"\x11\x22\x33\x44", is_extended_id=False)
+                    )
+                    self._spc._inner._enqueue(ELV_DEV_MEM_RX_ID, slot[slot_off : slot_off + length].ljust(8, b"\x00"))
+                    return
+            self._spc.send(cmsg, timeout=timeout)
+
+    timed_bus = _TimedSw0020SpcBus()
+    from contitool.can.elv import ElvCanLink, _read_elv_passport_and_status, _try_recover_block34_from_ram
+
+    unseeded_parsed = elv_parse_dflash(raw_3q0)
+    with ElvCanLink("FAKE0", bus=timed_bus) as link:
+        passport, _st, raw_dids, _ = _read_elv_passport_and_status(link, read_dtcs=False)
+        ram_rec, chk, ram_diag = _try_recover_block34_from_ram(
+            link,
+            passport,
+            raw_dids,
+            parsed=unseeded_parsed,
+            dflash_bytes=raw_3q0,
+            reporter=NULL_REPORTER,
+            allow_reset=True,
+        )
+    assert ram_rec is not None and chk is not None
+    assert chk["verified"] is True and chk["match"] is True
+    assert ram_rec["slot_a_hex"] == true_k5_hex
+    assert ram_rec["addr_hex"] == "0x400019F1"
+    assert ram_diag["recovered"] is True
+    assert ram_diag["crc_trailer_verified"] is True
+
+
+def test_spc560d_k5_filters_ignore_deleted_records_and_copy1_fallback_recovers_k5() -> None:
+    """Verify `_build_spc_k5_filters(None, raw)` extracts active `VALID` (`0xFF000000`) Block 3 trailers (not `DELETED` `0x00000000`) and `Copy 1` (`0x40001A59`) fallback is reachable."""
+    from contitool.can.elv import (
+        ELV_SPC_RAM_BLOCK3_ADDRS,
+        ElvCanLink,
+        _build_spc_k5_filters,
+        _read_elv_passport_and_status,
+        _try_recover_block34_from_ram,
+    )
+    from contitool.core.elv import ELV_DEV_MEM_RX_ID, ELV_DEV_MEM_TX_ID, elv_crc32
+
+    custom_seed = bytes.fromhex("5566778899AABBCCDDEE")
+    raw_init = _make_spc560d_full_nvm_64k(
+        seed10=custom_seed,
+        part_number="3Q0905861B",
+        hw_part_number="3Q0905861B",
+        sw_version="0020",
+        block0_unencrypted=True,
+    )
+    p_init = elv_parse_dflash(raw_init, seed10=custom_seed)
+    old_b34 = p_init["block34"]
+
+    # Append a new active Block 3 (`ELV_SPC_EEE_RECORD_VALID = 0xFF000000`) with a new K_5, marking the old record `DELETED` (`0x00000000`).
+    new_k5 = bytes.fromhex("F1E2D3C4B5A69788796A5B4C3D2E1F00")
+    new_b3_pt = (
+        old_b34["vin"].encode("ascii")[:17].ljust(17, b"-")
+        + new_k5
+        + bytes([old_b34["power_class"], old_b34["config"], old_b34["brand"], old_b34["mode"]])
+        + (b"\xff" * 11)
+    )
+    raw_updated = elv_spc_update_dflash_records(
+        raw_init,
+        {8: new_b3_pt, 9: new_b3_pt, 10: new_b3_pt},
+        seed10=custom_seed,
+    )
+
+    # When `parsed=None`, `_build_spc_k5_filters` must read the `0xFF000000` active record trailer, NEVER the `0x00000000` deleted trailer!
+    _known, _early, _post, b3_trailers = _build_spc_k5_filters(None, raw_updated)
+    assert len(b3_trailers) >= 1
+    expected_new_crc = elv_crc32(new_b3_pt + bytes([b3_trailers[0][0]]))
+    assert any(scrc == expected_new_crc for _fl, scrc in b3_trailers)
+
+    # Now simulate Copy 0 (`0x400019F1`) returning only stale bytes so recovery switches to Copy 1 (`0x40001A59`) after 6 resets!
+    spc_bus = _FakeSpcElvBus(raw_updated, seed10=custom_seed)
+    stale_copy0 = b"\x44" * 0x68
+    b3_copy1_slot = (
+        new_b3_pt + bytes([b3_trailers[0][0]]) + struct.pack(">I", expected_new_crc) + b"\xff\xff\xff"
+    ).ljust(0x68, b"\xff")
+    in_boot = {"active": False}
+    orig_uds = spc_bus._inner._handle_uds
+
+    def _wrapped_uds(payload: bytes) -> None:
+        orig_uds(payload)
+        if payload[:2] == b"\x11\x02":
+            in_boot["active"] = True
+
+    spc_bus._inner._handle_uds = _wrapped_uds  # type: ignore[method-assign]
+    orig_send = spc_bus.send
+
+    def _copy1_only_send(msg: object, timeout: float | None = None) -> None:
+        aid = getattr(msg, "arbitration_id")
+        data = bytes(getattr(msg, "data"))
+        if aid == ELV_DEV_MEM_TX_ID and len(data) == 8 and data[5:8] == b"42B":
+            addr = struct.unpack_from("<I", data, 0)[0]
+            length = data[4]
+            c0 = ELV_SPC_RAM_BLOCK3_ADDRS[0]
+            c1 = ELV_SPC_RAM_BLOCK3_ADDRS[1]
+            if c0 <= addr < c0 + 0x68:
+                off = addr - c0
+                spc_bus._inner._enqueue(ELV_DEV_MEM_RX_ID, stale_copy0[off : off + length].ljust(8, b"\x00"))
+                return
+            if c1 <= addr < c1 + 0x68:
+                off = addr - c1
+                src = b3_copy1_slot if in_boot["active"] else (b"\x77" * 0x68)
+                in_boot["active"] = False
+                spc_bus._inner._enqueue(ELV_DEV_MEM_RX_ID, src[off : off + length].ljust(8, b"\x00"))
+                return
+        orig_send(msg, timeout=timeout)
+
+    spc_bus.send = _copy1_only_send  # type: ignore[method-assign]
+    with ElvCanLink("FAKE0", bus=spc_bus) as link:
+        passport, _st, raw_dids, _ = _read_elv_passport_and_status(link, read_dtcs=False)
+        ram_rec, chk, ram_diag = _try_recover_block34_from_ram(
+            link,
+            passport,
+            raw_dids,
+            parsed=None,
+            dflash_bytes=raw_updated,
+            reporter=NULL_REPORTER,
+            allow_reset=True,
+        )
+    assert ram_rec is not None and chk is not None
+    assert chk["verified"] is True and chk["match"] is True
+    assert ram_rec["slot_a_hex"] == new_k5.hex().upper()
+    assert ram_rec["addr_hex"] == f"0x{ELV_SPC_RAM_BLOCK3_ADDRS[1]:08X}"
+    assert ram_diag["recovered"] is True
+
+
+

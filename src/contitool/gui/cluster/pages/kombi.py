@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QGridLayout, QLabel, QVBoxLayout
 
+from contitool.gui.cluster.pages.memory import add_repair_section
 from contitool.gui.theme import mono_font
 from contitool.gui.widgets.page import Callout, Section, button, status_readout
 from contitool.i18n import tr
@@ -77,6 +78,7 @@ def build_read_page(screen: KombiScreen, lay: QVBoxLayout) -> None:
     sec_full.add_footer(btn_full)
     lay.addWidget(sec_full)
     screen._add_write_section(lay, busy=busy, native_ok=native_ok)
+    add_repair_section(screen, lay, busy=busy, native_ok=native_ok)
 
 
 def build_extra_page(screen: KombiScreen, lay: QVBoxLayout) -> None:

@@ -41,6 +41,8 @@ _SECRET_JSON_KEYS = (
     "ika_cp3",
     "ika_hex",
     "active_ika_hex",
+    "used_current_ika_hex",
+    "new_ika_hex",
     "gfa_hex",
     "new_gfa_hex",
     "gfa_working_hex",
@@ -81,10 +83,14 @@ _SECRET_SESSION_FILENAMES = frozenset({
     "mrr_keys.json",
     "bcm_keys.json",
     "bcm_ffb_backup.json",
+    "bcm_nvm_backup.json",
+    "bcm_nvm_pre_repair.json",
+    "bcm_nvm_pre_write.json",
     "bcm_report.json",
     "bcm_report.txt",
     "elv_backup_report.json",
     "elv_spc_backup_report.json",
+    "elv_spc_report.json",
 })
 
 

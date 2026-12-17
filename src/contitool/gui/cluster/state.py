@@ -35,6 +35,8 @@ class ClusterDocument:
     cflash_dirty: bool = False
     cflash_boot_info: dict[str, Any] | None = None
     cflash_boot_err: str | None = None
+    cflash_speaker_info: dict[str, Any] | None = None
+    cflash_speaker_err: str | None = None
     fbl_key_file: Path | None = None
 
     can_status_msg: str = ""

@@ -55,6 +55,7 @@ MRR_DEV_ADDEND_0192 = 0x11C67  # Bosch Development Session (10 4F) addend on 3Q0
 # ── Component Protection Constants ──────────────────────────────────────────
 MRR_CP_KEY_TYPE_IKA = 0x01
 MRR_CP_KEY_TYPE_GFA = 0x02
+MRR_VIRGIN_IKA = bytes.fromhex("12cd2c891c9b3e92ee36fe7691aee244")
 MRR_VIRGIN_IKA_PT = bytes.fromhex("56765434256789afdbca987523465fba")
 MRR_VIRGIN_IKA_CT = bytes.fromhex("fb1691ce6b50ca63a0fa86836c0fd11f")
 MRR_KS_META_MAGIC = bytes.fromhex("aabbccdd55555555555555")

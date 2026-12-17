@@ -188,6 +188,15 @@ def _add_configuration(dialog: ClusterLearningDialog, cur_learned: int) -> None:
         "GhostBtn",
         slot=dialog.run_start_learning_02f7,
     )
+    dialog.btn_relearn_mode3 = button(
+        tr("ui.cluster.learning_form.1c_relearn_existing_keys_odis_mode3"),
+        "GhostBtn",
+        slot=dialog.run_start_relearn_mode3,
+    )
+    dialog.btn_relearn_mode3.setToolTip(
+        tr("ui.cluster.learning_form.1c_relearn_existing_keys_odis_mode3_tip")
+    )
+    sec_02f7.body.addWidget(dialog.btn_relearn_mode3)
     sec_02f7.add_footer(dialog.btn_prepare_additive, dialog.btn_start_02f7)
     dialog.body.addWidget(sec_02f7)
 

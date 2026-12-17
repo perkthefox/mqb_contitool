@@ -26,6 +26,8 @@ from contitool.can.fpke import (
     open_or_reuse_fpke_link,
 )
 from contitool.core.fpke import (
+    analyze_cluster_speaker_patch,
+    analyze_fpke_b2000_dflash,
     analyze_fpke_cflash_bootloader,
     analyze_fpke_dflash,
     apply_fpke_dflash_edits,
@@ -34,6 +36,7 @@ from contitool.core.fpke import (
     format_fpke_transfer_plan,
     fpke_support_info,
     fpke_verify_s0_s1,
+    repair_fpke_b2000_dflash,
     summarize_fpke_dflash_changes,
     transfer_fpke_donor_to_target,
 )
@@ -210,8 +213,15 @@ class FpkeScreen(UnitScreen):
 
         conn.changed.connect(self._on_conn_or_busy)
         runner.busy_changed.connect(self._on_busy_changed)
-        self._unsub = subscribe_lang_change(lambda _l: self.refresh())
+        self._unsub = subscribe_lang_change(self._on_lang_changed)
         self.destroyed.connect(lambda *_a, u=self._unsub: u())
+        self.refresh()
+
+    def _on_lang_changed(self, _lang: str) -> None:
+        if not _qt_valid(self):
+            return
+        if self.document.cflash_bytes is not None:
+            self._set_cflash_bytes(self.document.cflash_bytes)
         self.refresh()
 
     @property
@@ -285,6 +295,18 @@ class FpkeScreen(UnitScreen):
         if raw is None:
             self.document.cflash_boot_info = None
             self.document.cflash_boot_err = None
+            self.document.cflash_speaker_info = None
+            self.document.cflash_speaker_err = None
+            return
+        try:
+            self.document.cflash_speaker_info = analyze_cluster_speaker_patch(raw)
+            self.document.cflash_speaker_err = None
+        except Exception as exc:
+            self.document.cflash_speaker_info = None
+            self.document.cflash_speaker_err = str(exc)
+        if self._is_kombi_mode():
+            self.document.cflash_boot_info = None
+            self.document.cflash_boot_err = None
             return
         if precomputed_info is not None:
             self.document.cflash_boot_info = precomputed_info
@@ -330,6 +352,18 @@ class FpkeScreen(UnitScreen):
 
     def _analyze_dflash(self, df_bytes: bytes, cf_bytes: bytes | None = None) -> dict[str, Any]:
         return analyze_fpke_dflash(df_bytes, cf_bytes)
+
+    def _analyze_b2000_dflash(self, df_bytes: bytes, cf_bytes: bytes | None = None) -> dict[str, Any]:
+        return analyze_fpke_b2000_dflash(df_bytes, cf_bytes)
+
+    def _repair_b2000_dflash(
+        self,
+        df_bytes: bytes,
+        cf_bytes: bytes | None = None,
+        *,
+        clear_all_dtcs: bool = False,
+    ) -> tuple[bytes, dict[str, Any]]:
+        return repair_fpke_b2000_dflash(df_bytes, cf_bytes, clear_all_dtcs=clear_all_dtcs)
 
     def _apply_dflash_edits(self, df_bytes: bytes, **kwargs: Any) -> bytes:
         return apply_fpke_dflash_edits(df_bytes, **kwargs)
@@ -644,6 +678,10 @@ class FpkeScreen(UnitScreen):
             df_cur, cf_cur = self._own_dflash_and_cflash()
             if df_cur is None or not learned_ids:
                 return
+            was_unmodified = (
+                self.document.orig_dflash_bytes is not None
+                and self.document.working_dflash_bytes == self.document.orig_dflash_bytes
+            )
             padded_ids = list(learned_ids[:8]) + [""] * max(0, 8 - len(learned_ids))
             try:
                 new_df = self._apply_dflash_edits(
@@ -660,6 +698,20 @@ class FpkeScreen(UnitScreen):
                     new_df,
                     tr("ui.fpke.coil_learned_key_list_learned_cnt_keys", learned_cnt=learned_cnt),
                 )
+                if was_unmodified and self.document.working_dflash_bytes == new_df:
+                    old_work = self.document.working_dflash_path
+                    self.document.orig_dflash_bytes = new_df
+                    if (
+                        self.document.orig_dflash_path is not None
+                        and old_work is not None
+                        and old_work != self.document.orig_dflash_path
+                        and old_work.parent.name == "ContiTool_edited"
+                    ):
+                        with contextlib.suppress(OSError):
+                            old_work.unlink()
+                        self.document.working_dflash_path = self.document.orig_dflash_path
+                        self.document.files["dflash"] = self.document.orig_dflash_path
+                    self.refresh()
             except Exception as exc:
                 self.note.emit(
                     tr("ui.fpke.warning_failed_synchronize_learned_key_list_working", exc=exc)
@@ -788,6 +840,18 @@ class FpkeScreen(UnitScreen):
 
     def save_cflash_as(self) -> Path | None:
         return boot.save_cflash_as(self)
+
+    def load_cflash_for_speaker(self, path: Path | None = None) -> None:
+        boot.load_cflash_for_speaker(self, path)
+
+    def apply_cflash_speaker_patch(self, *, restore_stock: bool = False) -> None:
+        boot.apply_cflash_speaker_patch(self, restore_stock=restore_stock)
+
+    def repair_dflash_b2000(self, *, clear_all_dtcs: bool = False) -> None:
+        boot.repair_dflash_b2000(self, clear_all_dtcs=clear_all_dtcs)
+
+    def run_can_reset_b2000(self) -> None:
+        boot.run_can_reset_b2000(self)
 
     # Memory
 

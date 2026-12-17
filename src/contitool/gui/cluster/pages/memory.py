@@ -12,10 +12,11 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QVBoxLayout,
+    QWidget,
 )
 
 from contitool.can.fpke import FPKE_PROFILES
-from contitool.gui.widgets.page import Callout, Section, button, status_readout
+from contitool.gui.widgets.page import Callout, Section, button, divider, group_label, status_readout
 from contitool.i18n import tr
 
 if TYPE_CHECKING:
@@ -88,6 +89,132 @@ def build_read_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
 
     _add_region_list(screen, lay, busy=busy, native_ok=native_ok)
     add_write_section(screen, lay, busy=busy, native_ok=native_ok)
+    add_repair_section(screen, lay, busy=busy, native_ok=native_ok)
+
+
+def add_repair_section(screen: FpkeScreen, lay: QVBoxLayout, *, busy: bool, native_ok: bool) -> None:
+    """Render live CAN / offline DataFlash `B2000` reset and multi-SW CodeFlash / PFlash speaker fault patch controls."""
+    import contextlib
+
+    df_bytes, cf_bytes = screen._own_dflash_and_cflash()
+    b2000_info = None
+    if df_bytes is not None:
+        with contextlib.suppress(Exception):
+            b2000_info = screen._analyze_b2000_dflash(df_bytes, cf_bytes)
+
+    spk_info = screen.document.cflash_speaker_info
+    spk_err = screen.document.cflash_speaker_err
+
+    sec_rep = Section()
+    sec_rep.set_text(
+        tr("ui.cluster.repair.b2000_section_title"),
+        tr("ui.cluster.repair.b2000_section_desc"),
+    )
+
+    if b2000_info is not None:
+        slots = list(b2000_info.get("b2000_slots") or [])
+        if b2000_info.get("needs_repair"):
+            b_badge = status_readout(
+                tr("ui.cluster.repair.b2000_found_badge", count=len(slots)),
+                "warn",
+            )
+        else:
+            b_badge = status_readout(tr("ui.cluster.repair.b2000_clean_badge"), "ok")
+        sec_rep.head.addWidget(b_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    b2_row = QHBoxLayout()
+    b2_row.setSpacing(8)
+    btn_can_b2000 = button(
+        tr("ui.cluster.repair.reset_b2000_can_btn"),
+        "PrimaryBtn" if (b2000_info is None or not b2000_info.get("needs_repair")) else "",
+        slot=screen.run_can_reset_b2000,
+    )
+    btn_can_b2000.setEnabled(not busy and native_ok)
+    btn_df_b2000 = button(
+        tr("ui.cluster.repair.repair_b2000_dflash_btn"),
+        "PrimaryBtn" if (b2000_info is not None and b2000_info.get("needs_repair")) else "",
+        slot=screen.repair_dflash_b2000,
+    )
+    btn_df_b2000.setEnabled(
+        not busy and df_bytes is not None and bool(b2000_info and b2000_info.get("needs_repair"))
+    )
+    b2_row.addWidget(btn_can_b2000)
+    b2_row.addWidget(btn_df_b2000)
+    b2_row.addStretch(1)
+    sec_rep.body.addLayout(b2_row)
+
+    sec_rep.body.addWidget(divider())
+
+    spk_hdr = QHBoxLayout()
+    spk_hdr.setSpacing(10)
+    spk_hdr.addWidget(group_label(tr("ui.cluster.repair.speaker_section_title")), 1)
+    if spk_info is not None:
+        st = str(spk_info.get("state") or "")
+        crc_ok = bool(spk_info.get("memcheck_covering_valid"))
+        if st == "speaker_disabled":
+            s_lbl, s_tone = tr("ui.cluster.repair.speaker_disabled_badge"), ("ok" if crc_ok else "warn")
+        elif st == "stock":
+            s_lbl, s_tone = tr("ui.cluster.repair.speaker_stock_badge"), ("info" if crc_ok else "warn")
+        else:
+            s_lbl, s_tone = tr("ui.cluster.repair.speaker_custom_badge"), "warn"
+    elif spk_err:
+        s_lbl, s_tone = tr("ui.cluster.boot.codeflash_parse_error"), "err"
+    else:
+        s_lbl, s_tone = tr("ui.cluster.boot.codeflash_not_loaded"), "muted"
+    spk_hdr.addWidget(status_readout(s_lbl, s_tone), 0, Qt.AlignmentFlag.AlignVCenter)
+    sec_rep.body.addLayout(spk_hdr)
+
+    if spk_info is not None:
+        offs_txt = ", ".join(spk_info.get("patch_offsets") or [])
+        crc_cnt = int(spk_info.get("memcheck_active_covering_count") or 0)
+        desc_spk = tr(
+            "ui.cluster.repair.speaker_section_loaded_desc",
+            offs=offs_txt,
+            crc_cnt=crc_cnt,
+        )
+    elif spk_err:
+        desc_spk = spk_err
+    else:
+        desc_spk = tr("ui.cluster.repair.speaker_section_desc")
+    lbl_spk_desc = QLabel(desc_spk)
+    lbl_spk_desc.setObjectName("Hint")
+    lbl_spk_desc.setWordWrap(True)
+    sec_rep.body.addWidget(lbl_spk_desc)
+
+    spk_btns: list[QWidget] = []
+    if spk_info is not None:
+        if spk_info.get("state") != "speaker_disabled":
+            btn_dis = button(
+                tr("ui.cluster.repair.disable_speaker_fault_btn"),
+                "PrimaryBtn",
+                slot=lambda: screen.apply_cflash_speaker_patch(restore_stock=False),
+            )
+            btn_dis.setEnabled(not busy)
+            spk_btns.append(btn_dis)
+        if spk_info.get("state") != "stock":
+            btn_rest = button(
+                tr("ui.cluster.repair.restore_speaker_check_btn"),
+                "GhostBtn",
+                slot=lambda: screen.apply_cflash_speaker_patch(restore_stock=True),
+            )
+            btn_rest.setEnabled(not busy)
+            spk_btns.append(btn_rest)
+        btn_save_cf = button(
+            tr("ui.cluster.repair.save_codeflash_btn"),
+            slot=screen.save_cflash_as,
+        )
+        btn_save_cf.setEnabled(not busy)
+        spk_btns.append(btn_save_cf)
+
+    btn_open_cf = button(
+        tr("ui.cluster.repair.open_codeflash_btn"),
+        "GhostBtn" if spk_info is not None else "PrimaryBtn",
+        slot=lambda: screen.load_cflash_for_speaker(),
+    )
+    btn_open_cf.setEnabled(not busy)
+    spk_btns.append(btn_open_cf)
+    sec_rep.add_footer(*spk_btns)
+    screen._secondary_section(lay, "b2000_repair", sec_rep)
 
 
 def add_write_section(screen: FpkeScreen, lay: QVBoxLayout, *, busy: bool, native_ok: bool) -> None:

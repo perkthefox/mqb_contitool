@@ -25,6 +25,7 @@ from contitool.can.fpke import (
     fpke_learn_next_key_on_coil,
     fpke_prepare_additive_coil_learning,
     fpke_start_coil_key_learning,
+    fpke_start_relearn_existing_keys_mode3,
 )
 from contitool.core.fpke import (
     fpke_compute_dealer_key_sync,
@@ -62,6 +63,7 @@ class ClusterLearningDialog(Dialog):
     btn_calc_sync: QPushButton
     btn_prepare_additive: QPushButton
     btn_start_02f7: QPushButton
+    btn_relearn_mode3: QPushButton
     btn_learn_key: QPushButton
     btn_finish_learn: QPushButton
 
@@ -164,6 +166,9 @@ class ClusterLearningDialog(Dialog):
         ):
             if _qt_valid(btn):
                 btn.setEnabled(idle)
+        if hasattr(self, "btn_relearn_mode3") and _qt_valid(self.btn_relearn_mode3):
+            kc_valid = len(self._kc_hex) == 32 and self._kc_hex not in ("00" * 16, "FF" * 16, "AA" * 16)
+            self.btn_relearn_mode3.setEnabled(idle and kc_valid)
         self._update_s01_validation()
 
     def open_sync_calculator(self) -> None:
@@ -537,6 +542,42 @@ class ClusterLearningDialog(Dialog):
             needs_level8=False,
         )
 
+    def run_start_relearn_mode3(self) -> None:
+        if self.runner.is_busy:
+            return
+        target_n = self.spn_target_keys.value()
+        ans = QMessageBox.warning(
+            self,
+            tr("ui.dialog.cluster_learning.relearn_existing_keys_odis_mode3_title"),
+            tr(
+                "ui.dialog.cluster_learning.relearn_existing_keys_odis_mode3_confirm",
+                target_n=target_n,
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes or self.runner.is_busy:
+            return
+
+        def done(res: dict[str, Any]) -> None:
+            if not _qt_valid(self):
+                return
+            self._set_status(str(res.get("summary") or ""), "ok")
+
+        self._run_l8_task(
+            tr("ui.dialog.cluster_learning.opening_odis_mode3_relearn_session"),
+            lambda lnk, rep: fpke_start_relearn_existing_keys_mode3(
+                lnk,
+                kc_hex=self._kc_hex,
+                allowed_keys=target_n,
+                sl7_key=self._fd11_l7_hex or None,
+                expected_fd11_id=self._fd11_id_hex or None,
+                reporter=rep,
+            ),
+            done,
+            needs_level8=False,
+        )
+
     def run_learn_next_key(self) -> None:
         def done(res: dict[str, Any]) -> None:
             if not _qt_valid(self):
@@ -545,7 +586,13 @@ class ClusterLearningDialog(Dialog):
 
         self._run_l8_task(
             tr("ui.dialog.cluster_learning.learning_key_stock_lf_coil_2e_02e1"),
-            lambda lnk, rep: fpke_learn_next_key_on_coil(lnk, param=0x00, reporter=rep),
+            lambda lnk, rep: fpke_learn_next_key_on_coil(
+                lnk,
+                param=0x01,
+                sl7_key=self._fd11_l7_hex or None,
+                expected_fd11_id=self._fd11_id_hex or None,
+                reporter=rep,
+            ),
             done,
             needs_level8=False,
         )
@@ -572,6 +619,7 @@ class ClusterLearningDialog(Dialog):
                     lnk,
                     sync_channel3=sync_ch3,
                     restore_key_flags=self._key_flags,
+                    kc_hex=self._kc_hex,
                     sl7_key=self._fd11_l7_hex or None,
                     expected_fd11_id=self._fd11_id_hex or None,
                     reporter=rep,
@@ -580,6 +628,7 @@ class ClusterLearningDialog(Dialog):
                 lnk,
                 sync_channel3=sync_ch3,
                 restore_key_flags=self._key_flags,
+                kc_hex=self._kc_hex,
                 reporter=rep,
             )
 

@@ -57,12 +57,21 @@ def open_from_files(
 
     if "cflash" in detected and detected["cflash"].is_file():
         with contextlib.suppress(OSError):
-            cf_path = detected["cflash"]
-            cf_raw = cf_path.read_bytes()
-            screen.document.orig_cflash_path = cf_path
-            screen.document.orig_cflash_bytes = cf_raw
-            screen.document.working_cflash_path = cf_path
-            screen.document.cflash_bytes = cf_raw
+            orig_cf_path = detected["cflash"]
+            orig_cf_raw = orig_cf_path.read_bytes()
+            screen.document.orig_cflash_path = orig_cf_path
+            screen.document.orig_cflash_bytes = orig_cf_raw
+            screen.document.working_cflash_path = orig_cf_path
+            cf_raw = orig_cf_raw
+            edit_cf = orig_cf_path.parent / "ContiTool_edited" / orig_cf_path.name
+            if edit_cf.is_file():
+                with contextlib.suppress(OSError):
+                    edit_raw = edit_cf.read_bytes()
+                    if len(edit_raw) >= 0x40000 and len(edit_raw) == len(orig_cf_raw) and edit_raw != orig_cf_raw:
+                        screen.document.working_cflash_path = edit_cf
+                        screen.document.files["cflash"] = edit_cf
+                        cf_raw = edit_raw
+            screen._set_cflash_bytes(cf_raw)
 
     read_session_report(screen.document, detected.get("report"), via_gateway=via_gateway)
 

@@ -29,10 +29,14 @@ from contitool.can import (
     can_backup,
     can_bcm_adapt_ffb,
     can_bcm_adapt_ffb_from_cluster,
+    can_bcm_clear_dtcs,
     can_bcm_read_gfa,
     can_bcm_read_keys,
+    can_bcm_read_nvm_backup,
+    can_bcm_repair_nvm_and_b2000,
     can_bcm_status,
     can_bcm_write_keys,
+    can_bcm_write_nvm_backup,
     can_elv_adapt,
     can_elv_check_bootloader,
     can_elv_clear_dtc,
@@ -1613,6 +1617,54 @@ def cmd_fpke(args: argparse.Namespace) -> int:
             print(tr("cli.main.transfer_plan_saved_out_p", out_p=out_p))
         return 0
 
+    if action == "repair-b2000-dflash":
+        if not args.dflash or not args.output:
+            raise ValueError(tr("cli.main.cluster_repair_b2000_dflash_requires_io"))
+        from contitool.core.fpke import repair_fpke_b2000_dflash
+
+        in_df = clean_user_path(args.dflash).read_bytes()
+        cf_opt = clean_user_path(args.cflash).read_bytes() if args.cflash else None
+        out_df, rep_b2 = repair_fpke_b2000_dflash(in_df, cf_opt)
+        out_p = clean_user_path(args.output)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        tmp_p = out_p.with_name(f".{out_p.name}.tmp")
+        tmp_p.write_bytes(out_df)
+        tmp_p.replace(out_p)
+        print(
+            tr(
+                "cli.main.cluster_b2000_dflash_repair_saved",
+                family="17 FPK_E",
+                out_p=out_p,
+                slot_count=len(rep_b2["cleared_slots"]),
+                eel_ids=", ".join(rep_b2["updated_eel_ids"]) or "none",
+            )
+        )
+        return 0
+
+    if action in ("patch-speaker", "restore-speaker"):
+        if not args.cflash or not args.output:
+            raise ValueError(tr("cli.main.cluster_patch_speaker_requires_cflash_output"))
+        from contitool.core.fpke import apply_cluster_speaker_patch
+
+        in_cf = clean_user_path(args.cflash).read_bytes()
+        out_cf, spk_after = apply_cluster_speaker_patch(in_cf, restore_stock=(action == "restore-speaker"))
+        out_p = clean_user_path(args.output)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        tmp_p = out_p.with_name(f".{out_p.name}.tmp")
+        tmp_p.write_bytes(out_cf)
+        tmp_p.replace(out_p)
+        print(
+            tr(
+                "cli.main.cluster_speaker_patch_saved",
+                family="17 FPK_E",
+                state=spk_after["state"],
+                out_p=out_p,
+                offsets=", ".join(spk_after["patch_offsets"]),
+                crc_count=spk_after["memcheck_active_covering_count"],
+            )
+        )
+        return 0
+
     via_gw = bool(getattr(args, "via_gateway", False))
     allowed_ifaces = (*FPKE_NATIVE_INTERFACES, "dpdu")
     if args.interface not in allowed_ifaces:
@@ -1672,6 +1724,28 @@ def cmd_fpke(args: argparse.Namespace) -> int:
                 f"| Session: {res['session_dir']}"
             )
             return 0
+        if action == "reset-b2000":
+            if not getattr(args, "yes", False):
+                raise ValueError(tr("cli.main.cluster_reset_b2000_requires_yes"))
+            from contitool.can.fpke import can_fpke_reset_b2000
+
+            gw_ch = int(getattr(args, "gateway_channel", 0) or 0)
+            res = can_fpke_reset_b2000(
+                port,
+                interface=args.interface,
+                via_gateway=via_gw,
+                gateway_bridge=via_gw,
+                gateway_channel=gw_ch,
+                keep_open=False,
+                reset_after=not getattr(args, "no_reset", False),
+                sw_profile=getattr(args, "sw_profile", None),
+                frame_delay=args.frame_delay,
+                wake_seconds=args.wake_seconds,
+                reporter=rep,
+            )
+            mark = "✓" if res.get("ok", True) else "⚠"
+            print(f"\n{mark} {res['summary']}")
+            return 0 if res.get("ok", True) else 2
         gw_ch = int(getattr(args, "gateway_channel", 0) or 0)
         do_blank_check = not bool(getattr(args, "no_blank_check", False))
         if args.mode == "report":
@@ -1808,6 +1882,54 @@ def cmd_kombi(args: argparse.Namespace) -> int:
             print(tr("cli.main.transfer_plan_saved_out_p", out_p=out_p))
         return 0
 
+    if action == "repair-b2000-dflash":
+        if not args.dflash or not args.output:
+            raise ValueError(tr("cli.main.cluster_repair_b2000_dflash_requires_io"))
+        from contitool.core.kombi import repair_kombi_b2000_dflash
+
+        in_df = clean_user_path(args.dflash).read_bytes()
+        cf_opt = clean_user_path(args.cflash).read_bytes() if args.cflash else None
+        out_df, rep_b2 = repair_kombi_b2000_dflash(in_df, cf_opt)
+        out_p = clean_user_path(args.output)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        tmp_p = out_p.with_name(f".{out_p.name}.tmp")
+        tmp_p.write_bytes(out_df)
+        tmp_p.replace(out_p)
+        print(
+            tr(
+                "cli.main.cluster_b2000_dflash_repair_saved",
+                family="17 Kombi",
+                out_p=out_p,
+                slot_count=len(rep_b2["cleared_slots"]),
+                eel_ids=", ".join(rep_b2["updated_eel_ids"]) or "none",
+            )
+        )
+        return 0
+
+    if action in ("patch-speaker", "restore-speaker"):
+        if not args.cflash or not args.output:
+            raise ValueError(tr("cli.main.cluster_patch_speaker_requires_cflash_output"))
+        from contitool.core.kombi import apply_cluster_speaker_patch
+
+        in_cf = clean_user_path(args.cflash).read_bytes()
+        out_cf, spk_after = apply_cluster_speaker_patch(in_cf, restore_stock=(action == "restore-speaker"))
+        out_p = clean_user_path(args.output)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        tmp_p = out_p.with_name(f".{out_p.name}.tmp")
+        tmp_p.write_bytes(out_cf)
+        tmp_p.replace(out_p)
+        print(
+            tr(
+                "cli.main.cluster_speaker_patch_saved",
+                family="17 Kombi",
+                state=spk_after["state"],
+                out_p=out_p,
+                offsets=", ".join(spk_after["patch_offsets"]),
+                crc_count=spk_after["memcheck_active_covering_count"],
+            )
+        )
+        return 0
+
     if not args.port and args.interface not in ("j2534", "dpdu", "gs_usb"):
         raise ValueError(
             tr("cli.main.specify_can_adapter_port_via_port_list")
@@ -1854,6 +1976,23 @@ def cmd_kombi(args: argparse.Namespace) -> int:
                 f"| Session: {res['session_dir']}"
             )
             return 0
+        if action == "reset-b2000":
+            if not getattr(args, "yes", False):
+                raise ValueError(tr("cli.main.cluster_reset_b2000_requires_yes"))
+            from contitool.can.kombi import can_kombi_reset_b2000
+
+            res = can_kombi_reset_b2000(
+                port,
+                interface=args.interface,
+                via_gateway=via_gw,
+                keep_open=False,
+                reset_after=not getattr(args, "no_reset", False),
+                wake_seconds=args.wake_seconds,
+                reporter=rep,
+            )
+            mark = "✓" if res.get("ok", True) else "⚠"
+            print(f"\n{mark} {res['summary']}")
+            return 0 if res.get("ok", True) else 2
         sdir = default_session_dir(base_out, "kombi_read")
         res = can_kombi_full_read(
             port,
@@ -1885,13 +2024,17 @@ def cmd_bcm(args: argparse.Namespace) -> int:
     import json
 
     action = args.bcm_action
-    if action in ("write-keys", "adapt-ffb") and not bool(getattr(args, "yes", False)):
+    if action in ("write-keys", "adapt-ffb", "write-nvm", "repair-b2000") and not bool(getattr(args, "yes", False)):
         raise ValueError(
             tr("cli.main.bcm_action_writes_keys_adaptation_09_bcm", action=action)
         )
     if action == "write-keys" and not getattr(args, "current_ika", None):
         raise ValueError(
             tr("cli.main.current_ika_required_bcm_write_keys")
+        )
+    if action == "write-nvm" and not getattr(args, "nvm_input", None):
+        raise ValueError(
+            tr("cli.main.input_required_for_bcm_write_nvm")
         )
     if not args.port and args.interface not in ("j2534", "dpdu", "gs_usb"):
         raise ValueError(
@@ -1995,6 +2138,51 @@ def cmd_bcm(args: argparse.Namespace) -> int:
                 gateway_channel=gw_ch,
                 sw_profile=sw_prof,
                 out_root=bcm_out_root,
+                reporter=rep,
+            )
+        elif action == "read-nvm":
+            res = can_bcm_read_nvm_backup(
+                port,
+                include_xcp_sram=bool(getattr(args, "xcp_sram", False)),
+                interface=args.interface,
+                via_gateway=via_gw,
+                gateway_bridge=via_gw,
+                gateway_channel=gw_ch,
+                sw_profile=sw_prof,
+                out_root=bcm_out_root,
+                reporter=rep,
+            )
+        elif action == "write-nvm":
+            res = can_bcm_write_nvm_backup(
+                port,
+                clean_user_path(args.nvm_input),
+                only_datasets=bool(getattr(args, "datasets_only", False)),
+                skip_ffb_slots=bool(getattr(args, "keep_ffb", False)),
+                hard_reset=not bool(getattr(args, "no_reset", False)),
+                interface=args.interface,
+                via_gateway=via_gw,
+                sw_profile=sw_prof,
+                out_root=bcm_out_root,
+                reporter=rep,
+            )
+        elif action == "repair-b2000":
+            res = can_bcm_repair_nvm_and_b2000(
+                port,
+                rewrite_all_nvm=bool(getattr(args, "all_nvm", False)),
+                reset_cp_counter=bool(getattr(args, "reset_cp_counter", False)),
+                hard_reset=not bool(getattr(args, "no_reset", False)),
+                interface=args.interface,
+                via_gateway=via_gw,
+                sw_profile=sw_prof,
+                out_root=bcm_out_root,
+                reporter=rep,
+            )
+        elif action == "clear-dtc":
+            res = can_bcm_clear_dtcs(
+                port,
+                interface=args.interface,
+                via_gateway=via_gw,
+                sw_profile=sw_prof,
                 reporter=rep,
             )
         elif action == "write-keys":
@@ -3697,6 +3885,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "inspect",
             "read",
             "write-dflash",
+            "reset-b2000",
+            "repair-b2000-dflash",
+            "patch-speaker",
+            "restore-speaker",
             "export-immo",
             "export-mqb-immo",
             "compare-immo",
@@ -3762,6 +3954,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "inspect",
             "read",
             "write-dflash",
+            "reset-b2000",
+            "repair-b2000-dflash",
+            "patch-speaker",
+            "restore-speaker",
             "export-immo",
             "export-mqb-immo",
             "compare-immo",
@@ -3799,8 +3995,49 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     p_bcm.add_argument(
         "bcm_action",
-        choices=("status", "read-gfa", "read-keys", "write-keys", "adapt-ffb"),
+        choices=(
+            "status",
+            "read-gfa",
+            "read-keys",
+            "read-nvm",
+            "write-nvm",
+            "repair-b2000",
+            "clear-dtc",
+            "write-keys",
+            "adapt-ffb",
+        ),
         help=tr("cli.main.action_status_read_gfa_read_keys_write"),
+    )
+    p_bcm.add_argument(
+        "--xcp-sram",
+        action="store_true",
+        help=tr("cli.main.include_xcp_permitted_sram_in_bcm_read_nvm"),
+    )
+    p_bcm.add_argument(
+        "-i",
+        "--input",
+        dest="nvm_input",
+        help=tr("cli.main.path_to_bcm_nvm_backup_json_or_bin"),
+    )
+    p_bcm.add_argument(
+        "--datasets-only",
+        action="store_true",
+        help=tr("cli.main.write_only_14_bcm_parameterization_dataset_nvm"),
+    )
+    p_bcm.add_argument(
+        "--keep-ffb",
+        action="store_true",
+        help=tr("cli.main.skip_ffb_remote_key_nvm_blocks_0x02"),
+    )
+    p_bcm.add_argument(
+        "--all-nvm",
+        action="store_true",
+        help=tr("cli.main.rewrite_all_readable_nvm_blocks_via_3d_12"),
+    )
+    p_bcm.add_argument(
+        "--reset-cp-counter",
+        action="store_true",
+        help=tr("cli.main.reset_bcm_cp_mismatch_counter_nvm_0x62"),
     )
     p_bcm.add_argument("--port", help=tr("cli.main.can_adapter_port_optional_dpdu_j2534"))
     p_bcm.add_argument("--interface", choices=iface_choices, default="slcan")

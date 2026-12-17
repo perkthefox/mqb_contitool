@@ -41,7 +41,19 @@ BCM_FREQUENCIES: dict[int, str] = {
 
 BCM_CP_KEY_TYPE_IKA = 0x01  # UDS 2E 00BE (34-byte payload: C(K) || C(~K) || 01 00)
 BCM_CP_KEY_TYPE_GFA = 0x02  # UDS 2E 00BD (34-byte payload: C(K) || C(~K) || 02 00)
-BCM_VIRGIN_IKA = bytes.fromhex("03020304050607080807060504030201")  # Factory default IKA when DID 0x0440 reports Virgin
+# Fixed 16-byte AES check plaintext `b2` in BCM ROM (`0x00018E30` on SW 0112 / `0x000CE430` on SW 0273); NOT a Virgin IKA.
+BCM_CP_AES_CHECK_PT = bytes.fromhex("03020304050607080807060504030201")
+BCM_VIRGIN_IKA = BCM_CP_AES_CHECK_PT  # Legacy symbol retained only for backward import compatibility
+# Continental 09 BCM (MPC5607B) factory Virgin IKA (16 B) stored in Flash ROM:
+#   SW 0112 (5Q0937084S/AA/N/J/E): 0x000BA1D8
+#   SW 0137 (5Q0937085AC/BD/F/J/M/Q): 0x000BA280
+#   SW 0173 / 0175 / 0212 (5Q0937084BL/CJ/BQ/BC): 0x000FA2D4
+BCM_CONTINENTAL_VIRGIN_IKA = bytes.fromhex("439312a4ef501d705328a64c28c72372")
+VAG_SHARED_VIRGIN_IKA = bytes.fromhex("12cd2c891c9b3e92ee36fe7691aee244")
+BCM_KNOWN_VIRGIN_IKAS: tuple[bytes, ...] = (
+    BCM_CONTINENTAL_VIRGIN_IKA,
+    VAG_SHARED_VIRGIN_IKA,
+)
 
 # NvM block IDs for 23 12 <nvm_id> 00 00 in Development Session (10 4F)
 # Verified against both EA/0511 (`0x1234C..0x12700`, `FUN_000b8e26`/`FUN_000b8eaa`) and DD/0273 NvM descriptor tables:
@@ -52,6 +64,65 @@ BCM_NVM_FFB_SYNC_BASE_ID = 0x0C  # NvM 0x0C..0x12: 7 x 1 B FFB sync status per s
 BCM_NVM_FFB_SERIAL_BASE_ID = 0x13  # NvM 0x13..0x19: 7 x 4 B FFB Serial IDs (BE, EA RAM 0x40005D34, DD RAM 0x40004366)
 BCM_NVM_RF_ADAPT_ID = 0x1C  # 7 B DID 0x0A65 ((byte 0 >> 1) & 3 = RF freq code: 0..3)
 BCM_NVM_CP_MISMATCH_ID = 0x62  # 2 B DID 0x03DE Component Protection mismatch counter
+
+# NvM blocks excluded by UDS 0x23 (`0x0005D4E6`) and UDS 0x3D (`0x0005DAF6`): `(nvm_id - 0xD8) <= 5`
+BCM_NVM_EXCLUDED_23_3D_IDS: frozenset[int] = frozenset(range(0xD8, 0xDE))
+BCM_NVM_FFB_PROTECTED_IDS: frozenset[int] = frozenset({0x02, 0x03, *range(0x05, 0x1A)})
+
+# 15 NvM blocks monitored by cyclic integrity monitor `0x000DC2C0` (ROM table @ `0x0001EE60` on EA/0511);
+# rewriting via `3D 12` invokes `NvM_WriteBlock` (`0x000DC21A` -> `0x000DC186`) to recalculate FEE CRC and clear the RAM latch.
+BCM_B2000_MONITORED_NVM_IDS: tuple[int, ...] = (
+    0x2B,
+    0x2C,
+    0x2D,
+    0x2E,
+    0x31,
+    0x32,
+    0x33,
+    0x34,
+    0x3D,
+    0x3E,
+    0x3F,
+    0x40,
+    0x41,
+    0x42,
+    0x43,
+)
+
+# 14 unique parameterization / lighting / DTC-mask dataset NvM blocks (ROM table @ `0x00017C90` on EA/0511)
+BCM_DATASET_NVM_IDS: tuple[int, ...] = (
+    0x66,
+    0xA1,
+    0xA2,
+    0xA3,
+    0xA4,
+    0xA5,
+    0xA6,
+    0xA7,
+    0xA8,
+    0xAA,
+    0xAC,
+    0xAD,
+    0xB4,
+    0xE2,
+)
+
+BCM_B2000_UDS_DTC_CODES: frozenset[int] = frozenset(
+    {
+        0x03100C,  # B200096
+        0x03110E,  # B200044
+        0x03120E,  # B200045
+        0x03130E,  # B200004
+        0x03160E,  # B200043
+        0x031A0E,  # B200096
+        0x08010C,  # B200096
+        0x08020E,  # B200044
+        0x08040E,  # B200045
+        0x08070E,  # B200043
+        0x08090E,  # B200009
+        0x0B2D0E,  # B200004
+    }
+)
 
 # ────────────────────────────── BCM Firmware Profiles ──────────────────────────────
 
@@ -117,9 +188,9 @@ BCM_PROFILES: dict[str, dict[str, Any]] = {
     # (5Q0937084DH SW 0312: XCP key read OK, #164).
     "dg_0312": {
         "id": "dg_0312",
-        "label": "5Q0 937 084 DG / DH (SW 0312)",
+        "label": "5Q0 937 084 DG / DH / 085 CC (SW 0312)",
         "sw_versions": ("0312",),
-        "part_prefixes": ("5Q0937084DG", "5Q0937084DH"),
+        "part_prefixes": ("5Q0937084DG", "5Q0937084DH", "5Q0937085CC", "5Q0937085BG", "5Q0937086BM"),
         "xcp_tx_id": BCM_XCP_TX_ID,  # flash ID table holds 0x1BFC7600; xcp_connect also probes 0x1BFC6C00
         "xcp_rx_id": BCM_XCP_RX_ID,
         "r13": 0x40008004,
@@ -272,7 +343,17 @@ def bcm_get_profile(profile_id: str) -> dict[str, Any]:
         return {**BCM_PROFILES["ea_0511"], "matched": True}
     if key in ("dd", "cg", "0273", "dd_0273", "5q0937084dd", "5q0937084cg", "5q0937085b"):
         return {**BCM_PROFILES["dd_0273"], "matched": True}
-    if key in ("dg", "dh", "0312", "dg_0312", "5q0937084dg", "5q0937084dh"):
+    if key in (
+        "dg",
+        "dh",
+        "0312",
+        "dg_0312",
+        "5q0937084dg",
+        "5q0937084dh",
+        "5q0937085cc",
+        "5q0937085bg",
+        "5q0937086bm",
+    ):
         return {**BCM_PROFILES["dg_0312"], "matched": True}
     if key in ("bq", "bc", "0212", "bq_0212", "5q0937084bq", "5q0937084bc"):
         return {**BCM_PROFILES["bq_0212"], "matched": True}
@@ -345,9 +426,9 @@ def bcm_detect_profile(
     for prof in BCM_PROFILES.values():
         if sw and sw in prof["sw_versions"]:
             return {**prof, "matched": True}
-    if not sw:
+    if not sw and pn_norm:
         for prof in BCM_PROFILES.values():
-            if pn_norm and pn_norm in prof["part_prefixes"]:
+            if pn_norm in prof["part_prefixes"]:
                 return {**prof, "matched": True}
     return {**BCM_PROFILES["ea_0511"], "matched": False}
 
@@ -1492,3 +1573,92 @@ def bcm_decode_status_dids(
         "slot_mask_synced": slot_mask_synced,
         "ffb_slots": slots,
     }
+
+
+def bcm_is_b2000_or_checksum_dtc(dtc_entry_or_code: dict[str, Any] | int | str) -> bool:
+    """Return True if a BCM DTC entry or 24-bit UDS code is a `B2000xx` internal / NvM checksum fault."""
+    if isinstance(dtc_entry_or_code, dict):
+        disp = str(dtc_entry_or_code.get("display") or "").strip().upper()
+        if disp.startswith("B2000"):
+            return True
+        code_int = dtc_entry_or_code.get("code_int")
+        if isinstance(code_int, int):
+            return code_int in BCM_B2000_UDS_DTC_CODES
+        raw_code = str(dtc_entry_or_code.get("code") or "").strip()
+        if raw_code:
+            return bcm_is_b2000_or_checksum_dtc(raw_code)
+        return False
+    if isinstance(dtc_entry_or_code, int):
+        return dtc_entry_or_code in BCM_B2000_UDS_DTC_CODES
+    txt = str(dtc_entry_or_code or "").strip().upper()
+    if txt.startswith("B2000"):
+        return True
+    cleaned = txt.replace("0X", "")
+    if len(cleaned) == 6 and all(c in "0123456789ABCDEF" for c in cleaned):
+        return int(cleaned, 16) in BCM_B2000_UDS_DTC_CODES
+    return False
+
+
+def bcm_parse_nvm_backup_payload(data: bytes | bytearray | memoryview | str | dict[str, Any]) -> dict[int, bytes]:
+    """Parse a `bcm_nvm_backup.json` mapping or `bcm_nvm_logical.bin` TLV stream (`[id:1B][len_be:2B][payload]`)."""
+    import json
+
+    if isinstance(data, (bytes, bytearray, memoryview)):
+        raw = bytes(data)
+        trimmed = raw.lstrip(b"\xef\xbb\xbf \t\r\n")
+        if trimmed.startswith(b"{"):
+            try:
+                return bcm_parse_nvm_backup_payload(raw.decode("utf-8-sig"))
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+                if raw.startswith(b"\xef\xbb\xbf") or trimmed.startswith((b'{"', b"{\n", b"{\r", b"{ ")):
+                    raise
+        out_bin: dict[int, bytes] = {}
+        off = 0
+        while off < len(raw):
+            if off + 3 > len(raw):
+                raise ValueError(f"Truncated BCM NvM TLV header at byte offset {off}")
+            nvm_id = raw[off]
+            blk_len = int.from_bytes(raw[off + 1 : off + 3], "big")
+            off += 3
+            if off + blk_len > len(raw):
+                raise ValueError(
+                    f"Truncated BCM NvM block 0x{nvm_id:02X} at offset {off}: expected {blk_len} B, have {len(raw) - off} B"
+                )
+            if blk_len > 0x0FFA:
+                raise ValueError(f"BCM NvM block 0x{nvm_id:02X} payload length {blk_len} B exceeds 4090 B UDS 0x3D limit")
+            if 1 <= nvm_id <= 0xFF and nvm_id not in BCM_NVM_EXCLUDED_23_3D_IDS and blk_len > 0:
+                out_bin[nvm_id] = raw[off : off + blk_len]
+            off += blk_len
+        if not out_bin:
+            raise ValueError("BCM NvM TLV binary contains no writable NvM blocks")
+        return out_bin
+
+    raw_str = data.lstrip("\ufeff") if isinstance(data, str) else None
+    obj: Any = json.loads(raw_str) if raw_str is not None else data
+    if not isinstance(obj, dict):
+        raise ValueError("BCM NvM JSON backup must be a JSON object")
+    if "nvm_blocks" in obj:
+        blocks_map = obj.get("nvm_blocks")
+    elif any(k in obj for k in ("ecu_kind", "operation", "timestamp_utc")):
+        raise ValueError("BCM NvM JSON backup does not contain an 'nvm_blocks' mapping")
+    else:
+        blocks_map = obj
+    if not isinstance(blocks_map, dict):
+        raise ValueError("BCM NvM JSON backup does not contain an 'nvm_blocks' mapping")
+    out_json: dict[int, bytes] = {}
+    for raw_k, raw_v in blocks_map.items():
+        k_str = str(raw_k).strip()
+        if k_str in ("passport", "profile_id", "nvm_block_count", "nvm_total_bytes", "xcp_sram_included", "xcp_sram_size", "xcp_sram_readable_bytes"):
+            continue
+        nvm_id = int(k_str, 16) if k_str.lower().startswith("0x") else int(k_str, 10)
+        if not (1 <= nvm_id <= 0xFF) or nvm_id in BCM_NVM_EXCLUDED_23_3D_IDS:
+            continue
+        hex_str = "".join(str(raw_v).split()).replace("0x", "").replace("0X", "")
+        pay_b = bytes.fromhex(hex_str)
+        if len(pay_b) > 0x0FFA:
+            raise ValueError(f"BCM NvM block 0x{nvm_id:02X} payload length {len(pay_b)} B exceeds 4090 B UDS 0x3D limit")
+        if pay_b:
+            out_json[nvm_id] = pay_b
+    if not out_json:
+        raise ValueError("BCM NvM JSON backup contains no writable NvM blocks")
+    return out_json

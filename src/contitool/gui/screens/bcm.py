@@ -30,21 +30,28 @@ from shiboken6 import isValid as _qt_valid
 from contitool.can.bcm import (
     can_bcm_adapt_ffb,
     can_bcm_adapt_ffb_from_cluster,
+    can_bcm_clear_dtcs,
     can_bcm_read_all,
     can_bcm_read_gfa,
     can_bcm_read_keys,
+    can_bcm_read_nvm_backup,
+    can_bcm_repair_nvm_and_b2000,
     can_bcm_status,
     can_bcm_write_keys,
+    can_bcm_write_nvm_backup,
 )
-from contitool.can.ecus import DiscoveredEcu, can_uds_clear_dtc, can_uds_read_dtc
+from contitool.can.ecus import DiscoveredEcu, can_uds_read_dtc
 from contitool.core.bcm import (
+    BCM_DATASET_NVM_IDS,
     BCM_FREQUENCIES,
     BCM_UDS_RX_ID,
     BCM_UDS_TX_ID,
     bcm_derive_k_ffb,
     bcm_detect_profile,
     bcm_extract_cluster_ffb_material,
+    bcm_is_b2000_or_checksum_dtc,
     bcm_merge_cluster_and_bcm_ffb_keys,
+    bcm_parse_nvm_backup_payload,
     bcm_support_info,
 )
 from contitool.core.fpke import is_fpke_dflash
@@ -140,6 +147,91 @@ class BcmReadKeysDialog(Dialog):
         self.finish(ok=self.btn_ok)
 
 
+class BcmRepairNvmDialog(Dialog):
+    """Options dialog for recalculating `09 BCM` FEE NvM CRCs (`UDS 3D 12`) and clearing `B2000xx` (`10 4F` + `14 FF FF FF`)."""
+
+    def __init__(
+        self,
+        *,
+        cp_active: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(
+            parent,
+            tr("ui.bcm.repair_nvm_b2000_title"),
+            tr("ui.bcm.repair_nvm_b2000_subtitle"),
+            width=620,
+        )
+        self.body.setSpacing(8)
+
+        info_box = Callout("info")
+        info_box.label.setText(tr("ui.bcm.repair_nvm_b2000_desc"))
+        self.body.addWidget(info_box)
+
+        self.chk_all_nvm = WrapCheckBox(tr("ui.bcm.repair_all_nvm_chk"))
+        self.chk_all_nvm.setChecked(False)
+        self.body.addWidget(self.chk_all_nvm)
+
+        self.chk_reset_cp = WrapCheckBox(tr("ui.bcm.repair_reset_cp_counter_chk"))
+        self.chk_reset_cp.setChecked(bool(cp_active))
+        self.body.addWidget(self.chk_reset_cp)
+
+        self.chk_hard_reset = WrapCheckBox(tr("ui.bcm.hard_reset_bcm_after_write_uds_11"))
+        self.chk_hard_reset.setChecked(True)
+        self.body.addWidget(self.chk_hard_reset)
+
+        self.btn_ok = button(tr("ui.bcm.repair_nvm_b2000_run_btn"), "PrimaryBtn", slot=self.accept)
+        self.finish(ok=self.btn_ok)
+
+
+class BcmWriteNvmDialog(Dialog):
+    """Options dialog for writing a `bcm_nvm_backup.json` / `bcm_nvm_logical.bin` backup or dataset via `UDS 3D 12`."""
+
+    def __init__(
+        self,
+        file_path: Path,
+        *,
+        block_count: int,
+        dataset_count: int,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(
+            parent,
+            tr("ui.bcm.restore_nvm_3d_12_title"),
+            file_path.name,
+            width=620,
+        )
+        self.body.setSpacing(8)
+
+        info_box = Callout("info")
+        info_box.label.setText(
+            tr(
+                "ui.bcm.restore_nvm_3d_12_summary",
+                block_count=block_count,
+                dataset_count=dataset_count,
+            )
+        )
+        self.body.addWidget(info_box)
+
+        self.chk_only_datasets = WrapCheckBox(
+            tr("ui.bcm.write_nvm_only_datasets_chk", dataset_count=dataset_count)
+        )
+        self.chk_only_datasets.setChecked(False)
+        self.chk_only_datasets.setEnabled(dataset_count > 0)
+        self.body.addWidget(self.chk_only_datasets)
+
+        self.chk_keep_ffb = WrapCheckBox(tr("ui.bcm.write_nvm_keep_ffb_chk"))
+        self.chk_keep_ffb.setChecked(True)
+        self.body.addWidget(self.chk_keep_ffb)
+
+        self.chk_hard_reset = WrapCheckBox(tr("ui.bcm.hard_reset_bcm_after_write_uds_11"))
+        self.chk_hard_reset.setChecked(True)
+        self.body.addWidget(self.chk_hard_reset)
+
+        self.btn_ok = button(tr("ui.bcm.restore_nvm_3d_12_run_btn"), "PrimaryBtn", slot=self.accept)
+        self.finish(ok=self.btn_ok)
+
+
 def _bcm_nav_title(key: str) -> str:
     return {
         "cp_keys": tr("common.component_protection"),
@@ -178,6 +270,7 @@ class BcmScreen(UnitScreen):
         self._profile: dict[str, Any] = bcm_detect_profile()
         self._profile_override: str = ""  # "", "ea_0511", "dd_0273"
         self._ika_hex: str = ""
+        self._ika_virgin: bool = False
         self._gfa_hex: str = ""
         self._gfa_virgin: bool = False
         self._k_ffb_hex: str = ""
@@ -248,6 +341,7 @@ class BcmScreen(UnitScreen):
         self._status = {}
         self._dtcs = None
         self._ika_hex = ""
+        self._ika_virgin = False
         self._gfa_hex = ""
         self._gfa_virgin = False
         self._k_ffb_hex = ""
@@ -493,7 +587,7 @@ class BcmScreen(UnitScreen):
             set_pill(self.nav_rows["cp_keys"].pill, "IKA + GFA", "ok")
         elif self._gfa_hex:
             set_pill(self.nav_rows["cp_keys"].pill, "GFA", "info")
-        elif self._status.get("ika_virgin"):
+        elif self._ika_virgin or self._status.get("ika_virgin"):
             set_pill(self.nav_rows["cp_keys"].pill, tr("common.virgin"), "warn")
         else:
             set_pill(self.nav_rows["cp_keys"].pill, "—", "muted")
@@ -674,12 +768,15 @@ class BcmScreen(UnitScreen):
             tr("ui.bcm.extracts_gfa_ika_keys_bcm_sram_zero"),
         )
         cp_cnt = self._status.get("cp_mismatch_counter")
+        is_ika_virgin = bool(self._ika_virgin or self._status.get("ika_virgin"))
         if self._status.get("cp_active_fault"):
             st_txt, st_tone = tr("ui.bcm.safe_cp_03de_cp_cnt", cp_cnt=cp_cnt), "err"
         elif self._ika_hex and self._gfa_hex:
             st_txt, st_tone = tr("ui.bcm.ika_gfa_read"), "ok"
         elif self._ika_hex and self._gfa_virgin:
             st_txt, st_tone = tr("ui.bcm.virgin_ika_read"), "warn"
+        elif is_ika_virgin and not self._ika_hex:
+            st_txt, st_tone = tr("ui.bcm.virgin_factory"), "warn"
         elif self._gfa_hex:
             st_txt, st_tone = tr("ui.bcm.gfa_read"), "info"
         else:
@@ -690,13 +787,17 @@ class BcmScreen(UnitScreen):
         self.ed_read_ika.setFont(mono_font(12, bold=True))
         self.ed_read_ika.setReadOnly(True)
         self.ed_read_ika.setCursorPosition(0)
-        self.ed_read_ika.setPlaceholderText(tr("ui.bcm.click_read_ika_gfa"))
+        self.ed_read_ika.setPlaceholderText(
+            tr("ui.bcm.ika_virgin_shadow_flash_protected")
+            if is_ika_virgin and not self._ika_hex
+            else tr("ui.bcm.click_read_ika_gfa")
+        )
         btn_cp_ika = copy_button(slot=lambda: self._copy_hex(self.ed_read_ika.text(), "IKA"))
         c_ika, _ = field_box(
             tr("ui.bcm.individual_key_ika_16_b_did_0x00be"),
             self.ed_read_ika,
-            badge_text="16 B" if self._ika_hex else "",
-            badge_tone="ok" if self._ika_hex else "muted",
+            badge_text="16 B" if self._ika_hex else ("VIRGIN" if is_ika_virgin else ""),
+            badge_tone="ok" if self._ika_hex else ("warn" if is_ika_virgin else "muted"),
             trailing=(btn_cp_ika,),
             tip=f"RAM working IKA @ 0x{int(self._profile['ika_working_addr']):08X}",
         )
@@ -755,14 +856,32 @@ class BcmScreen(UnitScreen):
             tr("ui.bcm.standard_odis_container_over_uds_0x70e_0x778"),
         )
 
+        from contitool.core.bcm import BCM_CONTINENTAL_VIRGIN_IKA
+
         cur_ika_val = (self._draft_cur_ika if self._draft_cur_ika is not None else self._ika_hex).upper()
         self.ed_write_cur_ika = QLineEdit(cur_ika_val)
         self.ed_write_cur_ika.setFont(mono_font(12))
-        self.ed_write_cur_ika.setPlaceholderText("32 HEX (16 B)")
+        self.ed_write_cur_ika.setPlaceholderText(
+            tr("ui.bcm.enter_virgin_ika_shadow_or_test_vag")
+            if is_ika_virgin and not self._ika_hex
+            else "32 HEX (16 B)"
+        )
         self.ed_write_cur_ika.textChanged.connect(lambda t: setattr(self, "_draft_cur_ika", t))
+        cur_ika_trailing: tuple[Any, ...] = ()
+        self.btn_fill_vag_virgin_ika: Any = None
+        if is_ika_virgin:
+            btn_vag_virgin = button(
+                tr("ui.bcm.vag_virgin_ika_btn"),
+                "InlineBtn",
+                slot=lambda: self.ed_write_cur_ika.setText(BCM_CONTINENTAL_VIRGIN_IKA.hex().upper()),
+            )
+            btn_vag_virgin.setToolTip(tr("ui.bcm.vag_virgin_ika_btn_tip"))
+            self.btn_fill_vag_virgin_ika = btn_vag_virgin
+            cur_ika_trailing = (btn_vag_virgin,)
         c_cur, b_cur = field_box(
             tr("ui.bcm.current_bcm_ika_encrypts_container"),
             self.ed_write_cur_ika,
+            trailing=cur_ika_trailing,
             tip=tr("ui.bcm.current_working_ika_bcm_used_authenticate_2e"),
         )
         self._bind_hex_validator(self.ed_write_cur_ika, b_cur, 16, allow_empty=False)
@@ -817,18 +936,28 @@ class BcmScreen(UnitScreen):
         self.chk_write_reset.toggled.connect(lambda v: setattr(self, "_draft_write_reset", bool(v)))
         sec_write.body.addWidget(self.chk_write_reset)
 
-        note = Callout("info")
+        note = Callout("warn" if is_ika_virgin else "info")
         note.label.setText(
-            tr("ui.bcm.writing_new_ika_00be_clears_gfa_write")
+            tr("ui.bcm.virgin_bcm_write_both_00be_00bd_callout")
+            if is_ika_virgin
+            else tr("ui.bcm.writing_new_ika_00be_clears_gfa_write")
         )
         sec_write.body.addWidget(note)
 
-        btn_wr_gfa = button(tr("common.write_gfa_00bd"), "PrimaryBtn", slot=lambda: self.action_write_keys(include_ika=False))
-        btn_wr_both = button(tr("common.write_ika_gfa_00be_00bd"), slot=lambda: self.action_write_keys(include_ika=True))
-        for b in (btn_wr_gfa, btn_wr_both):
+        self.btn_write_gfa = button(
+            tr("common.write_gfa_00bd"),
+            "" if is_ika_virgin else "PrimaryBtn",
+            slot=lambda: self.action_write_keys(include_ika=False),
+        )
+        self.btn_write_both = button(
+            tr("common.write_ika_gfa_00be_00bd"),
+            "PrimaryBtn" if is_ika_virgin else "",
+            slot=lambda: self.action_write_keys(include_ika=True),
+        )
+        for b in (self.btn_write_gfa, self.btn_write_both):
             b.setEnabled(not busy)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
-        sec_write.add_footer(btn_wr_gfa, btn_wr_both)
+        sec_write.add_footer(self.btn_write_gfa, self.btn_write_both)
         self._secondary_section(lay, "write", sec_write)
 
     # ────────────────────────────── Page 2: FFB Remote Keys (WFS Ch 3) ──────────────────────────────
@@ -1151,9 +1280,13 @@ class BcmScreen(UnitScreen):
             sec_st.body.addWidget(strip)
 
         btn_poll = button(tr("ui.bcm.poll_09_bcm_status"), "PrimaryBtn", slot=self.action_read_status)
-        btn_poll.setEnabled(not busy)
-        btn_poll.setCursor(Qt.CursorShape.PointingHandCursor)
-        sec_st.add_footer(btn_poll)
+        btn_nvm = button(tr("ui.bcm.backup_nvm_23_12"), "GhostBtn", slot=self.action_backup_nvm)
+        btn_restore_nvm = button(tr("ui.bcm.restore_nvm_3d_12"), "GhostBtn", slot=self.action_restore_nvm)
+        btn_repair_nvm = button(tr("ui.bcm.repair_nvm_b2000_btn"), "GhostBtn", slot=self.action_repair_b2000)
+        for b in (btn_poll, btn_nvm, btn_restore_nvm, btn_repair_nvm):
+            b.setEnabled(not busy)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+        sec_st.add_footer(btn_poll, btn_nvm, btn_restore_nvm, btn_repair_nvm)
         lay.addWidget(sec_st)
 
         # Learned FFB slots from NvM 0x05..0x19
@@ -1210,6 +1343,7 @@ class BcmScreen(UnitScreen):
             tr("ui.bcm.09_bcm_fault_codes_uds_19_02"),
             tr("ui.bcm.decoded_via_odis_bv_centrelectuds_including"),
         )
+        has_b2000 = any(bcm_is_b2000_or_checksum_dtc(d) for d in (self._dtcs or []))
         if self._dtcs is None:
             lbl = QLabel(tr("ui.bcm.fault_codes_have_not_been_read_yet"))
             lbl.setObjectName("Hint")
@@ -1221,17 +1355,25 @@ class BcmScreen(UnitScreen):
             sec.body.addWidget(lbl)
         else:
             sec.head.addWidget(fault_summary(self._dtcs))
-
+            if has_b2000:
+                b2000_box = Callout("warn")
+                b2000_box.label.setText(tr("ui.bcm.b2000_detected_callout"))
+                sec.body.addWidget(b2000_box)
             sec.body.addWidget(
                 fault_table(self._dtcs, "bcm")
             )
 
         btn_rd = button(tr("common.read_fault_codes"), "PrimaryBtn", slot=self.action_read_dtc)
+        btn_rep = button(
+            tr("ui.bcm.repair_nvm_b2000_btn"),
+            "PrimaryBtn" if has_b2000 else "GhostBtn",
+            slot=self.action_repair_b2000,
+        )
         btn_cl = button(tr("common.clear_fault_codes"), "DangerBtn", slot=self.action_clear_dtc)
-        for b in (btn_rd, btn_cl):
+        for b in (btn_rd, btn_rep, btn_cl):
             b.setEnabled(not busy)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
-        sec.add_footer(btn_rd, btn_cl)
+        sec.add_footer(btn_rd, btn_rep, btn_cl)
         lay.addWidget(sec)
 
     # ────────────────────────────── Cluster Material Sync ──────────────────────────────
@@ -1519,10 +1661,20 @@ class BcmScreen(UnitScreen):
             self._profile = res["profile"]
         if isinstance(res.get("dtcs"), list):
             self._dtcs = list(res["dtcs"])
+        def _as_virgin_flag(val: Any) -> bool:
+            if isinstance(val, str):
+                return val.strip().lower() in ("true", "1", "yes")
+            return bool(val)
+
+        self._ika_virgin = _as_virgin_flag(res.get("ika_virgin")) or _as_virgin_flag(self._status.get("ika_virgin"))
         if res.get("ika_hex"):
             self._ika_hex = str(res["ika_hex"])
             self._draft_cur_ika = self._ika_hex.upper()
-        self._gfa_virgin = bool(res.get("gfa_virgin"))
+        elif self._ika_virgin:
+            self._ika_hex = ""
+            if self._draft_cur_ika == "03020304050607080807060504030201":
+                self._draft_cur_ika = None
+        self._gfa_virgin = _as_virgin_flag(res.get("gfa_virgin"))
         if res.get("gfa_working_hex"):
             self._gfa_hex = str(res["gfa_working_hex"])
             if self._draft_new_gfa is None:
@@ -1564,6 +1716,144 @@ class BcmScreen(UnitScreen):
             on_success=lambda res, g=gen: self._on_status_read(res, expected_gen=g),
         )
 
+    def action_backup_nvm(self) -> None:
+        if self.runner.is_busy or not ensure_ready(self.conn, self):
+            return
+        port, iface = self.conn.port, self.conn.interface
+        out_root = self.conn.out_dir
+        sw_prof = self._selected_sw_profile()
+        via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
+        want_xcp = bool(
+            not via_gw
+            and (iface or "slcan") not in ("j2534", "dpdu")
+            and bool(self._profile.get("matched", True))
+        )
+        gen = self._session_gen
+        self.runner.run_task(
+            tr("ui.bcm.backing_up_09_bcm_nvm_23_12"),
+            lambda rep: can_bcm_read_nvm_backup(
+                port,
+                include_xcp_sram=want_xcp,
+                interface=iface,
+                via_gateway=via_gw,
+                gateway_bridge=gw_br,
+                gateway_channel=gw_ch,
+                sw_profile=sw_prof,
+                out_root=out_root,
+                reporter=rep,
+            ),
+            on_success=lambda res, g=gen: self._on_status_read(res, expected_gen=g),
+        )
+
+    def action_restore_nvm(self) -> None:
+        if self.runner.is_busy or not ensure_ready(self.conn, self):
+            return
+        path_str, _ = QFileDialog.getOpenFileName(
+            self,
+            tr("ui.bcm.select_bcm_nvm_backup_file"),
+            str(self.conn.out_dir),
+            "BCM NvM Backup (*.json *.bin);;All files (*)",
+        )
+        if not path_str:
+            return
+        file_path = Path(path_str)
+        try:
+            parsed = bcm_parse_nvm_backup_payload(file_path.read_bytes())
+        except Exception as exc:
+            QMessageBox.warning(
+                self,
+                tr("ui.bcm.invalid_bcm_nvm_backup_title"),
+                str(exc),
+            )
+            return
+        ds_set = frozenset(BCM_DATASET_NVM_IDS)
+        ds_count = sum(1 for nid in parsed if nid in ds_set)
+        dlg = BcmWriteNvmDialog(
+            file_path,
+            block_count=len(parsed),
+            dataset_count=ds_count,
+            parent=self,
+        )
+        if not run_dialog(dlg) or self.runner.is_busy:
+            return
+        only_ds = dlg.chk_only_datasets.isChecked()
+        keep_ffb = dlg.chk_keep_ffb.isChecked()
+        do_reset = dlg.chk_hard_reset.isChecked()
+        port, iface = self.conn.port, self.conn.interface
+        out_root = self.conn.out_dir
+        sw_prof = self._selected_sw_profile()
+        via_gw = self._via_gateway
+        gen = self._session_gen
+        self.runner.run_task(
+            tr("ui.bcm.writing_09_bcm_nvm_3d_12"),
+            lambda rep: can_bcm_write_nvm_backup(
+                port,
+                file_path,
+                only_datasets=only_ds,
+                skip_ffb_slots=keep_ffb,
+                hard_reset=do_reset,
+                interface=iface,
+                via_gateway=via_gw,
+                sw_profile=sw_prof,
+                out_root=out_root,
+                reporter=rep,
+            ),
+            on_success=lambda res, g=gen: self._on_nvm_repair_or_write_done(res, expected_gen=g),
+        )
+
+    def action_repair_b2000(self) -> None:
+        if self.runner.is_busy or not ensure_ready(self.conn, self):
+            return
+        dlg = BcmRepairNvmDialog(
+            cp_active=bool(self._status.get("cp_active_fault")),
+            parent=self,
+        )
+        if not run_dialog(dlg) or self.runner.is_busy:
+            return
+        all_nvm = dlg.chk_all_nvm.isChecked()
+        reset_cp = dlg.chk_reset_cp.isChecked()
+        do_reset = dlg.chk_hard_reset.isChecked()
+        port, iface = self.conn.port, self.conn.interface
+        out_root = self.conn.out_dir
+        sw_prof = self._selected_sw_profile()
+        via_gw = self._via_gateway
+        gen = self._session_gen
+        self.runner.run_task(
+            tr("ui.bcm.repairing_09_bcm_nvm_and_b2000"),
+            lambda rep: can_bcm_repair_nvm_and_b2000(
+                port,
+                rewrite_all_nvm=all_nvm,
+                reset_cp_counter=reset_cp,
+                hard_reset=do_reset,
+                interface=iface,
+                via_gateway=via_gw,
+                sw_profile=sw_prof,
+                out_root=out_root,
+                reporter=rep,
+            ),
+            on_success=lambda res, g=gen: self._on_nvm_repair_or_write_done(res, expected_gen=g),
+        )
+
+    def _on_nvm_repair_or_write_done(self, res: dict[str, Any], *, expected_gen: int | None = None) -> None:
+        if not self._callback_valid(expected_gen):
+            return
+        if isinstance(res.get("passport"), dict):
+            self._passport.update(res["passport"])
+        st = res.get("status_after") if isinstance(res.get("status_after"), dict) else res.get("status")
+        if isinstance(st, dict):
+            self._status = st
+            self._ika_virgin = bool(self._status.get("ika_virgin"))
+            if self._status.get("rf_0a65_hex") and "freq_code" in self._status and not self._ffb_drafts_dirty:
+                self._draft_ffb_freq = int(self._status["freq_code"])
+        if isinstance(res.get("profile"), dict):
+            self._profile = res["profile"]
+        if isinstance(res.get("dtcs_after"), list):
+            self._dtcs = list(res["dtcs_after"])
+        self._sync_ffb_drafts_from_state()
+        self._record_session_report(res)
+        self.refresh()
+        self.changed.emit()
+
     def _on_status_read(self, res: dict[str, Any], *, expected_gen: int | None = None) -> None:
         if not self._callback_valid(expected_gen):
             return
@@ -1571,6 +1861,7 @@ class BcmScreen(UnitScreen):
             self._passport.update(res["passport"])
         if isinstance(res.get("status"), dict):
             self._status = res["status"]
+            self._ika_virgin = bool(self._status.get("ika_virgin"))
             if self._status.get("rf_0a65_hex") and "freq_code" in self._status and not self._ffb_drafts_dirty:
                 self._draft_ffb_freq = int(self._status["freq_code"])
         if isinstance(res.get("profile"), dict):
@@ -1641,14 +1932,25 @@ class BcmScreen(UnitScreen):
             self._passport.update(res["passport"])
         if isinstance(res.get("status"), dict):
             self._status = res["status"]
+            self._ika_virgin = bool(self._status.get("ika_virgin"))
             if self._status.get("rf_0a65_hex") and "freq_code" in self._status and not self._ffb_drafts_dirty:
                 self._draft_ffb_freq = int(self._status["freq_code"])
         if isinstance(res.get("profile"), dict):
             self._profile = res["profile"]
+        def _as_virgin_flag(val: Any) -> bool:
+            if isinstance(val, str):
+                return val.strip().lower() in ("true", "1", "yes")
+            return bool(val)
+
+        self._ika_virgin = _as_virgin_flag(res.get("ika_virgin")) or _as_virgin_flag(self._status.get("ika_virgin"))
         if res.get("ika_hex"):
             self._ika_hex = str(res["ika_hex"])
             self._draft_cur_ika = self._ika_hex.upper()
-        self._gfa_virgin = bool(res.get("gfa_virgin"))
+        elif self._ika_virgin:
+            self._ika_hex = ""
+            if self._draft_cur_ika == "03020304050607080807060504030201":
+                self._draft_cur_ika = None
+        self._gfa_virgin = _as_virgin_flag(res.get("gfa_virgin"))
         if res.get("gfa_working_hex"):
             self._gfa_hex = str(res["gfa_working_hex"])
             if self._draft_new_gfa is None:
@@ -1731,6 +2033,13 @@ class BcmScreen(UnitScreen):
                 tr("ui.bcm.current_ika_must_contain_exactly_32_hex"),
             )
             return
+        if not include_ika and (self._ika_virgin or self._status.get("ika_virgin")):
+            QMessageBox.warning(
+                self,
+                "ContiTool",
+                tr("can.bcm.virgin_bcm_requires_00be_before_00bd"),
+            )
+            return
         if include_ika:
             if not new_ika_raw:
                 QMessageBox.warning(
@@ -1811,6 +2120,8 @@ class BcmScreen(UnitScreen):
     def _on_keys_written(self, res: dict[str, Any], *, expected_gen: int | None = None) -> None:
         if not self._callback_valid(expected_gen):
             return
+        prev_ffb_slots = self._status.get("ffb_slots") if isinstance(self._status, dict) else None
+        prev_ffb_count = self._status.get("ffb_learned_count") if isinstance(self._status, dict) else None
         if res.get("active_ika_hex"):
             self._ika_hex = str(res["active_ika_hex"])
             self._draft_cur_ika = self._ika_hex.upper()
@@ -1819,7 +2130,22 @@ class BcmScreen(UnitScreen):
             self._draft_new_gfa = self._gfa_hex.upper()
             self._draft_ffb_gfa = self._gfa_hex.upper()
         if isinstance(res.get("status_after"), dict):
-            self._status = res["status_after"]
+            new_st = dict(res["status_after"])
+            if not new_st.get("ffb_slots") and prev_ffb_slots:
+                new_st["ffb_slots"] = prev_ffb_slots
+                if new_st.get("ffb_learned_count") is None and prev_ffb_count is not None:
+                    new_st["ffb_learned_count"] = prev_ffb_count
+            self._status = new_st
+        if res.get("ika_written"):
+            self._ika_virgin = False
+            if isinstance(self._status, dict) and self._status.get("ika_virgin"):
+                self._status["ika_virgin"] = False
+        elif isinstance(self._status, dict) and "ika_virgin" in self._status and self._status["ika_virgin"] is not None:
+            self._ika_virgin = bool(self._status["ika_virgin"])
+        if res.get("gfa_written"):
+            self._gfa_virgin = False
+        elif res.get("ika_written"):
+            self._gfa_virgin = True
         self._record_session_report(res)
         self.refresh()
         self.changed.emit()
@@ -2145,20 +2471,19 @@ class BcmScreen(UnitScreen):
         if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
         port, iface = self.conn.port, self.conn.interface
+        sw_prof = self._selected_sw_profile()
         via_gw = self._via_gateway
         gen = self._session_gen
         self.runner.run_task(
             tr("ui.bcm.clearing_09_bcm_fault_codes_14_ff"),
-            lambda rep: can_uds_clear_dtc(
+            lambda rep: can_bcm_clear_dtcs(
                 port,
-                tx_id=BCM_UDS_TX_ID,
-                rx_id=BCM_UDS_RX_ID,
-                ecu_kind="bcm",
                 via_gateway=via_gw,
+                sw_profile=sw_prof,
                 interface=iface,
                 reporter=rep,
             ),
-            on_success=lambda _r, g=gen: self._on_dtc_read({"dtcs": []}, expected_gen=g),
+            on_success=lambda res, g=gen: self._on_dtc_read(res, expected_gen=g),
         )
 
     def _on_dtc_read(self, res: dict[str, Any], *, expected_gen: int | None = None) -> None:

@@ -1650,6 +1650,10 @@ def elv_spc_update_dflash_records(
     if act_blk["free_bytes"] >= len(encoded_updates):
         write_off = act_idx * ELV_SPC_DFLASH_BLOCK_SIZE + int(act_blk["blank_offset"])
         out[write_off : write_off + len(encoded_updates)] = encoded_updates
+        for did in new_payloads:
+            old_rec = active.get(did)
+            if old_rec is not None:
+                struct.pack_into(">I", out, int(old_rec["file_offset"]), ELV_SPC_EEE_RECORD_DELETED)
         return bytes(out)
 
     next_idx = (act_idx + 1) % ELV_SPC_DFLASH_BLOCK_COUNT
@@ -1658,6 +1662,10 @@ def elv_spc_update_dflash_records(
         out[next_idx * ELV_SPC_DFLASH_BLOCK_SIZE : (next_idx + 1) * ELV_SPC_DFLASH_BLOCK_SIZE] = (
             _format_spc_active_block(next_ec, encoded_updates)
         )
+        for did in new_payloads:
+            old_rec = active.get(did)
+            if old_rec is not None and old_rec["block"] != next_idx:
+                struct.pack_into(">I", out, int(old_rec["file_offset"]), ELV_SPC_EEE_RECORD_DELETED)
         return bytes(out)
 
     older_idx = ring["scan_order"][0]
@@ -1670,6 +1678,10 @@ def elv_spc_update_dflash_records(
     out[next_idx * ELV_SPC_DFLASH_BLOCK_SIZE : (next_idx + 1) * ELV_SPC_DFLASH_BLOCK_SIZE] = _format_spc_active_block(
         next_ec, swap_blob
     )
+    for did in new_payloads:
+        old_rec = active.get(did)
+        if old_rec is not None and old_rec["block"] not in (older_idx, next_idx):
+            struct.pack_into(">I", out, int(old_rec["file_offset"]), ELV_SPC_EEE_RECORD_DELETED)
     older_ec = parsed_blocks[older_idx]["erase_cycles"]
     out[older_idx * ELV_SPC_DFLASH_BLOCK_SIZE : (older_idx + 1) * ELV_SPC_DFLASH_BLOCK_SIZE] = _format_spc_blank_block(
         1 if older_ec is None else older_ec + 1

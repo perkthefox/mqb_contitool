@@ -816,14 +816,25 @@ class MrrCanLink(J533CanLink):
         unlocked = False
         used_addend = gate_login
         last_nrc_35: UdsNegativeResponse | None = None
+        primary_sa_err: Exception | None = None
         last_err: Exception | None = None
         entered_4f = False
+        is_eng_sw = live_sw.startswith("X")
 
-        for session_id, addend in ((0x03, gate_login), (0x4F, MRR_DEV_ADDEND_0192)):
-            if session_id == 0x4F and last_nrc_35 is not None and (live_sw != "0192" or gate_login != MRR_LOGIN_XCP_GATE):
+        sa_attempts: list[tuple[int, int]] = [(0x03, gate_login)]
+        if is_eng_sw:
+            for alt_addend in (MRR_LOGIN_XCP_GATE_VW372, MRR_LOGIN_XCP_GATE, MRR_DEV_ADDEND_0192):
+                if (0x03, alt_addend) not in sa_attempts:
+                    sa_attempts.append((0x03, alt_addend))
+        sa_attempts.append((0x4F, MRR_DEV_ADDEND_0192))
+
+        for session_id, addend in sa_attempts:
+            if session_id == 0x4F and last_nrc_35 is not None and not is_eng_sw and (
+                live_sw != "0192" or gate_login != MRR_LOGIN_XCP_GATE
+            ):
                 break
             try:
-                if session_id != 0x03:
+                if session_id != 0x03 and not entered_4f:
                     self.request_uds(bytes([0x10, session_id]), 0x50, timeout=1.2)
                     entered_4f = True
                 seed_resp = self.request_uds(b"\x27\x03", 0x67, timeout=1.2)
@@ -839,6 +850,8 @@ class MrrCanLink(J533CanLink):
                     used_addend = addend
                     break
             except UdsNegativeResponse as exc:
+                if session_id == 0x03 or primary_sa_err is None:
+                    primary_sa_err = exc
                 last_err = exc
                 if exc.nrc in (0x36, 0x37):
                     if entered_4f:
@@ -857,22 +870,36 @@ class MrrCanLink(J533CanLink):
                     continue
                 continue
             except (*TRANSPORT_ERRORS, UnexpectedUdsResponse) as exc:
+                if session_id == 0x03 or primary_sa_err is None:
+                    primary_sa_err = exc
                 last_err = exc
                 continue
 
         if entered_4f and not unlocked:
             with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
                 self.request_uds(b"\x10\x03", 0x50, timeout=1.2)
+            entered_4f = False
 
-        if not unlocked:
+        # Engineering `X...` firmwares (e.g. 5Q0907572M SW X720, #373) may reject `27 03` / `10 4F` with NRC 0x12/0x22/0x7F
+        # while allowing `2E 0902 08` directly in `10 03`. Try writing `0x0902` on `X...` before aborting on missing SA.
+        allow_unauthenticated_0902_probe = bool(
+            is_eng_sw
+            and not unlocked
+            and last_nrc_35 is None
+            and isinstance(primary_sa_err, UdsNegativeResponse)
+            and primary_sa_err.nrc in (0x11, 0x12, 0x22, 0x7E, 0x7F)
+        )
+
+        if not unlocked and not allow_unauthenticated_0902_probe:
             if last_nrc_35 is not None:
                 raise RuntimeError(
                     tr("can.mrr.13_acc_radar_rejected_securityaccess_key_27")
                 ) from last_nrc_35
-            detail = f": {last_err}" if last_err is not None else ""
+            report_err = primary_sa_err if primary_sa_err is not None else last_err
+            detail = f": {report_err}" if report_err is not None else ""
             raise RuntimeError(
                 tr("can.mrr.failed_unlock_13_acc_radar_securityaccess_27", detail=detail)
-            ) from last_err
+            ) from report_err
 
         orig_0902 = 0x00
         with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
@@ -904,7 +931,8 @@ class MrrCanLink(J533CanLink):
                     self.request_uds(bytes([0x2E, 0x09, 0x02, target_0902]), 0x6E, timeout=1.5)
                     wrote_in_4f = True
                 except UdsNegativeResponse as second_err:
-                    first_write_err = second_err
+                    if second_err.sid == 0x2E:
+                        first_write_err = second_err
                 except (*TRANSPORT_ERRORS, UnexpectedUdsResponse):
                     pass
                 finally:
@@ -913,6 +941,13 @@ class MrrCanLink(J533CanLink):
                             self.request_uds(b"\x10\x03", 0x50, timeout=1.2)
             if not wrote_in_4f:
                 if first_write_err.nrc == 0x31:
+                    asam_u = (self._detected_asam_odx or "").strip().upper()
+                    if gate_login == MRR_LOGIN_XCP_GATE_VW372 or asam_u.startswith(
+                        ("EV_ACCMRRBOSCHVW372", "EV_ACCBOSCHVW372")
+                    ):
+                        raise RuntimeError(
+                            tr("can.mrr.vw372_mrr1plus_rejected_did_0x0902_write")
+                        ) from first_write_err
                     raise RuntimeError(
                         tr("can.mrr.13_acc_radar_rejected_did_0x0902_write")
                     ) from first_write_err
@@ -3103,9 +3138,15 @@ def can_mrr_write_keys(
     if new_ika_bytes is not None and mrr_is_virgin_ika(new_ika_bytes):
         raise ValueError("Refusing to write factory virgin IKA test key to 00BE")
 
+    if isinstance(current_ika, str) and current_ika.strip().lower() in ("virgin", "default", "factory"):
+        from contitool.core.mrr import MRR_VIRGIN_IKA
+
+        current_ika = MRR_VIRGIN_IKA
+
     needs_xcp = current_ika is None
-    if via_gateway and gateway_bridge and not needs_xcp:
-        # Probe DID 0x03DE over pure UDS first: if radar is in CP lockout (>= 0x23), upgrade to J533 bridge to clear it via XCP
+    if via_gateway:
+        # Probe DIDs 0x0440 / 0x03DE over pure UDS first: Virgin radars resolve MRR_VIRGIN_IKA without XCP/RAM-bridge,
+        # whereas CP-locked radars (>= 0x23) upgrade to the J533 bridge when available.
         with _managed_mrr_session(
             port,
             interface=interface,
@@ -3120,7 +3161,12 @@ def can_mrr_write_keys(
         ) as (probe_link, _):
             with contextlib.suppress(Exception):
                 probe_st = probe_link.read_status_dids()
-                if (probe_st.get("cp_counter") or 0) >= 0x23:
+                if current_ika is None and probe_st.get("ika_virgin") is True:
+                    from contitool.core.mrr import MRR_VIRGIN_IKA
+
+                    current_ika = MRR_VIRGIN_IKA
+                    needs_xcp = False
+                if (probe_st.get("cp_counter") or 0) >= 0x23 and gateway_bridge:
                     needs_xcp = True
         if bus is None and interface != "dpdu":
             time.sleep(0.15)
@@ -3143,6 +3189,10 @@ def can_mrr_write_keys(
 
         if current_ika is not None:
             active_ika = _norm_key_16b(current_ika, "current_ika")
+        elif status_before.get("ika_virgin") is True:
+            from contitool.core.mrr import MRR_VIRGIN_IKA
+
+            active_ika = MRR_VIRGIN_IKA
         else:
             sup = mrr_support_info(passport, sw_version=sw_profile or "")
             _require_bosch_mrr_platform(passport, sup)

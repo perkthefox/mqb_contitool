@@ -23,6 +23,7 @@ from contitool.core.kombi import (
     KOMBI_EEL_2210_LOGICAL_SIZE,
     KOMBI_EEL_2220_LOGICAL_SIZE,
     KOMBI_EEL_LOGICAL_SIZE,
+    analyze_kombi_b2000_dflash,
     analyze_kombi_dflash,
     apply_kombi_dflash_edits,
     detect_kombi_files,
@@ -33,6 +34,7 @@ from contitool.core.kombi import (
     kombi_eel_count,
     normalize_kombi_dflash_input,
     plan_kombi_a_to_b_transfer,
+    repair_kombi_b2000_dflash,
     summarize_kombi_dflash_changes,
     transfer_kombi_donor_to_target,
 )
@@ -101,6 +103,18 @@ class KombiScreen(FpkeScreen):
 
     def _analyze_dflash(self, df_bytes: bytes, cf_bytes: bytes | None = None) -> dict[str, Any]:
         return analyze_kombi_dflash(df_bytes, cf_bytes)
+
+    def _analyze_b2000_dflash(self, df_bytes: bytes, cf_bytes: bytes | None = None) -> dict[str, Any]:
+        return analyze_kombi_b2000_dflash(df_bytes, cf_bytes)
+
+    def _repair_b2000_dflash(
+        self,
+        df_bytes: bytes,
+        cf_bytes: bytes | None = None,
+        *,
+        clear_all_dtcs: bool = False,
+    ) -> tuple[bytes, dict[str, Any]]:
+        return repair_kombi_b2000_dflash(df_bytes, cf_bytes, clear_all_dtcs=clear_all_dtcs)
 
     def _apply_dflash_edits(self, df_bytes: bytes, **kwargs: Any) -> bytes:
         return apply_kombi_dflash_edits(df_bytes, **kwargs)
@@ -276,7 +290,13 @@ class KombiScreen(FpkeScreen):
         for kind, label in KOMBI_OPTIONAL_DUMPS:
             p = self.document.files.get(kind)
             if p is not None and p.is_file():
-                self.ledger.addWidget(ledger_row(label, f"{dump_size(p)} ✓", "ok", str(p)))
+                sz_lbl = dump_size(p)
+                if kind == "cflash" and self.document.is_cflash_modified:
+                    self.ledger.addWidget(
+                        ledger_row(label, tr("ui.kombi.sz_lbl_edited", sz_lbl=sz_lbl), "warn", str(p))
+                    )
+                else:
+                    self.ledger.addWidget(ledger_row(label, f"{sz_lbl} ✓", "ok", str(p)))
 
     def _build_read_page(self, lay: QVBoxLayout) -> None:
         kombi_pages.build_read_page(self, lay)

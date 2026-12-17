@@ -34,6 +34,7 @@ from typing import Any
 import zlib
 
 from contitool.core.fpke import (
+    CLUSTER_B2000_SLOT_EEL_IDS,
     EEL_83A_IDS,
     EEL_1703_IDS,
     EEL_MARK,
@@ -47,8 +48,11 @@ from contitool.core.fpke import (
     _clean_ascii,
     _crc32_le_ok,
     _eel_record_bytes,
+    _inspect_eel_0x60_odometer,
     _parse_exact_hex,
     _partner_mac_map,
+    analyze_cluster_speaker_patch,
+    apply_cluster_speaker_patch,
     build_fd11_proof,
     compare_fpke_immo_passports,
     eel_append_records,
@@ -57,6 +61,7 @@ from contitool.core.fpke import (
     eel_read_record_any,
     export_mqb_immo_bin,
     extract_mqb_immo_passport,
+    find_cluster_dem_b2000_events,
     format_fpke_immo_comparison,
     format_wfs5_sync_summary,
     fpke_calculate_s0_s1_from_cs,
@@ -300,7 +305,19 @@ KOMBI_FD11_STAGED_SUBBLOCKS: tuple[tuple[str, bytes, int, int, int], ...] = (
     ("0x006416_slot6_key", bytes.fromhex("2efd110a06"), 20, 0x0064, 0x16),
 )
 
-KOMBI_VERIFIED_SW_VERSIONS: tuple[str, ...] = ("0310", "0312", "2210", "2220", "4191", "6420")
+KOMBI_VERIFIED_SW_VERSIONS: tuple[str, ...] = (
+    "0310",
+    "0312",
+    "2180",
+    "2210",
+    "2220",
+    "3195",
+    "3196",
+    "3197",
+    "4191",
+    "6420",
+    "6422",
+)
 KOMBI_VERIFIED_PART_NUMBERS: tuple[str, ...] = (
     "5NA920740B",
     "5NA920850B",
@@ -317,6 +334,98 @@ KOMBI_VERIFIED_PART_NUMBERS: tuple[str, ...] = (
     "5G1920791",
     "5G1920791A",
     "5G1920791B",
+    "5G1920795A",
+    "5G1920795B",
+    "5NA920791",
+    "5NA920791A",
+    "5NA920791B",
+    "5NA920791C",
+    "3G0920791A",
+    "3G0920791B",
+    "3G0920791C",
+    "3G0920798A",
+    "3V0920941",
+)
+
+# Gen1 12.3" Active Info Display / FPKS (AID12, V850E2 D70F3525/D70F3526 + Fujitsu Jade-D, EV_DashBoardVDDMQBAB)
+_AID12_PART_MIDS: frozenset[str] = frozenset(
+    {
+        "920771",
+        "920791",
+        "920794",
+        "920795",
+        "920798",
+        "920871",
+        "920891",
+        "920894",
+        "920895",
+        "920971",
+        "920981",
+        "920985",
+        "920991",
+        "920995",
+    }
+)
+# Early Gen1 12.3" V850E2 FPKS part numbers that used 920790 / 920890 with EV_DashBoardVDDMQBAB
+# before facelift 10.25" RH850 FPK_E switched to 3G0920790E+, 5NA920790D+, 5G1920790D+ (EV_DashBoardVDDMQBA0).
+_FPKS_790_PART_NUMBERS: frozenset[str] = frozenset(
+    {
+        "3G0920790",
+        "3G0920790A",
+        "3G0920790B",
+        "3G0920790C",
+        "3G0920790D",
+        "3G0920890",
+        "3G0920890A",
+        "3G0920890B",
+        "3G0920890C",
+        "3G0920890D",
+        "5NA920790",
+        "5NA920790A",
+        "5NA920790B",
+        "5NA920790C",
+        "5NA920890",
+        "5NA920890A",
+        "5NA920890B",
+        "5NA920890C",
+        "5G1920790",
+        "5G1920790A",
+        "5G1920790B",
+        "5G1920790C",
+        "5G1920890",
+        "5G1920890A",
+        "5G1920890B",
+        "5G1920890C",
+        "5GG920790",
+        "5GG920790A",
+    }
+)
+# RH850 10.25" FPK_E / 8" FPK Basic middle digits and FPK_E-only SW versions
+_FPKE_ONLY_PART_MIDS: frozenset[str] = frozenset(
+    {"920320", "920340", "920700", "920790", "920800", "920890", "920900"}
+)
+_FPKE_ONLY_SW_VERSIONS: frozenset[str] = frozenset(
+    {
+        "0510",
+        "0610",
+        "0620",
+        "0640",
+        "1651",
+        "1691",
+        "1701",
+        "1703",
+        "1710",
+        "1711",
+        "4192",
+        "4193",
+        "4310",
+        "4320",
+        "5320",
+        "5400",
+        "6170",
+        "6181",
+        "6221",
+    }
 )
 
 
@@ -523,16 +632,24 @@ def get_kombi_sw_profile(
             "secdata_scan_range": KOMBI_0312_SECDATA_SCAN_RANGE,
             "secdata_derived": True,
         }
-    # Verified V850E2 SW 4191 (5G1920895B), SW 4270 (5G1920658, 5E0920951), SW 4291 (8V0920871F),
-    # and SW 6420 (5G1920840A, 5G1920958A) use SA1 delta +0x4E87 (same as SW 2220);
+    # Verified V850E2 AID12 (SW 2180, 3195, 3196, 3197, 4191), SW 4270 (5G1920658, 5E0920951), SW 4291 (8V0920871F),
+    # and SW 642x (5G1920840A, 5G1920958A, 3V0920941) use SA1 delta +0x4E87 (same as SW 2220);
     # automatic +0x4E87 <-> +0xB80B fallback in kombi_extract_sl7_key still covers any exception.
-    default_sa1_delta = KOMBI_2220_SA1_DELTA if sw_norm in ("4191", "4270", "4291", "6420") else KOMBI_SA1_DELTA
+    use_4e87 = sw_norm in ("4191", "4270", "4291", "6420") or sw_norm.startswith(("21", "31", "419", "642"))
+    default_sa1_delta = KOMBI_2220_SA1_DELTA if use_4e87 else KOMBI_SA1_DELTA
     default_staging_addr = KOMBI_RAM_STAGING_ADDR
-    if pn_norm.startswith(("5G1920895", "5G1920985")) or (pn_norm.startswith("5G1920") and sw_norm == "4191"):
+    if (
+        pn_norm.startswith(("5G1920895", "5G1920985"))
+        or sw_norm == "4191"
+        or pn_norm in _FPKS_790_PART_NUMBERS
+        or (len(pn_norm) >= 9 and pn_norm[3:9] in _AID12_PART_MIDS)
+    ):
         default_staging_addr = 0xFEDDC3E0
     elif pn_norm.startswith(("5G1920840", "5G1920940")):
         default_staging_addr = 0xFEDD4AE8
-    elif pn_norm.startswith("5G1920958") and sw_norm == "6420":
+    elif (pn_norm.startswith("5G1920958") and sw_norm == "6420") or (
+        pn_norm.startswith("3V0920") and sw_norm.startswith("642")
+    ):
         default_staging_addr = 0xFEDD5708
     return {
         "sw_profile": "0310",
@@ -592,53 +709,97 @@ def kombi_eel_count(sw_version: str, part_number: str) -> int:
 def is_kombi_ident(ident: list[dict[str, str]] | dict[str, Any] | None) -> bool:
     """True when UDS identification DIDs belong to a Continental V850E2 MQB `17 Kombi VDD` (not `FPK_E`)."""
     vals: dict[str, str] = {}
+    f189_present = False
+    f19e_present = False
     if isinstance(ident, list):
-        vals = {str(item.get("did", "")).upper(): str(item.get("value", "")).strip() for item in ident}
+        for item in ident:
+            if not isinstance(item, dict):
+                continue
+            did_k = str(item.get("did", "") or "").strip().upper().removeprefix("0X")
+            if not did_k:
+                continue
+            raw_v = item.get("value")
+            vals[did_k] = "" if raw_v is None else str(raw_v).strip()
+        f189_present = "F189" in vals
+        f19e_present = "F19E" in vals
     elif isinstance(ident, dict):
+        norm_d = {
+            str(k).strip().upper().removeprefix("0X"): ("" if v is None else str(v).strip())
+            for k, v in ident.items()
+        }
+        f189_present = "SW_VERSION" in norm_d or "F189" in norm_d
+        f19e_present = "ASAM_ODX" in norm_d or "F19E" in norm_d
         vals = {
-            "F187": str(ident.get("part_number") or ident.get("F187") or "").strip(),
-            "F189": str(ident.get("sw_version") or ident.get("F189") or "").strip(),
-            "F191": str(ident.get("hw_part_number") or ident.get("F191") or "").strip(),
-            "F197": str(ident.get("system_name") or ident.get("F197") or "").strip(),
-            "F19E": str(ident.get("asam_odx") or ident.get("F19E") or "").strip(),
-            "F17C": str(ident.get("fazit") or ident.get("F17C") or "").strip(),
+            "F187": norm_d.get("PART_NUMBER") or norm_d.get("F187") or "",
+            "F189": norm_d.get("SW_VERSION") or norm_d.get("F189") or "",
+            "F191": norm_d.get("HW_PART_NUMBER") or norm_d.get("F191") or "",
+            "F197": norm_d.get("SYSTEM_NAME") or norm_d.get("F197") or "",
+            "F19E": norm_d.get("ASAM_ODX") or norm_d.get("F19E") or "",
+            "F17C": norm_d.get("FAZIT") or norm_d.get("F17C") or "",
         }
     if not vals:
         return False
     odx = vals.get("F19E", "").upper()
     sys_name = vals.get("F197", "").upper()
+    fazit = vals.get("F17C", "").upper()
     sw = "".join(vals.get("F189", "").split()).upper()
     part = "".join(vals.get("F187", "").split()).upper()
     hardware = "".join(vals.get("F191", "").split()).upper()
     pn = part or hardware
+    meta_upper = f"{sys_name} {odx} {fazit}"
     if "FPK" in odx or "FPK" in sys_name or "AU27" in odx:
         return False
+    if any(tok in meta_upper for tok in ("VISTEON", "BOSCH", "JCI", "JOHNSON", "MARELLI")):
+        return False
+    if fazit.startswith(("BVX", "MM7", "MM9", "MM-", "WJ3", "JCI")) or sys_name.startswith("FBEN"):
+        return False
+    if sw in _FPKE_ONLY_SW_VERSIONS:
+        return False
+
+    def _is_fpke_only_part(p: str) -> bool:
+        if p.startswith("83A920700"):
+            return True
+        if len(p) < 9 or p[3:9] not in _FPKE_ONLY_PART_MIDS:
+            return False
+        if p in _FPKS_790_PART_NUMBERS and "MQBA0" not in odx:
+            return False
+        return True
+
+    if any(_is_fpke_only_part(p) for p in (part, hardware) if p):
+        return False
+
+    def _is_aid12_or_fpks_part(p: str) -> bool:
+        return p in _FPKS_790_PART_NUMBERS or (len(p) >= 9 and p[3:9] in _AID12_PART_MIDS)
+
+    # Gen1 12.3" Active Info Display / FPKS (AID12: 5G1/5GG/3G0/5NA/3V0 920 790..D/791/794/795/798/890..D/891/895/971/981/985/991/995):
+    # V850E2 D70F3525/D70F3526 units report EV_DashBoardVDDMQBAB + KOMBI and use Kombi SL 7 over UDS 0x714/0x77E.
+    if any(_is_aid12_or_fpks_part(p) for p in (part, hardware) if p):
+        if "MQBA0" in odx:
+            return False
+        if sw.startswith(("05", "06", "16", "17", "4192", "4193", "43", "53", "54", "61", "62")):
+            return False
+        aid_pns = [p for p in (part, hardware) if p and _is_aid12_or_fpks_part(p)]
+        all_verified_aid = bool(aid_pns) and all(p in KOMBI_VERIFIED_PART_NUMBERS for p in aid_pns)
+        if "VDDMQBAB" in odx and sys_name in ("", "KOMBI"):
+            if all_verified_aid and not f189_present:
+                return True
+            return bool(sw)
+        if not odx and not f19e_present and sys_name in ("", "KOMBI"):
+            if all_verified_aid:
+                return bool(sw) or not f189_present
+            if sw in KOMBI_VERIFIED_SW_VERSIONS or sw.startswith(("21", "31", "4191")):
+                return True
+        return False
+
     if pn in KOMBI_VERIFIED_PART_NUMBERS:
         return True
-
-    # This Passat passport shares the 920791 number pattern with FPK_E.
-    # Match the reported identity only. Hardware verification remains independent.
-    if (
-        part == "3G0920791D"
-        and sw == "4191"
-        and odx == "EV_DASHBOARDVDDMQBAB"
-        and hardware in ("", "3G0920791B")
-        and sys_name in ("", "KOMBI")
-    ):
-        return True
-
-    if pn.startswith("83A920700") or (
-        len(pn) >= 9
-        and pn[3:9] in ("920320", "920790", "920791", "920794", "920795", "920890", "920891", "920894", "920895")
-    ):
-        return False
     if pn.startswith(
         ("5NA920740", "5NA920850", "8V0920860", "6P0920740", "5F0920750", "5F0920759", "5E0920861", "5G1920840", "5G1920958")
     ):
         return True
     if "MQBA0" in odx:
         return bool(
-            ("VDD" in odx or vals.get("F17C", "").upper().startswith(("VDD-", "VO3-")))
+            ("VDD" in odx or fazit.startswith(("VDD-", "VO3-")))
             and len(pn) >= 9
             and pn[3:9]
             in (
@@ -653,6 +814,7 @@ def is_kombi_ident(ident: list[dict[str, str]] | dict[str, Any] | None) -> bool:
                 "920850",
                 "920860",
                 "920940",
+                "920941",
                 "920950",
                 "920960",
             )
@@ -845,13 +1007,15 @@ def kombi_eel_layout(
         # while strictly refusing to reshape an RH850 FPK_E pool (`162`/`235` IDs, `ID 1 = 252 B`, `ok_fpke >= ok_kombi`).
         ok_kombi = max(ok_0310, ok_2220)
         id1_ok = 1 not in raw_latest or int.from_bytes(dflash[raw_latest[1][1] : raw_latest[1][1] + 2], "little") <= 64
-        if raw_latest and max(raw_latest) <= 155 and id1_ok and ok_kombi >= 32 and ok_kombi > ok_fpke:
+        if raw_latest and max(raw_latest) <= 155 and id1_ok and ok_kombi > ok_fpke:
             adapted: dict[int, int] = {}
             for ident, (_vb, top, slot_padded) in raw_latest.items():
                 hdr_sz = int.from_bytes(dflash[top : top + 2], "little")
                 if 3 <= hdr_sz <= 512 and (slot_padded is None or ((hdr_sz + 3) & ~3) == slot_padded):
                     adapted[ident] = hdr_sz
-            if len(adapted) >= 80:
+            if len(adapted) >= 80 and (
+                ok_kombi >= 32 or len(adapted) >= 100 or len(adapted) >= int(len(raw_latest) * 0.85)
+            ):
                 for ident, hdr_sz in adapted.items():
                     chosen_ids[ident] = hdr_sz
                 max_present = max(raw_latest)
@@ -1254,12 +1418,12 @@ def is_kombi_dflash(data: bytes) -> bool:
                 hdr_sz = int.from_bytes(data[top : top + 2], "little")
                 if 3 <= hdr_sz <= 512 and (slot_padded is None or ((hdr_sz + 3) & ~3) == slot_padded):
                     hdr_slot_ok += 1
-            return hdr_slot_ok >= 100
+            return hdr_slot_ok >= 80
         return False
     if 4096 <= len(data) < KOMBI_DFLASH_POOL_SIZE:
         try:
             recs = unpack_kombi_logical_eel(data)
-            return len(recs) >= 100 and 0x0063 in recs and 0x0068 in recs
+            return len(recs) >= 80 and 0x0063 in recs and 0x0068 in recs
         except Exception:
             return False
     return False
@@ -1297,7 +1461,7 @@ def detect_kombi_files(paths: list[Path]) -> dict[str, Path]:
             if is_kombi_dflash(raw):
                 found.setdefault("eel_logical", p)
                 found.setdefault("dflash", p)
-        elif sz == KOMBI_CFLASH_SIZE:
+        elif sz in (0x200000, KOMBI_CFLASH_SIZE, 0x400000):
             found.setdefault("cflash", p)
     return found
 
@@ -1923,7 +2087,7 @@ def apply_kombi_dflash_edits(
         r67[0x23] = (cur_xor << 4) | cur_learned
         if r67[0x24] == 0xFF:
             r67[0x24] = 0
-        if r67[0x25] == 0xFF:
+        if r67[0x25] == 0xFF or key_display_ids is not None:
             r67[0x25] = 0
         if r67[0x26] == 0xFF:
             r67[0x26] = 0
@@ -2138,7 +2302,17 @@ def summarize_kombi_dflash_changes(before_dflash: bytes, after_dflash: bytes) ->
         )
         short_tags.append(tr("common.coding"))
 
-    covered_ids = {0x68, 0x69, 0x66, 0x67, 0x60, 0x35, 0x6B, 0x6D, 0x30}
+    b2000_ids = [f"0x{i:02X}" for i in sorted(updates) if 0x46 <= i <= 0x5E]
+    if b2000_ids:
+        lines.append(
+            tr(
+                "core.fpke.b2000_fault_memory_eel_records_updated",
+                items=", ".join(b2000_ids),
+            )
+        )
+        short_tags.append("B2000 / DTC")
+
+    covered_ids = {0x68, 0x69, 0x66, 0x67, 0x60, 0x35, 0x6B, 0x6D, 0x30, *range(0x46, 0x5F)}
     extra_ids = [f"0x{i:02X}" for i in sorted(updates) if i not in covered_ids]
     if extra_ids or not lines:
         if extra_ids:
@@ -2566,6 +2740,164 @@ def format_kombi_report(
     return "\n".join(lines)
 
 
+def analyze_kombi_b2000_dflash(
+    dflash: bytes,
+    cflash: bytes | None = None,
+) -> dict[str, Any]:
+    """Inspect `17 Kombi VDD` DataFlash (`64 KiB` or `EelLogical.bin`) for latched `B2000` slots (`EEL 0x47..0x5E`), `0x60` mileage, and `CRC-16` integrity."""
+    norm_df = normalize_kombi_dflash_input(dflash)
+    lay = kombi_eel_layout(norm_df)
+    tot_ids = len(lay["ids"])
+    is_2220 = lay["ids"].get(0x0066, 22) <= 17
+    b2000_map, dem_off = find_cluster_dem_b2000_events(
+        cflash,
+        family="kombi",
+        total_eel_ids=(130 if (is_2220 and 115 <= tot_ids <= 130) else tot_ids),
+    )
+    has_exact_dem = dem_off is not None
+
+    b2000_slots: list[dict[str, Any]] = []
+    other_slots: list[dict[str, Any]] = []
+    for eel_id in CLUSTER_B2000_SLOT_EEL_IDS:
+        if eel_id not in lay["ids"]:
+            continue
+        with contextlib.suppress(KeyError):
+            rec, _src = eel_read_record_any(lay, norm_df, eel_id)
+            if len(rec) < 12 or rec[2] == 0xFF:
+                continue
+            ev = int(rec[2])
+            occ = int(rec[3])
+            aging = int(rec[11])
+            info = b2000_map.get(ev)
+            is_b2000 = info is not None and (has_exact_dem or ev <= 5 or aging == 0xFF)
+            slot_entry: dict[str, Any] = {
+                "eel_id": eel_id,
+                "eel_id_hex": f"0x{eel_id:04X}",
+                "event_id": ev,
+                "occurrences": occ,
+                "aging_counter": aging,
+                "payload_hex": rec[2:12].hex().upper(),
+                "is_b2000": is_b2000,
+                "dtc": info["dtc"] if info and is_b2000 else None,
+                "dtc_hex": info["dtc_hex"] if info and is_b2000 else None,
+                "display": info["display"] if info and is_b2000 else f"EV_{ev:02X}",
+                "description": info["description"] if info and is_b2000 else "",
+            }
+            if is_b2000:
+                b2000_slots.append(slot_entry)
+            else:
+                other_slots.append(slot_entry)
+
+    rec60: bytes | None = None
+    with contextlib.suppress(KeyError):
+        rec60, _ = eel_read_record_any(lay, norm_df, 0x0060)
+    odo_check = _inspect_eel_0x60_odometer(rec60)
+
+    crc16_ids = frozenset({0x003E}) if is_2220 else KOMBI_CRC16_EEL_IDS
+    bad_crc16: list[dict[str, Any]] = []
+    for cid in sorted(crc16_ids):
+        if cid not in lay["ids"]:
+            continue
+        with contextlib.suppress(KeyError):
+            crec, _ = eel_read_record_any(lay, norm_df, cid)
+            if len(crec) >= 6 and crec[2:] != (b"\xff" * (len(crec) - 2)):
+                stored_c = int.from_bytes(crec[-2:], "big")
+                calc_c = kombi_crc16_ccitt(crec[2:-2])
+                if stored_c != calc_c:
+                    bad_crc16.append(
+                        {
+                            "eel_id": cid,
+                            "eel_id_hex": f"0x{cid:04X}",
+                            "stored_crc16": f"0x{stored_c:04X}",
+                            "calculated_crc16": f"0x{calc_c:04X}",
+                        }
+                    )
+
+    has_speaker_b2000 = any(s.get("event_id") == 4 for s in b2000_slots)
+    has_rom_crc_b2000 = any(s.get("event_id") == 0 for s in b2000_slots)
+    needs_repair = bool(b2000_slots) or not odo_check["valid"] or bool(bad_crc16)
+
+    return {
+        "family": "kombi",
+        "dem_table_offset": f"0x{dem_off:06X}" if dem_off is not None else None,
+        "b2000_slots": b2000_slots,
+        "other_dtc_slots": other_slots,
+        "eel_0x46_counters_dirty": False,
+        "eel_0x60_check": odo_check,
+        "bad_crc16_records": bad_crc16,
+        "has_speaker_b2000": has_speaker_b2000,
+        "has_rom_crc_b2000": has_rom_crc_b2000,
+        "needs_repair": needs_repair,
+    }
+
+
+def repair_kombi_b2000_dflash(
+    dflash: bytes,
+    cflash: bytes | None = None,
+    *,
+    clear_all_dtcs: bool = False,
+) -> tuple[bytes, dict[str, Any]]:
+    """Clear latched `B2000` slots (`EEL 0x47..0x5E`) and repair `EEL 0x60` (`0xA00041`) + `CRC-16` blocks (`0xA00040`) in Kombi DataFlash."""
+    norm_df = normalize_kombi_dflash_input(dflash)
+    analysis = analyze_kombi_b2000_dflash(norm_df, cflash)
+    lay = kombi_eel_layout(norm_df)
+    updates: dict[int, bytes] = {}
+    cleared_slots: list[dict[str, Any]] = []
+
+    target_slots = list(analysis["b2000_slots"])
+    if clear_all_dtcs:
+        target_slots.extend(analysis["other_dtc_slots"])
+
+    for slot in target_slots:
+        eid = int(slot["eel_id"])
+        sz = int(lay["ids"][eid])
+        updates[eid] = struct.pack("<H", sz) + (b"\xff" * (sz - 2))
+        cleared_slots.append(slot)
+
+    odo_chk = analysis["eel_0x60_check"]
+    odo_repaired = False
+    if odo_chk.get("present") and not odo_chk.get("valid"):
+        half = int(odo_chk.get("repaired_half_km") or 0)
+        rec60, _ = eel_read_record_any(lay, norm_df, 0x0060)
+        r60 = bytearray(rec60)
+        struct.pack_into("<3I", r60, 4, half, half, half)
+        updates[0x0060] = bytes(r60)
+        odo_repaired = True
+        if 0x0035 in lay["ids"]:
+            with contextlib.suppress(KeyError):
+                rec35, _ = eel_read_record_any(lay, norm_df, 0x0035)
+                if len(rec35) >= 4 and rec35[2:4] not in (b"\x00\x00", b"\xff\xff"):
+                    r35 = bytearray(rec35)
+                    r35[2:4] = b"\x00\x00"
+                    updates[0x0035] = bytes(r35)
+
+    repaired_crc16_ids: list[str] = []
+    for bad in analysis["bad_crc16_records"]:
+        cid = int(bad["eel_id"])
+        crec, _ = eel_read_record_any(lay, norm_df, cid)
+        rbuf = bytearray(crec)
+        struct.pack_into(">H", rbuf, len(rbuf) - 2, kombi_crc16_ccitt(bytes(rbuf[2:-2])))
+        updates[cid] = bytes(rbuf)
+        repaired_crc16_ids.append(f"0x{cid:04X}")
+
+    repaired_df = eel_append_records(norm_df, updates, layout=lay) if updates else norm_df
+    after = analyze_kombi_b2000_dflash(repaired_df, cflash)
+    return repaired_df, {
+        "changed": repaired_df != norm_df,
+        "cleared_slots": cleared_slots,
+        "counters_0x46_reset": False,
+        "odometer_0x60_repaired": odo_repaired,
+        "repaired_crc16_ids": repaired_crc16_ids,
+        "updated_eel_ids": [f"0x{k:04X}" for k in sorted(updates)],
+        "before": analysis,
+        "after": after,
+    }
+
+
+analyze_kombi_cflash_speaker = analyze_cluster_speaker_patch
+apply_kombi_cflash_speaker_patch = apply_cluster_speaker_patch
+
+
 __all__ = [
     "EEL_KOMBI_0310_IDS",
     "EEL_KOMBI_2220_IDS",
@@ -2644,7 +2976,12 @@ __all__ = [
     "MQB_IMMO_BIN_SIZE",
     "WFS5_PARTNER_CS_SLICES",
     "WFS5_PARTNER_MASK_BITS",
+    "analyze_cluster_speaker_patch",
+    "analyze_kombi_b2000_dflash",
+    "analyze_kombi_cflash_speaker",
     "analyze_kombi_dflash",
+    "apply_cluster_speaker_patch",
+    "apply_kombi_cflash_speaker_patch",
     "apply_kombi_dflash_edits",
     "build_fd11_proof",
     "build_kombi_eel_dflash",
@@ -2678,6 +3015,7 @@ __all__ = [
     "normalize_kombi_dflash_input",
     "parse_mqb_immo_bin",
     "plan_kombi_a_to_b_transfer",
+    "repair_kombi_b2000_dflash",
     "summarize_kombi_dflash_changes",
     "transfer_kombi_donor_to_target",
     "unpack_kombi_logical_eel",

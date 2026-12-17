@@ -5,10 +5,12 @@ from __future__ import annotations
 import contextlib
 import hashlib
 from pathlib import Path
+import re
 import struct
 from typing import Any
 import zlib
 
+from contitool.core.dtc import describe_fpke
 from contitool.i18n import localized, source_pair, tr
 
 FPKE_CFLASH_ADDR = 0x00000000
@@ -1320,13 +1322,32 @@ def fpke_is_non_continental(
     return False
 
 
-def is_fpke_ident(ident: list[dict[str, str]]) -> bool:
+def is_fpke_ident(ident: list[dict[str, str]] | dict[str, Any] | None) -> bool:
     """True when UDS identification DIDs belong to a VAG FPK_E (RH850/D1L + R-Car D1) instrument cluster."""
     from contitool.core.kombi import is_kombi_ident
 
-    if is_kombi_ident(ident) or fpke_is_non_continental(ident):
+    if not ident or is_kombi_ident(ident) or fpke_is_non_continental(ident):
         return False
-    vals = {item.get("did", ""): item.get("value", "").strip() for item in ident or []}
+    vals: dict[str, str] = {}
+    if isinstance(ident, list):
+        for item in ident:
+            if not isinstance(item, dict):
+                continue
+            did_k = str(item.get("did", "") or "").strip().upper().removeprefix("0X")
+            raw_v = item.get("value")
+            if did_k:
+                vals[did_k] = "" if raw_v is None else str(raw_v).strip()
+    elif isinstance(ident, dict):
+        norm_d = {
+            str(k).strip().upper().removeprefix("0X"): ("" if v is None else str(v).strip())
+            for k, v in ident.items()
+        }
+        vals = {
+            "F187": norm_d.get("PART_NUMBER") or norm_d.get("F187") or "",
+            "F191": norm_d.get("HW_PART_NUMBER") or norm_d.get("F191") or "",
+            "F197": norm_d.get("SYSTEM_NAME") or norm_d.get("F197") or "",
+            "F19E": norm_d.get("ASAM_ODX") or norm_d.get("F19E") or "",
+        }
     odx = vals.get("F19E", "").upper()
     sys_name = vals.get("F197", "").upper()
     if "DASHBOARD" in odx or "FPK" in odx or "KOMBI" in sys_name or "FPK" in sys_name:
@@ -1382,8 +1403,12 @@ def fpke_support_info(
 
     pn_norm = "".join(pn.split()).upper()
     sw_norm = "".join(sw.split()).upper()
+    fpk_basic_entry = (
+        (len(pn_norm) >= 9 and pn_norm[3:9] in ("920320", "920340"))
+        or pn_norm.startswith(("5H0920", "5WA920", "8Y0920"))
+    )
 
-    if non_conti:
+    if non_conti or fpk_basic_entry:
         verified = False
     elif sw_norm and pn_norm:
         verified = sw_norm in FPKE_VERIFIED_SW_VERSIONS and pn_norm in FPKE_VERIFIED_PART_NUMBERS
@@ -1406,6 +1431,16 @@ def fpke_support_info(
             "core.fpke.unit_unit_id_not_officially_supported_non",
             unit_id=unit_id,
         )
+    elif fpk_basic_entry:
+        unit_id = (
+            tr("common.part_with_version", pn=pn, sw=sw)
+            if pn and sw
+            else pn or tr("common.software_with_version", sw=sw)
+        )
+        warning = tr(
+            "core.fpke.unit_fpk_basic_entry_not_supported",
+            unit_id=unit_id,
+        )
     elif not verified:
         unit_id = (
             tr("common.part_with_version", pn=pn, sw=sw)
@@ -1420,6 +1455,7 @@ def fpke_support_info(
     return {
         "verified": verified,
         "non_continental": non_conti,
+        "fpk_basic_entry": fpk_basic_entry,
         "part_number": pn,
         "sw_version": sw,
         "warning": warning,
@@ -4191,10 +4227,10 @@ def apply_fpke_dflash_edits(
         if session_xor_flags is not None:
             cur_xor = int(session_xor_flags) & 0x0F
         r67[0x23] = (cur_xor << 4) | cur_learned
-        # Byte +0x24 is EEL 0x6A pending key queue_count (NOT learned_keys); +0x25/+0x26 are queue mask/flags.
+        # Byte +0x24 is EEL 0x6A pending key queue_count; +0x25 is failed-UHF key mask (latches DTC B128B00); +0x26 is queue flags.
         if r67[0x24] == 0xFF:
             r67[0x24] = 0
-        if r67[0x25] == 0xFF:
+        if r67[0x25] == 0xFF or key_display_ids is not None:
             r67[0x25] = 0
         if r67[0x26] == 0xFF:
             r67[0x26] = 0
@@ -4567,7 +4603,17 @@ def summarize_fpke_dflash_changes(
         short_tags.append(tr("core.fpke.fbl_rsa_key"))
 
 
-    covered_ids = {0x68, 0x69, 0x66, 0x67, 0x60, 0x35, 0x6B, 0x6D, 0x30}
+    b2000_ids = [f"0x{i:02X}" for i in sorted(updates) if 0x46 <= i <= 0x5E]
+    if b2000_ids:
+        lines.append(
+            tr(
+                "core.fpke.b2000_fault_memory_eel_records_updated",
+                items=", ".join(b2000_ids),
+            )
+        )
+        short_tags.append("B2000 / DTC")
+
+    covered_ids = {0x68, 0x69, 0x66, 0x67, 0x60, 0x35, 0x6B, 0x6D, 0x30, *range(0x46, 0x5F)}
     extra_ids = [f"0x{i:02X}" for i in sorted(updates) if i not in covered_ids]
     if extra_ids or not lines:
         if extra_ids:
@@ -4934,3 +4980,515 @@ def format_fpke_report(
             lines.append(f"  {'.FBL_AESKEY (0x02FBE0)':<28} : {bolo_info['fbl_aes_key_hex']}")
 
     return "\n".join(lines)
+
+
+# ────────────────────────────── Cluster B2000 Fault Memory & Speaker Self-Test Repair ──────────────────────────────
+
+CLUSTER_B2000_COUNTER_EEL_ID = 0x0046
+CLUSTER_B2000_SLOT_EEL_IDS: tuple[int, ...] = tuple(range(0x0047, 0x005F))  # 24 x 12-byte ERS slots (IDs 71..94)
+
+_COMMON_B2000_EVENTS: dict[int, tuple[int, int]] = {
+    0: (0xA00042, 0x03C4),  # B200041 ROM CRC check failed
+    1: (0xA00041, 0x03C4),  # B200041 EEPROM mileage area (EEL 0x0060)
+    2: (0xA00040, 0x03C4),  # B200041 EEPROM speed curve / CRC-16 area
+    3: (0xA00043, 0x02C4),  # B200043 RAM / CAN RAM check failed
+    4: (0xA00044, 0x02C4),  # B200041 Internal speaker / acoustic self-test fault
+}
+
+
+def find_cluster_dem_table(cflash: bytes | None) -> tuple[int, list[tuple[int, int, int]]] | None:
+    """Locate the Continental cluster DEM event table (`<u32 dtc, u16 flags, u16 0>`) in CodeFlash / PFlash."""
+    if not cflash or len(cflash) < 64:
+        return None
+    sig = struct.pack("<I", 0x00A00042)
+    pos = 0
+    while True:
+        idx = cflash.find(sig, pos)
+        if idx == -1 or idx + 48 > len(cflash):
+            return None
+        pos = idx + 1
+        if (idx & 3) != 0:
+            continue
+        d1, d2, d3, d4 = (
+            struct.unpack_from("<I", cflash, idx + 8)[0],
+            struct.unpack_from("<I", cflash, idx + 16)[0],
+            struct.unpack_from("<I", cflash, idx + 24)[0],
+            struct.unpack_from("<I", cflash, idx + 32)[0],
+        )
+        if (d1, d2, d3, d4) == (0x00A00041, 0x00A00040, 0x00A00043, 0x00A00044):
+            entries: list[tuple[int, int, int]] = []
+            for ev in range(260):
+                off = idx + 8 * ev
+                if off + 8 > len(cflash):
+                    break
+                dtc, flg, pad = struct.unpack_from("<IHH", cflash, off)
+                if pad != 0 or dtc > 0xFFFFFF or flg == 0:
+                    break
+                entries.append((ev, dtc, flg))
+            return idx, entries
+
+
+def find_cluster_dem_b2000_events(
+    cflash: bytes | None = None,
+    *,
+    family: str = "fpke",
+    total_eel_ids: int | None = None,
+) -> tuple[dict[int, dict[str, Any]], int | None]:
+    """Return `({event_id: info_dict}, dem_offset_or_none)` for all non-eraseable / `B2000` events."""
+    dem = find_cluster_dem_table(cflash)
+    out: dict[int, dict[str, Any]] = {}
+    if dem is not None:
+        dem_off, entries = dem
+        for ev, dtc, flg in entries:
+            if (dtc >> 16) == 0xA0 or dtc == 0x0100E4 or (flg & 0x0040) != 0:
+                disp, desc = describe_fpke(dtc)
+                out[ev] = {
+                    "event_id": ev,
+                    "dtc": dtc,
+                    "dtc_hex": f"0x{dtc:06X}",
+                    "flags": flg,
+                    "flags_hex": f"0x{flg:04X}",
+                    "display": disp or "B2000",
+                    "description": desc,
+                }
+        return out, dem_off
+
+    raw_map: dict[int, tuple[int, int]] = dict(_COMMON_B2000_EVENTS)
+    fam = (family or "fpke").strip().lower()
+    if fam == "fpke":
+        raw_map.update(
+            {
+                5: (0xA00048, 0x02C4),
+                6: (0xA00049, 0x03C4),
+                7: (0xA00050, 0x03C4),
+            }
+        )
+        if total_eel_ids is not None and total_eel_ids <= 170:
+            raw_map[110] = (0xA00000, 0x02C4)
+            raw_map[167] = (0x0100E4, 0x0084)
+        elif total_eel_ids is not None and total_eel_ids >= 200:
+            raw_map[124] = (0xA00000, 0x02C4)
+            raw_map[188] = (0x0100E4, 0x0084)
+        else:
+            raw_map.update(
+                {
+                    110: (0xA00000, 0x02C4),
+                    124: (0xA00000, 0x02C4),
+                    167: (0x0100E4, 0x0084),
+                    188: (0x0100E4, 0x0084),
+                }
+            )
+    else:
+        raw_map[5] = (0xA00049, 0x03C2)
+        if total_eel_ids == 130:
+            raw_map[119] = (0xA00000, 0x06C1)
+        elif total_eel_ids is not None and total_eel_ids >= 134:
+            raw_map[122] = (0xA00000, 0x06C1)
+            raw_map[173] = (0xA00050, 0x00C4)
+            raw_map[174] = (0x0100E4, 0x00C4)
+        elif total_eel_ids == 132:
+            raw_map[121] = (0xA00000, 0x06C1)
+        else:
+            raw_map.update(
+                {
+                    119: (0xA00000, 0x06C1),
+                    121: (0xA00000, 0x06C1),
+                    122: (0xA00000, 0x06C1),
+                    173: (0xA00050, 0x00C4),
+                    174: (0x0100E4, 0x00C4),
+                }
+            )
+
+    for ev, (dtc, flg) in sorted(raw_map.items()):
+        disp, desc = describe_fpke(dtc)
+        out[ev] = {
+            "event_id": ev,
+            "dtc": dtc,
+            "dtc_hex": f"0x{dtc:06X}",
+            "flags": flg,
+            "flags_hex": f"0x{flg:04X}",
+            "display": disp or "B2000",
+            "description": desc,
+        }
+    return out, None
+
+
+def _inspect_eel_0x60_odometer(rec60: bytes | None, *, fallback_km: int | None = None) -> dict[str, Any]:
+    """Validate `EEL 0x0060` (`16 B`: `10 00 ff ff` + `3 x uint32 LE` of `km // 2`) for `0xA00041` plausibility."""
+    if rec60 is None or len(rec60) < 16:
+        return {"present": False, "valid": True, "words": [], "repaired_half_km": None}
+    w0, w1, w2 = struct.unpack_from("<3I", rec60, 4)
+    words = [w0, w1, w2]
+    if w0 == w1 == w2 == 0xFFFFFFFF:
+        return {"present": True, "valid": True, "virgin": True, "words": words, "repaired_half_km": None}
+    valid_copies = [w for w in words if w < 500_000]
+    is_valid = (w0 == w1 == w2) and w0 < 500_000
+    if is_valid:
+        return {"present": True, "valid": True, "virgin": False, "words": words, "repaired_half_km": w0}
+    if len(valid_copies) >= 2 and (valid_copies[0] == valid_copies[1] or (len(valid_copies) == 3 and valid_copies[1] == valid_copies[2])):
+        chosen = valid_copies[0] if valid_copies.count(valid_copies[0]) >= 2 else valid_copies[1]
+    elif valid_copies:
+        chosen = sorted(valid_copies)[len(valid_copies) // 2]
+    elif fallback_km is not None and 0 <= int(fallback_km) <= 999_998:
+        chosen = int(fallback_km) // 2
+    else:
+        chosen = 0
+    return {
+        "present": True,
+        "valid": False,
+        "virgin": False,
+        "words": words,
+        "repaired_half_km": chosen,
+        "repaired_km": chosen * 2,
+    }
+
+
+def analyze_fpke_b2000_dflash(
+    dflash: bytes,
+    cflash: bytes | None = None,
+) -> dict[str, Any]:
+    """Inspect `17 FPK_E` `64 KiB` DataFlash for latched `B2000` fault slots (`EEL 0x47..0x5E`), `0x46` counters, and `0x60` mileage consistency."""
+    if len(dflash) != FPKE_DFLASH_SIZE:
+        raise ValueError(
+            tr("core.fpke.expected_65_536_byte_dataflash_got_dflash", dflash_count=len(dflash))
+        )
+    lay = fpke_eel_layout(cflash, dflash)
+    tot_ids = len(lay["ids"])
+    b2000_map, dem_off = find_cluster_dem_b2000_events(cflash, family="fpke", total_eel_ids=tot_ids)
+    has_exact_dem = dem_off is not None
+
+    b2000_slots: list[dict[str, Any]] = []
+    other_slots: list[dict[str, Any]] = []
+    for eel_id in CLUSTER_B2000_SLOT_EEL_IDS:
+        if eel_id not in lay["ids"]:
+            continue
+        with contextlib.suppress(KeyError):
+            rec, _src = eel_read_record_any(lay, dflash, eel_id)
+            if len(rec) < 12 or rec[2] == 0xFF:
+                continue
+            ev = int(rec[2])
+            occ = int(rec[3])
+            aging = int(rec[11])
+            info = b2000_map.get(ev)
+            is_b2000 = info is not None and (has_exact_dem or ev <= 7 or aging == 0xFF)
+            slot_entry: dict[str, Any] = {
+                "eel_id": eel_id,
+                "eel_id_hex": f"0x{eel_id:04X}",
+                "event_id": ev,
+                "occurrences": occ,
+                "aging_counter": aging,
+                "payload_hex": rec[2:12].hex().upper(),
+                "is_b2000": is_b2000,
+                "dtc": info["dtc"] if info and is_b2000 else None,
+                "dtc_hex": info["dtc_hex"] if info and is_b2000 else None,
+                "display": info["display"] if info and is_b2000 else f"EV_{ev:02X}",
+                "description": info["description"] if info and is_b2000 else "",
+            }
+            if is_b2000:
+                b2000_slots.append(slot_entry)
+            else:
+                other_slots.append(slot_entry)
+
+    counters_dirty = False
+    counters_tail_hex = ""
+    if CLUSTER_B2000_COUNTER_EEL_ID in lay["ids"]:
+        with contextlib.suppress(KeyError):
+            rec46, _ = eel_read_record_any(lay, dflash, CLUSTER_B2000_COUNTER_EEL_ID)
+            if len(rec46) >= 136:
+                tail = bytes(rec46[120:136])
+                counters_tail_hex = tail.hex().upper()
+                counters_dirty = tail != (b"\x00" * 16) and tail != (b"\xff" * 16)
+
+    rec60: bytes | None = None
+    with contextlib.suppress(KeyError):
+        rec60, _ = eel_read_record_any(lay, dflash, 0x0060)
+    odo_check = _inspect_eel_0x60_odometer(rec60)
+    has_speaker_b2000 = any(s.get("event_id") == 4 for s in b2000_slots)
+    has_rom_crc_b2000 = any(s.get("event_id") == 0 for s in b2000_slots)
+    needs_repair = bool(b2000_slots) or counters_dirty or not odo_check["valid"]
+
+    return {
+        "family": "fpke",
+        "dem_table_offset": f"0x{dem_off:06X}" if dem_off is not None else None,
+        "b2000_slots": b2000_slots,
+        "other_dtc_slots": other_slots,
+        "eel_0x46_counters_dirty": counters_dirty,
+        "eel_0x46_tail_hex": counters_tail_hex,
+        "eel_0x60_check": odo_check,
+        "has_speaker_b2000": has_speaker_b2000,
+        "has_rom_crc_b2000": has_rom_crc_b2000,
+        "needs_repair": needs_repair,
+    }
+
+
+def repair_fpke_b2000_dflash(
+    dflash: bytes,
+    cflash: bytes | None = None,
+    *,
+    clear_all_dtcs: bool = False,
+) -> tuple[bytes, dict[str, Any]]:
+    """Clear latched `B2000` slots (`EEL 0x47..0x5E`), reset `EEL 0x46[120:136]` counters, and repair `EEL 0x60` if inconsistent."""
+    analysis = analyze_fpke_b2000_dflash(dflash, cflash)
+    lay = fpke_eel_layout(cflash, dflash)
+    updates: dict[int, bytes] = {}
+    cleared_slots: list[dict[str, Any]] = []
+
+    target_slots = list(analysis["b2000_slots"])
+    if clear_all_dtcs:
+        target_slots.extend(analysis["other_dtc_slots"])
+
+    for slot in target_slots:
+        eid = int(slot["eel_id"])
+        sz = int(lay["ids"][eid])
+        updates[eid] = struct.pack("<H", sz) + (b"\xff" * (sz - 2))
+        cleared_slots.append(slot)
+
+    if analysis["eel_0x46_counters_dirty"]:
+        rec46, _ = eel_read_record_any(lay, dflash, CLUSTER_B2000_COUNTER_EEL_ID)
+        r46 = bytearray(rec46)
+        r46[120:136] = b"\x00" * 16
+        updates[CLUSTER_B2000_COUNTER_EEL_ID] = bytes(r46)
+
+    odo_chk = analysis["eel_0x60_check"]
+    odo_repaired = False
+    if odo_chk.get("present") and not odo_chk.get("valid"):
+        half = int(odo_chk.get("repaired_half_km") or 0)
+        rec60, _ = eel_read_record_any(lay, dflash, 0x0060)
+        r60 = bytearray(rec60)
+        struct.pack_into("<3I", r60, 4, half, half, half)
+        updates[0x0060] = bytes(r60)
+        odo_repaired = True
+        if 0x0035 in lay["ids"]:
+            with contextlib.suppress(KeyError):
+                rec35, _ = eel_read_record_any(lay, dflash, 0x0035)
+                if len(rec35) >= 4 and rec35[2:4] not in (b"\x00\x00", b"\xff\xff"):
+                    r35 = bytearray(rec35)
+                    r35[2:4] = b"\x00\x00"
+                    updates[0x0035] = bytes(r35)
+
+    repaired_df = eel_append_records(dflash, updates, cflash=cflash, layout=lay) if updates else bytes(dflash)
+    after = analyze_fpke_b2000_dflash(repaired_df, cflash)
+    return repaired_df, {
+        "changed": repaired_df != bytes(dflash),
+        "cleared_slots": cleared_slots,
+        "counters_0x46_reset": bool(analysis["eel_0x46_counters_dirty"]),
+        "odometer_0x60_repaired": odo_repaired,
+        "updated_eel_ids": [f"0x{k:04X}" for k in sorted(updates)],
+        "before": analysis,
+        "after": after,
+    }
+
+
+def _encode_v850_bcond16(disp_bytes: int, cond: int) -> bytes:
+    """Encode 16-bit V850E2 / RH850 `Bcond disp9` instruction (`dddd d101 1ddd cccc`)."""
+    if disp_bytes % 2 != 0 or not (-256 <= disp_bytes <= 254):
+        raise ValueError(f"Invalid 9-bit Bcond displacement: {disp_bytes}")
+    d = (disp_bytes >> 1) & 0xFF
+    hw = ((d & 0xF8) << 8) | 0x0580 | ((d & 0x07) << 4) | (cond & 0x0F)
+    return struct.pack("<H", hw)
+
+
+_PAT_CLUSTER_SPEAKER_SAMPLE = re.compile(
+    rb"[\x9a\x9c]\xf7\x01\x00\xe3\x0f\x03\x00\xc1\xf2[\xd9\xdb]\xf1\x80\x0c"
+    rb"\x01\x0e(?P<lo>..)\x01\x06(?P<span>..)(?P<bnh>[\x89\x99\xa9\xb9\xc9\xd9\xe9\xf9][\x05\x0d])"
+    rb"(?P<body>.{6,18}?)"
+    rb"(?P<br_fail>\xd5\x05|\xc5\x15|\x00\x00)"
+    rb"\x06\x0a(?P<pass_tail>\x5c\x0f\x00\x00\x01\x52|\x5a\x0f\x00\x00\x01\xe2\xc3\xdf\x01\x00\xc2\x05\xdd\x27\x00\x00\xe5\x05\xdd\xd7)",
+    re.DOTALL,
+)
+
+_PAT_CLUSTER_SPEAKER_FINISH = re.compile(
+    rb"\x66\x0a(?P<pre>(?:\x3b\x06....)?)"
+    rb"(?P<bnl_fail>[\x89\x99\xa9\xb9\xc9\xd9\xe9\xf9][\x05\x0d]|\x00\x00)"
+    rb"\x04\x32(?P<jarl_chk>....)"
+    rb"(?P<clr_body>.{8,20}?)"
+    rb"(?P<bne_relatch>[\x8a\x9a\xaa\xba\xca\xda\xea\xfa][\x05\x0d]|\x00\x00)"
+    rb"(?P<br_end>[\x85\x95\xa5\xb5\xc5\xd5\xe5\xf5][\x05\x0d])"
+    rb"(?P<set_body>.{8,20}?)"
+    rb"\x04\x32\x01\x3a",
+    re.DOTALL,
+)
+
+
+def _is_cluster_memcheck_slot(cflash: bytes, off: int) -> bool:
+    """Return True if `cflash[off:off+20]` is a structurally valid `.MemCheckCrcTblApp` 20-byte descriptor."""
+    if off < 0 or off + 20 > len(cflash):
+        return False
+    s1, s2, ln, scrc, flg = struct.unpack_from("<5I", cflash, off)
+    if flg not in (0x55, 0xFF):
+        return False
+    if s2 not in (0, s1) or not (0x20 <= ln <= len(cflash)) or s1 + ln > len(cflash) or (s1 & 0xF) != 0:
+        return False
+    if not (off + 20 <= s1 or off >= s1 + ln):
+        return False
+    if flg == 0xFF and scrc != 0xFFFFFFFF:
+        return False
+    return True
+
+
+def _scan_cluster_memcheck_entries(cflash: bytes, patch_offsets: tuple[int, ...]) -> list[dict[str, Any]]:
+    """Locate `.MemCheckCrcTblApp` 20-byte `<s1, s2, length, expected_crc32, flag>` descriptors in CodeFlash / PFlash."""
+    entries: list[dict[str, Any]] = []
+    limit = len(cflash) - 20
+    for off in range(0, limit + 1, 4):
+        if not _is_cluster_memcheck_slot(cflash, off):
+            continue
+        s1, s2, ln, scrc, flg = struct.unpack_from("<5I", cflash, off)
+        covers = any(s1 <= p_off < s1 + ln for p_off in patch_offsets)
+        active = flg == 0x55
+        has_neighbor = _is_cluster_memcheck_slot(cflash, off - 20) or _is_cluster_memcheck_slot(cflash, off + 20)
+        # Filter out isolated 0xFF padding or unrelated 5-word patterns in code/data before running multi-MiB CRC-32.
+        if not active and not (covers and has_neighbor):
+            continue
+        calc = fpke_crc32_app(cflash[s1 : s1 + ln])
+        valid = (calc == scrc) if active else (scrc == 0xFFFFFFFF)
+        if active and not valid and not has_neighbor:
+            continue
+        entries.append(
+            {
+                "table_offset_int": off,
+                "table_offset": f"0x{off:06X}",
+                "crc_offset_int": off + 12,
+                "crc_offset": f"0x{off + 12:06X}",
+                "start_int": s1,
+                "start": f"0x{s1:06X}",
+                "start2": f"0x{s2:06X}",
+                "length_int": ln,
+                "length": f"0x{ln:06X}",
+                "stored_crc_int": scrc,
+                "stored_crc": f"0x{scrc:08X}",
+                "calculated_crc_int": calc,
+                "calculated_crc": f"0x{calc:08X}",
+                "flag": flg,
+                "active": active,
+                "valid": valid,
+                "covers_patch": covers,
+            }
+        )
+    return entries
+
+
+def analyze_cluster_speaker_patch(cflash: bytes) -> dict[str, Any]:
+    """Auto-discover the internal speaker / gong self-test (`event_id = 4` / `0xA00044` `B200041`) in `FPK_E` or `Kombi` CodeFlash / PFlash."""
+    if not cflash or len(cflash) < 0x40000:
+        raise ValueError(
+            tr("core.fpke.speaker_patch_invalid_cflash_size", size=len(cflash) if cflash else 0)
+        )
+    s_matches = list(_PAT_CLUSTER_SPEAKER_SAMPLE.finditer(cflash))
+    if not s_matches:
+        raise ValueError(tr("core.fpke.speaker_selftest_signature_not_found"))
+    if len(s_matches) > 1:
+        raise ValueError(
+            tr("core.fpke.speaker_selftest_signature_ambiguous", count=len(s_matches))
+        )
+    sm = s_matches[0]
+    s_off = sm.start()
+    br_off = sm.start("br_fail")
+    exp_br = b"\xd5\x05" if len(sm.group("pass_tail")) == 6 else b"\xc5\x15"
+
+    win_start = s_off + 0x80
+    win_end = min(len(cflash), s_off + 0x280)
+    f_matches = list(_PAT_CLUSTER_SPEAKER_FINISH.finditer(cflash, win_start, win_end))
+    if len(f_matches) != 1:
+        raise ValueError(tr("core.fpke.speaker_finish_signature_not_found"))
+    fm = f_matches[0]
+    f_off = fm.start()
+    bnl_off = fm.start("bnl_fail")
+    bne_off = fm.start("bne_relatch")
+    set_off = fm.start("set_body")
+    ev4_off = fm.end() - 4
+    exp_bnl = _encode_v850_bcond16(set_off - bnl_off, 0x9)
+    exp_bne = _encode_v850_bcond16(ev4_off - bne_off, 0xA)
+
+    cur_br = bytes(cflash[br_off : br_off + 2])
+    cur_bnl = bytes(cflash[bnl_off : bnl_off + 2])
+    cur_bne = bytes(cflash[bne_off : bne_off + 2])
+    if (cur_br, cur_bnl, cur_bne) == (exp_br, exp_bnl, exp_bne):
+        state = "stock"
+    elif (cur_br, cur_bnl, cur_bne) == (b"\x00\x00", b"\x00\x00", b"\x00\x00"):
+        state = "speaker_disabled"
+    else:
+        state = "custom"
+
+    lo_neg = struct.unpack("<h", sm.group("lo"))[0]
+    span_neg = struct.unpack("<h", sm.group("span"))[0]
+    adc_low = -lo_neg
+    adc_high = adc_low + (-span_neg - 1)
+
+    patch_offs = (br_off, bnl_off, bne_off)
+    mchk = _scan_cluster_memcheck_entries(cflash, patch_offs)
+    covering = [e for e in mchk if e["covers_patch"]]
+    covering_active = [e for e in covering if e["active"]]
+    covering_valid = all(e["valid"] for e in covering) and (bool(covering) or len(cflash) < 0x180000)
+
+    return {
+        "state": state,
+        "cflash_size": len(cflash),
+        "sample_func_offset_int": s_off,
+        "sample_func_offset": f"0x{s_off:06X}",
+        "finish_func_offset_int": f_off,
+        "finish_func_offset": f"0x{f_off:06X}",
+        "adc_window": (adc_low, adc_high),
+        "patch_offsets_int": patch_offs,
+        "patch_offsets": [f"0x{o:06X}" for o in patch_offs],
+        "current_bytes_hex": [cur_br.hex().upper(), cur_bnl.hex().upper(), cur_bne.hex().upper()],
+        "stock_bytes_hex": [exp_br.hex().upper(), exp_bnl.hex().upper(), exp_bne.hex().upper()],
+        "stock_bytes": (exp_br, exp_bnl, exp_bne),
+        "memcheck_covering_entries": covering,
+        "memcheck_active_covering_count": len(covering_active),
+        "memcheck_covering_valid": covering_valid,
+        "sha256": hashlib.sha256(cflash).hexdigest(),
+    }
+
+
+def apply_cluster_speaker_patch(
+    cflash: bytes,
+    *,
+    restore_stock: bool = False,
+) -> tuple[bytes, dict[str, Any]]:
+    """Disable (or restore) the cluster internal speaker self-test (`0xA00044` `B200041`) and recalculate `.MemCheckCrcTblApp` CRC-32."""
+    before = analyze_cluster_speaker_patch(cflash)
+    if before["state"] == "custom":
+        raise ValueError(
+            tr(
+                "core.fpke.speaker_patch_custom_bytes_refused",
+                offsets=", ".join(before["patch_offsets"]),
+            )
+        )
+    if len(cflash) >= 0x180000 and not before["memcheck_covering_entries"]:
+        raise RuntimeError(tr("core.fpke.speaker_patch_memcheck_entry_missing"))
+    if any(e["active"] and not e["valid"] for e in before["memcheck_covering_entries"]):
+        bad = next(e for e in before["memcheck_covering_entries"] if e["active"] and not e["valid"])
+        raise ValueError(
+            tr(
+                "core.fpke.speaker_patch_existing_crc_invalid",
+                crc_offset=bad["crc_offset"],
+                stored_crc=bad["stored_crc"],
+                calculated_crc=bad["calculated_crc"],
+            )
+        )
+
+    out = bytearray(cflash)
+    patch_offs = before["patch_offsets_int"]
+    replacements = before["stock_bytes"] if restore_stock else (b"\x00\x00", b"\x00\x00", b"\x00\x00")
+    for off, repl in zip(patch_offs, replacements, strict=True):
+        out[off : off + 2] = repl
+
+    for entry in before["memcheck_covering_entries"]:
+        if not entry["active"]:
+            continue
+        s1 = int(entry["start_int"])
+        ln = int(entry["length_int"])
+        new_crc = fpke_crc32_app(bytes(out[s1 : s1 + ln]))
+        struct.pack_into("<I", out, int(entry["crc_offset_int"]), new_crc)
+
+    out_bytes = bytes(out)
+    after = analyze_cluster_speaker_patch(out_bytes)
+    exp_state = "stock" if restore_stock else "speaker_disabled"
+    if after["state"] != exp_state or not after["memcheck_covering_valid"]:
+        raise RuntimeError(tr("core.fpke.speaker_patch_post_verify_failed"))
+    return out_bytes, after
+
+
+analyze_fpke_cflash_speaker = analyze_cluster_speaker_patch
+apply_fpke_cflash_speaker_patch = apply_cluster_speaker_patch

@@ -3386,6 +3386,50 @@ def test_mrr_swap_rsa_check_patch_all_profiles_and_zero_signature_fsc(tmp_path: 
     assert fsc_out.read_bytes()[-128:] == MRR_ZERO_SWAP_SIGNATURE
 
 
+def test_mrr_and_ars4b_shared_vag_virgin_ika_pure_uds_write(tmp_path: Path) -> None:
+    """`MRR_VIRGIN_IKA` (`12cd2c891c9b3e92ee36fe7691aee244`) matches `MRR_VIRGIN_IKA_CHECK_CT`, matches `ARS4B_VIRGIN_IKA`,
+    and allows `can_mrr_write_keys(..., current_ika=None)` to personalize a Virgin 13 MRR radar over pure UDS without XCP."""
+    from contitool.core.ars4b import ARS4B_VIRGIN_IKA
+    from contitool.core.mrr import MRR_VIRGIN_IKA, mrr_is_virgin_ika
+
+    assert MRR_VIRGIN_IKA == bytes.fromhex("12cd2c891c9b3e92ee36fe7691aee244")
+    assert ARS4B_VIRGIN_IKA == MRR_VIRGIN_IKA
+    assert mrr_is_virgin_ika(MRR_VIRGIN_IKA) is True
+    assert mrr_is_virgin_ika(bytes.fromhex("03020304050607080807060504030201")) is False
+
+    class PureUdsVirginMrrBus(FakeMrrBus):
+        def __init__(self) -> None:
+            super().__init__(
+                sw_profile="0192",
+                ika=MRR_VIRGIN_IKA,
+                gfa=b"\x00" * 16,
+                xcp_gate_open=False,
+            )
+            self.ika_virgin = True
+            self.gfa_learned = False
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            # Drop all 29-bit XCP frames (simulates pure UDS OBD / VAS 6154 / J2534 without J533 RAM bridge!)
+            if msg.arbitration_id == MRR_XCP_TX_ID:
+                return
+            super().send(msg, timeout=timeout)
+
+    vbus = PureUdsVirginMrrBus()
+    new_ika = bytes.fromhex("112233445566778899aabbccddeeff01")
+    new_gfa = bytes.fromhex("c156cc32d507de22fa23e0b667ab9336")
+    w_res = can_mrr_write_keys(
+        "fake",
+        current_ika=None,  # auto-resolved via MRR_VIRGIN_IKA when status_before["ika_virgin"] is True!
+        new_ika=new_ika,
+        new_gfa=new_gfa,
+        interface="slcan",
+        bus=vbus,
+    )
+    assert set(w_res["written"]) == {"00BE", "00BD"}
+    assert bytes(vbus.ika) == new_ika
+    assert bytes(vbus.gfa) == new_gfa
+
+
 
 
 

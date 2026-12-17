@@ -306,6 +306,7 @@ def build_procedures_section(panel: ClusterCanPanel) -> QWidget:
     )
 
     panel._proc_buttons.clear()
+    extra_proc_buttons: list[QPushButton] = []
     for idx, (grp_title, actions) in enumerate(groups):
         if idx > 0:
             sep = vdivider()
@@ -326,9 +327,17 @@ def build_procedures_section(panel: ClusterCanPanel) -> QWidget:
             b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             panel._proc_buttons.append(b)
             btn_row.addWidget(b)
+        if idx == 0:
+            b2_txt = tr("ui.cluster.controls.reset_b2000")
+            b2 = button(b2_txt, "GhostBtn", slot=lambda pid="reset_b2000", t=b2_txt: panel._run_proc(pid, t))
+            b2.setCursor(Qt.CursorShape.PointingHandCursor)
+            b2.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            extra_proc_buttons.append(b2)
+            btn_row.addWidget(b2)
         btn_row.addStretch(1)
         col.addLayout(btn_row)
         deck.addLayout(col, 1)
+    panel._proc_buttons.extend(extra_proc_buttons)
 
     sec.body.addWidget(deck_frame)
 

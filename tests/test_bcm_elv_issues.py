@@ -1325,21 +1325,27 @@ def test_issue_215_bcm_automatic_session_report_logging_with_full_k_ffb_and_key_
 
 
 def test_virgin_bcm_5q0937084aa_0112_read_keys_handles_wfs_8001_nrc35_cleanly(tmp_path: Path) -> None:
-    """Virgin 09 BCM (`5Q0937084AA` SW `0112`, `GFA = 00*16`, `DID 0x0440` `ika_virgin = True`, XCP guard active):
-    - `WFS 80 01` rejects immediately with `7F 80 01 35` (`NRC 0x35`) without running Crypto Job 3 (`job3_state` stays `0x03`).
-    - `can_bcm_read_keys` recovers `BCM_VIRGIN_IKA` (`03020304050607080807060504030201`), flags `gfa_virgin="true"`,
-      leaves `bus.ika` untouched, and does NOT fail with a Crypto Job 3 timeout.
-    - `can_bcm_read_gfa` raises a clear localized Virgin / unprogrammed-GFA error instead of a Job 3 timeout.
-    - `BcmScreen` populates `ed_read_ika` & `ed_write_cur_ika` with `BCM_VIRGIN_IKA`, marks `ed_read_gfa` as VIRGIN,
-      and does NOT pollute `ed_write_new_gfa` with `00*16`."""
-    from contitool.core.bcm import BCM_VIRGIN_IKA, BCM_XCP_RX_ID, BCM_XCP_TX_ID
+    """Virgin 09 BCM (`5Q0937084AA` SW `0112` / `#376` `5Q0937084DD` SW `0273`, `GFA = 00*16`, `ika_virgin = True`):
+    - `WFS 80 01` rejects immediately with `7F 80 01 35` (`NRC 0x35`) without running Crypto Job 3.
+    - `can_bcm_read_keys` NEVER fabricates `03020304050607080807060504030201` (`BCM_CP_AES_CHECK_PT`) as a Virgin IKA:
+      it returns `ika_hex == ""`, `ika_virgin == "true"`, `gfa_virgin == "true"`, and leaves `bus.ika` untouched.
+    - `can_bcm_write_keys` rejects `BCM_CP_AES_CHECK_PT`, blocks `2E 00BD` (`Write GFA`) alone on a Virgin BCM, reports
+      `7F 2E 35` clearly if the wrong Virgin IKA is entered, and personalizes `00BE -> 00BD` cleanly with the true Virgin IKA.
+    - `BcmScreen` shows a Virgin Shadow Flash placeholder, never prefills `03020304...0201`, provides `btn_fill_vag_virgin_ika`
+      (`439312A4EF501D705328A64C28C72372`), and makes `Write IKA + GFA (00BE -> 00BD)` the primary button."""
+    from contitool.core.bcm import (
+        BCM_CONTINENTAL_VIRGIN_IKA,
+        BCM_CP_AES_CHECK_PT,
+        BCM_XCP_RX_ID,
+        BCM_XCP_TX_ID,
+    )
     from contitool.gui.app import create_window
 
     class VirginGen1BcmBus(FakeBcmBus):
         def __init__(self) -> None:
             super().__init__(
                 profile_id="s_0112",
-                ika=BCM_VIRGIN_IKA,
+                ika=BCM_CONTINENTAL_VIRGIN_IKA,
                 gfa=b"\x00" * 16,
                 freq_code=0x03,
             )
@@ -1358,6 +1364,18 @@ def test_virgin_bcm_5q0937084aa_0112_read_keys_handles_wfs_8001_nrc35_cleanly(tm
                     return
             super().send(msg, timeout=timeout)
 
+        def _handle_uds(self, pdu: bytes) -> None:
+            # Real BCM firmware (`FUN_000BF998`): `2E 00BD` (GFA) while `ika_virgin` is True rejects with `7F 2E 22`
+            if pdu[:3] == b"\x2e\x00\xbd" and self.ika_virgin:
+                self._enqueue_isotp(BCM_UDS_RX_ID, b"\x7f\x2e\x22")
+                return
+            if pdu[:3] == b"\x2e\x00\xbe":
+                super()._handle_uds(pdu)
+                if self.ika != BCM_CONTINENTAL_VIRGIN_IKA:
+                    self.ika_virgin = False
+                return
+            super()._handle_uds(pdu)
+
         def _handle_wfs(self, pdu: bytes) -> None:
             if len(pdu) >= 2 and pdu[0] == 0x80 and pdu[1] == 0x01:
                 if self.gfa in (b"\x00" * 16, b"\xff" * 16):
@@ -1369,16 +1387,52 @@ def test_virgin_bcm_5q0937084aa_0112_read_keys_handles_wfs_8001_nrc35_cleanly(tm
     set_lang("ru")
     vbus = VirginGen1BcmBus()
     res_keys = can_bcm_read_keys("fake", interface="slcan", bus=vbus, out_root=tmp_path)
-    assert res_keys["ika_hex"] == BCM_VIRGIN_IKA.hex()
+    assert res_keys["ika_hex"] == ""
+    assert res_keys["ika_virgin"] == "true"
     assert res_keys["gfa_virgin"] == "true"
     assert res_keys["gfa_working_hex"] == ""
     assert res_keys["gfa_raw_hex"] == "00" * 16
-    assert vbus.ika == BCM_VIRGIN_IKA  # NvM IKA untouched!
+    assert vbus.ika == BCM_CONTINENTAL_VIRGIN_IKA  # NvM IKA untouched!
 
     with pytest.raises(RuntimeError) as exc_gfa:
         can_bcm_read_gfa("fake", interface="slcan", bus=vbus, out_root=tmp_path)
     assert "VIRGIN" in str(exc_gfa.value).upper() or "00BD" in str(exc_gfa.value).upper()
     assert "Crypto Job 3" not in str(exc_gfa.value)
+
+    # 1. Refuses internal AES plaintext constant 03020304050607080807060504030201
+    with pytest.raises(ValueError, match="03020304050607080807060504030201"):
+        can_bcm_write_keys(
+            "fake",
+            current_ika=BCM_CP_AES_CHECK_PT,
+            new_ika="aabbccddeeff00112233445566778899",
+            new_gfa="c156cc32d507de22fa23e0b667ab9336",
+            interface="slcan",
+            bus=vbus,
+            out_root=tmp_path,
+        )
+
+    # 2. Blocks GFA-only (2E 00BD without 2E 00BE) on a Virgin BCM before hitting raw UDS 7F 2E 22
+    with pytest.raises(RuntimeError, match="00BE"):
+        can_bcm_write_keys(
+            "fake",
+            current_ika=BCM_CONTINENTAL_VIRGIN_IKA,
+            new_gfa="c156cc32d507de22fa23e0b667ab9336",
+            interface="slcan",
+            bus=vbus,
+            out_root=tmp_path,
+        )
+
+    # 3. Reports wrong Virgin IKA on 2E 00BE (NRC 0x35) clearly
+    with pytest.raises(RuntimeError, match="0x35"):
+        can_bcm_write_keys(
+            "fake",
+            current_ika="11111111111111111111111111111111",
+            new_ika="aabbccddeeff00112233445566778899",
+            new_gfa="c156cc32d507de22fa23e0b667ab9336",
+            interface="slcan",
+            bus=vbus,
+            out_root=tmp_path,
+        )
 
     app, win = create_window()
     try:
@@ -1386,13 +1440,39 @@ def test_virgin_bcm_5q0937084aa_0112_read_keys_handles_wfs_8001_nrc35_cleanly(tm
         scr = win.bcm_screen
         scr._on_keys_read(res_keys)
         app.processEvents()
-        assert scr.ed_read_ika.text() == BCM_VIRGIN_IKA.hex().upper()
-        assert scr.ed_write_cur_ika.text() == BCM_VIRGIN_IKA.hex().upper()
+        assert scr.ed_read_ika.text() == ""
+        assert "VIRGIN" in scr.ed_read_ika.placeholderText().upper()
+        assert scr.ed_write_cur_ika.text() == ""
+        assert "03020304" not in scr.ed_write_cur_ika.text()
         assert scr.ed_read_gfa.text() == ""
         assert "VIRGIN" in scr.ed_read_gfa.placeholderText().upper() or "00BD" in scr.ed_read_gfa.placeholderText().upper()
         assert scr.ed_write_new_gfa.text() == ""
+        assert scr.btn_write_both.objectName() == "PrimaryBtn"
+        assert scr.btn_write_gfa.objectName() != "PrimaryBtn"
+
+        # Clicking "Virgin IKA" fills Continental 09 BCM Virgin IKA 439312A4EF501D705328A64C28C72372
+        scr.btn_fill_vag_virgin_ika.click()
+        app.processEvents()
+        assert scr.ed_write_cur_ika.text() == BCM_CONTINENTAL_VIRGIN_IKA.hex().upper()
     finally:
         win.close()
+
+    # 4. Writing BOTH 00BE + 00BD with BCM_CONTINENTAL_VIRGIN_IKA personalizes the Virgin BCM cleanly
+    target_ika = bytes.fromhex("aabbccddeeff00112233445566778899")
+    target_gfa = bytes.fromhex("c156cc32d507de22fa23e0b667ab9336")
+    w_res = can_bcm_write_keys(
+        "fake",
+        current_ika=BCM_CONTINENTAL_VIRGIN_IKA,
+        new_ika=target_ika,
+        new_gfa=target_gfa,
+        interface="slcan",
+        bus=vbus,
+        out_root=tmp_path,
+    )
+    assert w_res["ika_written"] is True
+    assert w_res["gfa_written"] is True
+    assert vbus.ika == target_ika
+    assert vbus.gfa == target_gfa
 
 
 

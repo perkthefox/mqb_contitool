@@ -78,7 +78,9 @@ ARS4B_RAM_AUX = 0x4015506C  # 16 B, AES-128-ECB(IKA, ARS4B_IKA_CHECK_PLAINTEXT)
 ARS4B_RAM_IKA = 0x4015508C  # 16 B, component protection individual key
 ARS4B_RAM_IKA_INV = 0x4015509C  # 16 B, bitwise complement ~IKA
 ARS4B_RAM_GFA = 0x4015507C  # 16 B, group key
+ARS4B_VIRGIN_IKA = bytes.fromhex("12cd2c891c9b3e92ee36fe7691aee244")  # Shared VAG factory Virgin radar IKA
 ARS4B_IKA_CHECK_PLAINTEXT = bytes.fromhex("56765434256789afdbca987523465fba")
+ARS4B_VIRGIN_IKA_CHECK_CT = bytes.fromhex("fb1691ce6b50ca63a0fa86836c0fd11f")
 ARS4B_RAM_KS_META = 0x40155048  # 16 B; CP counter at +0x0E..+0x0F (u16 BE)
 ARS4B_RAM_CP_MIRROR = 0x40154FF2  # u16 BE, what CP_IsActive compares
 ARS4B_RAM_CP_TIMER = 0x40154FF8  # u32, 0x7530 on the first cycle
@@ -3343,7 +3345,7 @@ def parse_ars4b_vfbl_nvm_keys(
             return bcm_aes128_ecb_decrypt(k_nvm, def_ct), "hw_default"
         return virgin_fallback, "virgin_default"
 
-    ika, ika_src = _decrypt_slot(ARS4B_FEE_BLOCK_IKA, 0x35, virgin_fallback=ARS4B_IKA_CHECK_PLAINTEXT)
+    ika, ika_src = _decrypt_slot(ARS4B_FEE_BLOCK_IKA, 0x35, virgin_fallback=ARS4B_VIRGIN_IKA)
     gfa, gfa_src = _decrypt_slot(ARS4B_FEE_BLOCK_GFA, 0x55, virgin_fallback=b"\xff" * 16)
     ks_meta, meta_src = _decrypt_slot(
         ARS4B_FEE_BLOCK_KS_META,

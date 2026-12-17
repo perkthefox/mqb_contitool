@@ -1592,7 +1592,15 @@ class MrrScreen(UnitScreen):
         )
         sec_write.head.addWidget(status_readout(tr("ui.mrr.all_sw_versions_uds"), "info"))
 
-        cur_ika_init = (self._ika_hex.upper() if self._draft_cur_ika is None else self._draft_cur_ika)
+        from contitool.core.mrr import MRR_VIRGIN_IKA
+
+        is_virgin_radar_ika = bool(st.get("ika_virgin") is True or self._dflash_fee.get("ika_virgin") is True)
+        default_cur_ika = (
+            self._ika_hex.upper()
+            if self._ika_hex
+            else (MRR_VIRGIN_IKA.hex().upper() if is_virgin_radar_ika else "")
+        )
+        cur_ika_init = default_cur_ika if self._draft_cur_ika is None else self._draft_cur_ika
         self.ed_cur_ika = QLineEdit(cur_ika_init)
         self.ed_cur_ika.setFont(mono_font(12))
         self.ed_cur_ika.setPlaceholderText(
@@ -3469,6 +3477,8 @@ class MrrScreen(UnitScreen):
                 )
                 return
 
+        if cur_ika is None and (self._status.get("ika_virgin") is True or self._dflash_fee.get("ika_virgin") is True):
+            cur_ika = MRR_VIRGIN_IKA.hex().upper()
         if cur_ika is None and not self._xcp_available():
             QMessageBox.warning(
                 self,
