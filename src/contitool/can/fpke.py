@@ -5597,7 +5597,7 @@ def _register_own_locked_0x9911_key_in_eel67(
             new_learned = cur_learned + 1
             r67_raw[0x21] = (r67_raw[0x21] & 0xF0) | (new_learned & 0x0F)
             fpke_write_memory_0x3d(link, r67_base, bytes(r67_raw))
-            reporter.info(tr("can.fpke.own_locked_0x9911_key_registered_eel67", coil_id=clean_id))
+            reporter.warning(tr("can.fpke.own_locked_0x9911_key_registered_eel67", coil_id=clean_id))
             return True
         finally:
             with contextlib.suppress(Exception):
@@ -5735,14 +5735,22 @@ def fpke_start_relearn_existing_keys_mode3(
     learned = poll["learned_keys"]
     rem = poll["remaining_keys"]
     ids_str = ", ".join(poll["learned_key_ids"]) if poll["learned_key_ids"] else (poll["coil_key_id"] or "—")
+    msg_key = (
+        "can.fpke.odis_mode3_opened_first_key_relearned_no_uhf"
+        if own_0x9911_recovered
+        else "can.fpke.odis_mode3_opened_first_key_relearned"
+    )
     msg = tr(
-        "can.fpke.odis_mode3_opened_first_key_relearned",
+        msg_key,
         learned=learned,
         allowed_keys=allowed_keys,
         rem=rem,
         ids_str=ids_str,
     )
-    reporter.success(msg)
+    if own_0x9911_recovered:
+        reporter.warning(msg)
+    else:
+        reporter.success(msg)
     return {
         "ok": True,
         "mode": 3,
@@ -5847,14 +5855,46 @@ def fpke_learn_next_key_on_coil(
                 raise RuntimeError(
                     tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25", coil_id=coil_id)
                 ) from exc
+        elif exc.sid == 0x2E and exc.nrc in (0x7F, 0x22):
+            diag_poll_7f: dict[str, Any] | None = None
+            with contextlib.suppress(Exception):
+                diag_poll_7f = fpke_coil_poll_transponder(link, reporter=reporter)
+            if diag_poll_7f is not None:
+                mode_fam = int(diag_poll_7f.get("mode_family") or 0)
+                learned_now = int(diag_poll_7f.get("learned_keys") or 0)
+                rem_now = int(diag_poll_7f.get("remaining_keys") or 0)
+                nrc_hex = f"0x{exc.nrc:02X}"
+                if mode_fam != 3:
+                    raise RuntimeError(
+                        tr("can.fpke.key_learning_lf_coil_not_in_learning_mode", nrc_hex=nrc_hex)
+                    ) from exc
+                if rem_now == 0 and learned_now > 0:
+                    ids_now = ", ".join(diag_poll_7f.get("learned_key_ids") or []) or "—"
+                    raise RuntimeError(
+                        tr(
+                            "can.fpke.key_learning_lf_coil_all_slots_filled",
+                            nrc_hex=nrc_hex,
+                            learned=learned_now,
+                            ids_str=ids_now,
+                        )
+                    ) from exc
+            raise
         else:
             raise
     poll = fpke_coil_poll_transponder(link, reporter=reporter)
     learned = poll["learned_keys"]
     rem = poll["remaining_keys"]
     ids_str = ", ".join(poll["learned_key_ids"]) if poll["learned_key_ids"] else (poll["coil_key_id"] or "—")
-    msg = tr("can.fpke.key_learned_via_lf_coil_learned_learned", learned=learned, rem=rem, ids_str=ids_str)
-    reporter.success(msg)
+    msg_key = (
+        "can.fpke.key_learned_via_lf_coil_own_0x9911_no_uhf"
+        if own_0x9911_recovered
+        else "can.fpke.key_learned_via_lf_coil_learned_learned"
+    )
+    msg = tr(msg_key, learned=learned, rem=rem, ids_str=ids_str)
+    if own_0x9911_recovered:
+        reporter.warning(msg)
+    else:
+        reporter.success(msg)
     return {
         "ok": True,
         "summary": msg,

@@ -751,6 +751,9 @@ def test_odis_mode3_relearn_existing_locked_keys_and_0x9911_recovery_and_dialog(
     res_9911 = fpke_start_relearn_existing_keys_mode3(sim, kc_hex=kc.hex(), allowed_keys=1)  # type: ignore[arg-type]
     assert res_9911["own_locked_0x9911_recovered"] is True
     assert bytes.fromhex("DEADBEEF")[::-1] in sim.records[0x0067]
+    assert "captured into EEL 0x006A" not in res_9911["summary"]
+    assert "сохранены в EEL 0x006A" not in res_9911["summary"]
+    assert "0x006A" in res_9911["summary"]
     # Also test fpke_finish_coil_key_learning exiting Mode 3 via `02 <k>`
     sim.key_ids = ["DEADBEEF"]
     res_fpke_fin = fpke_finish_coil_key_learning(sim, sync_channel3=False, kc_hex=kc.hex())  # type: ignore[arg-type]
@@ -843,3 +846,97 @@ def test_odis_mode3_relearn_existing_locked_keys_and_0x9911_recovery_and_dialog(
         assert screen.document.working_dflash_path == orig_path
         assert not (Path(td) / "ContiTool_edited" / "kombi_dflash.bin").exists()
         screen.close()
+
+
+def test_issue_390_391_nrc7f_all_slots_filled_no_false_eel6a_and_3g0920740c_verified() -> None:
+    """Issues #390 & #391:
+    1. `2E 02E1 00 00 40 01` returning `NRC 0x7F` when `remaining_keys == 0` (`1/1`) or when cluster is not in
+       learning mode (`mode_family != 3`) raises an actionable bilingual `RuntimeError` instead of raw `7f2e7f`.
+    2. `3G0920740C` (`SW 0310`) is in `KOMBI_VERIFIED_PART_NUMBERS` and assessed as verified.
+    3. All 4 locales translate the updated `0x9911` no-UHF and `NRC 0x7F` messages without false `EEL 0x006A` claims.
+    """
+    from contitool.can.fpke import fpke_learn_next_key_on_coil
+    from contitool.can.transport import UdsNegativeResponse
+    from contitool.core.kombi import KOMBI_VERIFIED_PART_NUMBERS, kombi_support_info
+    from contitool.i18n import get_lang, set_lang, tr
+
+    assert "3G0920740C" in KOMBI_VERIFIED_PART_NUMBERS
+    compat = kombi_support_info(f187="3G0920740C", f189="0310")
+    assert compat["verified"] is True
+    assert compat["warning"] is None
+
+    class _StubNrc7fLink:
+        def __init__(self, *, life_state: int, learned: int, remaining: int, nrc: int = 0x7F) -> None:
+            self.life_state = life_state
+            self.learned = learned
+            self.remaining = remaining
+            self.nrc = nrc
+
+        def start_keepalive(self) -> None:
+            return
+
+        def request_uds(self, req: bytes, expected_sid: int | None = None, timeout: float = 2.0) -> bytes:
+            if req == b"\x10\x03":
+                return b"\x50\x03\x00\x32\x00\xc8"
+            if req == b"\x22\x02\xed":
+                return bytes([0x62, 0x02, 0xED, self.life_state, 0x01, 0x03, 0x49, self.learned, self.remaining, 0, 0, 0, 0])
+            if req == b"\x22\x02\xef":
+                return b"\x62\x02\xef" + b"\x00" * 6
+            if req == b"\x22\x02\xe0":
+                return b"\x62\x02\xe0\x11\x22\x33\x44"
+            if req == b"\x22\x02\xee":
+                return b"\x62\x02\xee\xfc\x00\xc0" + b"\x00" * 7
+            if req == b"\x22\x02\xe4":
+                return b"\x62\x02\xe4\x00\x29\xcc\x9d"
+            if req == b"\x22\x02\xe5":
+                return b"\x62\x02\xe5\x00\x29\xcc\x9d"
+            if req[:3] == b"\x2e\x02\xe1":
+                raise UdsNegativeResponse(0x2E, self.nrc, bytes([0x7F, 0x2E, self.nrc]))
+            raise AssertionError(f"Unexpected UDS request: {req.hex()}")
+
+    prev_lang = get_lang()
+    try:
+        set_lang("en")
+        # 1. Issue #390: N=1 already learned (1/1, remaining=0) -> 7F 2E 7F explains all slots filled
+        lnk_full = _StubNrc7fLink(life_state=3, learned=1, remaining=0, nrc=0x7F)
+        with pytest.raises(RuntimeError, match=r"0x7F.*1/1.*0029CC9D.*Finish learning"):
+            fpke_learn_next_key_on_coil(lnk_full)  # type: ignore[arg-type]
+
+        # 2. Cluster in normal mode (life_state=2) -> 7F 2E 7F explains cluster is not in learning mode
+        lnk_normal = _StubNrc7fLink(life_state=2, learned=1, remaining=0, nrc=0x7F)
+        with pytest.raises(RuntimeError, match=r"0x7F.*not currently in key-learning mode"):
+            fpke_learn_next_key_on_coil(lnk_normal)  # type: ignore[arg-type]
+
+        # 3. Verify all 4 locales format every updated/new key cleanly
+        for lang in ("en", "ru", "tr", "zh"):
+            set_lang(lang)
+            s_reg = tr("can.fpke.own_locked_0x9911_key_registered_eel67", coil_id="0029CC9D")
+            assert "0029CC9D" in s_reg and "0x006A" in s_reg
+            s_need = tr("can.fpke.mode3_own_locked_0x9911_needs_direct_access", coil_id="0029CC9D")
+            assert "0029CC9D" in s_need
+            s_m3 = tr(
+                "can.fpke.odis_mode3_opened_first_key_relearned_no_uhf",
+                learned=1,
+                allowed_keys=1,
+                rem=0,
+                ids_str="0029CC9D",
+            )
+            assert "0029CC9D" in s_m3 and "0x006A" in s_m3
+            s_next = tr(
+                "can.fpke.key_learned_via_lf_coil_own_0x9911_no_uhf",
+                learned=1,
+                rem=0,
+                ids_str="0029CC9D",
+            )
+            assert "0029CC9D" in s_next and "0x006A" in s_next
+            s_full = tr(
+                "can.fpke.key_learning_lf_coil_all_slots_filled",
+                nrc_hex="0x7F",
+                learned=1,
+                ids_str="0029CC9D",
+            )
+            assert "0x7F" in s_full and "0029CC9D" in s_full
+            s_mode = tr("can.fpke.key_learning_lf_coil_not_in_learning_mode", nrc_hex="0x7F")
+            assert "0x7F" in s_mode
+    finally:
+        set_lang(prev_lang)

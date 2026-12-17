@@ -4791,7 +4791,7 @@ def _kombi_register_own_locked_0x9911_key_in_eel67(
                     fpke_write_memory_0x3d(link, r67_base, bytes(r67_payload), timeout=3.0)
                 if isinstance(pending_fde3, set):
                     pending_fde3.discard(0x0067)
-            reporter.info(tr("can.fpke.own_locked_0x9911_key_registered_eel67", coil_id=clean_id))
+            reporter.warning(tr("can.fpke.own_locked_0x9911_key_registered_eel67", coil_id=clean_id))
             return True
         finally:
             with contextlib.suppress(Exception):

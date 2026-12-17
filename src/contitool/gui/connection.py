@@ -529,25 +529,30 @@ class ConnectionDialog(Dialog):
         found = ", ".join(filter(None, (values.get("F187"), values.get("F197"), values.get("F189") and f"SW {values['F189']}")))
         ecu_kind = str(res.get("ecu_kind") or "")
         unsupported = res.get("unsupported") or (
-            "" if ecu_kind in ("fpke", "bcm", "mrr") else unsupported_ecu_reason(res.get("ident", []))
+            ""
+            if ecu_kind in ("fpke", "kombi", "bcm", "mrr", "ars4b", "elv")
+            else unsupported_ecu_reason(res.get("ident", []))
         )
         if unsupported:
             msg = "⚠ " + tr("ui.connection.ecu_answers_but_not_supported")
             self._check_done(msg + (f": {found}" if found else "") + f" — {unsupported}", "warn")
             return
+        tag = {
+            "bcm": " [09 BCM]",
+            "fpke": " [17 FPK_E]",
+            "kombi": " [17 Kombi]",
+            "mrr": " [13 ACC]",
+            "ars4b": " [13 ACC ARS4-B]",
+            "elv": " [2B ELV]",
+        }.get(ecu_kind, "")
         if res.get("adapter_warning"):
-            msg = "⚠ " + tr("ui.connection.ecu_answers") + (f": {found}" if found else "")
+            msg = "⚠ " + tr("ui.connection.ecu_answers") + tag + (f": {found}" if found else "")
             self._check_done(f"{msg}\n{res['adapter_warning']}", "warn")
             return
         if res.get("in_fbl"):
-            msg = "✓ " + tr("ui.connection.ecu_answers_fbl_bootloader_mode")
+            msg = "✓ " + tr("ui.connection.ecu_answers_fbl_bootloader_mode") + tag
             self._check_done(msg + (f": {found}" if found else ""), "warn")
             return
-        tag = (
-            " [09 BCM]"
-            if ecu_kind == "bcm"
-            else (" [17 FPK_E]" if ecu_kind == "fpke" else (" [13 ACC]" if ecu_kind == "mrr" else ""))
-        )
         self._check_done("✓ " + tr("ui.connection.ecu_answers") + tag + (f": {found}" if found else ""), "ok")
 
     def _check_done(self, text: str, tone: str) -> None:

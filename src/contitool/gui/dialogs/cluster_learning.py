@@ -594,7 +594,8 @@ class ClusterLearningDialog(Dialog):
                 return
             self._active_coil_learn_mode = 3
             self._additive_preserved_keys = 0
-            self._set_status(str(res.get("summary") or ""), "ok")
+            tone = "warn" if res.get("own_locked_0x9911_recovered") else "ok"
+            self._set_status(str(res.get("summary") or ""), tone)
 
         self._run_l8_task(
             tr("ui.dialog.cluster_learning.opening_odis_mode3_relearn_session"),
@@ -614,7 +615,8 @@ class ClusterLearningDialog(Dialog):
         def done(res: dict[str, Any]) -> None:
             if not _qt_valid(self):
                 return
-            self._set_status(str(res.get("summary") or ""), "ok")
+            tone = "warn" if res.get("own_locked_0x9911_recovered") else "ok"
+            self._set_status(str(res.get("summary") or ""), tone)
 
         self._run_l8_task(
             tr("ui.dialog.cluster_learning.learning_key_stock_lf_coil_2e_02e1"),

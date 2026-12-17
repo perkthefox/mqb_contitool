@@ -306,3 +306,63 @@ def test_let_finish_disconnects_idle_worker_and_closed_dialog_ignores_late_slots
     dlg._check_done("late error", "err")
     assert dlg.lbl_check.text() == before_text
     win.close()
+
+
+def test_link_check_recognizes_all_supported_ecu_kinds_including_ars4b_kombi_and_elv(monkeypatch) -> None:
+    """ConnectionDialog._check_ok must never pass ars4b / kombi / elv through the J533 gateway filter."""
+    set_lang("en")
+    app, win = create_window()
+    monkeypatch.setattr(connection, "discover_adapters", lambda: FOUND)
+    dlg = connection.ConnectionDialog(win.conn, win)
+    _scanned(app, dlg)
+
+    cases = [
+        (
+            "ars4b",
+            [{"did": "F187", "value": "2Q0907572AA"}, {"did": "F197", "value": "ACCCONTIMQB"}, {"did": "F189", "value": "0396"}],
+            "✓ ECU answers [13 ACC ARS4-B]: 2Q0907572AA, ACCCONTIMQB, SW 0396",
+        ),
+        (
+            "kombi",
+            [{"did": "F187", "value": "3G0920740C"}, {"did": "F197", "value": "KOMBI"}, {"did": "F189", "value": "0310"}],
+            "✓ ECU answers [17 Kombi]: 3G0920740C, KOMBI, SW 0310",
+        ),
+        (
+            "elv",
+            [{"did": "F187", "value": "3Q0905861B"}, {"did": "F197", "value": "ELV-MQBB"}, {"did": "F189", "value": "0020"}],
+            "✓ ECU answers [2B ELV]: 3Q0905861B, ELV-MQBB, SW 0020",
+        ),
+        (
+            "mrr",
+            [{"did": "F187", "value": "3Q0907572C"}, {"did": "F197", "value": "ACC BOSCH MQB"}, {"did": "F189", "value": "0195"}],
+            "✓ ECU answers [13 ACC]: 3Q0907572C, ACC BOSCH MQB, SW 0195",
+        ),
+        (
+            "bcm",
+            [{"did": "F187", "value": "5Q0937084DD"}, {"did": "F197", "value": "BCM MQBAB H"}, {"did": "F189", "value": "0253"}],
+            "✓ ECU answers [09 BCM]: 5Q0937084DD, BCM MQBAB H, SW 0253",
+        ),
+        (
+            "fpke",
+            [{"did": "F187", "value": "5NA920790B"}, {"did": "F197", "value": "KOMBI"}, {"did": "F189", "value": "1703"}],
+            "✓ ECU answers [17 FPK_E]: 5NA920790B, KOMBI, SW 1703",
+        ),
+    ]
+    for kind, ident, expected in cases:
+        dlg._check_ok({"responding": True, "ecu_kind": kind, "ident": ident})
+        assert dlg.lbl_check.text() == expected
+        assert dlg.lbl_check.property("tone") == "ok"
+
+    # Unsupported 5Q0 gateway still shows the J533 unsupported warning
+    dlg._check_ok(
+        {
+            "responding": True,
+            "ecu_kind": "j533",
+            "ident": [{"did": "F187", "value": "5Q0907530AM"}, {"did": "F189", "value": "2265"}],
+        }
+    )
+    assert dlg.lbl_check.text().startswith("⚠ ")
+    assert "3Q0 907 530" in dlg.lbl_check.text()
+    assert dlg.lbl_check.property("tone") == "warn"
+    dlg.done(0)
+    win.close()

@@ -1,5 +1,24 @@
 # Changelog / История изменений
 
+## 2.3.0-rc43 — 2026-12-18
+
+> [!IMPORTANT]
+> **RC43** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC43** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC42
+
+- **Исправлено распознавание радаров `13 ACC ARS4-B` (`2Q0 907 572`), приборок `17 Kombi` и защёлок `2B ELV` в окне выбора адаптера («Проверить связь»).** Ранее `ConnectionDialog._check_ok` пропускал через проверку гейтвея `19 J533` все блоки кроме `fpke / bcm / mrr`, из-за чего, например, радар `2Q0907572AA (ACCCONTIMQB)` ошибочно помечался как «не относится к линейке Continental 3Q0 907 530». Теперь все поддерживаемые типы блоков отображаются корректно со своими тегами (`[13 ACC ARS4-B]`, `[17 Kombi]`, `[2B ELV]`).
+- **Убрано ложное сообщение о записи `EEL 0x006A` в fallback `0x9911` и добавлена расшифровка `NRC 0x7F / 0x22` при обучении на катушке LF (#390, #391).** Когда прошивка приборки отклоняет ключ в `Mode 3` (`Job 6` → `NRC 0x25`), она пропускает `Job 8` и не заполняет очередь радиоключей `EEL 0x006A`; fallback-регистрация UID в `EEL 0x0067` теперь выводит явное предупреждение (`WARN`) о том, что `EEL 0x006A` не заполнена (иммо работает, но радиоканал нужно переносить вручную или сохранять в `09 BCM`). При ответе `7F 2E 7F` / `7F 2E 22` на `2E 02E1 40 01` ContiTool опрашивает `22 02ED` и вместо сырого кода объясняет, что все `N/N` слотов уже обучены (нужно нажать «3. Завершить обучение») или приборка не находится в режиме обучения.
+- **Добавлена панель `3G0920740C` (`SW 0310`) в список официально проверенных `17 Kombi` (`KOMBI_VERIFIED_PART_NUMBERS`).**
+
+### 🇬🇧 Changes since RC42
+
+- **Fixed Adapter Dialog Link Check Recognition for `13 ACC ARS4-B` (`2Q0 907 572`), `17 Kombi`, and `2B ELV`.** `ConnectionDialog._check_ok` previously skipped the `19 J533` gateway check only for `fpke / bcm / mrr`, causing `2Q0907572AA (ACCCONTIMQB)` radars, V850E2 `17 Kombi` clusters, and `2B ELV` locks to be falsely flagged as unsupported `J533` gateways. All supported ECU kinds now report green status with their proper tags (`[13 ACC ARS4-B]`, `[17 Kombi]`, `[2B ELV]`).
+- **Fixed Misleading `EEL 0x006A` Log in `0x9911` Fallback & Decoded `NRC 0x7F / 0x22` on `2E 02E1 40 01` (#390, #391).** When cluster firmware rejects a key in `Mode 3` (`Job 6` → `NRC 0x25`), it skips `Job 8` and leaves `EEL 0x006A` empty; the `0x9911` `EEL 0x0067` fallback now logs a clear warning that `EEL 0x006A` was not populated (immobilizer UID works, but `09 BCM` FFB remote adaptation from `17` will not include it). When `2E 02E1 40 01` returns `7F 2E 7F` or `7F 2E 22`, ContiTool now polls `22 02ED` and explains that all `N/N` target slots are already filled (click `3. Finish learning` or reopen with a higher `N`) or that the cluster is not in learning mode.
+- **Added `3G0920740C` (`SW 0310`) to `KOMBI_VERIFIED_PART_NUMBERS`.**
+
 ## 2.3.0-rc42 — 2026-12-17
 
 > [!IMPORTANT]
