@@ -535,6 +535,10 @@ class ElvCanLink(J533CanLink):
 
             search_ranges = (range(0, off, 8), *verified_ranges)
             for _ in range(max(1, max_recoveries)):
+                if not _is_in_memory_bus(self) and not self.via_gateway:
+                    with contextlib.suppress(*TRANSPORT_ERRORS):
+                        self.send_elv_wake_burst(count=2)
+                    time.sleep(0.015)
                 self._drain_dev_mem_quiet(quiet_window=0.08, max_wait=0.5)
                 try:
                     candidate = self.dev_read_memory(addr, 8, timeout=wait_s, retries=1)
@@ -659,12 +663,15 @@ class ElvCanLink(J533CanLink):
                     )
 
             extra_verified = (prefetched,) if prefetched else ()
+            last_nm_wake_t = time.monotonic()
             for idx in range(4, total_chunks):
                 if idx % 32 == 0:
                     reporter.check_cancelled()
-                if not in_mem and idx > 0 and (idx % 512) == 0:
+                now_nm = time.monotonic()
+                if not in_mem and idx > 0 and ((idx % 512) == 0 or (now_nm - last_nm_wake_t) >= 2.0):
                     with contextlib.suppress(*TRANSPORT_ERRORS):
                         self.send_raw_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)
+                    last_nm_wake_t = time.monotonic()
                     time.sleep(0.003)
                 off = idx * 8
                 if off not in prefetched:
@@ -723,12 +730,15 @@ class ElvCanLink(J533CanLink):
                     )
                 )
 
+            last_nm_wake_t = time.monotonic()
             for idx in range(8, total_chunks):
                 if idx % 32 == 0:
                     reporter.check_cancelled()
-                if not in_mem and idx > 0 and (idx % 512) == 0:
+                now_nm = time.monotonic()
+                if not in_mem and idx > 0 and ((idx % 512) == 0 or (now_nm - last_nm_wake_t) >= 2.0):
                     with contextlib.suppress(*TRANSPORT_ERRORS):
                         self.send_raw_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)
+                    last_nm_wake_t = time.monotonic()
                     time.sleep(0.003)
                 off = idx * 8
                 chunk = self._read_backup_chunk(ELV_SPC_DFLASH_BASE_ADDR, out, off, timeout)
@@ -1005,6 +1015,28 @@ def _verify_live_02f9(
     return check
 
 
+def _extract_block33_record_image(parsed: dict[str, Any] | None, *, spc: bool = False) -> bytes | None:
+    """Return `[payload][flags][BE CRC-32]` of the resting EEH scratch record (`0x03D9` on SPC560D, `0x0789` on V850)."""
+    if not isinstance(parsed, dict):
+        return None
+    target_vaddr = 0x03D9 if spc else 0x0789
+    for rec in parsed.get("records") or ():
+        if rec.get("vaddr") == target_vaddr and rec.get("crc_ok") and rec.get("data_hex"):
+            try:
+                raw = bytes.fromhex(str(rec["data_hex"]))
+            except ValueError:
+                return None
+            if len(raw) < 48:
+                return None
+            fl = rec.get("flags")
+            scrc = rec.get("stored_crc")
+            if fl is not None and scrc is not None:
+                with contextlib.suppress(ValueError, TypeError, struct.error):
+                    return raw + bytes([int(fl) & 0xFF]) + struct.pack(">I", int(scrc) & 0xFFFF_FFFF)
+            return raw
+    return None
+
+
 def _extract_block33_bytes(parsed: dict[str, Any] | None, *, spc: bool = False) -> bytes | None:
     """Return the unencrypted resting EEH scratch payload (`Block 8` `0x03D9` on SPC560D, `Block 33` `0x0789` on V850) if CRC-valid."""
     if not isinstance(parsed, dict):
@@ -1018,6 +1050,55 @@ def _extract_block33_bytes(parsed: dict[str, Any] | None, *, spc: bool = False) 
                 return None
             if len(raw) >= 48:
                 return raw
+    return None
+
+
+def _locate_v850_eeh_ram_scratch(
+    link: ElvCanLink,
+    parsed: dict[str, Any] | None,
+    *,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> int | None:
+    """Locate V850 EEH Copy 0 scratch buffer in `.sbss` by matching resting Block 33 (`0x0789` + CRC-32 trailer)."""
+    b33_img = _extract_block33_record_image(parsed, spc=False)
+    if b33_img is None or len(b33_img) < 56:
+        return None
+    # Use the distinctive tail (including non-zero sentinel bytes + flags + 32-bit CRC) to avoid all-zero prefix ambiguity
+    needle_off = 24 if len(b33_img) >= 69 else 0
+    needle = b33_img[needle_off:]
+    in_mem = _is_in_memory_bus(link)
+    last_nm_t = time.monotonic()
+
+    # Scan radially: narrow +-384 B window around SW 0032's 0xFFFFD4D5 first, then wider .sbss 0xFFFFCC00..0xFFFFD840
+    windows = (
+        (0xFFFF_D350, 0xFFFF_D660),
+        (0xFFFF_CC00, 0xFFFF_D840),
+    )
+    read_cache: dict[int, bytes] = {}
+    for win_lo, win_hi in windows:
+        buf = bytearray()
+        for addr in range(win_lo, win_hi, 8):
+            reporter.check_cancelled()
+            if not in_mem and (time.monotonic() - last_nm_t) >= 2.0:
+                with contextlib.suppress(*TRANSPORT_ERRORS):
+                    link.send_raw_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)
+                last_nm_t = time.monotonic()
+            cached = read_cache.get(addr)
+            if cached is None:
+                try:
+                    cached = link.dev_read_memory(addr, 8, timeout=0.30, retries=2)
+                except (*TRANSPORT_ERRORS, ValueError):
+                    cached = b"\x00" * 8
+                read_cache[addr] = cached
+            buf.extend(cached)
+        hit = bytes(buf).find(needle)
+        if hit >= 0:
+            cand_base = win_lo + hit - needle_off
+            if 0xFFFF_B500 <= cand_base <= 0xFFFF_D770:
+                # Verify full prefix matches b33_img[:24] as well
+                prefix_pos = hit - needle_off
+                if prefix_pos >= 0 and bytes(buf[prefix_pos : prefix_pos + len(b33_img)]) == b33_img:
+                    return cand_base
     return None
 
 
@@ -1612,16 +1693,19 @@ def _try_recover_block34_from_ram(
         "source": None,
     }
     is_spc = elv_spc_detect_variant(passport)["variant"] == ELV_VARIANT_SPC560D
+    sw_ver = str(passport.get("sw_version") or "").strip()
+    meta_upper = f"{passport.get('system_name') or ''} {passport.get('asam_odx') or ''}".upper()
+    other_vendor = any(tok in meta_upper for tok in ("KOSTAL", "HUF", "VALEO", "TRW", "ZF", "BOSCH"))
     if (
-        (not is_spc and str(passport.get("sw_version") or "").strip() != "0032")
+        other_vendor
         or bool(passport.get("in_bootloader"))
         or bool(getattr(link, "_hw_uds", False))
         or bool(getattr(link.bus, "uds_only", False))
     ):
         return None, None, diag
 
-    scratch_addrs = ELV_SPC_RAM_BLOCK3_ADDRS if is_spc else ELV_RAM_BLOCK34_ADDRS
-    boot_chunk_addrs = ELV_SPC_RAM_BOOT_CHUNK_ADDRS if is_spc else ELV_RAM_BOOT_CHUNK_ADDRS
+    scratch_addrs: tuple[int, ...] = ELV_SPC_RAM_BLOCK3_ADDRS if is_spc else ELV_RAM_BLOCK34_ADDRS
+    boot_chunk_addrs: tuple[int, int, int] = ELV_SPC_RAM_BOOT_CHUNK_ADDRS if is_spc else ELV_RAM_BOOT_CHUNK_ADDRS
 
     diag["eligible"] = True
     diag["stage1_tried"] = True
@@ -1683,7 +1767,55 @@ def _try_recover_block34_from_ram(
             return rec_info, chk, diag
 
     # ── Stage 2: UDS 11 02 (KeyOffOnReset) post-init EEH buffer read ──
-    # After startup completes, SW 0032 overwrites the Copy 0 scratch buffer (0xFFFFD4D5) with Block 33.
+    # After startup completes, V850 SW 0031/0032 overwrites Copy 0 (0xFFFFD4D5) with Block 33 (0x0789).
+    # On non-0032 V850 revisions (e.g. SW 0031), confirm Copy 0 holds resting Block 33 or auto-locate it in .sbss.
+    if not is_spc and diag["stage1_responded"] and sw_ver != "0032":
+        b33_check = _extract_block33_bytes(parsed, spc=False)
+        if b33_check is not None and (buf0_raw is None or buf0_raw[:56] != b33_check[:56]):
+            found_scratch = _locate_v850_eeh_ram_scratch(link, parsed, reporter=reporter)
+            if found_scratch is not None:
+                scratch_addrs = (found_scratch, found_scratch + 0x68, found_scratch + 0xD0)
+                boot_chunk_addrs = (found_scratch + 16, found_scratch + 23, found_scratch + 30)
+                diag["discovered_scratch_addr_hex"] = f"0x{found_scratch:08X}"
+                buf0_raw = None
+                for r_idx, r_base in enumerate(scratch_addrs):
+                    r_buf = bytearray()
+                    r_fail = False
+                    for off in range(0, 56, 8):
+                        try:
+                            r_buf.extend(link.dev_read_memory(r_base + off, 8, timeout=0.25, retries=2))
+                        except (*TRANSPORT_ERRORS, ValueError):
+                            r_fail = True
+                            break
+                    if r_fail or len(r_buf) != 56:
+                        continue
+                    rb = bytes(r_buf)
+                    stage1_bufs[r_base] = rb
+                    if r_idx == 0:
+                        buf0_raw = rb
+                    fl_r = rb[48]
+                    if (fl_r & 0x0B) == 0x0B and struct.unpack_from(">I", rb, 49)[0] == elv_crc32(rb[:48] + bytes([fl_r])):
+                        k5_r = rb[17:33]
+                        chk_r = _verify_live_02f9(link, k5_r, passport, raw_dids)
+                        if chk_r.get("verified") is True and chk_r.get("match") is True:
+                            rec_r = {
+                                "source": "ram_eeh_scratch",
+                                "addr_hex": f"0x{r_base:08X}",
+                                "vin": _clean_ascii(rb[0:17]),
+                                "slot_a_hex": k5_r.hex().upper(),
+                                "power_class": rb[33],
+                                "power_class_hex": f"0x{rb[33]:02X}",
+                                "config": rb[34],
+                                "config_hex": f"0x{rb[34]:02X}",
+                                "brand": rb[35],
+                                "brand_hex": f"0x{rb[35]:02X}",
+                                "mode": rb[36],
+                                "k5_verified_02f9": True,
+                            }
+                            diag["recovered"] = True
+                            diag["source"] = "ram_eeh_scratch"
+                            return rec_r, chk_r, diag
+
     # During the ~50..90 ms EEL_CMD_REFRESH / EEL_CMD_CLEANUP initialization phase after UDS 11 02,
     # CAN diagnostics are active while Copy 0 still holds freshly loaded Block 34.
     if not allow_reset or not diag["stage1_responded"]:
@@ -1783,24 +1915,19 @@ def _try_recover_block34_from_ram(
             return True
 
         def _is_spc_post_b3_k5(idx: int, data: bytes) -> bool:
-            if data in spc_post_b3_k5[idx]:
-                return True
-            return (
-                idx == 0
-                and len(data) == 8
-                and data != b"\xff" * 8
-                and data[4:8] == b"\xff\xff\xff\xff"
-                and data not in spc_early_k5[0]
-            )
+            # Only exact known post-Block-3 records (Blocks 7, 8, 9..33) confirm EEH_ReadAll passed Block 3;
+            # never match generic `data[4:8] == 0xFFFFFFFF` because Block 2 (24 B, loaded right before Block 3)
+            # and pre-reset Block 33 both carry 0xFFFFFFFF in bytes 21..24.
+            return data in spc_post_b3_k5[idx]
 
         spc_cands: tuple[list[bytes], list[bytes]] = ([], [])
         tested_pairs: set[tuple[bytes, bytes]] = set()
         can_verify_crc = bool(spc_b3_trailers) and bool(vin_cands) and len(did_02ed) >= 4
         cfg_bit7: int | None = (did_02ee[1] & 0x80) if len(did_02ee) >= 2 else None
         live_02f9_tries = 0
-        max_spc_resets = 18
-        max_spc_slot0_no_progress = 6
-        max_spc_no_progress = 6
+        max_spc_resets = 20
+        max_spc_slot0_no_progress = 8
+        max_spc_no_progress = 8
         resets_used = 0
         no_progress_streak = 0
         active_slot_idx = 0
@@ -1921,22 +2048,47 @@ def _try_recover_block34_from_ram(
                         if _is_spc_post_b3_k5(target_idx, got):
                             break
                 else:
-                    poll_deadline = reset_t0 + 0.060
+                    # SPC560D EEH_Task (0x00023558, Alarm 7) and 42B responder (0x00023CA2, Alarm 2) both run on
+                    # a 1.0 ms OS tick; decrypted Block 3 plaintext lives in 0x400019F1..0x40001AC1 for 1 tick
+                    # (~1.0 ms) between State 4 (0x0002236E) and Block 4 State 0 memset (0x00021C16).
+                    # Poll non-blockingly (`recv(timeout=0.0)`) so Windows pyserial never sleeps 1.5..2.5 ms over
+                    # the 1.0 ms window, and cover up to 350 ms for SWT reset + bootloader CRC + C90FL_EEE_Init.
+                    poll_deadline = reset_t0 + 0.350
                     last_tx_t = 0.0
+                    last_rx_t = 0.0
+                    active_tx_base = 0
+                    active_rx_base = 0
+                    was_live = False
+                    saw_boot_activity = False
                     saw_post_b3 = False
                     post_b3_drain_until = 0.0
+                    stale_pair_cur = spc_stale_by_slot.get(slot_base)
+                    stale_cur = (
+                        stale_pair_cur[target_idx]
+                        if stale_pair_cur is not None and target_idx < len(stale_pair_cur)
+                        else None
+                    )
+                    stream_pace_s = 0.00086 + ((reset_idx - 1) % 5) * 0.00004
                     with link.suspend_rx_trace():
                         while time.perf_counter() < poll_deadline:
                             now = time.perf_counter()
                             if saw_post_b3 and now >= post_b3_drain_until:
                                 break
-                            inflight = spc_tx_sent - spc_rx_seen
+                            flexcan_live = spc_rx_seen > 0 and (now - last_rx_t) < 0.005
+                            if not flexcan_live:
+                                was_live = False
                             if not saw_post_b3:
-                                if spc_rx_seen == 0:
-                                    min_probe_gap = 0.0018 if spc_tx_sent < 2 else 0.0015
-                                    tx_due = spc_tx_sent < 24 and (now - last_tx_t) >= min_probe_gap
+                                if not flexcan_live:
+                                    probe_gap = 0.0018 if spc_tx_sent < 3 else 0.0022
+                                    tx_due = (now - last_tx_t) >= probe_gap
                                 else:
-                                    pace_s = 0.00065 if inflight < 6 else 0.0016
+                                    active_inflight = (spc_tx_sent - active_tx_base) - (spc_rx_seen - active_rx_base)
+                                    if active_inflight < 4:
+                                        pace_s = stream_pace_s
+                                    elif active_inflight < 8:
+                                        pace_s = 0.0014
+                                    else:
+                                        pace_s = 0.0028
                                     tx_due = (now - last_tx_t) >= pace_s
                                 if tx_due:
                                     try:
@@ -1944,39 +2096,51 @@ def _try_recover_block34_from_ram(
                                         spc_tx_sent += 1
                                         last_tx_t = time.perf_counter()
                                     except TRANSPORT_ERRORS:
-                                        time.sleep(0.002)
+                                        time.sleep(0.001)
 
-                            wait_slice = 0.00035 if spc_rx_seen > 0 else 0.0005
-                            first_poll = True
+                            drained_any = False
                             while True:
-                                rem = poll_deadline - time.perf_counter()
-                                if rem <= 0.0:
+                                if time.perf_counter() >= poll_deadline:
                                     break
-                                msg = link.bus.recv(timeout=min(wait_slice, rem) if first_poll else 0.0)
-                                first_poll = False
+                                msg = link.bus.recv(timeout=0.0)
                                 if msg is None:
                                     break
+                                drained_any = True
                                 raw = bytes(msg.data)
                                 link.rx_frames += 1
                                 if msg.arbitration_id != ELV_DEV_MEM_RX_ID or len(raw) < 8:
                                     continue
                                 got = raw[:8]
+                                rx_now = time.perf_counter()
+                                if not was_live:
+                                    was_live = True
+                                    active_tx_base = max(0, spc_tx_sent - 1)
+                                    active_rx_base = spc_rx_seen
                                 spc_rx_seen += 1
+                                last_rx_t = rx_now
                                 if recorded_first_hex is None:
                                     recorded_first_hex = got.hex().upper()
                                 recorded_last_hex = got.hex().upper()
+                                if stale_cur is None or got != stale_cur:
+                                    saw_boot_activity = True
                                 if _validate_spc_k5_chunk(target_idx, got, slot_base):
+                                    saw_boot_activity = True
                                     if got not in matched_in_reset:
                                         matched_in_reset.append(got)
                                     if got not in spc_cands[target_idx]:
                                         spc_cands[target_idx].append(got)
                                 elif (
                                     not saw_post_b3
-                                    and (time.perf_counter() - reset_t0) >= 0.011
+                                    and saw_boot_activity
+                                    and (rx_now - reset_t0) >= 0.011
                                     and _is_spc_post_b3_k5(target_idx, got)
                                 ):
                                     saw_post_b3 = True
-                                    post_b3_drain_until = min(poll_deadline, time.perf_counter() + 0.004)
+                                    post_b3_drain_until = min(poll_deadline, rx_now + 0.004)
+                            if not drained_any:
+                                spin_end = min(poll_deadline, time.perf_counter() + 0.00012)
+                                while time.perf_counter() < spin_end:
+                                    pass
 
                         if spc_tx_sent > spc_rx_seen:
                             pending = spc_tx_sent - spc_rx_seen
@@ -2144,8 +2308,9 @@ def _try_recover_block34_from_ram(
             return True
         return False
 
-    max_resets = 5
-    max_no_progress = 3
+    is_high_latency_vci = str(getattr(link, "interface", "") or "").lower() in ("dpdu", "j2534")
+    max_resets = 8 if is_high_latency_vci else 5
+    max_no_progress = 4 if is_high_latency_vci else 3
     resets_used = 0
     no_progress_streak = 0
 
@@ -2189,8 +2354,12 @@ def _try_recover_block34_from_ram(
         chunks_before = sum(1 for c in captured if c is not None)
 
         if not in_mem:
-            # Wait 40 ms on V850 SW 0032 so the 10 ms ECU reset task completes before polling begins.
-            time.sleep(0.040)
+            # Wait ~40 ms on V850 SW 0031/0032 so the 10 ms ECU reset task completes before polling begins;
+            # on higher-latency D-PDU/J2534 adapters, step the start offset across resets to hit 50..90 ms.
+            if is_high_latency_vci:
+                time.sleep(0.036 + ((reset_idx - 1) % 4) * 0.006)
+            else:
+                time.sleep(0.040)
         link.drain_rx(quick=True)
 
         with link.no_link_recycle():
@@ -2212,6 +2381,8 @@ def _try_recover_block34_from_ram(
                     # In-memory bus already past boot window
                     break
             else:
+                reply_wait_s = 0.036 if is_high_latency_vci else 0.012
+                boot_window_s = 0.180 if is_high_latency_vci else 0.120
                 poll_deadline = time.monotonic() + 2.5
                 while time.monotonic() < poll_deadline:
                     try:
@@ -2219,7 +2390,7 @@ def _try_recover_block34_from_ram(
                     except TRANSPORT_ERRORS:
                         time.sleep(0.015)
                         continue
-                    got = _recv_mem_reply(0.012)
+                    got = _recv_mem_reply(reply_wait_s)
                     if got is None:
                         continue
                     if recorded_first_hex is None:
@@ -2227,8 +2398,8 @@ def _try_recover_block34_from_ram(
                     if _validate_chunk(target_idx, got):
                         matched_first = got
                         break
-                    # Ignore any late pre-reset reply within <120 ms; after that ECU already passed boot window
-                    if (time.monotonic() - reset_t0) >= 0.120:
+                    # Ignore any late pre-reset reply within boot_window_s; after that ECU already passed boot window
+                    if (time.monotonic() - reset_t0) >= boot_window_s:
                         break
 
             diag["first_replies"].append(

@@ -3184,5 +3184,162 @@ def test_elv_wfs5_idp_recovery_can_cli_and_gui(
         set_lang("ru")
 
 
+def test_elv_v850_sw0031_ram_recovery_shifted_sbss_and_dpdu_nm_keepalive(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Renesas V850 3Q0 905 861 H05 SW 0031 support:
+    1) Block 1 (`0x0139`) extracts `sw_version == "0031"` from `[0010][0031][0020]` at offset 42..54, and `elv_detect_profile` treats SW 0031 as verified.
+    2) Custom-`seed10` SW 0031 recovers `K_5` from RAM (including unaligned shifted `.sbss` Copy 0 at `0xFFFFD4B7`) and completes Read, Read IDp, and Virginize.
+    3) High-latency D-PDU RawMode (`VNCI 6154A`, ~30 ms/chunk) receives time-based `0x1B000010` NM keepalives every 2.0 s before `idx == 512` (preventing the 5.88 s ELV transceiver sleep at `0xFCFF8648`) and wakes ELV automatically on retry if it ever drops asleep.
+    """
+    import contitool.can.elv as can_elv_mod
+    from contitool.core.elv import ELV_NM_WAKE_ID, elv_crc32, elv_detect_profile, elv_update_dflash_records
+
+    custom_seed10 = bytes.fromhex("91A2B3C4D5E6F708192A")
+    vin_31 = "WVWZZZ3CZGP018234"
+    k5_31 = "55E0EC32DF906FAD08FD6FF5D1A693FD"
+    pc_31 = 0xA3
+
+    base_df = make_synth_elv_dflash(
+        active_pool=1,
+        format_64k=False,
+        vin=vin_31,
+        k5_hex=k5_31,
+        power_class=pc_31,
+        cfg=0x80,
+        brand=0x01,
+        mode=0x02,
+        idp_hex="A956",
+        idac_hex="6BAB",
+        idac_state=0xAA,
+        bolt_state=0x5A,
+        seed10=custom_seed10,
+    )
+    # Put real V850 Block 1 layout (`0010` + `0031` + `0020` at offset 42..54, non-digits at 10..14)
+    real_blk1 = bytes.fromhex(
+        "FFF800D1FFFFFFFFFF000101000000000000FFFF000101000000000000FFFF000101000000000000FFFF"
+        "303031303030333130303230FFFFFFFFFFFFFFFFFFFF"
+    )
+    df_sw0031 = elv_update_dflash_records(base_df, {0x0139: real_blk1}, seed10=custom_seed10)
+
+    parsed_default = elv_parse_dflash(df_sw0031)
+    assert parsed_default["identity"]["sw_version"] == "0031"
+    assert parsed_default["crc_valid_count"] == 37
+    assert parsed_default["encrypted_crc_valid_count"] == 0
+
+    prof_31 = elv_detect_profile({"part_number": "3Q0905861", "sw_version": "0031", "asam_odx": "EV_ELVMarquMQBB"})
+    assert prof_31["verified"] is True
+    assert prof_31["warning"] is None
+
+    parsed_seeded = elv_parse_dflash(df_sw0031, seed10=custom_seed10)
+    rec33 = next(r for r in parsed_seeded["records"] if r["vaddr"] == 0x0789)
+    b33_full = (
+        bytes.fromhex(rec33["data_hex"])
+        + bytes([int(rec33["flags"]) & 0xFF])
+        + struct.pack(">I", int(rec33["stored_crc"]) & 0xFFFF_FFFF)
+    )
+    dec34 = bytes.fromhex(next(r["data_hex"] for r in parsed_seeded["records"] if r["vaddr"] == 0x07D1))
+
+    shifted_base = 0xFFFF_D4B7  # Unaligned (-0x1E from SW 0032's 0xFFFFD4D5)!
+
+    class _Sw0031ShiftedAndSleepingBus(FakeElvBus):
+        def __init__(self, *, enable_sleep_cutoff: bool = False) -> None:
+            super().__init__(df_sw0031, seed10=custom_seed10)
+            self._window_left = 0
+            self.resets_1102 = 0
+            self.enable_sleep_cutoff = enable_sleep_cutoff
+            self.sim_clock = 100.0
+            self.last_keepalive_clock = 100.0
+            self.nm_wakes_during_dflash = 0
+            self.force_sleep_once_at: int | None = 0xFCFF_8648 if enable_sleep_cutoff else None
+
+        def _b34_ram_slot(self) -> bytes:
+            cur_34 = bytes.fromhex(next(r["data_hex"] for r in self.parsed["records"] if r["vaddr"] == 0x07D1))
+            return (cur_34 + b"\x0b" + struct.pack(">I", elv_crc32(cur_34 + b"\x0b")) + b"\xff\xff\xff").ljust(0x68, b"\xff")
+
+        def _handle_uds(self, req: bytes) -> None:
+            self.last_keepalive_clock = self.sim_clock
+            if req[:2] == b"\x11\x02" and not self.in_bootloader:
+                self.resets_1102 += 1
+                self._window_left = 4
+            super()._handle_uds(req)
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            if msg.arbitration_id == ELV_NM_WAKE_ID:
+                self.last_keepalive_clock = self.sim_clock
+                self.nm_wakes_during_dflash += 1
+                super().send(msg, timeout=timeout)
+                return
+
+            if msg.arbitration_id == ELV_DEV_MEM_TX_ID and len(msg.data) == 8 and bytes(msg.data[5:8]) == b"42B":
+                addr = struct.unpack_from("<I", msg.data, 0)[0]
+                length = msg.data[4]
+                # Simulate slow VNCI 6154A D-PDU roundtrip (~30 ms per 42B read) and 5.88 s ELV NMH sleep cutoff
+                if self.enable_sleep_cutoff and 0xFCFF_8000 <= addr < 0xFD00_0000:
+                    self.sim_clock += 0.030
+                    if self.force_sleep_once_at == addr:
+                        self.force_sleep_once_at = None
+                        self.last_keepalive_clock = self.sim_clock - 10.0
+                        return
+                    if (self.sim_clock - self.last_keepalive_clock) > 5.80:
+                        # ELV transceiver asleep — drop frame without replying!
+                        return
+                # Serve SRAM `0xFFFFCC00..0xFFFFD840` with shifted unaligned Copy 0 at `0xFFFFD4B7`
+                if 1 <= length <= 8 and 0xFFFF_CC00 <= addr <= 0xFFFF_D840:
+                    self.sent_frames.append(msg)
+                    sram = bytearray(0xFFFF_D850 - 0xFFFF_CC00)
+                    c0_off = shifted_base - 0xFFFF_CC00
+                    if self._window_left > 0 and shifted_base <= addr < shifted_base + 0x68:
+                        self._window_left -= 1
+                        b34_slot = self._b34_ram_slot()
+                        sram[c0_off : c0_off + len(b34_slot)] = b34_slot
+                    else:
+                        sram[c0_off : c0_off + len(b33_full)] = b33_full
+                    rel = addr - 0xFFFF_CC00
+                    self._enqueue(ELV_DEV_MEM_RX_ID, bytes(sram[rel : rel + length]).ljust(8, b"\x00"))
+                    return
+            super().send(msg, timeout=timeout)
+
+    sw31_bus = _Sw0031ShiftedAndSleepingBus()
+    orig_monotonic = can_elv_mod.time.monotonic
+    monkeypatch.setattr(can_elv_mod.time, "monotonic", lambda: orig_monotonic() + sw31_bus.sim_clock)
+
+    rd_31 = can_elv_read_dflash(
+        "FAKE0",
+        out_dir=tmp_path / "sw0031_read",
+        cluster_idac="6BAB",
+        bus=sw31_bus,
+    )
+    assert rd_31["officially_supported"] is True
+    assert rd_31["verify_02f9"]["verified"] is True and rd_31["verify_02f9"]["match"] is True
+    assert rd_31["verify_02f9"]["ram_recovered"] is True
+    assert rd_31["dflash_parsed"]["block34"]["slot_a_hex"] == k5_31
+    assert rd_31["dflash_parsed"]["ram_recovery_diag"]["discovered_scratch_addr_hex"] == f"0x{shifted_base:08X}"
+    assert rd_31["dflash_parsed"]["block04"]["idp_hex"] == "A956"
+    assert len(dec34) == 48
+
+    # Also verify non-in-memory slow D-PDU 32 KB read emits time-based NM wakes and wakes sleeping ELV at 0xFCFF8648
+    sw31_dpdu_bus = _Sw0031ShiftedAndSleepingBus(enable_sleep_cutoff=True)
+    orig_sleep = can_elv_mod.time.sleep
+
+    def _fast_monotonic() -> float:
+        sw31_dpdu_bus.sim_clock += 0.020
+        return orig_monotonic() + sw31_dpdu_bus.sim_clock
+
+    def _fast_sleep(sec: float) -> None:
+        sw31_dpdu_bus.sim_clock += sec
+        orig_sleep(min(sec, 0.0001))
+
+    monkeypatch.setattr(can_elv_mod.time, "monotonic", _fast_monotonic)
+    monkeypatch.setattr(can_elv_mod.time, "sleep", _fast_sleep)
+    monkeypatch.setattr(can_elv_mod, "_is_in_memory_bus", lambda _lnk: False)
+    with can_elv_mod.ElvCanLink("FAKE0", interface="dpdu", bus=sw31_dpdu_bus) as dpdu_link:
+        dflash_dpdu = dpdu_link.read_dflash_32k(timeout=0.05)
+    assert dflash_dpdu == df_sw0031
+    assert sw31_dpdu_bus.nm_wakes_during_dflash >= 50
+
+
+
 
 

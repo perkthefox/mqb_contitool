@@ -1,5 +1,24 @@
 # Changelog / История изменений
 
+## 2.3.0-rc40 — 2026-12-17
+
+> [!IMPORTANT]
+> **RC40** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC40** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC39
+
+- **Надёжный перехват `K_5` из ОЗУ на `2B ELV` `ST SPC560D` (`3Q0905861B / 3Q0905861C / 2Q0905861x`, `SW 0020 / 0021 / 0040`) в Windows (`SLCAN / USB-CDC`).** Устранено ложное досрочное закрытие окна опроса по хвосту `0xFFFFFFFF` на `Block 2` (`24 Б`, загружается непосредственно перед `Block 3`) и предребутных ответах до срабатывания `SWT` (`~7.8 мс`). Снят лимит `24` проб, окно чтения расширено до `350 мс` с ранним выходом строго по блокам после `Block 3` (`Blocks 7..33`), а приём ответов `42B` переведён на полностью неблокирующий `recv(timeout=0.0)` с `perf_counter`-пейсингом `0.86..1.02 мс`, чтобы `pyserial` в Windows не «просыпал» `1.0 мс` тик открытого текста `Block 3`.
+- **Полная поддержка `2B ELV` `3Q0 905 861` (`HW H05`, `SW 0031`, `Renesas V850 D70F3624`) с индивидуальным `seed10`.** Снято ограничение `sw_version == "0032"` на восстановление `K_5` из ОЗУ, добавлен автоматический поиск буфера `EEH Copy 0` в `.sbss` по покоящемуся `Block 33` (`0x0789` + `CRC-32`) на произвольном байтовом смещении, адаптированы тайминги окна `UDS 11 02` под высоколатентные `D-PDU / J2534` адаптеры (`Scanmatik / VAS 6154`), а также исправлено чтение `sw_version` из `Block 1` (`0x0139[46:50]`) в офлайн-парсере.
+- **Устранён обрыв чтения 32 КБ / 64 КБ `Data Flash` `2B ELV` на медленных `D-PDU` адаптерах (`VNCI 6154A`).** При чтении `42B` кадры пробуждения `NMH` (`0x1B000010`) теперь отправляются каждые `2.0 с` по таймеру (помимо шага `512` чанков), не давая защёлке усыпить CAN-трансивер через `5.88 с` на стенде, а при одиночном таймауте выполняется автоматическое пробуждение `send_elv_wake_burst` перед повторным чтением.
+
+### 🇬🇧 Changes since RC39
+
+- **Reliable `1.0 ms`-Tick `K_5` RAM Recovery on `ST SPC560D` `2B ELV` (`3Q0905861B / 3Q0905861C / 2Q0905861x`, `SW 0020 / 0021 / 0040`) on Windows `SLCAN / USB-CDC`.** Removed the `0xFFFFFFFF`-tail early-exit heuristic that prematurely aborted polling on `Block 2` (`24 B`, loaded right before `Block 3`) and pre-`SWT` reset replies. Removed the `24`-probe cap, extended the boot window to `350 ms` with verified post-`Block 3` early exit (`Blocks 7..33`), and switched RX polling inside the window to non-blocking `recv(timeout=0.0)` with `0.86..1.02 ms` `perf_counter` pacing so Windows `pyserial` never oversleeps the `1.0 ms` `State 4` plaintext window.
+- **Full `2B ELV` `3Q0 905 861` (`HW H05`, `SW 0031`, `Renesas V850 D70F3624`) Custom-`seed10` Support.** Enabled live `EEH` RAM `K_5` recovery beyond `SW 0032`, added byte-aligned `.sbss` auto-discovery of `EEH Copy 0` via resting `Block 33` (`0x0789` + `CRC-32`), tuned `UDS 11 02` boot-window timings for higher-latency `D-PDU / J2534` interfaces (`Scanmatik / VAS 6154`), and fixed offline `Block 1` (`0x0139[46:50]`) `sw_version` extraction.
+- **Fixed `2B ELV` 32 KiB / 64 KiB `Data Flash` Read Timeouts on Slow `D-PDU` Adapters (`VNCI 6154A`).** Added time-based `2.0 s` `NMH` (`0x1B000010`) keepalive frames alongside the 512-chunk interval so isolated bench ELVs never enter `NMH` transceiver sleep at `5.88 s`, plus automatic `send_elv_wake_burst` wake-on-retry in `_read_backup_chunk`.
+
 ## 2.3.0-rc39 — 2026-12-17
 
 > [!IMPORTANT]

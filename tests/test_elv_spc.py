@@ -2103,4 +2103,164 @@ def test_spc560d_k5_filters_ignore_deleted_records_and_copy1_fallback_recovers_k
     assert ram_diag["recovered"] is True
 
 
+def test_spc560d_sw0020_pre_reset_stale_b2_ff_tail_and_1ms_window_recovery(tmp_path: Path) -> None:
+    """Regression test for live 3Q0905861B SW 0020 on Windows USB-CDC (`slcan`):
+    - Pre-reset stale Block 33 + Block 32 (`xxxx FF FF FF FF`) arrive before 7.8 ms SWT reset fires,
+    - Bootloader CRC + C90FL_EEE_Init keep FlexCAN silent until 62 ms (past old 24-probe / 60 ms caps),
+    - Block 2 (24 B, `xxxx FF FF FF FF` at +0x11) loads immediately before Block 3 without falsely aborting polling,
+    - Plaintext Block 3 (`K_5`) lives in `0x400019F1` for only 1.1 ms (`Tick 14 -> Tick 15`), while any blocking
+      `bus.recv(timeout > 0)` during streaming would oversleep 2.4 ms on Windows `pyserial`.
+    """
+    import time
+    from contitool.can.elv import can_elv_read_dflash_spc
+    from contitool.core.elv import ELV_DEV_MEM_RX_ID, ELV_DEV_MEM_TX_ID, elv_crc32
+
+    custom_seed = bytes.fromhex("7A8B9CADBECFD0E1F203")
+    raw_3q0 = _make_spc560d_full_nvm_64k(
+        seed10=custom_seed,
+        part_number="3Q0905861B",
+        hw_part_number="3Q0905861B",
+        hw_version="H05",
+        sw_version="0020",
+        block0_unencrypted=True,
+    )
+    parsed_true = elv_parse_dflash(raw_3q0, seed10=custom_seed)
+    true_k5_hex = parsed_true["block34"]["slot_a_hex"]
+
+    def _raw_slot(did: int) -> bytes:
+        rec = next(r for r in parsed_true["records"] if r["data_id"] == did)
+        roff = int(str(rec["raw64k_offset_hex"]), 16)
+        vlen = int(rec["vlen"])
+        return raw_3q0[roff + 8 : roff + 8 + vlen].ljust(0x68, b"\xff")
+
+    b0_slot = _raw_slot(1)
+    b2_slot = _raw_slot(5)   # 24 B -> bytes 21..24 are FF FF FF FF!
+    b3_cipher = _raw_slot(8)
+    b4_slot = _raw_slot(11)  # 24 B
+    b7_slot = _raw_slot(16)  # 56 B post-Block-3 unencrypted Serial record
+    b32_slot = _raw_slot(45) # 24 B -> bytes 21..24 are FF FF FF FF!
+    b33_slot = _raw_slot(46) # 72 B resting Block 33
+
+    def _b3_plain(spc_obj: _FakeSpcElvBus) -> bytes:
+        b34 = spc_obj.parsed["block34"]
+        pt = (
+            b34["vin"].encode("ascii")[:17].ljust(17, b"-")
+            + bytes.fromhex(b34["slot_a_hex"])
+            + bytes([b34["power_class"], b34["config"], b34["brand"], b34["mode"]])
+            + (b"\x00" * 11)
+        )
+        return (pt + b"\x0b" + struct.pack(">I", elv_crc32(pt + b"\x0b")) + b"\xff\xff\xff").ljust(0x68, b"\xff")
+
+    raw_3q0 = elv_spc_update_dflash_records(
+        raw_3q0,
+        {
+            8: _b3_plain(_FakeSpcElvBus(raw_3q0, seed10=custom_seed))[:48],
+            9: _b3_plain(_FakeSpcElvBus(raw_3q0, seed10=custom_seed))[:48],
+            10: _b3_plain(_FakeSpcElvBus(raw_3q0, seed10=custom_seed))[:48],
+        },
+        seed10=custom_seed,
+    )
+    b3_cipher = _raw_slot(8)
+
+    class _RealHwSw0020SpcBus:
+        def __init__(self) -> None:
+            self._spc = _FakeSpcElvBus(raw_3q0, seed10=custom_seed)
+            self.reset_t0: float | None = None
+            self.in_boot_stream = False
+
+            orig_uds = self._spc._inner._handle_uds
+
+            def _hw_uds(req: bytes) -> None:
+                orig_uds(req)
+                if len(req) >= 2 and req[0] == 0x11 and req[1] == 0x02:
+                    self._spc.boot_window_reads_left = 0
+                    self.reset_t0 = time.perf_counter()
+                    self.in_boot_stream = True
+                elif req[:1] == b"\x22":
+                    self.in_boot_stream = False
+
+            self._spc._inner._handle_uds = _hw_uds  # type: ignore[method-assign]
+
+        def shutdown(self) -> None:
+            self._spc.shutdown()
+
+        def recv(self, timeout: float | None = None) -> object:
+            if self._spc._inner.rx_queue:
+                return self._spc._inner.rx_queue.popleft()
+            if timeout and timeout > 0:
+                # Emulate Windows pyserial ReadTotalTimeoutConstant >= 2.4 ms sleep when timeout > 0
+                if self.in_boot_stream:
+                    time.sleep(0.0024)
+                else:
+                    time.sleep(min(timeout, 0.0005))
+            return None
+
+        def send(self, msg: object, timeout: float | None = None) -> None:
+            aid = getattr(msg, "arbitration_id")
+            data = bytes(getattr(msg, "data"))
+            if (
+                aid == ELV_DEV_MEM_TX_ID
+                and len(data) == 8
+                and data[5:8] == b"42B"
+                and self.reset_t0 is not None
+                and self.in_boot_stream
+            ):
+                addr = struct.unpack_from("<I", data, 0)[0]
+                length = data[4]
+                if 1 <= length <= 8 and 0x4000_19F1 <= addr <= 0x4000_1B29 - length:
+                    dt = time.perf_counter() - self.reset_t0
+                    slot_off = (addr - 0x4000_19F1) % 0x68
+                    if dt < 0.0062:
+                        # Pre-reset session before SWT fires: still serving resting Block 33 / Block 32!
+                        slot = b33_slot if dt < 0.0054 else b32_slot
+                    elif dt < 0.0620:
+                        # SWT reset + 64 KB Bootloader CRC + FlexCAN offline (no CAN reply for 56 ms!)
+                        return
+                    elif dt < 0.0645:
+                        # entry0 zeroed SRAM while C90FL_EEE_Init scans Data Flash
+                        slot = b"\x00" * 0x68
+                    elif dt < 0.0675:
+                        slot = b0_slot
+                    elif dt < 0.0705:
+                        # Block 2 (24 B -> bytes 21..24 are 0xFFFFFFFF right before Block 3!)
+                        slot = b2_slot
+                    elif dt < 0.0730:
+                        slot = b3_cipher
+                    elif dt < 0.0746:
+                        # 1.6 ms Tick 14 plaintext Block 3 window (~68..74 ms after 51 02)
+                        slot = _b3_plain(self._spc)
+                    elif dt < 0.0775:
+                        slot = b4_slot
+                    elif dt < 0.0830:
+                        slot = b7_slot
+                    else:
+                        slot = b33_slot
+                    self._spc._inner._enqueue(ELV_DEV_MEM_RX_ID, slot[slot_off : slot_off + length].ljust(8, b"\x00"))
+                    return
+            self._spc.send(msg, timeout=timeout)
+
+    hw_bus = _RealHwSw0020SpcBus()
+    rd_res = can_elv_read_dflash_spc(
+        "FAKE0",
+        out_dir=tmp_path / "hw_read",
+        bus=hw_bus,
+        reporter=NULL_REPORTER,
+    )
+    assert rd_res["verify_02f9"]["verified"] is True
+    assert rd_res["verify_02f9"]["match"] is True
+    assert rd_res["verify_02f9"]["ram_recovered"] is True
+    assert rd_res["dflash_parsed"]["block34"]["slot_a_hex"] == true_k5_hex
+
+    vir_res = can_elv_virginize(
+        "FAKE0",
+        backup_dir=tmp_path / "hw_vir",
+        bus=hw_bus,
+        reporter=NULL_REPORTER,
+    )
+    assert vir_res["ok"] is True
+    assert vir_res["post_status"]["mode"] == 0x01
+    assert vir_res["virgin_k5_hex"] == true_k5_hex
+
+
+
 

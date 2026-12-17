@@ -957,10 +957,14 @@ def elv_parse_dflash(raw: bytes, *, seed10: bytes | str | None = None) -> dict[s
     if len(dec1) >= 24:
         reprog_flag_byte = dec1[1]
         app_valid_byte = dec1[2]
-        # Block 1 holds bootloader/app/dataset 4-digit ASCII versions; offset 10..14 is the primary app SW slot.
-        cand_app = dec1[10:14]
-        if cand_app.isdigit() and cand_app != b"0000":
-            sw_version = cand_app.decode("ascii")
+        # Block 1 (0x0139) stores [BL_SW(4B)][APP_SW(4B)][SEC_SW(4B)] at offset 42..54 on V850 3Q0 905 861
+        # (e.g. "0010" + "0031"/"0032" + "0020"); keep offset 10..14 fallback for synthetic fixtures.
+        if len(dec1) >= 50 and dec1[46:50].isdigit() and dec1[46:50] != b"0000":
+            sw_version = dec1[46:50].decode("ascii")
+        if not sw_version:
+            cand_app = dec1[10:14]
+            if cand_app.isdigit() and cand_app != b"0000":
+                sw_version = cand_app.decode("ascii")
         if not sw_version:
             for off in range(0, len(dec1) - 3):
                 cand = dec1[off : off + 4]
@@ -1744,7 +1748,7 @@ def elv_extract_cluster_material(
     }
 
 
-ELV_VERIFIED_SW_VERSIONS: tuple[str, ...] = ("0032",)
+ELV_VERIFIED_SW_VERSIONS: tuple[str, ...] = ("0031", "0032")
 ELV_VERIFIED_PART_PREFIXES: tuple[str, ...] = ("3Q0905861",)
 
 
