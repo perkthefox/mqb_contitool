@@ -101,6 +101,8 @@ from contitool.cli.formatting import (
     format_uflash_report,
 )
 from contitool.cli.help import ArgumentParser
+from contitool.can.fpke import atomic_write
+from contitool.cluster_files import read_immo_passport, require_separate_output
 from contitool.core import (
     DEFAULT_CAVE_VADDR,
     ELV_SPC_DFLASH_SIZE,
@@ -302,6 +304,13 @@ def _copy_primary_read_artifact(res: dict[str, Any], out_file: Path) -> None:
         shutil.copy2(src, out_file)
 
 
+def _check_cluster_output(args: argparse.Namespace, action: str) -> None:
+    if action not in ("export-immo", "export-mqb-immo", "plan-transfer", "calc-sync") or not args.output:
+        return
+    inputs = (getattr(args, name, None) for name in ("dflash", "dflash_b", "cflash", "cflash_b", "elv_dflash"))
+    require_separate_output(clean_user_path(args.output), *(clean_user_path(src) for src in inputs if src))
+
+
 def _load_cluster_immo_passport(
     path: Path,
     cflash: bytes | None = None,
@@ -309,18 +318,11 @@ def _load_cluster_immo_passport(
     default_family: str = "fpke",
 ) -> dict[str, Any]:
     """Load an Immo passport from a `.json` file or auto-detected Kombi/FPK_E DataFlash dump."""
-    import json
-
     from contitool.core.fpke import is_fpke_dflash
     from contitool.core.kombi import is_kombi_dflash
 
     if path.suffix.lower() == ".json":
-        obj = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(obj, dict) or "immo" not in obj:
-            raise ValueError(
-                tr("cli.main.file_path_name_not_immo_passport_json", path_name=path.name)
-            )
-        return obj
+        return read_immo_passport(path)
     raw = path.read_bytes()
     if is_kombi_dflash(raw):
         return extract_kombi_immo_passport(raw, cflash)
@@ -1430,17 +1432,9 @@ def _run_cli_cluster_sync_or_mqb(
             )
         in_p = clean_user_path(args.dflash)
         out_p = clean_user_path(args.output)
-        if in_p.resolve() == out_p.resolve():
-            raise ValueError(
-                tr(
-                    "Выходной файл -o не должен совпадать с исходным --dflash.",
-                    "Output path -o must differ from input --dflash.",
-                )
-            )
         cf_bytes = clean_user_path(args.cflash).read_bytes() if getattr(args, "cflash", None) else None
         blob, parsed = export_mqb_immo_bin(in_p.read_bytes(), cf_bytes)
-        out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_bytes(blob)
+        atomic_write(out_p, blob)
         vin = (parsed.get("metadata") or {}).get("vin") or "—"
         sync_lbl = localized(
             (parsed.get("sync_modules") or {}).get("label_ru", ""),
@@ -1517,14 +1511,14 @@ def _run_cli_cluster_sync_or_mqb(
     else:
         payload = format_wfs5_sync_summary(calc, vin=vin, power_class=pc)
     if out_p is not None:
-        out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_text(payload, encoding="utf-8")
+        atomic_write(out_p, payload.encode("utf-8"))
     print(payload, end="")
     return 0
 
 
 def cmd_fpke(args: argparse.Namespace) -> int:
     action = args.fpke_action
+    _check_cluster_output(args, action)
     if action in ("calc-sync", "export-mqb-immo"):
         return _run_cli_cluster_sync_or_mqb(args, action, default_family="fpke")
     if action == "check":
@@ -1553,15 +1547,13 @@ def cmd_fpke(args: argparse.Namespace) -> int:
         payload = json.dumps(passport, ensure_ascii=False, indent=2) + "\n"
         if args.output:
             out_p = clean_user_path(args.output)
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(payload, encoding="utf-8")
+            atomic_write(out_p, payload.encode("utf-8"))
             print(tr("cli.main.immo_passport_saved_out_p", out_p=out_p))
         else:
             print(payload, end="")
         return 0
 
     if action == "compare-immo":
-        import json
 
         if not args.dflash or not args.dflash_b:
             raise ValueError(
@@ -1571,8 +1563,8 @@ def cmd_fpke(args: argparse.Namespace) -> int:
         p_b = clean_user_path(args.dflash_b)
         cf_a = clean_user_path(args.cflash).read_bytes() if args.cflash else None
         cf_b = clean_user_path(args.cflash_b).read_bytes() if args.cflash_b else None
-        pass_a = json.loads(p_a.read_text(encoding="utf-8")) if p_a.suffix.lower() == ".json" else extract_fpke_immo_passport(p_a.read_bytes(), cf_a)
-        pass_b = json.loads(p_b.read_text(encoding="utf-8")) if p_b.suffix.lower() == ".json" else extract_fpke_immo_passport(p_b.read_bytes(), cf_b)
+        pass_a = read_immo_passport(p_a) if p_a.suffix.lower() == ".json" else extract_fpke_immo_passport(p_a.read_bytes(), cf_a)
+        pass_b = read_immo_passport(p_b) if p_b.suffix.lower() == ".json" else extract_fpke_immo_passport(p_b.read_bytes(), cf_b)
         cmp_res = compare_fpke_immo_passports(pass_a, pass_b)
         print(format_fpke_immo_comparison(cmp_res, pass_a, pass_b))
         return 0 if cmp_res["semantic_match"] else 2
@@ -1612,8 +1604,7 @@ def cmd_fpke(args: argparse.Namespace) -> int:
         print(format_fpke_transfer_plan(plan))
         if args.output:
             out_p = clean_user_path(args.output)
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            atomic_write(out_p, (json.dumps(plan, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
             print(tr("cli.main.transfer_plan_saved_out_p", out_p=out_p))
         return 0
 
@@ -1822,6 +1813,7 @@ def cmd_kombi(args: argparse.Namespace) -> int:
     import json
 
     action = args.kombi_action
+    _check_cluster_output(args, action)
     if action in ("calc-sync", "export-mqb-immo"):
         return _run_cli_cluster_sync_or_mqb(args, action, default_family="kombi")
     if action == "inspect":
@@ -1842,8 +1834,7 @@ def cmd_kombi(args: argparse.Namespace) -> int:
         payload = json.dumps(passport, ensure_ascii=False, indent=2) + "\n"
         if args.output:
             out_p = clean_user_path(args.output)
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(payload, encoding="utf-8")
+            atomic_write(out_p, payload.encode("utf-8"))
             print(tr("cli.main.17_kombi_immo_passport_saved_out_p", out_p=out_p))
         else:
             print(payload, end="")
@@ -1858,8 +1849,8 @@ def cmd_kombi(args: argparse.Namespace) -> int:
         p_b = clean_user_path(args.dflash_b)
         cf_a = clean_user_path(args.cflash).read_bytes() if args.cflash else None
         cf_b = clean_user_path(args.cflash_b).read_bytes() if args.cflash_b else None
-        pass_a = json.loads(p_a.read_text(encoding="utf-8")) if p_a.suffix.lower() == ".json" else extract_kombi_immo_passport(p_a.read_bytes(), cf_a)
-        pass_b = json.loads(p_b.read_text(encoding="utf-8")) if p_b.suffix.lower() == ".json" else extract_kombi_immo_passport(p_b.read_bytes(), cf_b)
+        pass_a = read_immo_passport(p_a) if p_a.suffix.lower() == ".json" else extract_kombi_immo_passport(p_a.read_bytes(), cf_a)
+        pass_b = read_immo_passport(p_b) if p_b.suffix.lower() == ".json" else extract_kombi_immo_passport(p_b.read_bytes(), cf_b)
         cmp_res = compare_fpke_immo_passports(pass_a, pass_b)
         print(format_fpke_immo_comparison(cmp_res, pass_a, pass_b))
         return 0 if cmp_res["semantic_match"] else 2
@@ -1877,8 +1868,7 @@ def cmd_kombi(args: argparse.Namespace) -> int:
         print(format_kombi_transfer_plan(plan))
         if args.output:
             out_p = clean_user_path(args.output)
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            atomic_write(out_p, (json.dumps(plan, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
             print(tr("cli.main.transfer_plan_saved_out_p", out_p=out_p))
         return 0
 

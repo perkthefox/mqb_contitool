@@ -20,7 +20,7 @@ from contitool.can.bridge import (
     bridge_bus_label,
     bridge_bus_ok,
 )
-from contitool.can.transport import J533CanLink
+from contitool.can.transport import J533CanLink, UnexpectedUdsResponse
 from contitool.i18n import localized, source_text, tr
 from contitool.progress import NULL_REPORTER, OperationReporter
 
@@ -1389,6 +1389,8 @@ def can_uds_read_dtc(
                 link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
             resp = link.request_uds(b"\x19\x02\xff", 0x59, timeout=3.0)
 
+    if not dtc_mod.is_dtc_list_response(resp):
+        raise UnexpectedUdsResponse(tr("can.ecus.incomplete_dtc_response"))
     active_dtcs: list[dict[str, Any]] = []
     stored_dtcs: list[dict[str, Any]] = []
     untested = 0

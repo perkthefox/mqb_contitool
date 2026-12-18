@@ -508,14 +508,14 @@ def test_kombi_02f7_partner_mask_clamp_and_unlisted_own_key_s0_s1_diag() -> None
                 self.last_02f7 = req[3:]
                 return b"\x6e\x02\xf7"
             if req == b"\x22\x02\xed":
-                return b"\x62\x02\xed" + bytes([0x01, 0x00, 0x02, 0x00])
+                return b"\x62\x02\xed" + bytes([3, 0, 2, 0, 0, 2, 0, 0, 0, 0])
             if req == b"\x22\x02\xe0":
                 return b"\x62\x02\xe0" + bytes([0x00, 0x00, 0x00, 0x00])
             if req == b"\x22\x02\xef":
-                return b"\x62\x02\xef" + bytes([0x00, 0x00, 0x00, 0x00, 0x00])
+                return b"\x62\x02\xef" + bytes(6)
             if req == b"\x22\x02\xee":
                 st = 0xBC if self.unlisted_coil_key else 0x05
-                return b"\x62\x02\xee" + bytes([st, 0x01, 0x03, 0x02])
+                return b"\x62\x02\xee" + bytes([st, 0x01, 0x03, 0x02]) + bytes(6 if self.last_02f7 else 4)
             if req == b"\x22\x02\xe4":
                 return b"\x62\x02\xe4" + bytes.fromhex("0123456700000000")
             resp = super().uds_request(req, timeout=timeout)
@@ -658,7 +658,7 @@ def test_odis_mode3_relearn_existing_locked_keys_and_0x9911_recovery_and_dialog(
                     st = 0xBC  # transponder_own_unlisted = True (02EE checks ONLY 16 B CS + LOCK, NOT 32 B Sync!)
                 else:
                     st = 0xAF if self.coil_key_id in self.key_ids else 0x05
-                return b"\x62\x02\xee" + bytes([st, 0x01, 0x03, len(self.key_ids)])
+                return b"\x62\x02\xee" + bytes([st, 0x01, 0x03, len(self.key_ids)]) + bytes(6)
             if req == b"\x22\x02\xe4":
                 cid = bytes.fromhex(self.coil_key_id) if self.coil_key_id else b"\x00" * 4
                 return b"\x62\x02\xe4" + cid
@@ -712,7 +712,11 @@ def test_odis_mode3_relearn_existing_locked_keys_and_0x9911_recovery_and_dialog(
                         return b"\x7f\x2e\x22"
                     return b"\x6e\x02\xe1"
                 return b"\x7f\x2e\x31"
-            return super().uds_request(req, timeout=timeout)
+            reply = super().uds_request(req, timeout=timeout)
+            if req[:2] == b"\x3d\x44" and self.coil_is_0x9911 and self.coil_key_id:
+                if bytes.fromhex(self.coil_key_id)[::-1] in self.records[0x0067][2:34]:
+                    self.key_ids = [self.coil_key_id]
+            return reply
 
     sim = Mode3KombiSimulator()
 
@@ -777,6 +781,8 @@ def test_odis_mode3_relearn_existing_locked_keys_and_0x9911_recovery_and_dialog(
     sim.coil_has_valid_sync = False
     sim.ram_slots_flag = 0x03  # stale flag from `kombi_prepare_additive_coil_learning` or earlier working key!
     sim._active_coil_learn_mode = 5
+    from contitool.coil_state import CoilProgress
+    sim._coil_progress = CoilProgress(tuple(sim.key_ids), 1)
     with pytest.raises(OwnLockedKeyMissingSyncError, match=r"90D59A27.*Dealer Sync|90D59A27.*SAFE"):
         fpke_learn_next_key_on_coil(sim, kc_hex=kc.hex())  # type: ignore[arg-type]
     assert bytes.fromhex("90D59A27")[::-1] not in sim.records[0x0067]
@@ -787,8 +793,7 @@ def test_odis_mode3_relearn_existing_locked_keys_and_0x9911_recovery_and_dialog(
     assert bytes.fromhex("90D59A27")[::-1] not in sim.records[0x0067]
     assert (sim.records[0x0067][2 + 0x21] & 0x0F) == 2
 
-    # 6. Headless GUI check: `btn_relearn_mode3` is enabled with ONLY `K_c` (empty `S0 / S1`),
-    # and `FpkeScreen` post-learn working dump sync unlinks `ContiTool_edited/` without `contextlib` NameError!
+    # The GUI keeps an independent working file after a confirmed update.
     from pathlib import Path
     import tempfile
     from typing import Any
@@ -841,10 +846,13 @@ def test_odis_mode3_relearn_existing_locked_keys_and_0x9911_recovery_and_dialog(
         with patch("contitool.gui.screens.fpke.run_dialog", _fake_run):
             screen.open_coil_key_learn_dialog()
         assert callable(captured_cb.get("sync"))
-        captured_cb["sync"](["1016BCF6", "1016BC26", "90D59A27"], 3, 3)
+        assert captured_cb["sync"](["1016BCF6", "1016BC26", "90D59A27"], 3, 3) is True
         assert not any("contextlib" in n for n in notes), notes
-        assert screen.document.working_dflash_path == orig_path
-        assert not (Path(td) / "ContiTool_edited" / "kombi_dflash.bin").exists()
+        edited_path = Path(td) / "ContiTool_edited" / screen._edited_dflash_name()
+        assert screen.document.orig_dflash_path == orig_path
+        assert orig_path.read_bytes() == screen.document.orig_dflash_bytes == df_bytes
+        assert screen.document.working_dflash_path == edited_path
+        assert edited_path.read_bytes() == screen.document.working_dflash_bytes != df_bytes
         screen.close()
 
 
@@ -867,6 +875,9 @@ def test_issue_390_391_nrc7f_all_slots_filled_no_false_eel6a_and_3g0920740c_veri
 
     class _StubNrc7fLink:
         def __init__(self, *, life_state: int, learned: int, remaining: int, nrc: int = 0x7F) -> None:
+            from contitool.coil_state import CoilProgress
+            self._active_coil_learn_mode = 5
+            self._coil_progress = CoilProgress((), 1)
             self.life_state = life_state
             self.learned = learned
             self.remaining = remaining

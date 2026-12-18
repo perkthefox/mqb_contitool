@@ -102,6 +102,8 @@ def build_identity_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
     sec_mac, ed_mac_dash, partner_controls = _partner_section(screen, immo_cfg)
 
     def _save_immo_changes(silent_if_unchanged: bool = False) -> bool:
+        if screen.runner.is_busy or screen._page_commit_fn is not _save_immo_changes:
+            return False
         df_cur, cf_cur = screen._own_dflash_and_cflash()
         if df_cur is None:
             return False
@@ -120,7 +122,7 @@ def build_identity_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
                 crc_a_hex=ed_crc_a.text(),
                 crc_b_hex=ed_crc_b.text(),
                 power_class=ed_pc.text(),
-                immo_mode=int(cmb_mode.currentData()),
+                immo_mode=cmb_mode.currentData(),
                 key_over_can=bool(cmb_kpath.currentData()),
                 partners_mask=base_mask,
                 clear_lockouts=True,
@@ -133,13 +135,12 @@ def build_identity_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
             return False
         if silent_if_unchanged and new_df == df_cur:
             return True
-        screen._commit_dflash_bytes(
+        return screen._commit_dflash_bytes(
             new_df,
             ""
             if silent_if_unchanged
             else tr("ui.cluster.identity.immobilizer_mac_fields_saved_working_dump"),
         )
-        return True
 
     screen._page_commit_fn = _save_immo_changes
     btn_write_immo = button(
@@ -147,7 +148,6 @@ def build_identity_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         "PrimaryBtn",
         slot=lambda: screen.write_dflash_to_ecu() if _save_immo_changes(True) else None,
     )
-    btn_write_immo.setEnabled(not screen.runner.is_busy)
     btn_apply_immo = button(
         tr("common.apply_copy_only"),
         slot=lambda: _save_immo_changes(False),
@@ -222,11 +222,14 @@ def _vehicle_fields(
         (5, tr("ui.cluster.identity.5_add_key_5")),
     )
     cur_mode = immo_cfg.get("immo_mode")
-    cur_mode_val = 1 if cur_mode is None else int(cur_mode)
     for m_val, m_txt in mode_options:
         cmb_mode.addItem(m_txt, m_val)
-        if m_val == cur_mode_val:
-            cmb_mode.setCurrentIndex(cmb_mode.count() - 1)
+    # A missing or unrecognised value must survive unrelated edits unchanged.
+    placeholder = tr("common.unknown")
+    if cur_mode is not None:
+        placeholder += f" ({cur_mode})"
+    cmb_mode.setPlaceholderText(placeholder)
+    cmb_mode.setCurrentIndex(cmb_mode.findData(cur_mode))
     c_mode, _ = field_box(
         tr("ui.cluster.identity.immo_mode"),
         cmb_mode,

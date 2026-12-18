@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import json
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +11,7 @@ from PySide6.QtWidgets import QVBoxLayout, QWidget
 from contitool.can.ecus import cluster_support_info
 from contitool.can.fpke import FPKE_NATIVE_INTERFACES
 from contitool.can.kombi import can_kombi_full_read, can_kombi_write_dflash
+from contitool.cluster_files import read_immo_passport
 from contitool.core.fpke import (
     detect_fpke_files,
     extract_fpke_immo_passport,
@@ -150,11 +150,7 @@ class KombiScreen(FpkeScreen):
     def set_donor_source(self, path: Path) -> None:
         """Load a donor cluster source (Kombi `Dflash.bin` / `EelLogical.bin`, `FPK_E` `Dflash.bin`, or `immo_passport.json`)."""
         if path.suffix.lower() == ".json":
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict) or "immo" not in data:
-                raise ValueError(
-                    tr("ui.cluster.transfer.file_path_name_not_contitool_immo_passport", path_name=path.name)
-                )
+            data = read_immo_passport(path)
             self.transfer.donor_path = path
             self.transfer.donor_dflash = None
             self.transfer.donor_cflash = None

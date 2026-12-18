@@ -13,6 +13,14 @@ from contitool.localization.catalog import bundled
 RADAR_CP_CODES = frozenset({"U110100", "U110000", "U111400"})
 
 
+def confirmed_dtcs(result: Mapping[str, Any], field: str = "dtcs") -> list[dict[str, Any]] | None:
+    """Keep unknown separate from empty, including legacy reports with [] and a warning."""
+    rows = result.get(field)
+    if not isinstance(rows, list) or result.get("dtc_warning") or not result.get("ok", True):
+        return None
+    return list(rows) if all(isinstance(row, dict) for row in rows) else None
+
+
 def _number(value: object, *, base: int) -> int | None:
     if isinstance(value, int):
         return value
@@ -45,26 +53,33 @@ def display_fault(record: Mapping[str, Any], family: str) -> dict[str, Any]:
 class ScanFaults:
     """One ECU's result. The enclosing scan owns its lifetime and the view owns the language."""
 
-    rows: tuple[dict[str, Any], ...] = ()
+    rows: tuple[dict[str, Any], ...] | None = ()
     active: int = 0
     stored: int = 0
     cleared: bool = False
 
     @classmethod
     def from_read(cls, result: Mapping[str, Any]) -> ScanFaults:
+        rows = confirmed_dtcs(result)
+        if rows is None:
+            return cls(rows=None)
         return cls(
-            tuple(result.get("dtcs") or ()),
+            tuple(rows),
             int(result.get("active_count", 0)),
             int(result.get("stored_count", 0)),
         )
 
     @property
     def tone(self) -> str:
+        if self.rows is None:
+            return "warn"
         if not self.rows:
             return "ok"
         return "warn" if self.active else "info"
 
     def summary(self, address: str, family: str) -> str:
+        if self.rows is None:
+            return f"[{address}] " + tr("can.ecus.incomplete_dtc_response")
         if self.cleared:
             return f"[{address}] " + tr("ui.bus.dtcs_cleared")
         if not self.rows:

@@ -3732,6 +3732,23 @@ def compare_fpke_immo_passports(
 
     p1 = _to_passport(first, cflash_first)
     p2 = _to_passport(second, cflash_second)
+    for passport in (p1, p2):
+        immo = passport.get("immo") if isinstance(passport, dict) else None
+        if not isinstance(immo, dict):
+            raise ValueError(tr("core.fpke.immo_comparison_incomplete"))
+        counts = immo.get("counts")
+        flags = immo.get("mode_and_flags")
+        required = ("vin", "vin_state", "cs", "cs_state", "vdo_cs_plus", "power_class", "mac_fields", "mac4", "keys")
+        if (
+            not all(field in immo for field in required)
+            or not isinstance(counts, dict)
+            or not {"allowed_keys", "learned_keys", "session_xor_flags"} <= counts.keys()
+            or not isinstance(flags, dict)
+            or not {"immo_mode", "partners_mask", "key_over_can"} <= flags.keys()
+            or not isinstance(immo.get("partners") or [], list)
+            or not isinstance(passport.get("record_sources") or {}, dict)
+        ):
+            raise ValueError(tr("core.fpke.immo_comparison_incomplete"))
     im1, im2 = p1["immo"], p2["immo"]
     c1, c2 = im1["counts"], im2["counts"]
     mf1, mf2 = im1["mode_and_flags"], im2["mode_and_flags"]
@@ -3759,14 +3776,24 @@ def compare_fpke_immo_passports(
     }
     src1_68 = (p1.get("record_sources") or {}).get("0x68") or {}
     src2_68 = (p2.get("record_sources") or {}).get("0x68") or {}
-    r68_sha_equal = bool(src1_68.get("sha256") and src1_68.get("sha256") == src2_68.get("sha256"))
+    if not isinstance(src1_68, dict) or not isinstance(src2_68, dict):
+        raise ValueError(tr("core.fpke.immo_comparison_incomplete"))
+
+    def same_digest(a: Any, b: Any) -> bool:
+        return (
+            isinstance(a, str) and isinstance(b, str)
+            and len(a) == 64 and all(c in "0123456789abcdefABCDEF" for c in a)
+            and a.lower() == b.lower()
+        )
+
+    r68_sha_equal = same_digest(src1_68.get("sha256"), src2_68.get("sha256"))
     mismatches = [k for k, ok in checks.items() if not ok]
     return {
         "semantic_match": len(mismatches) == 0,
         "mismatched_fields": mismatches,
         "field_checks": checks,
         "r68_sha256_equal": r68_sha_equal,
-        "dflash_sha256_equal": p1.get("dflash_sha256") == p2.get("dflash_sha256"),
+        "dflash_sha256_equal": same_digest(p1.get("dflash_sha256"), p2.get("dflash_sha256")),
         "physical_vb_differs": (src1_68.get("vb"), src1_68.get("top")) != (src2_68.get("vb"), src2_68.get("top")),
     }
 
@@ -4678,7 +4705,7 @@ def format_fpke_immo_comparison(
         ("VIN", im1["vin"] or f"<{im1['vin_state']}>", im2["vin"] or f"<{im2['vin_state']}>", cmp_res["field_checks"]["vin"]),
         ("CS / Kc", im1["cs"] or f"<{im1['cs_state']}>", im2["cs"] or f"<{im2['cs_state']}>", cmp_res["field_checks"]["cs"]),
         ("VDO CS+ (CRC A/B)", im1["vdo_cs_plus"] or "—", im2["vdo_cs_plus"] or "—", cmp_res["field_checks"]["vdo_cs_plus"]),
-        ("PowerClass", im1["power_class_hex"] or "—", im2["power_class_hex"] or "—", cmp_res["field_checks"]["power_class"]),
+        ("PowerClass", im1.get("power_class_hex") or "—", im2.get("power_class_hex") or "—", cmp_res["field_checks"]["power_class"]),
         ("MAC4 (DASH+ECU)", im1["mac4"] or "—", im2["mac4"] or "—", cmp_res["field_checks"]["mac4"]),
         (
             "Keys (learned/allowed)",
@@ -4690,8 +4717,8 @@ def format_fpke_immo_comparison(
         ),
         (
             "Partners mask",
-            im1["mode_and_flags"]["partners_mask_hex"],
-            im2["mode_and_flags"]["partners_mask_hex"],
+            im1["mode_and_flags"].get("partners_mask_hex") or "—",
+            im2["mode_and_flags"].get("partners_mask_hex") or "—",
             cmp_res["field_checks"]["partners_mask"],
         ),
     )
@@ -4939,11 +4966,23 @@ def format_fpke_report(
                     session_xor_flags=f"{tp['session_xor_flags']:X}",
                 )
             )
-            for k in tp.get("key_ids", []):
-                if k["present"] or k["within_learned_count"]:
-                    tag = tr("common.learned") if k["within_learned_count"] else tr("core.fpke.outside_learned_count")
+            from contitool.coil_state import key_slot_states
+
+            keys = tp.get("key_ids") or []
+            states = key_slot_states([key.get("display_id") for key in keys], tp["learned_keys"], tp["allowed_keys"])
+            labels = {
+                "active": tr("common.learned"),
+                "outside_learned_count": tr("core.fpke.outside_learned_count"),
+                "invalid": tr("common.invalid_key_id"),
+            }
+            if states.count("active") != tp["learned_keys"] or "invalid" in states:
+                lines.append(tr("can.coil.incomplete_list"))
+            for k, state in zip(keys, states):
+                if state != "empty":
                     disp = k.get("display_id") or k["hex"].upper()
-                    lines.append(f"    Key {k['slot'] + 1}: {disp}  (raw: {k['hex'].upper()}, {tag})")
+                    lines.append(f"    Key {k['slot'] + 1}: {disp}  (raw: {k['hex'].upper()}, {labels[state]})")
+        elif tp:
+            lines.append(tr("common.not_read_yet"))
 
         fbl_key = dflash_info.get("fbl_rsa_key") or {}
         if fbl_key.get("state"):

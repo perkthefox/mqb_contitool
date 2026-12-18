@@ -28,6 +28,7 @@ from contitool.gui.can_session import parse_hex, parse_id
 from contitool.gui.cluster import controls
 from contitool.gui.cluster.services import ClusterServices
 from contitool.gui.connection import CanConnection
+from contitool.gui.diagnostics import confirmed_dtcs
 from contitool.gui.dialogs.cluster import FpkeDtcDialog
 from contitool.gui.theme import set_tone
 from contitool.gui.worker import OperationRunner
@@ -77,7 +78,7 @@ class ClusterCanPanel(QWidget):
         initial_tone: str = "muted",
         initial_dtcs: list[dict[str, Any]] | None = None,
         status_sink: Callable[[str, str], None] | None = None,
-        dtcs_sink: Callable[[list[dict[str, Any]]], None] | None = None,
+        dtcs_sink: Callable[[list[dict[str, Any]] | None], None] | None = None,
         via_gateway: bool = False,
         gateway_bridge: bool = False,
         gateway_channel: int = 0,
@@ -91,7 +92,7 @@ class ClusterCanPanel(QWidget):
         self._last_tone = initial_tone
         self._status_sink = status_sink
         self._dtcs_sink = dtcs_sink
-        self._last_dtcs: list[dict[str, Any]] = list(initial_dtcs or [])
+        self._last_dtcs = list(initial_dtcs) if initial_dtcs is not None else None
         self._proc_buttons: list[QWidget] = []
         self._mfl_buttons: list[QWidget] = []
         self.via_gateway = bool(via_gateway)
@@ -162,10 +163,10 @@ class ClusterCanPanel(QWidget):
         set_tone(self.lbl_status, tone)
         self.strip_result.setVisible(bool(text))
 
-    def apply_external_dtcs(self, dtcs: list[dict[str, Any]]) -> None:
+    def apply_external_dtcs(self, dtcs: list[dict[str, Any]] | None) -> None:
         if not _qt_valid(self) or not _qt_valid(self.btn_dtc_details):
             return
-        self._last_dtcs = list(dtcs)
+        self._last_dtcs = list(dtcs) if dtcs is not None else None
         self.btn_dtc_details.setVisible(bool(self._last_dtcs))
 
     def _ecu_kind(self) -> str:
@@ -630,21 +631,68 @@ class ClusterCanPanel(QWidget):
         sink = self._status_sink
         dtcs_sink = self._dtcs_sink
 
+        if proc_id in ("immo_status", "key_poll", "read_dtc"):
+            # A failed read must also replace any previous green result. The
+            # runner dispatches callbacks on the GUI thread after the worker stops.
+            runner = self.runner
+
+            def read_finished(ok: bool, message: str, _path: object) -> None:
+                runner.operation_finished.disconnect(read_finished)
+                if not ok and (proc_id == "read_dtc" or _qt_valid(self)):
+                    if proc_id == "read_dtc" and not message:
+                        message = tr("can.ecus.incomplete_dtc_response")
+                    self._set_status(message, "warn" if runner.was_cancelled else "err")
+
+            def read_result(res: dict[str, Any]) -> None:
+                if proc_id == "read_dtc":
+                    rows = confirmed_dtcs(res)
+                    if rows is None:
+                        self._set_status(tr("can.ecus.incomplete_dtc_response"), "err")
+                        return
+                    # The document may outlive this page. Its sink checks the generation.
+                    if dtcs_sink is not None:
+                        dtcs_sink(rows)
+                    self.apply_external_dtcs(rows)
+                    self._set_status(str(res.get("summary", title)), "warn" if rows else "ok")
+                    if (
+                        rows and _qt_valid(self) and self.isVisible()
+                        and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
+                    ):
+                        self.show_dtc_dialog()
+                    return
+                if not _qt_valid(self):
+                    return
+                warn = (
+                    not res.get("ok")
+                    or any(res.get("lockout_minutes") or [])
+                    or (proc_id == "key_poll" and not res.get("coil_key_id"))
+                )
+                self._set_status(str(res.get("summary", title)), "warn" if warn else "ok")
+
+            runner.operation_finished.connect(read_finished)
+            if runner.run_task(title, task, on_success=read_result):
+                if proc_id == "read_dtc":
+                    # Only a complete reply can establish an empty fault list.
+                    if dtcs_sink is not None:
+                        dtcs_sink(None)
+                    self.apply_external_dtcs(None)
+                self._set_status("", "muted")
+            else:
+                with contextlib.suppress(RuntimeError, TypeError):
+                    runner.operation_finished.disconnect(read_finished)
+            return
+
         def done(res: dict[str, Any]) -> None:
             summary = str(res.get("summary", title))
-            dtcs = list(res.get("dtcs") or []) if proc_id in ("read_dtc", "reset_b2000") else []
-            tone = (
-                "warn"
-                if ((proc_id == "read_dtc" and dtcs) or (proc_id == "reset_b2000" and not res.get("ok", True)))
-                else "ok"
-            )
-            if proc_id in ("read_dtc", "clear_dtc", "reset_b2000") and dtcs_sink is not None:
-                dtcs_sink(dtcs if proc_id in ("read_dtc", "reset_b2000") else [])
+            dtcs = list(res.get("dtcs") or []) if proc_id == "reset_b2000" else []
+            tone = "warn" if proc_id == "reset_b2000" and not res.get("ok", True) else "ok"
+            if proc_id in ("clear_dtc", "reset_b2000") and dtcs_sink is not None:
+                dtcs_sink(dtcs)
             if sink is not None:
                 sink(summary, tone)
             if not _qt_valid(self):
                 return
-            if proc_id in ("read_dtc", "reset_b2000"):
+            if proc_id == "reset_b2000":
                 self._last_dtcs = dtcs
                 if _qt_valid(self.btn_dtc_details):
                     self.btn_dtc_details.setVisible(bool(dtcs))
@@ -658,13 +706,6 @@ class ClusterCanPanel(QWidget):
                     self.dtc_cleared.emit(summary)
                 else:
                     self.dtc_reset_partial.emit(summary, dtcs)
-            if (
-                proc_id == "read_dtc"
-                and dtcs
-                and self.window().isVisible()
-                and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
-            ):
-                self.show_dtc_dialog()
 
         self.runner.run_task(
             title,

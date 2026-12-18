@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, Any
 
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
+from contitool.can.fpke import atomic_write
+from contitool.cluster_files import read_immo_passport
 from contitool.core.fpke import (
     detect_fpke_files,
     extract_fpke_immo_passport,
@@ -16,6 +18,7 @@ from contitool.core.fpke import (
     is_mqb_immo_bin,
     plan_fpke_a_to_b_transfer,
 )
+from contitool.gui.cluster.actions.files import check_cluster_export
 from contitool.gui.widgets.page import TextResultDialog
 from contitool.i18n import tr
 
@@ -26,11 +29,7 @@ if TYPE_CHECKING:
 def set_donor_source(screen: FpkeScreen, path: Path) -> None:
     """Load a donor cluster source (either a 64 KB `Dflash.bin` or an exported `immo_passport.json`)."""
     if path.suffix.lower() == ".json":
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or "immo" not in data:
-            raise ValueError(
-                tr("ui.cluster.transfer.file_path_name_not_contitool_immo_passport", path_name=path.name)
-            )
+        data = read_immo_passport(path)
         screen.transfer.donor_path = path
         screen.transfer.donor_dflash = None
         screen.transfer.donor_cflash = None
@@ -182,8 +181,7 @@ def apply_donor_transfer_to_current(screen: FpkeScreen) -> bool:
     if summary["copied_sections"]["cp"]:
         parts.append("CP (IKA/GFA)")
     msg = tr("ui.cluster.transfer.donor_transfer_applied_items", items=', '.join(parts))
-    screen._commit_dflash_bytes(new_df, msg)
-    return True
+    return screen._commit_dflash_bytes(new_df, msg)
 
 
 def apply_and_write_donor_transfer(screen: FpkeScreen) -> None:
@@ -223,8 +221,9 @@ def export_transfer_plan(screen: FpkeScreen) -> None:
         return
     out_path = Path(dest)
     try:
-        out_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    except OSError as exc:
+        check_cluster_export(screen, out_path)
+        atomic_write(out_path, (json.dumps(plan, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    except (OSError, ValueError) as exc:
         QMessageBox.warning(screen, tr("common.save_error"), str(exc))
         return
     screen.note.emit(tr("ui.cluster.transfer.transfer_plan_saved_out_path", out_path=out_path))

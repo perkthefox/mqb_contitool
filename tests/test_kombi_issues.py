@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from pathlib import Path
+from types import SimpleNamespace
 import struct
 import time
 from typing import Any
@@ -43,7 +44,8 @@ from contitool.core.kombi import (
     is_kombi_dflash,
     kombi_crc16_ccitt,
 )
-from contitool.i18n import get_lang, set_lang
+from contitool.i18n import get_lang, set_lang, tr
+from contitool.progress import OperationCancelledError, OperationReporter
 
 
 def _pack_crc32(payload: bytes) -> bytes:
@@ -2559,23 +2561,10 @@ def test_kombi_in_vehicle_40_percent_kl15_standstill_guard_and_post_fde3_reauth_
     assert rep_turb["secrets"]["metadata"]["odometer_km"] == 3464
 
 
-def test_kombi_blank_key_job7_job9_half_locked_recovery_02f7_ocu_and_kessy_2220(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Verify firmware-faithful Job 7 + Job 9 blank-key learning, half-locked key completion, 2E 02F7 partner bits, and SW 2220 KESSY flags."""
-    from PySide6.QtWidgets import QMessageBox
-    from contitool.can.fpke import fpke_learn_next_key_on_coil, fpke_start_coil_key_learning
-    from contitool.can.kombi import kombi_finish_coil_key_learning, kombi_prepare_additive_coil_learning
-    from contitool.core.bcm import (
-        bcm_derive_k_ffb,
-        bcm_encrypt_ffb_key_record,
-        bcm_extract_cluster_ffb_material,
-        bcm_merge_cluster_and_bcm_ffb_keys,
-    )
-    from contitool.core.fpke import aes128_ecb_decrypt, fpke_slots_from_s0_s1, fpke_verify_s0_s1
-    from contitool.gui.app import create_window
-    from contitool.gui.cluster.services import ClusterServices
-    from contitool.gui.dialogs.cluster_learning import ClusterLearningDialog
+def _kombi_0310_learning_case() -> SimpleNamespace:
+    """Synthetic 5NA SW 0310. This does not model the 5JA SW 2318 RAM layout."""
+    from contitool.core.bcm import bcm_derive_k_ffb, bcm_encrypt_ffb_key_record
+    from contitool.core.fpke import aes128_ecb_decrypt, fpke_slots_from_s0_s1
 
     kc = bytes.fromhex("33445566778899aabbccddeeff001122")
     s0 = bytes.fromhex("11223344556677889900aabbccddeeff")
@@ -2590,7 +2579,7 @@ def test_kombi_blank_key_job7_job9_half_locked_recovery_02f7_ocu_and_kessy_2220(
     recs = _build_records_for_table(
         EEL_KOMBI_0310_IDS,
         vin="TMBJJ7NE9J0123456",
-        part_number="5JA920740B  ",
+        part_number="5NA920740B  ",
         sw_version="0310",
         fd11_id=fd11_id,
         sl6_key=sl6_key,
@@ -2637,7 +2626,7 @@ def test_kombi_blank_key_job7_job9_half_locked_recovery_02f7_ocu_and_kessy_2220(
             self.records = {k: bytes(v) for k, v in recs.items()}
             self.via_gateway = False
             self.level8_active = False
-            self._last_ident_pn = "5JA920740B"
+            self._last_ident_pn = "5NA920740B"
             self._last_ident_sw = "0310"
             self._last_ident_vin = "TMBJJ7NE9J0123456"
             self._kombi_sl7_key = sl7_key
@@ -2650,6 +2639,8 @@ def test_kombi_blank_key_job7_job9_half_locked_recovery_02f7_ocu_and_kessy_2220(
             self.ram_r69 = bytearray(self.records[0x0069][2:34])
             self.ram_r6a = bytearray(self.records[0x006A][2:121])
             self.ram_staging = bytearray(256)
+            self.write_count = 0
+            self.fail_write: int | None = None
             self.chip: _TransponderChip | None = None
             self.reject_6bit_02f7_once = False
             self.last_02f7_plain: bytes = b""
@@ -2666,9 +2657,9 @@ def test_kombi_blank_key_job7_job9_half_locked_recovery_02f7_ocu_and_kessy_2220(
                 self.session = 0x03
                 return b"\x50\x03\x00\x32\x00\xc8"
             if req == b"\x22\xf1\x87":
-                return b"\x62\xf1\x875JA920740B  "
+                return b"\x62\xf1\x87" + self._last_ident_pn.ljust(12).encode("ascii")
             if req == b"\x22\xf1\x89":
-                return b"\x62\xf1\x890310"
+                return b"\x62\xf1\x89" + self._last_ident_sw.encode("ascii")
             if req == b"\x2e\xfd\x11\x0e":
                 return b"\x6e\xfd\x11\x00\x00\x00"
             if req == b"\x2e\xfd\x11\x08\x00":
@@ -2812,6 +2803,9 @@ def test_kombi_blank_key_job7_job9_half_locked_recovery_02f7_ocu_and_kessy_2220(
                     off = addr & 0xFF
                     return b"\x63" + self.records[blk][off : off + sz]
             if req[:2] == b"\x3d\x44" and len(req) > 10:
+                self.write_count += 1
+                if self.write_count == self.fail_write:
+                    raise TimeoutError("simulated write timeout")
                 addr, sz = struct.unpack(">II", req[2:10])
                 payload = req[10 : 10 + sz]
                 if (addr >> 16) == 0xEF00:
@@ -2841,22 +2835,366 @@ def test_kombi_blank_key_job7_job9_half_locked_recovery_02f7_ocu_and_kessy_2220(
                     return b"\x7d"
             raise UdsNegativeResponse(req[0], 0x31, b"\x7f")
 
-    sim = _FirmwareJob7KombiLink()
+    return SimpleNamespace(
+        link=_FirmwareJob7KombiLink(),
+        chip=_TransponderChip,
+        s0=s0,
+        s1=s1,
+        kc=kc,
+        sl6_key=sl6_key,
+        sl7_key=sl7_key,
+        fd11_id=fd11_id,
+        slot_a=slot_a,
+        slot_b=slot_b,
+        crc_a=crc_a_le,
+        crc_b=crc_b_le,
+        options=dict(
+            s0_hex=s0.hex(),
+            s1_hex=s1.hex(),
+            kc_hex=kc.hex(),
+            allowed_keys=4,
+            expected_crc_a_le=crc_a_le.hex(),
+            expected_crc_b_le=crc_b_le.hex(),
+            sl7_key=sl7_key,
+            wake_seconds=0.0,
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [
+        ("active", "can.kombi.additive_already_active"),
+        ("count", "can.coil.source_mismatch"),
+        ("id", "can.coil.source_mismatch"),
+        ("blank", "can.coil.source_mismatch"),
+        ("crc_a", "can.kombi.additive_crc_unconfirmed"),
+        ("crc_b", "can.kombi.additive_crc_unconfirmed"),
+    ],
+)
+def test_kombi_additive_checks_before_any_write(fault: str, message: str) -> None:
+    case = _kombi_0310_learning_case()
+    link = case.link
+    r67 = bytearray(link.records[0x67])
+    r68 = bytearray(link.records[0x68])
+    if fault == "active":
+        r68[0x4B] = 5
+    elif fault == "count":
+        r67[0x23] = 1  # Two live IDs, stale persisted count.
+    elif fault == "id":
+        r67[2] ^= 1
+    elif fault == "blank":
+        r67[2:] = b"\xff" * 37
+    elif fault == "crc_a":
+        r68[0x38] ^= 1
+    elif fault == "crc_b":
+        r68[0x3C] ^= 1
+    link.records[0x67], link.records[0x68] = bytes(r67), bytes(r68)
+    before = dict(link.records)
+    with pytest.raises(RuntimeError) as exc:
+        can_kombi_mod.kombi_prepare_additive_coil_learning(link, **case.options)
+    assert str(exc.value) == tr(message)
+    assert not link.write_count and before == link.records
+    assert getattr(link, "_coil_progress", None) is None
+
+
+@pytest.mark.parametrize("failed_write", range(1, 15))
+def test_kombi_additive_write_failure_never_commits_learning(failed_write: int) -> None:
+    # One mode transition, three persisted records, nine RAM mirrors, then the mode commit.
+    case = _kombi_0310_learning_case()
+    link = case.link
+    link.fail_write = failed_write
+    old_ids = link.records[0x67][2:10]
+    log = []
+    with pytest.raises(TimeoutError, match="simulated write timeout"):
+        can_kombi_mod.kombi_prepare_additive_coil_learning(
+            link, reporter=OperationReporter(on_log=log.append), **case.options
+        )
+    assert link.ram_immo_mode == link.records[0x68][0x4B] == 1
+    assert link.records[0x67][2:10] == old_ids
+    assert link._active_coil_learn_mode is None and link._coil_progress is None
+    assert log[-1].level == "warning"
+    assert not any(entry.level == "success" for entry in log)
+
+
+@pytest.mark.parametrize("after_write", [1, 2, 3, 4, 14])
+def test_kombi_additive_false_reload_is_failure(monkeypatch: pytest.MonkeyPatch, after_write: int) -> None:
+    case = _kombi_0310_learning_case()
+    link = case.link
+    original = can_kombi_mod.kombi_nvm_reload_block
+
+    def reload(lnk: Any, *args: Any, **kwargs: Any) -> bool:
+        return False if lnk.write_count == after_write else original(lnk, *args, **kwargs)
+
+    monkeypatch.setattr(can_kombi_mod, "kombi_nvm_reload_block", reload)
+    with pytest.raises(RuntimeError):
+        can_kombi_mod.kombi_prepare_additive_coil_learning(link, **case.options)
+    assert link._active_coil_learn_mode is None and link._coil_progress is None
+    if after_write < 14:
+        assert link.ram_immo_mode == link.records[0x68][0x4B] == 1
+    else:
+        # The final command has already been accepted. Do not retry or report readiness.
+        assert link.write_count == 14 and link.ram_immo_mode != 5
+
+
+@pytest.mark.parametrize("fail_mirror", [False, True])
+def test_kombi_additive_aborted_before_commit_restores_pending_records(
+    monkeypatch: pytest.MonkeyPatch, fail_mirror: bool
+) -> None:
+    records, _, fixture_key = _build_issue_303_5f0920861_records()
+    link = _Issue303Kombi2210Link(dict(records), via_gateway=True)
+    kombi_ensure_sl7(link, sl7_key=fixture_key, wake_seconds=0.0)  # type: ignore[arg-type]
+    original = can_kombi_mod.fpke_write_memory_0x3d
+
+    def write(lnk: Any, address: int, data: bytes, **kwargs: Any) -> None:
+        if fail_mirror and address == link.ram_fd11_state_addr:
+            raise TimeoutError("simulated mirror timeout")
+        original(lnk, address, data, **kwargs)
+
+    monkeypatch.setattr(can_kombi_mod, "fpke_write_memory_0x3d", write)
+    with pytest.raises(RuntimeError if fail_mirror else TimeoutError) as exc:
+        with can_kombi_mod.kombi_temporary_immo_mode0(
+            link,  # type: ignore[arg-type]
+            restore_mode=5,
+            backup_dflash=build_kombi_eel_dflash(records, eel_ids=link.eel_ids),
+            skip_restore_eids=frozenset({0x0067, 0x0068, 0x0069}),
+            guard_learning=True,
+        ):
+            assert not fail_mirror
+            raise TimeoutError("before changes")
+    if fail_mirror:
+        assert isinstance(exc.value.__cause__, TimeoutError)
+    assert link.fde3_calls == 1
+    assert link.ram_immo_mode == 1
+    assert link.records == records
+
+
+def test_kombi_additive_lost_ack_does_not_retry_or_claim_a_rollback(monkeypatch: pytest.MonkeyPatch) -> None:
+    case = _kombi_0310_learning_case()
+    link = case.link
+    before = dict(link.records)
+    log = []
+    original = can_kombi_mod.fpke_write_memory_0x3d
+
+    def lose_reply(*args: Any, **kwargs: Any) -> None:
+        original(*args, **kwargs)
+        raise TimeoutError("simulated lost reply")
+
+    monkeypatch.setattr(can_kombi_mod, "fpke_write_memory_0x3d", lose_reply)
+    with pytest.raises(TimeoutError, match="lost reply"):
+        can_kombi_mod.kombi_prepare_additive_coil_learning(
+            link, reporter=OperationReporter(on_log=log.append), **case.options
+        )
+    assert link.records != before and link.write_count == 1
+    assert log[-1].message == tr("can.kombi.additive_state_uncertain", stage="1A")
+    assert link._active_coil_learn_mode is None and link._coil_progress is None
+
+
+def test_kombi_additive_cancellation_never_arms_the_next_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    case = _kombi_0310_learning_case()
+    link = case.link
+    log = []
+    reporter = OperationReporter(on_log=log.append)
+    original = can_kombi_mod.fpke_write_memory_0x3d
+
+    def cancel_during_write(*args: Any, **kwargs: Any) -> None:
+        original(*args, **kwargs)
+        if link.write_count == 2:
+            reporter.cancel()
+
+    monkeypatch.setattr(can_kombi_mod, "fpke_write_memory_0x3d", cancel_during_write)
+    with pytest.raises(OperationCancelledError):
+        can_kombi_mod.kombi_prepare_additive_coil_learning(link, reporter=reporter, **case.options)
+    # The request is deferred across the write. Local permission to proceed is withheld.
+    assert link.write_count == 14
+    assert not any(entry.level == "success" for entry in log)
+    assert link._active_coil_learn_mode is None and link._coil_progress is None
+
+
+def test_kombi_additive_repeat_preserves_original_flags() -> None:
+    case = _kombi_0310_learning_case()
+    link = case.link
+    r68 = bytearray(link.records[0x68])
+    r68[0x4D] = 0x80
+    link.records[0x68] = bytes(r68)
+    can_kombi_mod.kombi_prepare_additive_coil_learning(link, **case.options)
+    original = link._saved_coil_key_flags
+    baseline = link._coil_progress
+    assert original and baseline and link.write_count == 14
+    with pytest.raises(RuntimeError):
+        can_kombi_mod.kombi_prepare_additive_coil_learning(link, **case.options)
+    assert link._saved_coil_key_flags == original
+    assert link._coil_progress == baseline and link.write_count == 14
+
+
+@pytest.mark.parametrize("fault", ["cancel", "timeout", "wrong_family", "no_room", "incomplete"])
+def test_kombi_additive_must_confirm_before_arming(monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    case = _kombi_0310_learning_case()
+    link = case.link
+    reporter = OperationReporter()
+    original = can_kombi_mod.fpke_coil_poll_transponder
+
+    def poll(lnk: Any, **kwargs: Any) -> dict[str, Any]:
+        state = original(lnk, **kwargs)
+        if lnk.write_count:
+            assert getattr(lnk, "_active_coil_learn_mode", None) is None
+            assert getattr(lnk, "_coil_progress", None) is None
+            if fault == "cancel":
+                reporter.cancel()
+            elif fault == "timeout":
+                raise TimeoutError("simulated poll timeout")
+            elif fault == "wrong_family":
+                state["mode_family"] = 2
+            elif fault == "no_room":
+                state["remaining_keys"] = 0
+            elif fault == "incomplete":
+                state["learned_key_ids"].pop()
+        return state
+
+    monkeypatch.setattr(can_kombi_mod, "fpke_coil_poll_transponder", poll)
+    error = {"cancel": OperationCancelledError, "timeout": TimeoutError}.get(fault, RuntimeError)
+    with pytest.raises(error):
+        can_kombi_mod.kombi_prepare_additive_coil_learning(link, reporter=reporter, **case.options)
+    assert link.write_count == 14
+    assert link._active_coil_learn_mode is None and link._coil_progress is None
+
+
+@pytest.mark.parametrize("mismatch", ["poll", "stored", "timeout", "ram", "reload"])
+def test_kombi_finish_cannot_overwrite_divergent_lists_or_ignore_errors(monkeypatch, mismatch):
+    case = _kombi_0310_learning_case()
+    link = case.link
+    can_kombi_mod.kombi_prepare_additive_coil_learning(link, **case.options)
+    before = link.write_count
+    confirmed = link._coil_progress
+    original = link.request_uds
+
+    def request(req, *args, **kwargs):
+        if req[:3] == b"\x2e\x02\xe1":
+            if mismatch == "timeout":
+                raise TimeoutError("no response")
+            return b"\x6e\x02\xe1"  # acknowledged without closing
+        return original(req, *args, **kwargs)
+
+    monkeypatch.setattr(link, "request_uds", request)
+    if mismatch == "poll":
+        link.ram_r67[0] ^= 1
+    elif mismatch == "stored":
+        old = bytearray(link.records[0x67])
+        old[2] ^= 1
+        link.records[0x67] = bytes(old)
+    elif mismatch == "ram":
+        link.fail_write = before + 4
+    elif mismatch == "reload":
+        reload_block = can_kombi_mod.kombi_nvm_reload_block
+
+        def reload(lnk, *args, **kwargs):
+            return False if lnk.write_count == before + 2 else reload_block(lnk, *args, **kwargs)
+
+        monkeypatch.setattr(can_kombi_mod, "kombi_nvm_reload_block", reload)
+    logs = []
+    with pytest.raises((RuntimeError, TimeoutError)):
+        can_kombi_mod.kombi_finish_coil_key_learning(
+            link, sl7_key=case.sl7_key, reporter=OperationReporter(on_log=logs.append)
+        )
+    if mismatch in ("timeout", "poll", "stored"):
+        assert link.write_count == before
+    assert link._coil_progress == confirmed
+    assert link._coil_attempt_uncertain
+    assert not any(entry.level == "success" for entry in logs)
+
+
+@pytest.mark.parametrize(("pn", "sw"), [("5JA920740B", "2318"), ("3G0920740C", "0310")])
+def test_kombi_5ja_2318_and_3g0_0310_additive_learning_zeroes_slots_and_logs_job7_status(pn: str, sw: str) -> None:
+    """SW 2318 & 3G0 0310 must NEVER be blocked in 1A/Finish; 1A must clear Slot A/B output buffers (not pre-fill),
+    and NRC 0x25 RAM probing must log Job 7 status at ram_slot_a_addr + 0x30."""
+    case = _kombi_0310_learning_case()
+    link = case.link
+    link._last_ident_pn, link._last_ident_sw = pn, sw
+    prof = _get_link_kombi_profile(link)
+    slot_a_addr = int(prof["ram_slot_a_addr"])
+    slot_b_addr = int(prof["ram_slot_b_addr"])
+    s0_addr = int(prof["ram_s0_addr"])
+    r68_base = int(prof["ram_eel68_addr"])
+
+    ram_written: dict[int, bytes] = {}
+    orig_req = link.request_uds
+
+    def _spy_req(req: bytes, expected_sid: int, timeout: float = 2.0) -> bytes:
+        if req[:2] == b"\x3d\x44" and len(req) > 10:
+            addr, sz = struct.unpack(">II", req[2:10])
+            ram_written[addr] = req[10 : 10 + sz]
+        if req[:2] == b"\x23\x44" and len(req) == 10:
+            addr, sz = struct.unpack(">II", req[2:10])
+            if addr == slot_a_addr and sz == 16:
+                return b"\x63" + ram_written.get(slot_a_addr, b"\x00" * 16)
+            if addr == slot_a_addr + 0x30 and sz == 4:
+                return b"\x63\x00\x20\x10\x00"
+            if addr == r68_base + 0x42 and sz == 1:
+                return b"\x63" + bytes([link.ram_r68[0x42]])
+            if addr == int(prof["ram_eel69_addr"]) and sz == 32:
+                return b"\x63" + bytes(link.ram_r69)
+        return orig_req(req, expected_sid, timeout=timeout)
+
+    link.request_uds = _spy_req  # type: ignore[method-assign]
+    # Even if an older backup dump had different key IDs, live 02E5.. + live EEL 0x67 + live CRC_A/B are authoritative.
+    opts = {**case.options, "existing_key_display_ids": ["01010101"]}
+    prep_logs: list[Any] = []
+    prep = can_kombi_mod.kombi_prepare_additive_coil_learning(
+        link,
+        reporter=OperationReporter(on_log=prep_logs.append),
+        **opts,
+    )
+    assert prep["ok"] is True
+    assert ram_written[slot_a_addr] == b"\x00" * 16
+    assert ram_written[slot_b_addr] == b"\x00" * 16
+    assert ram_written[s0_addr] == b"\xaa" * 32
+    assert bytes(link.ram_r69) == case.s0 + case.s1
+    assert any("Kombi 1A RAM readback:" in e.message and "==S0||S1:True" in e.message for e in prep_logs)
+
+    # Simulate NRC 0x25 probe reading Job 7 status at ram_slot_a_addr + 0x30 and immo_flags at r68_base + 0x42
+    probe_logs: list[Any] = []
+    assert (
+        can_kombi_mod._kombi_probe_own_locked_key_missing_sync(
+            link,
+            sl7_key=case.sl7_key,
+            reporter=OperationReporter(on_log=probe_logs.append),
+        )
+        is False
+    )
+    assert any("job7_status" in e.message and "00201000" in e.message for e in probe_logs)
+
+    fin = can_kombi_mod.kombi_finish_coil_key_learning(link, restore_key_flags=0x80, sl7_key=case.sl7_key)
+    assert fin["ok"] is True
+    assert fin["poll"]["mode_family"] == 2
+
+
+def test_kombi_blank_key_job7_job9_half_locked_recovery_02f7_ocu_and_kessy_2220(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise simulated Job 7 + Job 9 blank-key learning, half-locked key completion, 2E 02F7 partner bits, and SW 2220 KESSY flags."""
+    from PySide6.QtWidgets import QMessageBox
+    from contitool.can.fpke import fpke_learn_next_key_on_coil, fpke_start_coil_key_learning
+    from contitool.can.kombi import kombi_finish_coil_key_learning, kombi_prepare_additive_coil_learning
+    from contitool.core.bcm import (
+        bcm_extract_cluster_ffb_material,
+        bcm_merge_cluster_and_bcm_ffb_keys,
+    )
+    from contitool.core.fpke import fpke_verify_s0_s1
+    from contitool.gui.app import create_window
+    from contitool.gui.cluster.services import ClusterServices
+    from contitool.gui.dialogs.cluster_learning import ClusterLearningDialog
+
+    case = _kombi_0310_learning_case()
+    sim = case.link
+    kc, s0, s1 = case.kc, case.s0, case.s1
+    sl6_key, sl7_key, fd11_id = case.sl6_key, case.sl7_key, case.fd11_id
+    slot_a, slot_b = case.slot_a, case.slot_b
+    crc_a_le, crc_b_le = case.crc_a, case.crc_b
 
     # 1) Brand-new blank key (#3) learns cleanly in 1A (Mode 5) AND populates EEL 0x006A despite prior stale queue_count=0xFF!
-    blank_chip = _TransponderChip("55AA1122", bytes.fromhex("78563412"), 19, cs_locked=False)
+    blank_chip = case.chip("55AA1122", bytes.fromhex("78563412"), 19, cs_locked=False)
     sim.chip = blank_chip
-    prep = kombi_prepare_additive_coil_learning(
-        sim,  # type: ignore[arg-type]
-        s0_hex=s0.hex(),
-        s1_hex=s1.hex(),
-        kc_hex=kc.hex(),
-        allowed_keys=4,  # set target=4: we will also recover half-locked key #4 in the same or next session!
-        expected_crc_a_le=crc_a_le.hex(),
-        expected_crc_b_le=crc_b_le.hex(),
-        sl7_key=sl7_key,
-        wake_seconds=0.0,
-    )
+    prep = kombi_prepare_additive_coil_learning(sim, **case.options)
     assert prep["ok"] is True
     assert (sim.ram_r68[0x42] & 0x01) == 0x01
     assert sim.ram_r68[0x43:0x49] == b"\x00" * 6  # DID 0x02EF[0] Class-0 lockout timer is 0, NOT 1!
@@ -2869,7 +3207,7 @@ def test_kombi_blank_key_job7_job9_half_locked_recovery_02f7_ocu_and_kessy_2220(
 
     # 2) Half-locked key `90D59A27` (CS locked to this cluster's K_c by an interrupted attempt, Slot A/B still unlocked)
     # finishes programming Slot A/B + 0x9911 + EEL 0x0067 + EEL 0x006A cleanly on `40 01`!
-    half_locked_90d5 = _TransponderChip("90D59A27", bytes.fromhex("efcdab89"), 7, cs_locked=True)
+    half_locked_90d5 = case.chip("90D59A27", bytes.fromhex("efcdab89"), 7, cs_locked=True)
     sim.chip = half_locked_90d5
     res_k4 = fpke_learn_next_key_on_coil(sim, kc_hex=kc.hex(), sl7_key=sl7_key)  # type: ignore[arg-type]
     assert res_k4["learned_keys"] == 4
@@ -2957,14 +3295,18 @@ def test_kombi_blank_key_job7_job9_half_locked_recovery_02f7_ocu_and_kessy_2220(
     app, win = create_window()
     try:
         finish_sync_args: list[bool] = []
+        # A separate dialog on a different panel must not inherit the mode-2 link above.
+        finish_link = SimpleNamespace(via_gateway=False, _active_coil_learn_mode=5)
         svc = ClusterServices(
-            active_link=lambda *_a, **_kw: sim,
-            open_link=lambda *_a, **_kw: sim,
+            active_link=lambda *_a, **_kw: finish_link,
+            open_link=lambda *_a, **_kw: finish_link,
             ensure_ready=lambda *_a, **_kw: True,
             run_dialog=lambda *_a, **_kw: 0,
             validate=fpke_verify_s0_s1,
             finish=lambda _lnk, *, sync_channel3=False, **_kw: (
-                finish_sync_args.append(bool(sync_channel3)) or {"ok": True, "learned_keys": 3, "learned_key_ids": []}
+                finish_sync_args.append(bool(sync_channel3)) or {
+                    "ok": True, "learned_keys": 3, "learned_key_ids": ["ABCD0001", "ABCD0002", "ABCD0003"]
+                }
             ),
         )
 

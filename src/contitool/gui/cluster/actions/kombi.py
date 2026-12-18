@@ -42,7 +42,7 @@ def open_from_files(
     gateway_bridge: bool | None = None,
     gateway_channel: int | None = None,
 ) -> None:
-    screen._session_gen += 1
+    screen._advance_cluster_session()
     screen.document = ClusterDocument.from_files(
         screen.document,
         detected,

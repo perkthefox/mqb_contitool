@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 import contextlib
 import html
-import json
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +26,7 @@ from shiboken6 import isValid as _qt_valid
 
 from contitool.can.elv import can_elv_recover_cs_via_02f9
 from contitool.can.fpke import atomic_write, close_active_fpke_link
+from contitool.cluster_files import read_immo_passport, require_separate_output
 from contitool.core.elv import elv_is_dflash_bytes, elv_parse_dflash
 from contitool.core.fpke import (
     analyze_fpke_dflash,
@@ -589,14 +589,7 @@ class ClusterSyncCalculatorDialog(Dialog):
         p = Path(picked)
         try:
             if p.suffix.lower() == ".json":
-                data = json.loads(p.read_text(encoding="utf-8"))
-                if not isinstance(data, dict) or "immo" not in data:
-                    raise ValueError(
-                        tr(
-                            f"{p.name} не является JSON-паспортом иммобилайзера ContiTool.",
-                            f"{p.name} is not a ContiTool immobilizer passport JSON.",
-                        )
-                    )
+                data = read_immo_passport(p)
                 self._raw_cluster_bytes = None
                 self._raw_cflash_bytes = None
                 self._source_path = p
@@ -970,8 +963,9 @@ class ClusterSyncCalculatorDialog(Dialog):
         out_path = Path(dest)
         txt = format_wfs5_sync_summary(self._last_calc, vin=vin, power_class=pc or None)
         try:
-            out_path.write_text(txt, encoding="utf-8")
-        except OSError as exc:
+            require_separate_output(out_path, self._source_path)
+            atomic_write(out_path, txt.encode("utf-8"))
+        except (ValueError, OSError) as exc:
             QMessageBox.warning(self, tr("common.save_error"), str(exc))
             return
         self.note.emit(
@@ -1008,8 +1002,9 @@ class ClusterSyncCalculatorDialog(Dialog):
             return
         out_path = Path(dest)
         try:
+            require_separate_output(out_path, self._source_path)
             atomic_write(out_path, blob)
-        except OSError as exc:
+        except (ValueError, OSError) as exc:
             QMessageBox.warning(self, tr("common.save_error"), str(exc))
             return
         self.note.emit(

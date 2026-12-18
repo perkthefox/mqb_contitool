@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -26,6 +25,7 @@ from contitool.can.fpke import (
     get_active_fpke_link,
     open_or_reuse_fpke_link,
 )
+from contitool.coil_state import valid_key_ids
 from contitool.core.fpke import (
     analyze_cluster_speaker_patch,
     analyze_fpke_b2000_dflash,
@@ -129,7 +129,7 @@ class FpkeCanDialog(Dialog):
         initial_tone: str = "muted",
         initial_dtcs: list[dict[str, Any]] | None = None,
         status_sink: Callable[[str, str], None] | None = None,
-        dtcs_sink: Callable[[list[dict[str, Any]]], None] | None = None,
+        dtcs_sink: Callable[[list[dict[str, Any]] | None], None] | None = None,
         via_gateway: bool = False,
         gateway_bridge: bool = False,
         gateway_channel: int = 0,
@@ -198,7 +198,6 @@ class FpkeScreen(UnitScreen):
         self.conn = conn
         self.runner = runner
         self.document = ClusterDocument()
-        self.transfer = TransferState()
         self.options = ClusterOptions()
         self._key = "secrets"
         self._active_can_panel: _FpkeCanControlPanel | None = None
@@ -320,16 +319,36 @@ class FpkeScreen(UnitScreen):
             self.document.cflash_boot_info = None
             self.document.cflash_boot_err = str(exc)
 
-    def open_from_ident(self, ident: dict[str, Any]) -> None:
+    def _advance_cluster_session(self) -> None:
         self._session_gen += 1
-        self.document.cflash_dirty = False
-        self.document.recovery_sw_profile = None
+        self._page_commit_fn = None
+        self._cached_s0_hex = ""
+        self._cached_s1_hex = ""
+
+    @property
+    def transfer(self) -> TransferState:
+        return self.document.transfer
+
+    def _is_current_document(self, document: ClusterDocument, generation: int) -> bool:
+        return _qt_valid(self) and self.document is document and self._session_gen == generation and document.is_open
+
+    def begin_can_read_result(self, items: list[dict[str, str]]) -> None:
+        """Bind a completed full read before the file loader inherits session data."""
+        if not self.document.matches_can_identity(items):
+            self.document = ClusterDocument(is_open=True, source="can")
+        self.document.ident_items = list(items)
+
+    def open_from_ident(self, ident: dict[str, Any]) -> None:
+        self._advance_cluster_session()
+        items = list(ident.get("ident") or [])
+        if items and not self.document.matches_can_identity(items):
+            self.document = ClusterDocument()
         self.document.is_open = True
         self.document.source = "can"
         self.document.via_gateway = bool(ident.get("via_gateway", False))
         self.document.gateway_bridge = bool(ident.get("gateway_bridge", ident.get("bridge_available", False)))
         self.document.gateway_channel = int(ident.get("gateway_channel") or 0)
-        self.document.ident_items = list(ident.get("ident") or [])
+        self.document.ident_items = items
         self._key = "read"
         self.select("read")
         self.refresh()
@@ -337,11 +356,10 @@ class FpkeScreen(UnitScreen):
 
     def close_kombi(self) -> None:
         close_active_fpke_link()
-        self._session_gen += 1
+        self._advance_cluster_session()
         self.document.files.clear()
         self.document.ident_items.clear()
         self.document = ClusterDocument()
-        self.transfer = TransferState()
         self._active_can_panel = None
         self.changed.emit()
 
@@ -409,21 +427,35 @@ class FpkeScreen(UnitScreen):
         if self._active_can_panel is not None and _qt_valid(self._active_can_panel):
             self._active_can_panel.apply_external_status(msg, tone)
 
-    def _record_can_dtcs(self, dtcs: list[dict[str, Any]]) -> None:
-        self.document.last_dtcs = list(dtcs)
+    def _record_can_dtcs(self, dtcs: list[dict[str, Any]] | None) -> None:
+        self.document.last_dtcs = list(dtcs) if dtcs is not None else None
         if self._active_can_panel is not None and _qt_valid(self._active_can_panel):
             self._active_can_panel.apply_external_dtcs(self.document.last_dtcs)
 
+    def _can_result_sinks(self) -> tuple[Callable[[str, str], None], Callable[[list[dict[str, Any]] | None], None]]:
+        document, generation = self.document, self._session_gen
+
+        def status(message: str, tone: str) -> None:
+            if self._is_current_document(document, generation):
+                self._record_can_status(message, tone)
+
+        def dtcs(rows: list[dict[str, Any]] | None) -> None:
+            if self._is_current_document(document, generation):
+                self._record_can_dtcs(rows)
+
+        return status, dtcs
+
     def open_can_control_dialog(self) -> None:
+        status_sink, dtcs_sink = self._can_result_sinks()
         dlg = FpkeCanDialog(
             self.conn,
             self.runner,
             part_number=self.part_number,
             initial_msg=self.document.can_status_msg,
             initial_tone=self.document.can_status_tone,
-            initial_dtcs=self.document.last_dtcs or [],
-            status_sink=self._record_can_status,
-            dtcs_sink=self._record_can_dtcs,
+            initial_dtcs=self.document.last_dtcs,
+            status_sink=status_sink,
+            dtcs_sink=dtcs_sink,
             via_gateway=self.document.via_gateway,
             gateway_bridge=self.document.gateway_bridge,
             gateway_channel=self.document.gateway_channel,
@@ -480,6 +512,10 @@ class FpkeScreen(UnitScreen):
         update_write_bar(self)
         if self._key == "can_ctrl" and self._active_can_panel is not None and _qt_valid(self._active_can_panel):
             self._active_can_panel.sync_state()
+            return
+        if self._page_commit_fn is not None:
+            # Retain unsaved fields during unrelated operations and adapter notifications.
+            self.page_area.widget().setEnabled(not self.runner.is_busy)
             return
         self._render_page()
 
@@ -594,6 +630,8 @@ class FpkeScreen(UnitScreen):
             self._build_can_ctrl_page(lay)
 
         lay.addStretch(1)
+        if self._page_commit_fn is not None:
+            page.setEnabled(not self.runner.is_busy)
         old_page = self.page_area.takeWidget()
         self.page_area.setWidget(page)
         if old_page is not None:
@@ -611,6 +649,7 @@ class FpkeScreen(UnitScreen):
         add_write_section(self, lay, busy=busy, native_ok=native_ok)
 
     def _build_can_ctrl_page(self, lay: QVBoxLayout) -> None:
+        status_sink, dtcs_sink = self._can_result_sinks()
         panel = _FpkeCanControlPanel(
             self.conn,
             self.runner,
@@ -618,9 +657,9 @@ class FpkeScreen(UnitScreen):
             part_number=self.part_number,
             initial_msg=self.document.can_status_msg,
             initial_tone=self.document.can_status_tone,
-            initial_dtcs=self.document.last_dtcs or [],
-            status_sink=self._record_can_status,
-            dtcs_sink=self._record_can_dtcs,
+            initial_dtcs=self.document.last_dtcs,
+            status_sink=status_sink,
+            dtcs_sink=dtcs_sink,
             via_gateway=self.document.via_gateway,
             gateway_bridge=self.document.gateway_bridge and not self._is_kombi_mode(),
             kombi_mode=self._is_kombi_mode(),
@@ -639,10 +678,13 @@ class FpkeScreen(UnitScreen):
     def open_sync_calculator_dialog(self) -> None:
         from contitool.gui.dialogs.sync_calculator import ClusterSyncCalculatorDialog
 
+        document, generation = self.document, self._session_gen
         df_bytes, cf_bytes = self._own_dflash_and_cflash()
         src_path = self.document.working_dflash_path or self.document.orig_dflash_path
 
         def _cache_applied(s0_hex: str, s1_hex: str) -> None:
+            if not self._is_current_document(document, generation):
+                return
             self._cached_s0_hex = s0_hex
             self._cached_s1_hex = s1_hex
             self.note.emit(
@@ -670,24 +712,36 @@ class FpkeScreen(UnitScreen):
     def open_coil_key_learn_dialog(self) -> None:
         if not self.document.dflash_info:
             return
+        document, generation = self.document, self._session_gen
 
         def _on_s0_s1_cached(s0_hex: str, s1_hex: str) -> None:
+            if not self._is_current_document(document, generation):
+                return
             self._cached_s0_hex = s0_hex
             self._cached_s1_hex = s1_hex
 
-        def _on_learned_keys_synced(learned_ids: list[str], learned_cnt: int, allowed_cnt: int) -> None:
-            df_cur, cf_cur = self._own_dflash_and_cflash()
-            if df_cur is None or not learned_ids:
-                return
-            was_unmodified = (
-                self.document.orig_dflash_bytes is not None
-                and self.document.working_dflash_bytes == self.document.orig_dflash_bytes
-            )
-            padded_ids = list(learned_ids[:8]) + [""] * max(0, 8 - len(learned_ids))
+        def _on_learned_keys_synced(learned_ids: list[str], learned_cnt: int, allowed_cnt: int) -> bool:
+            if not self._is_current_document(document, generation):
+                if _qt_valid(self):
+                    self.note.emit(tr("ui.fpke.coil_sync_stale"))
+                return False
+            if (
+                not valid_key_ids(learned_ids, learned_cnt)
+                or not learned_cnt
+                or type(allowed_cnt) is not int
+                or not learned_cnt <= allowed_cnt <= 8
+            ):
+                self.note.emit(tr("ui.fpke.coil_sync_invalid"))
+                return False
             try:
+                df_cur, cf_cur = self._own_dflash_and_cflash()
+                if df_cur is None:
+                    self.note.emit(tr("ui.fpke.coil_sync_missing"))
+                    return False
+                was_unmodified = not document.is_dflash_modified
                 new_df = self._apply_dflash_edits(
                     df_cur,
-                    key_display_ids=padded_ids,
+                    key_display_ids=list(learned_ids) + [""] * (8 - learned_cnt),
                     learned_keys=learned_cnt,
                     allowed_keys=allowed_cnt,
                     slot_s0_hex="FF" * 16,
@@ -695,28 +749,23 @@ class FpkeScreen(UnitScreen):
                     immo_mode=1,
                     cflash=cf_cur,
                 )
-                self._commit_dflash_bytes(
+                # Keep the original readback untouched on disk; if there were no prior pending edits,
+                # mark this coil-learned state as already synced with the ECU so WriteBar does not
+                # urge the user to flash stale EEL 0x006A back onto the cluster.
+                if was_unmodified:
+                    document.ecu_synced_dflash_bytes = new_df
+                ok = self._commit_dflash_bytes(
                     new_df,
                     tr("ui.fpke.coil_learned_key_list_learned_cnt_keys", learned_cnt=learned_cnt),
                 )
-                if was_unmodified and self.document.working_dflash_bytes == new_df:
-                    old_work = self.document.working_dflash_path
-                    self.document.orig_dflash_bytes = new_df
-                    if (
-                        self.document.orig_dflash_path is not None
-                        and old_work is not None
-                        and old_work != self.document.orig_dflash_path
-                        and old_work.parent.name == "ContiTool_edited"
-                    ):
-                        with contextlib.suppress(OSError):
-                            old_work.unlink()
-                        self.document.working_dflash_path = self.document.orig_dflash_path
-                        self.document.files["dflash"] = self.document.orig_dflash_path
-                    self.refresh()
+                if not ok and was_unmodified:
+                    document.ecu_synced_dflash_bytes = None
+                return ok
             except Exception as exc:
                 self.note.emit(
                     tr("ui.fpke.warning_failed_synchronize_learned_key_list_working", exc=exc)
                 )
+                return False
 
         dlg = FpkeCoilKeyLearnDialog(
             self.conn,
@@ -756,6 +805,15 @@ class FpkeScreen(UnitScreen):
         gateway_bridge: bool | None = None,
         gateway_channel: int | None = None,
     ) -> None:
+        # A partial read can retain the displayed path from document.files.
+        # Reopen its source so the loader also finds the separate working copy.
+        original = self.document.orig_dflash_path
+        current = self.document.working_dflash_path
+        if (
+            source == "can" and current is not None and current != original
+            and detected.get("dflash") == current and original is not None and original.is_file()
+        ):
+            detected = {**detected, "dflash": original}
         files.open_from_files(
             self,
             detected,
@@ -766,8 +824,8 @@ class FpkeScreen(UnitScreen):
             gateway_channel=gateway_channel,
         )
 
-    def _commit_dflash_bytes(self, new_df: bytes, log_msg: str) -> None:
-        files.commit_dflash_bytes(self, new_df, log_msg)
+    def _commit_dflash_bytes(self, new_df: bytes, log_msg: str) -> bool:
+        return files.commit_dflash_bytes(self, new_df, log_msg)
 
     def revert_dflash_edits(self) -> None:
         files.revert_dflash_edits(self)

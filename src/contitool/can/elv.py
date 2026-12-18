@@ -27,7 +27,7 @@ from contitool.can.transport import (
     UdsNegativeResponse,
     UnexpectedUdsResponse,
 )
-from contitool.core.dtc import describe_elv, group as dtc_group, status_text as dtc_status_text
+from contitool.core.dtc import describe_elv, group as dtc_group, is_dtc_list_response, status_text as dtc_status_text
 from contitool.core.elv import (
     ELV_CMD_RESET_IDAC,
     ELV_DEV_MEM_RX_ID,
@@ -899,7 +899,7 @@ def _read_elv_passport_and_status(
     return passport, status, raw_dids, dtcs
 
 
-def _read_elv_dtcs_in_session(link: ElvCanLink) -> list[dict[str, Any]]:
+def _read_elv_dtcs_in_session(link: ElvCanLink) -> list[dict[str, Any]] | None:
     raw_resp: bytes | None = None
     used_mask: int | None = None
     for mask in (0x09, 0xFF):
@@ -909,8 +909,9 @@ def _read_elv_dtcs_in_session(link: ElvCanLink) -> list[dict[str, Any]]:
             break
         except (*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
             continue
-    if raw_resp is None or len(raw_resp) < 3:
-        return []
+    # Only a complete 59 02 response with no DTC records confirms an empty list.
+    if raw_resp is None or not is_dtc_list_response(raw_resp):
+        return None
     body = raw_resp[3:]
     out: list[dict[str, Any]] = []
     for off in range(0, len(body) - 3, 4):
@@ -2551,6 +2552,8 @@ def can_elv_status(
         reporter=reporter,
     ) as (link, _used_bridge):
         passport, status, _raw, dtcs = _read_elv_passport_and_status(link, read_dtcs=read_dtcs)
+        if read_dtcs and dtcs is None:
+            reporter.warning(tr("can.elv.dtc_unconfirmed"))
     prof = elv_detect_profile(passport)
     if prof["warning"]:
         reporter.warning(prof["warning"])
@@ -2561,7 +2564,7 @@ def can_elv_status(
         "gateway_bridge": gateway_bridge,
         "passport": passport,
         "status": status,
-        "dtcs": dtcs if dtcs is not None else [],
+        "dtcs": dtcs,
         "profile": prof,
         "officially_supported": bool(prof["verified"]),
         "support_warning": prof["warning"],
@@ -2744,6 +2747,8 @@ def can_elv_clear_dtc(
         link.request_uds(b"\x14\xff\xff\xff", 0x54, timeout=2.0)
         reporter.step(2, 2, tr("can.elv.checking_remaining_dtcs"))
         remaining = _read_elv_dtcs_in_session(link)
+        if remaining is None:
+            raise RuntimeError(tr("can.elv.dtc_unconfirmed"))
     return {
         "cleared": True,
         "remaining_count": len(remaining),
@@ -2811,6 +2816,8 @@ def can_elv_reset_b2000(
 
         det_variant = elv_spc_detect_variant(passport)
         before_dtcs = _read_elv_dtcs_in_session(link)
+        if before_dtcs is None:
+            reporter.warning(tr("can.elv.dtc_unconfirmed"))
 
         reporter.step(2, 4, tr("can.elv.b2000_step2_entering_10_4f_clearing_block33"))
         in_4f = False
@@ -2893,6 +2900,8 @@ def can_elv_reset_b2000(
 
         reporter.step(4, 4, tr("can.elv.checking_remaining_dtcs"))
         remaining = _read_elv_dtcs_in_session(link)
+        if remaining is None:
+            raise RuntimeError(tr("can.elv.dtc_unconfirmed"))
 
     b2000_left = any(str(d.get("display") or "").upper().startswith("B2000") for d in remaining)
     if b2000_left:
@@ -2908,7 +2917,7 @@ def can_elv_reset_b2000(
         "used_bridge": used_bridge,
         "passport": passport,
         "variant": det_variant.get("variant"),
-        "before_count": len(before_dtcs),
+        "before_count": len(before_dtcs) if before_dtcs is not None else None,
         "before_dtcs": before_dtcs,
         "remaining_count": len(remaining),
         "b2000_remaining": b2000_left,
@@ -3031,6 +3040,8 @@ def can_elv_read_dflash(
     ) as (link, used_bridge):
         reporter.step(1, 3, tr("can.elv.reading_elv_passport_status"))
         passport, status, raw_dids, dtcs = _read_elv_passport_and_status(link, read_dtcs=read_dtcs)
+        if read_dtcs and dtcs is None:
+            reporter.warning(tr("can.elv.dtc_unconfirmed"))
         prof = elv_detect_profile(passport)
         if prof["warning"]:
             reporter.warning(prof["warning"])
@@ -3218,7 +3229,7 @@ def can_elv_read_dflash(
             "block31": parsed["block31"],
             "block32": parsed["block32"],
             "verify_02f9": check_02f9,
-            "dtcs": dtcs if dtcs is not None else [],
+            "dtcs": dtcs,
         }
         if parsed.get("ram_recovery"):
             rep_obj["ram_recovery"] = parsed["ram_recovery"]
@@ -3246,7 +3257,7 @@ def can_elv_read_dflash(
         "dflash_bytes": dflash_bytes,
         "dflash_parsed": parsed,
         "verify_02f9": check_02f9,
-        "dtcs": dtcs if dtcs is not None else [],
+        "dtcs": dtcs,
         "saved_files": saved_files,
     }
 
@@ -3304,6 +3315,8 @@ def can_elv_read_dflash_spc(
     ) as (link, used_bridge):
         reporter.step(1, 3, tr("can.elv.reading_elv_passport_detecting_variant"))
         passport, status, raw_dids, dtcs = _read_elv_passport_and_status(link, read_dtcs=read_dtcs)
+        if read_dtcs and dtcs is None:
+            reporter.warning(tr("can.elv.dtc_unconfirmed"))
         verdict = elv_spc_require_variant(passport, expected=ELV_VARIANT_SPC560D, explicit=explicit)
         if verdict.get("explicit"):
             reporter.warning(
@@ -3502,7 +3515,7 @@ def can_elv_read_dflash_spc(
             "dflash_size": len(dflash_bytes),
             "dflash_analysis": analysis,
             "verify_02f9": check_02f9,
-            "dtcs": dtcs if dtcs is not None else [],
+            "dtcs": dtcs,
         }
         if parsed is not None:
             rep_obj["active_pool"] = parsed["active_pool"]
@@ -3549,7 +3562,7 @@ def can_elv_read_dflash_spc(
         "dflash_analysis": analysis,
         "dflash_parsed": parsed,
         "verify_02f9": check_02f9,
-        "dtcs": dtcs if dtcs is not None else [],
+        "dtcs": dtcs,
         "saved_files": saved_files,
     }
 

@@ -46,10 +46,10 @@ from contitool.can.fpke import (
     partition_chunks,
 )
 from contitool.can.transport import UdsNegativeResponse
+from contitool.coil_state import check_finish_list, confirm_finish, validate_record
 from contitool.core.fpke import (
     build_fpke_02e1_request,
     fpke_s0_s1_from_slots,
-    fpke_slots_from_s0_s1,
     fpke_verify_s0_s1,
 )
 from contitool.core.kombi import (
@@ -366,8 +366,29 @@ def _get_link_kombi_profile(
     f190_str = getattr(link, "_last_ident_vin", "")
     if ident:
         vals = {str(it.get("did", "")).upper(): str(it.get("value", "")).strip() for it in ident}
+        observed_pn = vals.get("F187") or vals.get("F191")
+        # A family like "0310" is also the fallback for unknown panels. It is
+        # never sufficient to transfer live observations to a different unit.
+        conflict = any(
+            old and new and "".join(old.split()).upper() != "".join(new.split()).upper()
+            for old, new in (
+                (f187_str, observed_pn),
+                (f189_str, vals.get("F189")),
+                (_kombi_clean_vin(f190_str), _kombi_clean_vin(vals.get("F190"))),
+            )
+        )
+        if conflict:
+            cached = None
+            f187_str = f189_str = f190_str = ""
+            link._last_ident_pn = link._last_ident_sw = link._last_ident_vin = ""
+            link._kombi_sw_profile = None
+            link._kombi_fe30_checked = False
+            link._kombi_sl7_key = link._kombi_fd11_id_15b = None
+            link._active_coil_learn_mode = link._active_coil_kc = None
+            link._saved_coil_key_flags = link._coil_progress = None
+            link._coil_attempt_uncertain = False
         f189_str = vals.get("F189") or f189_str
-        f187_str = vals.get("F187") or vals.get("F191") or f187_str
+        f187_str = observed_pn or f187_str
         f190_str = vals.get("F190") or f190_str
     if not f189_str or not f187_str:
         if not f189_str:
@@ -1831,16 +1852,6 @@ def _discover_live_kombi_eel_layout(
     n_blocks = int.from_bytes(fe30[7:9], "big")
     phys_table_addr = int.from_bytes(fe30[15:19], "big")
     valid_phys = 0xFEDC0000 <= phys_table_addr <= 0xFEDFFFFF
-    if valid_phys:
-        prof["ram_eel_phys_table_addr"] = phys_table_addr
-        prof.update(
-            kombi_derive_secdata_addresses(
-                phys_table_addr,
-                prof.get("eel_ids"),
-                n_blocks=n_blocks if 64 <= n_blocks <= 200 else None,
-            )
-        )
-        _save_discovered_kombi_layout(link, prof)
     if not (64 <= n_blocks <= 200 and 0x00008000 <= desc_table_addr <= 0x002F0000):
         return
     try:
@@ -1861,6 +1872,7 @@ def _discover_live_kombi_eel_layout(
         prof["eel_ids"] = live_ids
         prof["eel_logical_size"] = sum(live_ids.values())
         if valid_phys:
+            prof["ram_eel_phys_table_addr"] = phys_table_addr
             prof.update(kombi_derive_secdata_addresses(phys_table_addr, live_ids))
         _save_discovered_kombi_layout(link, prof)
         if changed:
@@ -2639,8 +2651,8 @@ def _poll_ram_immo_mode_restored(
     expected: int,
     *,
     timeout_s: float = 2.5,
-) -> int:
-    """Wait until `2E FD 3A` reloads non-zero `immo_mode` into `ram_immo_mode_addr` (relocking `RD_tbl0` at `SL 7`)."""
+) -> int | None:
+    """Return the observed mode or None when the panel has restricted reading again."""
     exp = expected & 0xFF
     if exp == 0x00:
         return _poll_ram_immo_mode_zero(link, timeout_s=timeout_s)
@@ -2668,7 +2680,7 @@ def _poll_ram_immo_mode_restored(
                         cand_addrs = _kombi_immo_mode_candidate_addrs(prof)
             except UdsNegativeResponse as exc:
                 if exc.nrc == 0x33:
-                    return exp
+                    return None
                 raise
             except Exception:
                 pass
@@ -2680,7 +2692,7 @@ def _poll_ram_immo_mode_restored(
                 fpke_read_memory_0x23(link, KOMBI_DFLASH_BASE_ADDR, 1, timeout=1.5)
             except UdsNegativeResponse as exc:
                 if exc.nrc == 0x33:
-                    return exp
+                    return None
             except Exception:
                 pass
             if fake_bus:
@@ -3030,9 +3042,14 @@ def kombi_temporary_immo_mode0(
     restore_mode: int | None = None,
     backup_dflash: bytes | None = None,
     skip_restore_eids: set[int] | frozenset[int] = frozenset(),
+    guard_learning: bool = False,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> Iterator[dict[str, Any]]:
-    """Temporarily switch `immo_mode` (`EEL 0x0068+0x4B` / RAM mirror) to `0x00` at `SL 7` and restore on exit."""
+    """Temporarily switch the cluster mode and restore it on exit.
+
+    With guard_learning, select the target mode only after the caller has
+    committed the configuration. Restoring a mode is not a full data rollback.
+    """
     prof = _get_link_kombi_profile(link)
     if (prof.get("auto_discovered_ram") or not prof.get("secdata_derived")) and not getattr(
         link, "_kombi_fe30_checked", False
@@ -3086,6 +3103,11 @@ def kombi_temporary_immo_mode0(
         "pending_fde3_restore": pending_fde3_restore,
     }
 
+    def _reload(nvm_id: int) -> None:
+        reloaded = kombi_nvm_reload_block(link, nvm_id)
+        if guard_learning and not reloaded:
+            raise RuntimeError(tr("can.kombi.additive_state_uncertain", stage="NvM"))
+
     def _prepare_fde3_backup() -> None:
         if saved_fde3_records:
             return
@@ -3105,7 +3127,7 @@ def kombi_temporary_immo_mode0(
                 raise RuntimeError(
                     tr("can.kombi.cannot_safely_execute_2e_fd_e3_backup", afeid=f'{afeid:04X}')
                 )
-            if afeid == 0x0068 and len(rec_b) > 0x4B:
+            if afeid == 0x0068 and len(rec_b) > 0x4B and not guard_learning:
                 r68_mut = bytearray(rec_b)
                 r68_mut[0x4B] = target_restore
                 saved_fde3_records[afeid] = bytes(r68_mut)
@@ -3132,17 +3154,21 @@ def kombi_temporary_immo_mode0(
         pending_fde3_restore.discard(afeid)
         if afeid == 0x0065:
             try:
-                kombi_nvm_reload_block(link, _kombi_nvm_block_for_eel(prof, 0x0065))
+                _reload(_kombi_nvm_block_for_eel(prof, 0x0065))
             except UdsNegativeResponse as exc:
-                if not best_effort_reload:
+                if guard_learning or not best_effort_reload:
                     raise
                 reporter.warning(
                     tr("can.kombi.nvm_reload_warning_after_eel_restore", afeid="0065", exc=exc)
                 )
             fd11_state_addr = prof.get("ram_fd11_state_addr")
             if fd11_state_addr and not prof.get("auto_discovered_ram") and len(rec_orig) >= 14:
-                with contextlib.suppress(Exception):
+                try:
                     fpke_write_memory_0x3d(link, int(fd11_state_addr), bytes(rec_orig[2:14]), timeout=3.0)
+                except Exception as exc:
+                    if guard_learning:
+                        # Do not retry the whole restored record for a failed RAM mirror.
+                        raise RuntimeError(tr("can.kombi.additive_state_uncertain", stage="RAM")) from exc
         elif afeid == 0x0068:
             if not keep_mode0:
                 state["eel68_written"] = True
@@ -3153,9 +3179,9 @@ def kombi_temporary_immo_mode0(
                         fpke_write_memory_0x3d(link, ram_immo_addr, b"\x00", timeout=2.0)
         elif afeid in KOMBI_NVM_STAGED_EEL_MAP:
             try:
-                kombi_nvm_reload_block(link, _kombi_nvm_block_for_eel(prof, afeid))
+                _reload(_kombi_nvm_block_for_eel(prof, afeid))
             except UdsNegativeResponse as exc:
-                if not best_effort_reload:
+                if guard_learning or not best_effort_reload:
                     raise
                 reporter.warning(
                     tr("can.kombi.nvm_reload_warning_after_eel_restore", afeid=f"{afeid:04X}", exc=exc)
@@ -3252,6 +3278,7 @@ def kombi_temporary_immo_mode0(
             _prepare_fde3_backup()
 
     entered_yield = False
+    completed = False
     try:
         if orig_mode != 0x00:
             if unlock_method == "fde3_sl7_restore":
@@ -3279,7 +3306,7 @@ def kombi_temporary_immo_mode0(
                         raise
 
                 if direct_write_ok:
-                    kombi_nvm_reload_block(link, nvm_blk_immo)
+                    _reload(nvm_blk_immo)
                     cur_val = _poll_ram_immo_mode_zero(link, timeout_s=0.8)
                     if cur_val != 0x00 and not _is_fake_test_bus(link):
                         # Probe downward first (0x4C..0x48); only probe above 0x4D when the EEL table has >= 130 blocks
@@ -3331,8 +3358,14 @@ def kombi_temporary_immo_mode0(
                         )
         entered_yield = True
         yield state
+        completed = True
     finally:
-        restore_val_eff = target_restore if entered_yield else orig_mode
+        # Some variants restore the backed-up block on normal context exit.
+        # An interrupted action must never implicitly request learning mode.
+        use_target = entered_yield and (
+            not guard_learning or state["eel68_written"] or (completed and 0x0068 not in skip_restore_eids)
+        )
+        restore_val_eff = target_restore if use_target else orig_mode
         failed_fde3: list[int] = []
         aborted_on_eel_kl15_hang = False
         saved_sl7_for_restore = (
@@ -3425,17 +3458,23 @@ def kombi_temporary_immo_mode0(
                     _restore_fde3_block(0x0068, keep_mode0=False)
                 else:
                     fpke_write_memory_0x3d(link, KOMBI_EEL_IMMO_MODE_VADDR, bytes([restore_val_eff]), timeout=4.0)
-            kombi_nvm_reload_block(link, _kombi_nvm_block_for_eel(prof, 0x0068))
+            _reload(_kombi_nvm_block_for_eel(prof, 0x0068))
             restored_val = _poll_ram_immo_mode_restored(link, restore_val_eff, timeout_s=2.5)
-            disp_restored = restore_val_eff if restored_val < 0 else (restored_val & 0xFF)
-            ram_immo_disp = int(prof["ram_immo_mode_addr"])
-            reporter.can_log(
-                tr(
-                    "can.kombi.restored_immo_mode_eel_0x0068_0x4b_ram",
-                    ram_immo_disp=f'{ram_immo_disp:08X}',
-                    disp_restored=f'{disp_restored:02X}',
+            if restored_val is None:
+                # NRC 33 establishes restricted access, not which mode is active.
+                reporter.can_log(tr("can.coil.unavailable", fields="RAM (NRC 0x33)"))
+            elif restored_val != restore_val_eff:
+                if guard_learning:
+                    raise RuntimeError(tr("can.kombi.additive_state_uncertain", stage="RAM"))
+                reporter.can_log(tr("can.coil.unavailable", fields="RAM"))
+            else:
+                reporter.can_log(
+                    tr(
+                        "can.kombi.restored_immo_mode_eel_0x0068_0x4b_ram",
+                        ram_immo_disp=f'{int(prof["ram_immo_mode_addr"]):08X}',
+                        disp_restored=f'{restored_val:02X}',
+                    )
                 )
-            )
 
 
 def _kombi_execute_verified_ecu_reset(
@@ -4413,12 +4452,21 @@ def kombi_prepare_additive_coil_learning(
     wake_seconds: float = 1.5,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
-    """Method A (non-destructive): enter LF coil key-addition mode (`immo_mode = 5`) on V850E2 `17 Kombi VDD` at `SL 7` without `2E 02F7`.
+    """Prepare additive learning on a V850E2 cluster after checking the live source data.
 
     Preserves all existing learned key IDs in `EEL 0x0067` (`NvM 0x4C`), writes `S0 || S1` to `EEL 0x0069` (`NvM 0x4E`) and
     the live `Slot A / Slot B` RAM buffers, sets `immo_flags` bit 0 (`S0/S1` valid), clears any lockout timers and KESSY
     `key_over_can` bit 7 (`+0x3F` on SW 2220 / `+0x4B` on SW 0310), and switches `immo_mode = 5` (`+0x49`).
     """
+    from contitool.coil_state import confirm_additive, validate_additive_source
+
+    if (
+        getattr(link, "_active_coil_learn_mode", None) is not None
+        or getattr(link, "_coil_progress", None) is not None
+        or getattr(link, "_saved_coil_key_flags", None) is not None
+    ):
+        raise RuntimeError(tr("can.kombi.additive_already_active"))
+
     s0 = bytes.fromhex("".join(s0_hex.split()))
     s1 = bytes.fromhex("".join(s1_hex.split()))
     ver = fpke_verify_s0_s1(s0, s1, expected_crc_a_le, expected_crc_b_le)
@@ -4432,19 +4480,14 @@ def kombi_prepare_additive_coil_learning(
                 expected_crc_b_le_hex=ver['expected_crc_b_le_hex'],
             )
         )
-    slot_a, slot_b = fpke_slots_from_s0_s1(s0, s1)
 
     if not link.via_gateway:
         link.start_keepalive()
 
     pre_poll = fpke_coil_poll_transponder(link, reporter=reporter)
-    cur_learned = int(pre_poll.get("learned_keys") or 0)
-    live_ids = list(pre_poll.get("learned_key_ids") or [])
-    if not live_ids and existing_key_display_ids:
-        live_ids = [k.strip().upper() for k in existing_key_display_ids if k and k.strip().upper() != "FFFFFFFF"]
-        if cur_learned == 0:
-            cur_learned = len(live_ids)
-
+    if pre_poll.get("mode_family") not in (2, 3):
+        raise RuntimeError(tr("can.kombi.additive_already_active"))
+    cur_learned = int(pre_poll["learned_keys"])
     target_allowed = max(cur_learned + 1, min(8, int(allowed_keys)))
     if target_allowed > 8:
         raise RuntimeError(tr("common.all_8_key_slots_already_full"))
@@ -4474,31 +4517,33 @@ def kombi_prepare_additive_coil_learning(
     kessy_off = int(prof["eel68_kessy_payload_offset"])
 
     affected = _read_fde3_affected_records_in_session(link, prof, reporter=reporter)
-    rec_67_orig = affected[0x0067]
-    rec_68_orig = affected[0x0068]
+    rec_67_orig = affected.get(0x0067, b"")
+    rec_68_orig = affected.get(0x0068, b"")
+    if len(rec_67_orig) < 39 or len(rec_68_orig) < 0x4C:
+        raise RuntimeError(tr("can.coil.source_mismatch"))
+    r68_mode = rec_68_orig[0x4B]
+    if not (
+        (pre_poll.get("mode_family") == 2 and r68_mode in (1, 2))
+        or (pre_poll.get("mode_family") == 3 and r68_mode == 5)
+    ):
+        raise RuntimeError(tr("can.kombi.additive_already_active"))
+    validate_additive_source(pre_poll, rec_67_orig[2:39], existing_key_display_ids)
+    for crc, computed in (
+        (rec_68_orig[0x38:0x3C], ver["crc_a_le_hex"]),
+        (rec_68_orig[0x3C:0x40], ver["crc_b_le_hex"]),
+    ):
+        if crc in (b"\x00" * 4, b"\xff" * 4, b"\xaa" * 4) or crc.hex().upper() != computed:
+            raise RuntimeError(tr("can.kombi.additive_crc_unconfirmed"))
 
     r67_payload = bytearray(rec_67_orig[2:39])
-    if len(r67_payload) != 37 or r67_payload == bytearray(b"\xaa" * 37) or r67_payload == bytearray(b"\x00" * 37):
-        r67_payload = bytearray(b"\xff" * 32 + bytes([target_allowed, cur_learned & 0x0F, 0x00, 0x00, 0x80]))
-        for idx, disp_id in enumerate(live_ids[:cur_learned]):
-            if len(disp_id) == 8:
-                r67_payload[idx * 4 : (idx + 1) * 4] = bytes.fromhex(disp_id)[::-1]
-    else:
-        ram_learned = r67_payload[0x21] & 0x0F
-        if 0 < ram_learned <= 8:
-            cur_learned = ram_learned
-            target_allowed = max(cur_learned + 1, min(8, int(allowed_keys)))
-            if target_allowed > 8:
-                raise RuntimeError(tr("common.all_8_key_slots_already_full"))
-        for slot in range(cur_learned, 8):
-            r67_payload[slot * 4 : (slot + 1) * 4] = b"\xff\xff\xff\xff"
-        r67_payload[0x20] = target_allowed
-        r67_payload[0x21] = (r67_payload[0x21] & 0xF0) | (cur_learned & 0x0F)
-        # Match firmware learning-open (`0x00194526` k=1): reset UHF FFB queue counter (`+0x22`), clear failed
-        # FFB slot mask (`+0x23`, B128B00), and arm Channel 3 FFB sync-pending flag (`+0x24 = 0x80`).
-        r67_payload[0x22] = 0x00
-        r67_payload[0x23] = 0x00
-        r67_payload[0x24] = 0x80
+    for slot in range(cur_learned, 8):
+        r67_payload[slot * 4 : (slot + 1) * 4] = b"\xff\xff\xff\xff"
+    r67_payload[0x20] = target_allowed
+    r67_payload[0x21] = (r67_payload[0x21] & 0xF0) | (cur_learned & 0x0F)
+    # Reset the remote queue count and failure mask, and retain the existing pending flag semantics.
+    r67_payload[0x22] = 0x00
+    r67_payload[0x23] = 0x00
+    r67_payload[0x24] = 0x80
 
     staged_68 = (
         prof["sw_profile"] == "2220"
@@ -4525,20 +4570,11 @@ def kombi_prepare_additive_coil_learning(
         r68_payload[0x4A] = 0x01
 
     kessy_saved = False
-    if kessy_off < len(r68_payload):
+    orig_kessy = 0
+    if 0 <= kessy_off < len(r68_payload):
         orig_kessy = r68_payload[kessy_off]
-        if orig_kessy == 0xFF:
-            r68_payload[kessy_off] = 0x00
-            link._saved_coil_key_flags = None
-        else:
-            if orig_kessy & 0x80:
-                link._saved_coil_key_flags = (r68_base + kessy_off, orig_kessy)
-                kessy_saved = True
-            else:
-                link._saved_coil_key_flags = None
-            r68_payload[kessy_off] = orig_kessy & ~0x80
-    else:
-        link._saved_coil_key_flags = None
+        kessy_saved = orig_kessy != 0xFF and bool(orig_kessy & 0x80)
+        r68_payload[kessy_off] = 0x00 if orig_kessy == 0xFF else orig_kessy & ~0x80
 
     full_records = dict(affected)
     for eid, sz in eel_ids.items():
@@ -4549,63 +4585,82 @@ def kombi_prepare_additive_coil_learning(
     if "nvm_block_delta" not in prof:
         _discover_kombi_nvm_block_delta(link, prof, reporter=reporter)
 
-    with kombi_temporary_immo_mode0(
-        link,
-        restore_mode=5,
-        backup_dflash=backup_df,
-        skip_restore_eids=frozenset({0x0067, 0x0068, 0x0069}),
-        reporter=reporter,
-    ) as mode_state:
-        pending_fde3 = mode_state.get("pending_fde3_restore")
-        fpke_write_memory_0x3d(link, KOMBI_EEL_VIRTUAL_BASE | (0x0069 << 8) | 0x02, s0 + s1, timeout=6.0)
-        kombi_nvm_reload_block(link, _kombi_nvm_block_for_eel(prof, 0x0069))
-        if isinstance(pending_fde3, set):
-            pending_fde3.discard(0x0069)
+    r6a_base = (r68_base + 75) if int(eel_ids.get(0x0066, 22)) <= 17 else (r67_base + 37)
+    r6a_payload = bytes(_kombi_staged_eel_payload_len(0x006A, eel_ids)) if 0x006A in eel_ids else b""
+    eel_writes_list: list[tuple[int, bytes]] = [(0x0069, s0 + s1), (0x0067, bytes(r67_payload))]
+    if r6a_payload:
+        eel_writes_list.append((0x006A, r6a_payload))
+    eel_writes = tuple(eel_writes_list)
+    # Firmware Job 7 (`0x00196780` -> `0x00199D0E`) reads `S0/S1` from `r69_base` (gated on `immo_flags` bit 0
+    # at `r68_base + 0x42`). `slot_a_addr`/`slot_b_addr`/`s0_addr` are OUTPUT buffers written by firmware after
+    # decrypting transponder pages — clear them instead of pre-filling so post-failure Slot A probes are never poisoned.
+    ram_writes_list: list[tuple[int, bytes]] = [
+        (r69_base, s0 + s1),
+        (r67_base, bytes(r67_payload)),
+        (r6a_base, r6a_payload or bytes(119)),
+        (r68_base + 0x42, bytes(r68_payload[0x42:0x49])),
+        (slot_a_addr, b"\x00" * 16),
+        (slot_b_addr, b"\x00" * 16),
+        (s0_addr, b"\xaa" * 32),
+        (flag_addr, b"\x00"),
+    ]
+    if 0 <= kessy_off < len(r68_payload):
+        ram_writes_list.append((r68_base + kessy_off, bytes([r68_payload[kessy_off]])))
+    ram_writes = tuple(ram_writes_list)
+    write_ram_mirrors = not prof.get("auto_discovered_ram") or bool(prof.get("secdata_derived"))
+    reporter.check_cancelled()
+    # Distinguish an observed disabled setting from an unknown one. A stale
+    # file must not enable KESSY after interrupted preparation.
+    link._saved_coil_key_flags = (r68_base + kessy_off, orig_kessy) if kessy_saved else (None, 0)
+    stage = "1A"
+    try:
+        with reporter.uninterruptible(), kombi_temporary_immo_mode0(
+            link,
+            restore_mode=5,
+            backup_dflash=backup_df,
+            skip_restore_eids=frozenset({0x0067, 0x0068, 0x0069}),
+            guard_learning=True,
+            reporter=reporter,
+        ) as mode_state:
+            pending_fde3 = mode_state["pending_fde3_restore"]
+            for eid, data in eel_writes:
+                stage = f"EEL {eid:04X}"
+                fpke_write_memory_0x3d(link, KOMBI_EEL_VIRTUAL_BASE | (eid << 8) | 0x02, data, timeout=6.0)
+                stage = f"NvM {eid:04X}"
+                if not kombi_nvm_reload_block(link, _kombi_nvm_block_for_eel(prof, eid)):
+                    raise RuntimeError(tr("can.kombi.additive_state_uncertain", stage=stage))
+                pending_fde3.discard(eid)
 
-        fpke_write_memory_0x3d(link, KOMBI_EEL_VIRTUAL_BASE | (0x0067 << 8) | 0x02, bytes(r67_payload), timeout=6.0)
-        kombi_nvm_reload_block(link, _kombi_nvm_block_for_eel(prof, 0x0067))
-        if isinstance(pending_fde3, set):
-            pending_fde3.discard(0x0067)
-
-        if 0x006A in eel_ids:
-            with contextlib.suppress(Exception):
-                r6a_len = _kombi_staged_eel_payload_len(0x006A, eel_ids)
-                fpke_write_memory_0x3d(
-                    link,
-                    KOMBI_EEL_VIRTUAL_BASE | (0x006A << 8) | 0x02,
-                    b"\x00" * r6a_len,
-                    timeout=6.0,
-                )
-                kombi_nvm_reload_block(link, _kombi_nvm_block_for_eel(prof, 0x006A))
-                if isinstance(pending_fde3, set):
-                    pending_fde3.discard(0x006A)
-
-        # Populate live RAM mirrors & Slot A/B buffers while immo_mode == 0 in RAM
-        # (2E FD 3A only stages into ram_staging_addr except 0x004D immo_mode, so we also write r69_base, r67_base,
-        #  r6a_base, and r68_base+0x42..0x49 + kessy_off so Job 7 & Job 9 see immo_flags bit 0 == 1 and queue_count == 0
-        #  immediately in RAM; clear flag_addr := 0x00 matching firmware 0x00198BCC(5) before Job 7).
-        if not prof.get("auto_discovered_ram") or prof.get("secdata_derived"):
-            r6a_base = (r68_base + 75) if int(eel_ids.get(0x0066, 22)) <= 17 else (r67_base + 37)
-            ram_writes: list[tuple[int, bytes]] = [
-                (r69_base, s0 + s1),
-                (r67_base, bytes(r67_payload)),
-                (r6a_base, b"\x00" * 119),
-                (r68_base + 0x42, bytes(r68_payload[0x42:0x49])),
-                (slot_a_addr, slot_a),
-                (slot_b_addr, slot_b),
-                (s0_addr, s0 + s1),
-                (flag_addr, b"\x00"),
-            ]
-            if kessy_off < len(r68_payload):
-                ram_writes.append((r68_base + kessy_off, bytes([r68_payload[kessy_off]])))
-            for w_addr, w_data in ram_writes:
-                with contextlib.suppress(Exception):
+            if write_ram_mirrors:
+                for index, (w_addr, w_data) in enumerate(ram_writes, 1):
+                    stage = f"RAM {index}/{len(ram_writes)}"
                     fpke_write_memory_0x3d(link, w_addr, w_data, timeout=3.0)
+                with contextlib.suppress(Exception):
+                    rb_flags = fpke_read_memory_0x23(link, r68_base + 0x42, 1, timeout=1.5)
+                    rb_r69 = fpke_read_memory_0x23(link, r69_base, 32, timeout=1.5)
+                    if len(rb_flags) == 1 and len(rb_r69) == 32:
+                        reporter.can_log(
+                            f"Kombi 1A RAM readback: immo_flags@0x{r68_base + 0x42:08X}=0x{rb_flags[0]:02X}, "
+                            f"r69@0x{r69_base:08X}==S0||S1:{rb_r69 == s0 + s1}"
+                        )
 
-        fpke_write_memory_0x3d(link, KOMBI_EEL_VIRTUAL_BASE | (0x0068 << 8) | 0x02, bytes(r68_payload), timeout=6.0)
-        mode_state["eel68_written"] = True
-        if isinstance(pending_fde3, set):
+            stage = "EEL 0068"
+            fpke_write_memory_0x3d(link, KOMBI_EEL_VIRTUAL_BASE | (0x0068 << 8) | 0x02, bytes(r68_payload), timeout=6.0)
+            mode_state["eel68_written"] = True
             pending_fde3.discard(0x0068)
+            stage = "NvM 0068"
+
+        stage = "1A / 02ED"
+        poll = fpke_coil_poll_transponder(link, reporter=reporter)
+        reporter.check_cancelled()
+        confirm_additive(link, pre_poll, poll, target_allowed)
+    except (Exception, OperationCancelledError):
+        link._coil_progress = None
+        link._active_coil_learn_mode = None
+        link._active_coil_kc = None
+        reporter.warning(tr("can.kombi.additive_state_uncertain", stage=stage))
+        raise
+
     link._active_coil_learn_mode = 5
     link._active_coil_kc = None
     kc_clean_add = "".join(kc_hex.split())
@@ -4613,7 +4668,6 @@ def kombi_prepare_additive_coil_learning(
         with contextlib.suppress(ValueError):
             link._active_coil_kc = bytes.fromhex(kc_clean_add)
 
-    poll = fpke_coil_poll_transponder(link, reporter=reporter)
     free_slots = max(0, target_allowed - cur_learned)
     unit_label = _kombi_unit_label(link, prof)
     msg = tr(
@@ -4646,7 +4700,7 @@ def _kombi_probe_own_locked_key_missing_sync(
     expected_fd11_id: str | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> bool:
-    """Return `True` if `Job 7` (`1A`/`1B`) decrypted `Slot A` into `ram_slot_a_addr` and its `CRC-32` failed against `EEL 0x0068`."""
+    """Report a checksum mismatch in a populated buffer. Its freshness is unknown."""
     if getattr(link, "via_gateway", False) and getattr(link, "gateway_burst", None) is None:
         return False
     with contextlib.suppress(Exception):
@@ -4664,8 +4718,6 @@ def _kombi_probe_own_locked_key_missing_sync(
             ):
                 link._kombi_fe30_checked = True
                 _discover_live_kombi_eel_layout(link, prof, reporter=reporter)
-            if prof.get("auto_discovered_ram") and not prof.get("secdata_derived"):
-                return False
             eel_ids: dict[int, int] = dict(prof["eel_ids"])
             affected = _read_fde3_affected_records_in_session(link, prof, reporter=reporter)
             rec_68 = affected.get(0x0068, b"")
@@ -4680,17 +4732,35 @@ def _kombi_probe_own_locked_key_missing_sync(
                 if eid not in full_records:
                     full_records[eid] = struct.pack("<H", sz) + (b"\xff" * (sz - 2))
             backup_df = build_kombi_eel_dflash(full_records, eel_ids=eel_ids)
+            slot_a_addr = int(prof["ram_slot_a_addr"])
+            r68_base = int(prof["ram_eel68_addr"])
+            job7_status = b""
+            immo_flags_raw = b""
             with kombi_temporary_immo_mode0(
                 link,
                 restore_mode=cur_mode,
                 backup_dflash=backup_df,
                 reporter=reporter,
             ):
-                raw_slot_a = fpke_read_memory_0x23(link, int(prof["ram_slot_a_addr"]), 16)
+                raw_slot_a = fpke_read_memory_0x23(link, slot_a_addr, 16)
+                # Read live 4-byte Job 7 status register at ram_slot_a_addr + 0x30 (verified identical on SW 0310
+                # 0xFEDC832C and SW 2220 0xFEDC8E60) plus immo_flags at r68_base + 0x42 for bench diagnostics.
+                with contextlib.suppress(Exception):
+                    job7_status = fpke_read_memory_0x23(link, slot_a_addr + 0x30, 4, timeout=1.5)
+                with contextlib.suppress(Exception):
+                    immo_flags_raw = fpke_read_memory_0x23(link, r68_base + 0x42, 1, timeout=1.5)
+            is_blank = raw_slot_a in (b"\x00" * 16, b"\xff" * 16, b"\xaa" * 16)
+            if job7_status or immo_flags_raw:
+                reporter.can_log(
+                    f"Kombi NRC 0x25 RAM probe: job7_status@0x{slot_a_addr + 0x30:08X}={job7_status.hex().upper() or '—'}, "
+                    f"immo_flags@0x{r68_base + 0x42:08X}={immo_flags_raw.hex().upper() or '—'}, "
+                    f"slot_a_blank={is_blank}"
+                )
             if len(raw_slot_a) != 16:
                 return False
-            if raw_slot_a in (b"\x00" * 16, b"\xff" * 16, b"\xaa" * 16):
-                return True
+            if is_blank:
+                # Job 7 failed before decrypting Slot A; cannot distinguish genuine locked key (use 1C) from CS-only key.
+                return False
             return struct.pack("<I", zlib.crc32(raw_slot_a) & 0xFFFFFFFF) != exp_crc_a
         finally:
             with contextlib.suppress(Exception):
@@ -4728,8 +4798,6 @@ def _kombi_register_own_locked_0x9911_key_in_eel67(
             ):
                 link._kombi_fe30_checked = True
                 _discover_live_kombi_eel_layout(link, prof, reporter=reporter)
-            if prof.get("auto_discovered_ram") and not prof.get("secdata_derived"):
-                return False
             eel_ids: dict[int, int] = dict(prof["eel_ids"])
             r67_base = int(prof["ram_eel67_addr"])
             affected = _read_fde3_affected_records_in_session(link, prof, reporter=reporter)
@@ -4828,12 +4896,14 @@ def kombi_finish_coil_key_learning(
         if isinstance(saved_kc, (bytes, bytearray)) and len(saved_kc) == 16:
             kc_bytes = bytes(saved_kc)
 
+    reporter.check_cancelled()
+    link._coil_attempt_uncertain = True
     saved_pair = getattr(link, "_saved_coil_key_flags", None)
     is_mode3 = getattr(link, "_active_coil_learn_mode", None) == 3
     eff_restore_flags = (
         None
         if is_mode3
-        else (restore_key_flags if restore_key_flags is not None else (saved_pair[1] if saved_pair else None))
+        else (saved_pair[1] if saved_pair else restore_key_flags)
     )
 
     link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
@@ -4849,130 +4919,132 @@ def kombi_finish_coil_key_learning(
         nonlocal promoted_mode2
         if promoted_mode2 or not isinstance(exc, UdsNegativeResponse):
             return False
-        with contextlib.suppress(Exception):
-            kombi_ensure_sl7(
-                link,
-                sl7_key=sl7_key,
-                expected_fd11_id=expected_fd11_id,
-                wake_seconds=0.5,
-                reporter=reporter,
-            )
-            prof = _get_link_kombi_profile(link)
-            if (prof.get("auto_discovered_ram") or not prof.get("secdata_derived")) and not getattr(
-                link, "_kombi_fe30_checked", False
-            ):
-                link._kombi_fe30_checked = True
-                _discover_live_kombi_eel_layout(link, prof, reporter=reporter)
-            with kombi_temporary_immo_mode0(link, restore_mode=5, reporter=reporter) as mode_state:
-                if prof["sw_profile"] != "2220":
-                    fpke_write_memory_0x3d(link, KOMBI_EEL_IMMO_MODE_VADDR, b"\x05", timeout=4.0)
-                    mode_state["eel68_written"] = True
-            link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
-            promoted_mode2 = True
-            return True
-        return False
+        kombi_ensure_sl7(
+            link,
+            sl7_key=sl7_key,
+            expected_fd11_id=expected_fd11_id,
+            wake_seconds=0.5,
+            reporter=reporter,
+        )
+        prof = _get_link_kombi_profile(link)
+        if (prof.get("auto_discovered_ram") or not prof.get("secdata_derived")) and not getattr(
+            link, "_kombi_fe30_checked", False
+        ):
+            link._kombi_fe30_checked = True
+            _discover_live_kombi_eel_layout(link, prof, reporter=reporter)
+        with kombi_temporary_immo_mode0(link, restore_mode=5, guard_learning=True, reporter=reporter) as mode_state:
+            if prof["sw_profile"] != "2220":
+                fpke_write_memory_0x3d(link, KOMBI_EEL_IMMO_MODE_VADDR, b"\x05", timeout=4.0)
+                mode_state["eel68_written"] = True
+        link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+        promoted_mode2 = True
+        return True
 
     def _direct_sl7_exit_learning_mode() -> bool:
         """Directly finalize `immo_mode = 1` at `SL 7` (`FUN_ram_00174ff0` state transition) if `2E 02E1 00 00 80 00` is rejected in `Key mode 2-3`."""
         nonlocal direct_sl7_finalized, kessy_restored
-        with contextlib.suppress(Exception):
-            kombi_ensure_sl7(
+        kombi_ensure_sl7(
+            link,
+            sl7_key=sl7_key,
+            expected_fd11_id=expected_fd11_id,
+            wake_seconds=0.5,
+            reporter=reporter,
+        )
+        prof = _get_link_kombi_profile(link)
+        if (prof.get("auto_discovered_ram") or not prof.get("secdata_derived")) and not getattr(
+            link, "_kombi_fe30_checked", False
+        ):
+            link._kombi_fe30_checked = True
+            _discover_live_kombi_eel_layout(link, prof, reporter=reporter)
+        eel_ids: dict[int, int] = dict(prof["eel_ids"])
+        kessy_off = int(prof["eel68_kessy_payload_offset"])
+        affected = _read_fde3_affected_records_in_session(link, prof, reporter=reporter)
+        rec_67 = bytearray(affected[0x0067])
+        rec_68 = bytearray(affected[0x0068])
+        validate_record(rec_67[2:], getattr(link, "_coil_progress", None))
+        if len(rec_67) >= 0x26:
+            learned_cnt = rec_67[0x23] & 0x0F
+            if 0 < learned_cnt <= 8:
+                rec_67[0x22] = learned_cnt
+            rec_67[0x25] = 0x00  # clear failed-UHF slot mask so B128B00 does not stay latched
+        if len(rec_68) > 0x4B:
+            if rec_68[0x43] in (0xAA, 0xFF):
+                rec_68[0x43] = 0x00
+            if rec_68[0x44] in (0xAA, 0xFF):
+                rec_68[0x44] = 0x00
+            else:
+                rec_68[0x44] &= ~0x01  # clear immo_flags bit 0 (rec+0x44 / payload+0x42, S0/S1 erased)
+            rec_68[0x45:0x4B] = b"\x00" * 6
+            rec_68[0x4B] = 0x01  # immo_mode := 1 (normal mode)
+        restoring_kessy = eff_restore_flags is not None and bool(eff_restore_flags & 0x80)
+        if restoring_kessy and eff_restore_flags is not None and 2 + kessy_off < len(rec_68):
+            cur_b = rec_68[2 + kessy_off]
+            restore_mask = 0x80 if prof["sw_profile"] == "2220" else 0xC0
+            base_b = 0x00 if cur_b in (0xAA, 0xFF) else (cur_b & ~restore_mask)
+            rec_68[2 + kessy_off] = base_b | (eff_restore_flags & restore_mask)
+        elif restoring_kessy:
+            return False
+        staged_68_exit = (
+            prof["sw_profile"] == "2220"
+            or 0x0068 in prof.get("wr_privileged_eel_ids", ())
+            or prof.get("immo_mode0_unlock_method") == "fde3_sl7_restore"
+        )
+        r68_plen = _kombi_staged_eel_payload_len(0x0068, eel_ids) if staged_68_exit else (len(rec_68) - 2)
+        full_records = dict(affected)
+        for eid, sz in eel_ids.items():
+            if eid not in full_records:
+                full_records[eid] = struct.pack("<H", sz) + (b"\xff" * (sz - 2))
+        backup_df = build_kombi_eel_dflash(full_records, eel_ids=eel_ids)
+        if "nvm_block_delta" not in prof:
+            _discover_kombi_nvm_block_delta(link, prof, reporter=reporter)
+        with kombi_temporary_immo_mode0(
+            link,
+            restore_mode=1,
+            guard_learning=True,
+            backup_dflash=backup_df,
+            skip_restore_eids=frozenset({0x0067, 0x0068, 0x0069}),
+            reporter=reporter,
+        ) as mode_state:
+            pending_fde3 = mode_state.get("pending_fde3_restore")
+            fpke_write_memory_0x3d(link, KOMBI_EEL_VIRTUAL_BASE | (0x0069 << 8) | 0x02, b"\xaa" * 32, timeout=6.0)
+            if not kombi_nvm_reload_block(link, _kombi_nvm_block_for_eel(prof, 0x0069)):
+                raise RuntimeError(tr("can.coil.finish_unconfirmed"))
+            if isinstance(pending_fde3, set):
+                pending_fde3.discard(0x0069)
+            fpke_write_memory_0x3d(link, KOMBI_EEL_VIRTUAL_BASE | (0x0067 << 8) | 0x02, bytes(rec_67[2:39]), timeout=6.0)
+            if not kombi_nvm_reload_block(link, _kombi_nvm_block_for_eel(prof, 0x0067)):
+                raise RuntimeError(tr("can.coil.finish_unconfirmed"))
+            if isinstance(pending_fde3, set):
+                pending_fde3.discard(0x0067)
+            if not prof.get("auto_discovered_ram") or prof.get("secdata_derived"):
+                r67_b = int(prof["ram_eel67_addr"])
+                r68_b = int(prof["ram_eel68_addr"])
+                r69_b = int(prof["ram_eel69_addr"])
+                exit_ram_writes: list[tuple[int, bytes]] = [
+                    (r69_b, b"\xaa" * 32),
+                    (r67_b, bytes(rec_67[2:39])),
+                    (r68_b + 0x42, bytes(rec_68[0x44:0x4B])),
+                ]
+                if 2 + kessy_off < len(rec_68):
+                    exit_ram_writes.append((r68_b + kessy_off, bytes([rec_68[2 + kessy_off]])))
+                for w_addr, w_data in exit_ram_writes:
+                    fpke_write_memory_0x3d(link, w_addr, w_data, timeout=3.0)
+            fpke_write_memory_0x3d(
                 link,
-                sl7_key=sl7_key,
-                expected_fd11_id=expected_fd11_id,
-                wake_seconds=0.5,
-                reporter=reporter,
+                KOMBI_EEL_VIRTUAL_BASE | (0x0068 << 8) | 0x02,
+                bytes(rec_68[2 : 2 + r68_plen]),
+                timeout=6.0,
             )
-            prof = _get_link_kombi_profile(link)
-            if (prof.get("auto_discovered_ram") or not prof.get("secdata_derived")) and not getattr(
-                link, "_kombi_fe30_checked", False
-            ):
-                link._kombi_fe30_checked = True
-                _discover_live_kombi_eel_layout(link, prof, reporter=reporter)
-            eel_ids: dict[int, int] = dict(prof["eel_ids"])
-            kessy_off = int(prof["eel68_kessy_payload_offset"])
-            affected = _read_fde3_affected_records_in_session(link, prof, reporter=reporter)
-            rec_67 = bytearray(affected[0x0067])
-            rec_68 = bytearray(affected[0x0068])
-            if len(rec_67) >= 0x26:
-                learned_cnt = rec_67[0x23] & 0x0F
-                if 0 < learned_cnt <= 8:
-                    rec_67[0x22] = learned_cnt
-                rec_67[0x25] = 0x00  # clear failed-UHF slot mask so B128B00 does not stay latched
-            if len(rec_68) > 0x4B:
-                if rec_68[0x43] in (0xAA, 0xFF):
-                    rec_68[0x43] = 0x00
-                if rec_68[0x44] in (0xAA, 0xFF):
-                    rec_68[0x44] = 0x00
-                else:
-                    rec_68[0x44] &= ~0x01  # clear immo_flags bit 0 (rec+0x44 / payload+0x42, S0/S1 erased)
-                rec_68[0x45:0x4B] = b"\x00" * 6
-                rec_68[0x4B] = 0x01  # immo_mode := 1 (normal mode)
-            if eff_restore_flags is not None and (eff_restore_flags & 0x80) and 2 + kessy_off < len(rec_68):
-                cur_b = rec_68[2 + kessy_off]
-                restore_mask = 0x80 if prof["sw_profile"] == "2220" else 0xC0
-                base_b = 0x00 if cur_b in (0xAA, 0xFF) else (cur_b & ~restore_mask)
-                rec_68[2 + kessy_off] = base_b | (eff_restore_flags & restore_mask)
-                kessy_restored = True
-            staged_68_exit = (
-                prof["sw_profile"] == "2220"
-                or 0x0068 in prof.get("wr_privileged_eel_ids", ())
-                or prof.get("immo_mode0_unlock_method") == "fde3_sl7_restore"
-            )
-            r68_plen = _kombi_staged_eel_payload_len(0x0068, eel_ids) if staged_68_exit else (len(rec_68) - 2)
-            full_records = dict(affected)
-            for eid, sz in eel_ids.items():
-                if eid not in full_records:
-                    full_records[eid] = struct.pack("<H", sz) + (b"\xff" * (sz - 2))
-            backup_df = build_kombi_eel_dflash(full_records, eel_ids=eel_ids)
-            if "nvm_block_delta" not in prof:
-                _discover_kombi_nvm_block_delta(link, prof, reporter=reporter)
-            with kombi_temporary_immo_mode0(
-                link,
-                restore_mode=1,
-                backup_dflash=backup_df,
-                skip_restore_eids=frozenset({0x0067, 0x0068, 0x0069}),
-                reporter=reporter,
-            ) as mode_state:
-                pending_fde3 = mode_state.get("pending_fde3_restore")
-                fpke_write_memory_0x3d(link, KOMBI_EEL_VIRTUAL_BASE | (0x0069 << 8) | 0x02, b"\xaa" * 32, timeout=6.0)
-                kombi_nvm_reload_block(link, _kombi_nvm_block_for_eel(prof, 0x0069))
-                if isinstance(pending_fde3, set):
-                    pending_fde3.discard(0x0069)
-                fpke_write_memory_0x3d(link, KOMBI_EEL_VIRTUAL_BASE | (0x0067 << 8) | 0x02, bytes(rec_67[2:39]), timeout=6.0)
-                kombi_nvm_reload_block(link, _kombi_nvm_block_for_eel(prof, 0x0067))
-                if isinstance(pending_fde3, set):
-                    pending_fde3.discard(0x0067)
-                if not prof.get("auto_discovered_ram") or prof.get("secdata_derived"):
-                    r67_b = int(prof["ram_eel67_addr"])
-                    r68_b = int(prof["ram_eel68_addr"])
-                    r69_b = int(prof["ram_eel69_addr"])
-                    exit_ram_writes: list[tuple[int, bytes]] = [
-                        (r69_b, b"\xaa" * 32),
-                        (r67_b, bytes(rec_67[2:39])),
-                        (r68_b + 0x42, bytes(rec_68[0x44:0x4B])),
-                    ]
-                    if 2 + kessy_off < len(rec_68):
-                        exit_ram_writes.append((r68_b + kessy_off, bytes([rec_68[2 + kessy_off]])))
-                    for w_addr, w_data in exit_ram_writes:
-                        with contextlib.suppress(Exception):
-                            fpke_write_memory_0x3d(link, w_addr, w_data, timeout=3.0)
-                fpke_write_memory_0x3d(
-                    link,
-                    KOMBI_EEL_VIRTUAL_BASE | (0x0068 << 8) | 0x02,
-                    bytes(rec_68[2 : 2 + r68_plen]),
-                    timeout=6.0,
-                )
-                mode_state["eel68_written"] = True
-                if isinstance(pending_fde3, set):
-                    pending_fde3.discard(0x0068)
-            direct_sl7_finalized = True
-            return True
-        return False
+            mode_state["eel68_written"] = True
+            if isinstance(pending_fde3, set):
+                pending_fde3.discard(0x0068)
+        kessy_restored = restoring_kessy
+        direct_sl7_finalized = True
+        return True
 
     kessy_restored = False
     if is_mode3 and kc_bytes is not None:
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(UdsNegativeResponse):
             exited_via_02, synced_ch3_via_80_02, fb_no_ch3 = _try_exit_learning_via_02e1_02(
                 link,
                 kc_bytes,
@@ -4986,8 +5058,10 @@ def kombi_finish_coil_key_learning(
     if not exited_via_02:
         try:
             link.request_uds(req, 0x6E, timeout=20.0 if sync_channel3 else 8.0)
-        except Exception as exc:
-            with contextlib.suppress(Exception):
+        except UdsNegativeResponse as exc:
+            if exc.sid != 0x2E or exc.nrc not in (0x22, 0x7F):
+                raise
+            with contextlib.suppress(UdsNegativeResponse):
                 exited_via_02, synced_ch3_via_80_02, fb_no_ch3 = _try_exit_learning_via_02e1_02(
                     link,
                     kc_bytes,
@@ -5000,12 +5074,12 @@ def kombi_finish_coil_key_learning(
                 if _promote_mode2_if_needed(exc):
                     try:
                         link.request_uds(req, 0x6E, timeout=20.0 if sync_channel3 else 8.0)
-                    except Exception:
+                    except UdsNegativeResponse:
                         if sync_channel3:
                             try:
                                 link.request_uds(build_fpke_02e1_request(0x80, 0x00), 0x6E, timeout=8.0)
                                 used_fallback_80_00 = True
-                            except Exception:
+                            except UdsNegativeResponse:
                                 if not _direct_sl7_exit_learning_mode():
                                     raise
                         else:
@@ -5019,66 +5093,59 @@ def kombi_finish_coil_key_learning(
                         try:
                             link.request_uds(build_fpke_02e1_request(0x80, 0x00), 0x6E, timeout=8.0)
                             used_fallback_80_00 = True
-                        except Exception:
+                        except UdsNegativeResponse:
                             if not _direct_sl7_exit_learning_mode():
                                 raise
                     else:
                         if not _direct_sl7_exit_learning_mode():
                             raise
 
-    link._active_coil_learn_mode = None
-    link._active_coil_kc = None
-
     needs_kessy_restore = eff_restore_flags is not None and bool(eff_restore_flags & 0x80) and not kessy_restored
     if needs_kessy_restore:
-        with contextlib.suppress(Exception):
-            kombi_ensure_sl7(
-                link,
-                sl7_key=sl7_key,
-                expected_fd11_id=expected_fd11_id,
-                wake_seconds=0.5,
-                reporter=reporter,
+        kombi_ensure_sl7(
+            link,
+            sl7_key=sl7_key,
+            expected_fd11_id=expected_fd11_id,
+            wake_seconds=0.5,
+            reporter=reporter,
+        )
+        prof = _get_link_kombi_profile(link)
+        kessy_off = int(prof["eel68_kessy_payload_offset"])
+        affected = _read_fde3_affected_records_in_session(link, prof, reporter=reporter)
+        rec_68 = bytearray(affected[0x0068])
+        if 2 + kessy_off < len(rec_68):
+            cur_b = rec_68[2 + kessy_off]
+            restore_mask = 0x80 if prof["sw_profile"] == "2220" else 0xC0
+            base_b = 0x00 if cur_b in (0xAA, 0xFF) else (cur_b & ~restore_mask)
+            rec_68[2 + kessy_off] = base_b | (eff_restore_flags & restore_mask)
+            if len(rec_68) > 0x4B:
+                rec_68[0x4B] = 0x01
+            staged_68_kessy = (
+                prof["sw_profile"] == "2220"
+                or 0x0068 in prof.get("wr_privileged_eel_ids", ())
+                or prof.get("immo_mode0_unlock_method") == "fde3_sl7_restore"
             )
-            prof = _get_link_kombi_profile(link)
-            kessy_off = int(prof["eel68_kessy_payload_offset"])
-            affected = _read_fde3_affected_records_in_session(link, prof, reporter=reporter)
-            rec_68 = bytearray(affected[0x0068])
-            if 2 + kessy_off < len(rec_68):
-                cur_b = rec_68[2 + kessy_off]
-                restore_mask = 0x80 if prof["sw_profile"] == "2220" else 0xC0
-                base_b = 0x00 if cur_b in (0xAA, 0xFF) else (cur_b & ~restore_mask)
-                rec_68[2 + kessy_off] = base_b | (eff_restore_flags & restore_mask)
-                if len(rec_68) > 0x4B:
-                    rec_68[0x4B] = 0x01
-                staged_68_kessy = (
-                    prof["sw_profile"] == "2220"
-                    or 0x0068 in prof.get("wr_privileged_eel_ids", ())
-                    or prof.get("immo_mode0_unlock_method") == "fde3_sl7_restore"
-                )
-                r68_plen = _kombi_staged_eel_payload_len(0x0068, prof.get("eel_ids")) if staged_68_kessy else (len(rec_68) - 2)
-                with kombi_temporary_immo_mode0(
+            r68_plen = _kombi_staged_eel_payload_len(0x0068, prof.get("eel_ids")) if staged_68_kessy else (len(rec_68) - 2)
+            with kombi_temporary_immo_mode0(
+                link,
+                restore_mode=1,
+                guard_learning=True,
+                skip_restore_eids=frozenset({0x0068}),
+                reporter=reporter,
+            ) as mode_state:
+                fpke_write_memory_0x3d(
                     link,
-                    restore_mode=1,
-                    skip_restore_eids=frozenset({0x0068}),
-                    reporter=reporter,
-                ) as mode_state:
-                    fpke_write_memory_0x3d(
-                        link,
-                        KOMBI_EEL_VIRTUAL_BASE | (0x0068 << 8) | 0x02,
-                        bytes(rec_68[2 : 2 + r68_plen]),
-                        timeout=6.0,
-                    )
-                    mode_state["eel68_written"] = True
-                    pending_fde3 = mode_state.get("pending_fde3_restore")
-                    if isinstance(pending_fde3, set):
-                        pending_fde3.discard(0x0068)
-                kessy_restored = True
-        if kessy_restored:
-            link._saved_coil_key_flags = None
-    else:
-        link._saved_coil_key_flags = None
-
+                    KOMBI_EEL_VIRTUAL_BASE | (0x0068 << 8) | 0x02,
+                    bytes(rec_68[2 : 2 + r68_plen]),
+                    timeout=6.0,
+                )
+                mode_state["eel68_written"] = True
+                pending_fde3 = mode_state.get("pending_fde3_restore")
+                if isinstance(pending_fde3, set):
+                    pending_fde3.discard(0x0068)
+            kessy_restored = True
     poll = fpke_coil_poll_transponder(link, reporter=reporter)
+    check_finish_list(getattr(link, "_coil_progress", None), poll)
     still_learning = poll.get("mode_family") in (3, "learning") or (
         poll.get("mode_family") == 2 and int(poll.get("remaining_keys") or 0) > 0
     )
@@ -5086,8 +5153,15 @@ def kombi_finish_coil_key_learning(
         # If 2E 02E1 80 00 returned positive 0x6E without exiting Key mode X-Y (e.g. mode 5 / learned < target),
         # finalize immo_mode := 1 directly via SL 7 so the cluster never remains stuck on "Key mode X-Y".
         if _direct_sl7_exit_learning_mode():
-            link._saved_coil_key_flags = None
             poll = fpke_coil_poll_transponder(link, reporter=reporter)
+    if needs_kessy_restore and not kessy_restored:
+        raise RuntimeError(tr("can.coil.restore_unconfirmed"))
+    confirm_finish(getattr(link, "_coil_progress", None), poll)
+    link._active_coil_learn_mode = None
+    link._active_coil_kc = None
+    link._saved_coil_key_flags = None
+    link._coil_progress = None
+    link._coil_attempt_uncertain = False
     learned = poll["learned_keys"]
     ids_str = ", ".join(poll["learned_key_ids"]) if poll["learned_key_ids"] else "—"
     msg = tr("can.kombi.key_learning_completed_mode_1_s0_s1", learned=learned, ids_str=ids_str)
@@ -5097,6 +5171,7 @@ def kombi_finish_coil_key_learning(
         "summary": msg,
         "learned_keys": learned,
         "learned_key_ids": poll["learned_key_ids"],
+        "remaining_keys": poll["remaining_keys"],
         "mode_family": poll["mode_family"],
         "sync_channel3_requested": sync_channel3,
         "exited_via_mode3_02": exited_via_02,

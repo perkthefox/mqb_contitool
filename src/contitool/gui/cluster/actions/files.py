@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from contitool.can.fpke import atomic_write
+from contitool.cluster_files import read_immo_passport, require_separate_output
 from contitool.core.fpke import (
     analyze_fpke_dflash,
     analyze_fpke_extra_area,
@@ -47,8 +49,27 @@ def read_session_report(
         return {}
     if not isinstance(report, dict):
         return {}
+    # A folder may contain the report from an earlier read. Match the bytes
+    # that were actually selected, before applying any saved local edits.
+    selected = document.files.get("dflash") or document.files.get("eel_logical")
+    meta = report.get("dflash")
+    if selected and isinstance(meta, dict):
+        hashes = {
+            str(meta[key]).lower()
+            for key in ("sha256", "physical_sha256", "logical_sha256")
+            if meta.get(key)
+        }
+        if hashes:
+            try:
+                if hashlib.sha256(selected.read_bytes()).hexdigest() not in hashes:
+                    return {}
+            except OSError:
+                return {}
 
-    if not document.ident_items and isinstance(report.get("ident"), list):
+    if (
+        not document.ident_items and isinstance(report.get("ident"), list)
+        and all(isinstance(item, dict) for item in report["ident"])
+    ):
         document.ident_items = list(report["ident"])
     if not document.dflash_info and isinstance(report.get("secrets"), dict):
         document.dflash_info = report["secrets"]
@@ -67,7 +88,7 @@ def open_from_files(
     gateway_bridge: bool | None = None,
     gateway_channel: int | None = None,
 ) -> None:
-    screen._session_gen += 1
+    screen._advance_cluster_session()
     screen.document = ClusterDocument.from_files(
         screen.document,
         detected,
@@ -158,18 +179,19 @@ def open_from_files(
     screen.changed.emit()
 
 
-def commit_dflash_bytes(screen: FpkeScreen, new_df: bytes, log_msg: str) -> None:
+def commit_dflash_bytes(screen: FpkeScreen, new_df: bytes, log_msg: str) -> bool:
     """Save modified DataFlash into a non-destructive working copy (`ContiTool_edited/Dflash.bin`) and refresh UI."""
-    base_dir = (
-        screen.document.folder
-        if (screen.document.folder is not None and screen.document.folder.is_dir())
-        else (screen.document.orig_dflash_path.parent if screen.document.orig_dflash_path is not None else None)
-    )
-    if base_dir is not None and base_dir.is_dir():
+    info = screen._analyze_dflash(new_df, screen.document.cflash_bytes)
+    # Both screen loaders look for edits next to the original DataFlash file.
+    original = screen.document.orig_dflash_path
+    base_dir = original.parent if original is not None else screen.document.folder
+    if base_dir is not None:
         edit_dir = base_dir / "ContiTool_edited"
         out_name = screen._edited_dflash_name()
         work_path = edit_dir / out_name
         try:
+            if original is not None and work_path.resolve() == original.resolve():
+                raise OSError(tr("ui.cluster.files.same_dflash_target"))
             atomic_write(work_path, new_df)
         except OSError as exc:
             QMessageBox.warning(
@@ -177,15 +199,16 @@ def commit_dflash_bytes(screen: FpkeScreen, new_df: bytes, log_msg: str) -> None
                 tr("ui.cluster.files.failed_save_dflash_bin"),
                 str(exc),
             )
-            return
+            return False
         screen.document.working_dflash_path = work_path
         screen.document.files["dflash"] = work_path
     screen.document.working_dflash_bytes = new_df
-    screen.document.dflash_info = screen._analyze_dflash(new_df, screen.document.cflash_bytes)
+    screen.document.dflash_info = info
     screen.refresh()
     screen.changed.emit()
     if log_msg:
         screen.note.emit(log_msg)
+    return True
 
 
 def revert_dflash_edits(screen: FpkeScreen) -> None:
@@ -193,24 +216,38 @@ def revert_dflash_edits(screen: FpkeScreen) -> None:
     if screen.document.orig_dflash_bytes is None:
         return
     old_work = screen.document.working_dflash_path
-    screen.document.working_dflash_bytes = screen.document.orig_dflash_bytes
-    if screen.document.orig_dflash_path is not None:
-        screen.document.working_dflash_path = screen.document.orig_dflash_path
-        screen.document.files["dflash"] = screen.document.orig_dflash_path
+    original = screen.document.orig_dflash_path
+    try:
+        info = screen._analyze_dflash(screen.document.orig_dflash_bytes, screen.document.cflash_bytes)
         if (
-            old_work is not None
-            and old_work != screen.document.orig_dflash_path
+            original is not None
+            and old_work is not None
+            and old_work != original
             and old_work.parent.name == "ContiTool_edited"
         ):
-            with contextlib.suppress(OSError):
-                old_work.unlink()
-    screen.document.dflash_info = screen._analyze_dflash(
-        screen.document.orig_dflash_bytes, screen.document.cflash_bytes
-    )
+            require_separate_output(old_work, original)
+            old_work.unlink(missing_ok=True)
+    except (OSError, ValueError, RuntimeError) as exc:
+        QMessageBox.warning(screen, tr("ui.cluster.files.revert_failed"), str(exc))
+        return
+    screen.document.working_dflash_bytes = screen.document.orig_dflash_bytes
+    if original is not None:
+        screen.document.working_dflash_path = original
+        screen.document.files["dflash"] = original
+    screen.document.dflash_info = info
     screen.refresh()
     screen.changed.emit()
     screen.note.emit(
         tr("ui.cluster.files.reverted_original_dataflash_dump")
+    )
+
+
+def check_cluster_export(screen: FpkeScreen, destination: Path) -> None:
+    doc = screen.document
+    require_separate_output(
+        destination, doc.orig_dflash_path, doc.working_dflash_path, doc.orig_cflash_path,
+        doc.working_cflash_path, screen.transfer.donor_path, screen.transfer.recipient_path,
+        *doc.files.values(),
     )
 
 
@@ -230,8 +267,9 @@ def save_edited_dflash_as(screen: FpkeScreen) -> None:
         return
     out_path = Path(dest)
     try:
+        check_cluster_export(screen, out_path)
         atomic_write(out_path, df_bytes)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         QMessageBox.warning(
             screen,
             tr("ui.cluster.files.failed_save_dflash_bin"),
@@ -252,7 +290,7 @@ def export_backup(screen: FpkeScreen) -> None:
     if not dest:
         return
     target_dir = Path(dest)
-    copied = 0
+    copies: dict[Path, Path] = {}
     try:
         for kind in ("dflash", "eel_logical", "extra", "cflash", "uflash", "bflash", "report"):
             if kind == "dflash" and screen.document.orig_dflash_path:
@@ -262,14 +300,23 @@ def export_backup(screen: FpkeScreen) -> None:
             else:
                 src = screen.document.files.get(kind)
             if src is not None and src.is_file():
-                shutil.copy2(src, target_dir / src.name)
-                copied += 1
-    except OSError as exc:
+                target = target_dir / src.name
+                check_cluster_export(screen, target)
+                if target in copies:
+                    if copies[target].samefile(src):
+                        continue
+                    raise ValueError(tr("ui.cluster.files.backup_duplicate_name", name=target.name))
+                require_separate_output(target, *copies)
+                copies[target] = src
+        # Reject the entire selection before copying the first file.
+        for target, src in copies.items():
+            shutil.copy2(src, target)
+    except (OSError, ValueError) as exc:
         QMessageBox.warning(screen, tr("ui.cluster.files.backup_export_error"), str(exc))
         return
-    if copied:
+    if copies:
         screen.note.emit(
-            tr("ui.cluster.files.exported_copied_file_s_target_dir", copied=copied, target_dir=target_dir)
+            tr("ui.cluster.files.exported_copied_file_s_target_dir", copied=len(copies), target_dir=target_dir)
         )
 
 
@@ -297,11 +344,12 @@ def export_immo_passport(screen: FpkeScreen) -> None:
     )
     if not dest:
         return
-    passport = screen._extract_immo_passport(df_bytes, cf_bytes)
     out_path = Path(dest)
     try:
-        out_path.write_text(json.dumps(passport, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    except OSError as exc:
+        check_cluster_export(screen, out_path)
+        passport = screen._extract_immo_passport(df_bytes, cf_bytes)
+        atomic_write(out_path, (json.dumps(passport, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    except (OSError, TypeError, ValueError, RuntimeError) as exc:
         QMessageBox.warning(screen, tr("common.save_error"), str(exc))
         return
     screen.note.emit(tr("ui.cluster.files.immo_passport_saved_out_path", out_path=out_path))
@@ -335,8 +383,9 @@ def export_mqb_immo_file(screen: FpkeScreen) -> None:
         return
     out_path = Path(dest)
     try:
+        check_cluster_export(screen, out_path)
         atomic_write(out_path, blob)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         QMessageBox.warning(screen, tr("common.save_error"), str(exc))
         return
     screen.note.emit(
@@ -352,9 +401,13 @@ def compare_immo_with_file(screen: FpkeScreen, other_path: Path | None = None) -
     if df_a is None:
         return
     if other_path is None and screen.transfer.donor_passport is not None:
-        passport_a = screen._extract_immo_passport(df_a, cf_a)
-        cmp_res = compare_fpke_immo_passports(screen.transfer.donor_passport, passport_a)
-        txt = format_fpke_immo_comparison(cmp_res, screen.transfer.donor_passport, passport_a)
+        try:
+            passport_a = screen._extract_immo_passport(df_a, cf_a)
+            cmp_res = compare_fpke_immo_passports(screen.transfer.donor_passport, passport_a)
+            txt = format_fpke_immo_comparison(cmp_res, screen.transfer.donor_passport, passport_a)
+        except Exception as exc:
+            QMessageBox.warning(screen, tr("ui.cluster.files.comparison_error"), str(exc))
+            return
         screen.show_dialog(
             TextResultDialog(
                 screen,
@@ -377,7 +430,7 @@ def compare_immo_with_file(screen: FpkeScreen, other_path: Path | None = None) -
     try:
         passport_a = screen._extract_immo_passport(df_a, cf_a)
         if other_path.suffix.lower() == ".json":
-            passport_b = json.loads(other_path.read_text(encoding="utf-8"))
+            passport_b = read_immo_passport(other_path)
         else:
             raw_b = other_path.read_bytes()
             from contitool.core.kombi import (

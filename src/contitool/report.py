@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import dataclasses
+import json
 import os
 import platform
 import re
@@ -36,6 +37,23 @@ _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 _SECRET_JSON_KEYS = (
     "cs",
     "kc",
+    "cs_hex",
+    "kc_hex",
+    "k_c",
+    "key_hex",
+    "payload_hex",
+    "sl7_key_hex",
+    "fd11_identifier",
+    "current_kc_on_b",
+    "s0_hex",
+    "s1_hex",
+    "dash_cs_hex",
+    "dealer_sync_hex",
+    "sync0_hex",
+    "sync1_hex",
+    "seed10_hex",
+    "first_16",
+    "last_16",
     "k_ffb",
     "k_ffb_hex",
     "ika_cp3",
@@ -54,6 +72,7 @@ _SECRET_JSON_KEYS = (
     "slot_b_hex",
     "k5_hex",
     "idcode",
+    "idcode_spaced",
     "candidate_idcode",
     "ecu_boot_sum_hex",
     "last_round_key_hex",
@@ -71,9 +90,9 @@ _JSON_HEX_SECRET = re.compile(
     re.IGNORECASE,
 )
 _LABELED_SECRET = re.compile(
-    r"(?<![A-Za-z0-9_])((?:(?:active_|new_)?IKA|(?:new_)?GFA(?:_working|_raw)?|K_ffb|K_c|K_5|S0|S1|IDCODE)(?:_hex)?"
+    r"(?<![A-Za-z0-9_])((?:(?:active_|new_)?IKA|(?:new_)?GFA(?:_working|_raw)?|K_ffb|K_?c|CS|K_?5|S0|S1|IDCODE|SL7_key|Sync[01]?|Slot [AB])(?:_hex)?"
     r"(?:[ \t]*\([^)\n]{1,24}\))?[ \t]*(?:[:=][ \t]*[\"']?|[ \t]+\(?|\()[ \t]*(?:0x)?)"
-    r"([0-9a-fA-F]{32}|(?:[0-9a-fA-F]{2}[ :\-]){15}[0-9a-fA-F]{2})(?![0-9a-fA-F])",
+    r"([0-9a-fA-F]{64}|[0-9a-fA-F]{32}|(?:[0-9a-fA-F]{2}[ :\-]){15}[0-9a-fA-F]{2})(?![0-9a-fA-F])",
     re.IGNORECASE,
 )
 
@@ -88,10 +107,12 @@ _SECRET_SESSION_FILENAMES = frozenset({
     "bcm_nvm_pre_write.json",
     "bcm_report.json",
     "bcm_report.txt",
+    "elv_report.json",
     "elv_backup_report.json",
     "elv_spc_backup_report.json",
     "elv_spc_report.json",
 })
+_SESSION_TEXT_TYPES = frozenset({".json", ".txt", ".log", ".jsonl", ".md"})
 
 
 def _mask_vin_match(m: re.Match[str]) -> str:
@@ -228,12 +249,18 @@ def session_files(out_dir: Path, since: float, *, with_dumps: bool = False) -> l
     found: list[Path] = []
     for p in candidates:
         try:
-            if not p.is_file():
+            if p.is_symlink() or not p.is_file():
                 continue
             if p.suffix.lower() in skip:
                 continue
             name_lc = p.name.lower()
-            if not with_dumps and (name_lc in _SECRET_SESSION_FILENAMES or name_lc.endswith(".can.log")):
+            if not with_dumps and (
+                p.suffix.lower() not in _SESSION_TEXT_TYPES
+                or name_lc in _SECRET_SESSION_FILENAMES
+                or name_lc.endswith((".can.log", "_immo_passport.json", "_transfer_plan.json"))
+                or name_lc.startswith("[sync]_")
+                or name_lc == "mqb_dealer_sync.txt"
+            ):
                 continue
             if p.stat().st_mtime < since - 5:
                 continue
@@ -353,7 +380,10 @@ def issue_url(failure: Failure, env: dict[str, str], log_text: str) -> str:
     The length is measured on the encoded URL: a Cyrillic letter takes six characters there, and a Russian log
     once made a 12.5 KB URL that GitHub would not open. Too long, the log loses lines from the top, then the
     error is shortened from its end."""
-    title = mask_ids(f"[{__version__}] {failure.title or 'ContiTool'}: {failure.message.strip().splitlines()[0][:100] if failure.message.strip() else '-'}")
+    # Mask complete values first. Truncating a key in the middle makes its
+    # remaining prefix too short for the redaction pattern.
+    error = mask_ids(failure.message.strip()).splitlines()
+    title = mask_ids(f"[{__version__}] {failure.title or 'ContiTool'}: {error[0][:100] if error else '-'}")
     fields = {k: mask_ids(v) for k, v in _issue_fields(failure, env, log_text).items()}
 
     def url() -> str:
@@ -371,6 +401,40 @@ def issue_url(failure: Failure, env: dict[str, str], log_text: str) -> str:
     if len(url()) > URL_LIMIT and counters:
         fields["log"] = "…"
     return url()
+
+
+def _session_json(text: str) -> str | None:
+    """Keep useful diagnostics while omitting passports, plans and raw cluster data."""
+    changed = False
+    exclude = False
+    sections = {
+        "secrets", "idauth", "extra_area", "exploit", "access", "ram_recovery", "wfs5_idp_recovery",
+        "payload_hex", "fd11_subblocks", "secret_records", "slot_secrets", "idcode_spaced",
+    }
+
+    def scrub(record: dict) -> dict:
+        nonlocal changed, exclude
+        schema = str(record.get("schema", "")).lower()
+        if (
+            isinstance(record.get("immo"), dict) or "transfer_from_a" in record
+            or "immo_passport" in schema or "transfer_plan" in schema
+            or "dealer_sync_hex" in record or "derived_partner_cs" in record or "provided_cs" in record
+        ):
+            exclude = True
+        for key in record:
+            if key.lower() in sections:
+                record[key] = "[REDACTED]"
+                changed = True
+        return record
+
+    try:
+        obj = json.loads(text, object_hook=scrub)
+        if exclude:
+            return None
+        return json.dumps(obj, ensure_ascii=False, indent=2) if changed else text
+    except (ValueError, RecursionError):
+        # A partial report can contain an unterminated value that regex masking misses.
+        return None
 
 
 def build_report_zip(
@@ -416,11 +480,22 @@ def build_report_zip(
                         continue
                     payload: str | bytes = p.read_bytes()
                     budget -= len(payload)
-                elif p.name == "can.jsonl":
+                elif p.name.lower() == "can.jsonl":
                     payload = mask_ids(_can_log_excerpt(p))
                 elif st_size <= 20 * 1024 * 1024:
-                    if p.suffix.lower() in (".json", ".txt", ".log", ".jsonl", ".md"):
-                        payload = mask_ids(p.read_text(encoding="utf-8", errors="replace"))
+                    if p.suffix.lower() in _SESSION_TEXT_TYPES:
+                        text = p.read_text(encoding="utf-8", errors="replace")
+                        if dumps is None and (
+                            ("Sync (32 B)" in text and "Sync0 (P7)" in text)
+                            or ("S0 (16 B)" in text and "Slot A" in text)
+                        ):
+                            continue
+                        if dumps is None and p.suffix.lower() == ".json":
+                            safe = _session_json(text)
+                            if safe is None:
+                                continue
+                            text = safe
+                        payload = mask_ids(text)
                     else:
                         payload = p.read_bytes()
                 else:

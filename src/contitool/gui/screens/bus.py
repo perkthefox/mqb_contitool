@@ -83,6 +83,8 @@ class BusScreen(QWidget):
         self.ars4b_loaded: bool = False
         self.elv_loaded: bool = False
         self._faults: dict[str, ScanFaults] = {}
+        self._fault_requests: dict[str, object] = {}
+        self._fault_adapter = (conn.interface, conn.port)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -106,7 +108,7 @@ class BusScreen(QWidget):
 
     def set_scan_result(self, result: BusScanResult) -> None:
         # A previous scan can contain a different physical ECU at the same address.
-        self._faults.clear()
+        self._reset_faults()
         self._scan_time = datetime.now().strftime("%H:%M:%S")
         self.scan_result = result
         self.refresh()
@@ -116,8 +118,13 @@ class BusScreen(QWidget):
             self.scan_result = None
             self._selected_address = ""
             self._scan_time = ""
-            self._faults.clear()
+            self._reset_faults()
             self.refresh()
+
+    def _reset_faults(self) -> None:
+        self._faults.clear()
+        self._fault_requests.clear()
+        self._fault_adapter = (self.conn.interface, self.conn.port)
 
     def set_loaded_flags(
         self,
@@ -193,6 +200,8 @@ class BusScreen(QWidget):
     def refresh(self) -> None:
         if not _qt_valid(self):
             return
+        if self._fault_adapter != (self.conn.interface, self.conn.port):
+            self._reset_faults()
         busy = self.runner.is_busy
         self.btn_scan.setText(tr("ui.bus.rescan") if self.has_scan else tr("ui.bus.scan_bus"))
         self.btn_scan.setEnabled(not busy)
@@ -570,10 +579,19 @@ class BusScreen(QWidget):
                 foot.addWidget(b)
 
 
+    def _begin_fault_request(self, address: str) -> object:
+        # A failed or cancelled operation has no success callback. Retire the
+        # previous result before busy_changed redraws the card, and invalidate
+        # older callbacks still queued by QTimer for this address.
+        self._faults.pop(address, None)
+        request = object()
+        self._fault_requests[address] = request
+        return request
+
     def _read_ecu_dtcs(self, ecu: DiscoveredEcu) -> None:
         if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
-        scan = self.scan_result
+        request = self._begin_fault_request(ecu.diag_addr)
         port, iface = self.conn.port, self.conn.interface
 
         def task(rep: Any) -> dict[str, Any]:
@@ -588,7 +606,7 @@ class BusScreen(QWidget):
             )
 
         def done(res: dict[str, Any]) -> None:
-            if not _qt_valid(self) or scan is not self.scan_result:
+            if not _qt_valid(self) or self._fault_requests.get(ecu.diag_addr) is not request:
                 return
             faults = ScanFaults.from_read(res)
             self._faults[ecu.diag_addr] = faults
@@ -610,7 +628,7 @@ class BusScreen(QWidget):
     def _clear_ecu_dtcs(self, ecu: DiscoveredEcu) -> None:
         if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
-        scan = self.scan_result
+        request = self._begin_fault_request(ecu.diag_addr)
         port, iface = self.conn.port, self.conn.interface
 
         def task(rep: Any) -> dict[str, Any]:
@@ -625,7 +643,9 @@ class BusScreen(QWidget):
             )
 
         def done(res: dict[str, Any]) -> None:
-            if not _qt_valid(self) or scan is not self.scan_result:
+            if not _qt_valid(self) or self._fault_requests.get(ecu.diag_addr) is not request:
+                return
+            if not res.get("ok", True):
                 return
             self._faults[ecu.diag_addr] = ScanFaults(cleared=True)
             msg = f"[{ecu.diag_addr}] " + str(res.get("summary") or tr("ui.bus.dtcs_cleared"))

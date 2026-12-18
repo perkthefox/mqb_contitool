@@ -749,6 +749,8 @@ def test_kombi_2220_8v0920860e_sl7_extraction_and_130_record_staged_read(tmp_pat
             self.nvm_to_eel = {nvm_id: (eid, plen) for eid, (nvm_id, plen) in KOMBI_NVM_STAGED_EEL_MAP.items()}
             self.fde3_calls = 0
             self.fd11_state_ram = bytearray(recs_2220[0x0065][2:14])
+            self.ram_config = bytearray(self.records[0x0068][2:77])
+            self.ram_queue = bytearray(self.records[0x006A][2:])
             self.ram_odo_writes: dict[int, int] = {}
             self.ram_s0_buf = bytearray(test_s0 + test_s1)
             self.ram_slot_a_buf = bytearray(test_slot_a)
@@ -814,6 +816,8 @@ def test_kombi_2220_8v0920860e_sl7_extraction_and_130_record_staged_read(tmp_pat
                 self.records[0x006B] = bytes(r6b)
                 self.ram_s0_buf[:] = b"\xaa" * 32
                 self.ram_slots_flag = 0x00
+                self.ram_config[:] = bytes(len(self.ram_config))
+                self.ram_queue[:] = bytes(len(self.ram_queue))
                 self.ram_immo_mode = 0x00
                 return bytes.fromhex("6efde3")
             if req[:3] == bytes.fromhex("2efd3a") and len(req) == 5:
@@ -826,6 +830,7 @@ def test_kombi_2220_8v0920860e_sl7_extraction_and_130_record_staged_read(tmp_pat
                     self.ram_staging[:plen] = self.records[eid][2 : 2 + plen]
                 if nvm_blk == KOMBI_NVM_BLOCK_IMMO:
                     self.ram_immo_mode = self.records[0x0068][0x4B]
+                    self.ram_config[0x49] = self.ram_immo_mode
                 return bytes.fromhex("6efd3a01")
             if req[:2] == bytes.fromhex("2344") and len(req) == 10:
                 addr, size = struct.unpack(">II", req[2:10])
@@ -883,9 +888,17 @@ def test_kombi_2220_8v0920860e_sl7_extraction_and_130_record_staged_read(tmp_pat
                         return bytes.fromhex("7f3d33")
                     self.fd11_state_ram[:] = payload
                     return bytes.fromhex("7d")
+                for base, mirror in (
+                    (KOMBI_2220_RAM_EEL68_ADDR, self.ram_config),
+                    (KOMBI_2220_RAM_EEL68_ADDR + len(self.ram_config), self.ram_queue),
+                ):
+                    if base <= addr and addr + size <= base + len(mirror):
+                        if self.ram_immo_mode != 0 and self.sl_level < 8:
+                            return bytes.fromhex("7f3d33")
+                        mirror[addr - base : addr - base + size] = payload
+                        return bytes.fromhex("7d")
                 if addr in (
                     KOMBI_2220_RAM_EEL67_ADDR,
-                    KOMBI_2220_RAM_EEL68_ADDR,
                     KOMBI_2220_RAM_EEL69_ADDR,
                     KOMBI_2220_RAM_SLOT_A_ADDR,
                     KOMBI_2220_RAM_SLOT_B_ADDR,
@@ -1022,6 +1035,8 @@ def test_kombi_2220_8v0920860e_sl7_extraction_and_130_record_staged_read(tmp_pat
     assert link_2220.records[0x0067][0x23] == 2
     assert prep_res["poll"]["mode_family"] == 3
     assert prep_res["poll"]["remaining_keys"] == 1
+    assert link_2220.ram_config[0x42:0x4A] == link_2220.records[0x0068][0x44:0x4C]
+    assert link_2220.ram_queue == link_2220.records[0x006A][2:]
 
     # Test 7F 27 37 (SecurityAccess lockout) bypass using known FD11 SL 7 key from dump or saved kombi_report.json
     from contitool.can.transport import UdsNegativeResponse
@@ -1430,6 +1445,10 @@ def test_kombi_sa1_0x23_nrc33_clear_error_and_auto_discovered_ram_immo_poll() ->
     from contitool.can.kombi import _get_link_kombi_profile
 
     link_6420 = _FakeKombiCanLink(_build_synthetic_kombi_records())
+    # Discover on the same panel, then refine identification. An actual change
+    # of PN or software must not reuse observations from the previous panel.
+    link_6420._last_ident_pn = "3V0920711"
+    link_6420._last_ident_sw = "6421"
     prof0 = _get_link_kombi_profile(link_6420)  # type: ignore[arg-type]
     prof0["ram_staging_addr"] = 0xFEDD5708
     prof0["ram_sl7_key_addr"] = 0xFEDD5730
@@ -1605,10 +1624,20 @@ def test_kombi_rc5_fixes_secdata_derivation_fd11_recovery_and_coil_exit(
             r68_mut[0x4B] = 0x02
             self.records[0x0068] = bytes(r68_mut)
             self.ram_immo_mode = 0x02
+            self.mirrors = {}
 
         def uds_request(self, req: bytes, timeout: float = 2.0) -> bytes:
             if req[:3] == bytes.fromhex("2e02e1"):
-                return bytes.fromhex("7f2e22")
+                from contitool.can.transport import UdsNegativeResponse
+                raise UdsNegativeResponse(0x2E, 0x22, bytes.fromhex("7f2e22"))
+            if req[:2] == b"\x23\x44" and int.from_bytes(req[2:6], "big") == KOMBI_RAM_IMMO_MODE_ADDR:
+                return bytes([0x63, self.ram_immo_mode])
+            if req[:2] == b"\x3d\x44" and self.ram_immo_mode == 0:
+                addr = int.from_bytes(req[2:6], "big")
+                if addr in (KOMBI_RAM_EEL67_ADDR, KOMBI_RAM_EEL69_ADDR,
+                            KOMBI_RAM_EEL68_ADDR + 0x42, KOMBI_RAM_EEL68_ADDR + 0x4B):
+                    self.mirrors[addr] = req[10:]
+                    return b"\x7d" + req[1:10]
             if req == bytes.fromhex("2202ed"):
                 mode = self.ram_immo_mode
                 life_st = 2 if mode == 1 else 3
@@ -1622,7 +1651,8 @@ def test_kombi_rc5_fixes_secdata_derivation_fd11_recovery_and_coil_exit(
             if req == bytes.fromhex("2202ee"):
                 return bytes.fromhex("6202ee0000")
             if len(req) == 3 and req[0] == 0x22 and 0x02E5 <= int.from_bytes(req[1:3], "big") <= 0x02EC:
-                return req[:3].replace(b"\x22", b"\x62", 1) + b"\x00\x00\x00\x00"
+                start = 2 + (req[2] - 0xE5) * 4
+                return b"\x62" + req[1:] + self.records[0x67][start:start + 4][::-1]
             return super().uds_request(req, timeout=timeout)
 
     stuck_link = StuckLearningKombiLink()
@@ -1630,6 +1660,7 @@ def test_kombi_rc5_fixes_secdata_derivation_fd11_recovery_and_coil_exit(
     assert fin["direct_sl7_finalized"] is True
     assert stuck_link.records[0x0068][0x4B] == 0x01
     assert stuck_link.ram_immo_mode == 0x01
+    assert stuck_link.mirrors[KOMBI_RAM_EEL67_ADDR] == stuck_link.records[0x67][2:39]
 
     # 4) Verify V850E2 5G1920895B (#258, 3 MB Cflash + 134 EEL blocks) routes to Kombi while FPK_E 3G0920320B (#69) stays excluded
     assert is_kombi_ident([{"did": "F187", "value": "5G1920895B"}, {"did": "F189", "value": "4191"}]) is True

@@ -24,6 +24,16 @@ _STATUS_WORDS = (
 _FAILED_ANY = 0x01 | 0x02 | 0x04 | 0x08 | 0x20
 
 
+def is_dtc_list_response(response: bytes | None) -> bool:
+    """A 19 02 result needs the echoed subfunction, mask and whole four-byte records."""
+    return (
+        response is not None
+        and len(response) >= 3
+        and response[:2] == b"\x59\x02"
+        and (len(response) - 3) % 4 == 0
+    )
+
+
 def sae_code(code: int) -> str:
     """Format a 24-bit UDS DTC as ISO 15031-6 / SAE J2012-DA (`P`/`C`/`B`/`U` + 6 hex digits)."""
     prefix = "PCBU"[(code >> 22) & 0x03]

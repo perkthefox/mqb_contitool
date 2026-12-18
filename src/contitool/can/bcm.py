@@ -269,7 +269,7 @@ def format_bcm_report_text(result: dict[str, Any]) -> str:
     status = result.get("status") if isinstance(result.get("status"), dict) else {}
     if not status and isinstance(result.get("status_after"), dict):
         status = result["status_after"]
-    dtcs = result.get("dtcs") if isinstance(result.get("dtcs"), list) else []
+    dtcs = result.get("dtcs", result.get("dtcs_after"))
 
     def _uhex(val: Any) -> str:
         s = str(val or "").strip().upper()
@@ -386,7 +386,9 @@ def format_bcm_report_text(result: dict[str, Any]) -> str:
     else:
         lines.append("(no learned FFB key slots)")
 
-    if dtcs:
+    if result.get("dtc_warning"):
+        lines.extend(["", "[DTCs]", str(result["dtc_warning"])])
+    elif isinstance(dtcs, list) and dtcs:
         lines.extend(["", f"[DTCs ({len(dtcs)})]"])
         for d in dtcs:
             if not isinstance(d, dict):
@@ -1116,6 +1118,8 @@ def _read_bcm_dtcs_in_session(link: BcmCanLink) -> list[dict[str, Any]]:
     _keep_bcm_gateway_bus_awake(link, min_interval_s=0.5)
     _enter_bcm_diagnostic_session(link, 0x03, timeout=1.5)
     resp = link.request_uds(b"\x19\x02\xff", 0x59, timeout=3.0)
+    if not dtc_mod.is_dtc_list_response(resp):
+        raise UnexpectedUdsResponse(tr("can.ecus.incomplete_dtc_response"))
     active_dtcs: list[dict[str, Any]] = []
     stored_dtcs: list[dict[str, Any]] = []
     for off in range(3, len(resp) - 3, 4):
@@ -2050,13 +2054,13 @@ def can_bcm_read_all(
             total_steps,
             tr("can.bcm.reading_decoding_dtcs_uds_19_02"),
         )
-        dtcs: list[dict[str, Any]] = []
+        dtcs: list[dict[str, Any]] | None = None
         dtc_warning = ""
         try:
             dtcs = _read_bcm_dtcs_in_session(link)
         except Exception as exc:
-            dtc_warning = str(exc)
-            reporter.warning(tr("can.bcm.dtc_read_failed_exc", exc=exc))
+            dtc_warning = str(exc) or type(exc).__name__
+            reporter.warning(tr("can.bcm.dtc_read_failed_exc", exc=dtc_warning))
 
         eff_session_dir = _resolve_bcm_session_dir(
             passport,
@@ -3596,6 +3600,10 @@ def can_bcm_read_nvm_backup(
                     with contextlib.suppress(*TRANSPORT_ERRORS, RuntimeError):
                         link.xcp_command(b"\xfe\x00\x00\x00\x00\x00\x00\x00", timeout=0.5)
 
+        # A TLV with only zero-length records cannot restore any data. Do not
+        # create files or replace a previous snapshot with this result.
+        if not total_nvm_bytes or not tlv_blob:
+            raise RuntimeError(tr("can.bcm.empty_nvm_backup"))
         eff_session_dir = _resolve_bcm_session_dir(
             passport,
             profile,
@@ -3741,9 +3749,10 @@ def _clear_bcm_dtcs_in_session(link: BcmCanLink) -> tuple[bool, list[dict[str, A
             time.sleep(0.20)
     finally:
         _enter_bcm_diagnostic_session(link, 0x03, timeout=1.2)
-    dtcs_after: list[dict[str, Any]] = []
-    with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+    try:
         dtcs_after = _read_bcm_dtcs_in_session(link)
+    except (*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse) as exc:
+        raise RuntimeError(tr("can.bcm.dtc_unconfirmed")) from exc
     return used_dev, dtcs_after
 
 
@@ -3800,6 +3809,31 @@ def can_bcm_clear_dtcs(
         }
 
 
+def _bcm_integrity_codes(dtcs: list[dict[str, Any]] | None) -> list[str] | None:
+    if dtcs is None:
+        return None
+    return [str(d.get("display") or d.get("code")) for d in dtcs if bcm_is_b2000_or_checksum_dtc(d)]
+
+
+def _bcm_faults_after_write(link: BcmCanLink) -> tuple[list[dict[str, Any]] | None, Exception | None]:
+    try:
+        return _read_bcm_dtcs_in_session(link), None
+    except (*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse) as exc:
+        return None, exc
+
+
+def _finish_bcm_nvm_report(
+    result: dict[str, Any], session_dir: Path | None, verification_error: Exception | None, reporter: OperationReporter
+) -> None:
+    # Preserve the acknowledged write and the backup paths even when the last
+    # read failed. GUI and CLI must not report a verified repair or retry it.
+    if verification_error is not None:
+        result["dtc_warning"] = tr("can.bcm.dtc_after_write_unknown")
+    _try_save_bcm_session_report(result, session_dir, reporter=reporter)
+    if verification_error is not None:
+        raise RuntimeError(result["dtc_warning"]) from verification_error
+
+
 def can_bcm_repair_nvm_and_b2000(
     port: str,
     *,
@@ -3841,10 +3875,11 @@ def can_bcm_repair_nvm_and_b2000(
         if sup["warning"]:
             reporter.warning(sup["warning"])
         status_before = _read_bcm_status_in_session(link, include_nvm_slots=True, profile=profile)
-        dtcs_before: list[dict[str, Any]] = []
-        with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+        try:
             dtcs_before = _read_bcm_dtcs_in_session(link)
-        b2000_before = [d for d in dtcs_before if bcm_is_b2000_or_checksum_dtc(d)]
+        except (*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse) as exc:
+            dtcs_before = None
+            reporter.warning(tr("can.bcm.dtc_read_failed_exc", exc=str(exc) or type(exc).__name__))
 
         reporter.step(2, total_steps, tr("can.bcm.reading_bcm_nvm_blocks_23_12"))
         if not _enter_bcm_diagnostic_session(link, 0x4F, timeout=1.5):
@@ -3958,10 +3993,8 @@ def can_bcm_repair_nvm_and_b2000(
             _enter_bcm_diagnostic_session(link, 0x03, timeout=1.2)
 
         status_after = _read_bcm_status_in_session(link, include_nvm_slots=True, profile=profile)
-        dtcs_after: list[dict[str, Any]] = []
-        with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
-            dtcs_after = _read_bcm_dtcs_in_session(link)
-        b2000_after = [d for d in dtcs_after if bcm_is_b2000_or_checksum_dtc(d)]
+        dtcs_after, verification_error = _bcm_faults_after_write(link)
+        b2000_after = _bcm_integrity_codes(dtcs_after)
 
         result: dict[str, Any] = {
             "ecu_kind": "bcm",
@@ -3985,21 +4018,21 @@ def can_bcm_repair_nvm_and_b2000(
             "status_after": status_after,
             "dtcs_before": dtcs_before,
             "dtcs_after": dtcs_after,
-            "b2000_before": [str(d.get("display") or d.get("code")) for d in b2000_before],
-            "b2000_after": [str(d.get("display") or d.get("code")) for d in b2000_after],
-            "b2000_cleared": len(b2000_after) == 0,
+            "b2000_before": _bcm_integrity_codes(dtcs_before),
+            "b2000_after": b2000_after,
+            "b2000_cleared": not b2000_after if b2000_after is not None else None,
         }
         if pre_json_path:
             result["pre_repair_json_path"] = pre_json_path
         if pre_bin_path:
             result["pre_repair_bin_path"] = pre_bin_path
-        _try_save_bcm_session_report(result, eff_session_dir, reporter=reporter)
+        _finish_bcm_nvm_report(result, eff_session_dir, verification_error, reporter)
         if b2000_after:
             reporter.warning(
                 tr(
                     "can.bcm.bcm_nvm_repair_done_b2000_still_present",
                     rewritten_count=len(rewritten_ids),
-                    codes=", ".join(result["b2000_after"]),
+                    codes=", ".join(b2000_after),
                 )
             )
         else:
@@ -4167,9 +4200,7 @@ def can_bcm_write_nvm_backup(
             _enter_bcm_diagnostic_session(link, 0x03, timeout=1.2)
 
         status_after = _read_bcm_status_in_session(link, include_nvm_slots=True, profile=profile)
-        dtcs_after: list[dict[str, Any]] = []
-        with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
-            dtcs_after = _read_bcm_dtcs_in_session(link)
+        dtcs_after, verification_error = _bcm_faults_after_write(link)
 
         result: dict[str, Any] = {
             "ecu_kind": "bcm",
@@ -4197,7 +4228,7 @@ def can_bcm_write_nvm_backup(
             result["pre_write_json_path"] = pre_json_path
         if pre_bin_path:
             result["pre_write_bin_path"] = pre_bin_path
-        _try_save_bcm_session_report(result, eff_session_dir, reporter=reporter)
+        _finish_bcm_nvm_report(result, eff_session_dir, verification_error, reporter)
         reporter.success(
             tr(
                 "can.bcm.bcm_nvm_write_completed",

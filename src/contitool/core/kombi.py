@@ -2701,12 +2701,24 @@ def format_kombi_report(
                     lines.append(
                         f"    Partner {p['index']} ({p['code']:<5})          : ID={p['mac_id_hex'] or '----'} ({st_lbl}, {localized(p['label_ru'], p['label_en'])})"
                     )
-        if tp:
-            keys_list = [str(k) for k in (tp.get("display_ids") or []) if k]
+        if tp.get("EEL_0x67_present"):
+            from contitool.coil_state import key_slot_states
+
+            ids = tp.get("display_ids") or []
+            states = key_slot_states(ids, tp["learned_keys"], tp["allowed_keys"])
+            keys_list = [key for key, state in zip(ids, states) if state == "active"]
             lines.append(
-                f"  {'Keys (EEL 0x67)':<28} : {tp.get('learned_keys', 0)}/{tp.get('allowed_keys', 0)}"
+                f"  {'Keys (EEL 0x67)':<28} : {tp['learned_keys']}/{tp['allowed_keys']}"
                 + (f" ({', '.join(keys_list)})" if keys_list else "")
             )
+            if len(keys_list) != tp["learned_keys"] or "invalid" in states:
+                lines.append(tr("can.coil.incomplete_list"))
+            for index, state in enumerate(states):
+                if state in ("invalid", "outside_learned_count"):
+                    tag = tr("common.invalid_key_id") if state == "invalid" else tr("core.fpke.outside_learned_count")
+                    lines.append(f"    Key {index + 1}: {ids[index] or '—'} ({tag})")
+        elif tp:
+            lines.append(tr("common.not_read_yet"))
         if slots.get("S0") or slots.get("S1"):
             s0 = tr("common.erased_ff_16") if slots.get("S0") == "ff" * 16 else slots.get("S0", "").upper()
             s1 = tr("common.erased_ff_16") if slots.get("S1") == "ff" * 16 else slots.get("S1", "").upper()

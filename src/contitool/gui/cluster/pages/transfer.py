@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from contitool.coil_state import key_slot_states
 from contitool.gui.cluster.fields import compact_section, empty_dflash_callout
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.page import Section, button, group_label, status_readout
@@ -98,18 +99,29 @@ def build_transfer_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         )
     )
 
-    active_d_keys = [k for k in (im_d.get("keys") or []) if k]
-    prev_keys = (
-        tr(
+    donor_ids = im_d.get("keys") or []
+    donor_learned = cnt_d.get("learned_keys")
+    donor_allowed = cnt_d.get("allowed_keys")
+    states = key_slot_states(donor_ids, donor_learned, donor_allowed)
+    virgin_empty = (
+        donor_ids == []
+        and donor_learned == 0
+        and type(donor_allowed) is int
+        and 0 <= donor_allowed <= 8
+    )
+    if not donor_passport:
+        prev_keys = tr("ui.cluster.transfer.8_transponder_id_slots_key_counters")
+    elif (not states and not virgin_empty) or "invalid" in states:
+        prev_keys = tr("can.coil.incomplete_list")
+    else:
+        active_d_keys = [key for key, state in zip(donor_ids, states) if state == "active"]
+        prev_keys = tr(
             "ui.cluster.transfer.learned_keys_keys_learned_keys_2_allowed",
             learned_keys=cnt_t.get('learned_keys', 0),
-            learned_keys_2=cnt_d.get('learned_keys', 0),
-            allowed_keys=cnt_d.get('allowed_keys', 8),
+            learned_keys_2=cnt_d["learned_keys"],
+            allowed_keys=cnt_d["allowed_keys"],
             items=', '.join(active_d_keys[:3]) or '—',
         )
-        if donor_passport
-        else tr("ui.cluster.transfer.8_transponder_id_slots_key_counters")
-    )
     sec_apply.body.addWidget(
         _xfer_option_row(
             screen.options.transfer_keys,

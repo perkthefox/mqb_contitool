@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import secrets as _py_secrets
 from collections.abc import Callable
@@ -57,6 +58,7 @@ from contitool.core.bcm import (
 from contitool.core.fpke import is_fpke_dflash
 from contitool.core.kombi import is_kombi_dflash
 from contitool.gui.connection import CanConnection, ensure_ready
+from contitool.gui.diagnostics import confirmed_dtcs
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.commands import CommandMenu
 from contitool.gui.widgets.fault_table import fault_summary, fault_table
@@ -260,6 +262,7 @@ class BcmScreen(UnitScreen):
         self.conn = conn
         self.runner = runner
         self._cluster_provider = cluster_provider
+        self._adapter = (conn.port, conn.interface)
         self._is_open = False
         self._session_gen: int = 0
         self._via_gateway = False
@@ -277,6 +280,7 @@ class BcmScreen(UnitScreen):
         self._last_report_path: str = ""
         self._cluster_material: dict[str, Any] | None = None
         self._cluster_source_manual: bool = False
+        self._cluster_source_digest: tuple[bytes, bytes | None] | None = None
         self._ffb_drafts_dirty: bool = False
         self._dtcs: list[dict[str, Any]] | None = None
         self._key = "cp_keys"
@@ -299,7 +303,7 @@ class BcmScreen(UnitScreen):
         self._build_workspace("09", BCM_GROUPS, self._workspace_actions())
 
         self.conn.changed.connect(self._on_conn_or_busy)
-        self.runner.busy_changed.connect(lambda _b: self._on_conn_or_busy())
+        self.runner.busy_changed.connect(lambda _b: self._on_conn_or_busy(check_adapter=False))
         self._unsub = subscribe_lang_change(lambda _l: self.refresh())
         self.destroyed.connect(lambda *_a, u=self._unsub: u())
         self.select("cp_keys")
@@ -353,6 +357,7 @@ class BcmScreen(UnitScreen):
         self._gateway_channel = 0
         self._cluster_material = None
         self._cluster_source_manual = False
+        self._cluster_source_digest = None
         self._ffb_drafts_dirty = False
         self._kffb_manual_override = False
         self._updating_kffb_from_kc = False
@@ -435,6 +440,10 @@ class BcmScreen(UnitScreen):
         self.changed.emit()
 
     def set_routing(self, *, via_gateway: bool, gateway_bridge: bool, gateway_channel: int = 0) -> None:
+        if (self._via_gateway, self._gateway_bridge, self._gateway_channel) != (
+            bool(via_gateway), bool(gateway_bridge), int(gateway_channel)
+        ):
+            self._session_gen += 1
         self._via_gateway = bool(via_gateway)
         self._gateway_bridge = bool(gateway_bridge)
         self._gateway_channel = int(gateway_channel)
@@ -490,14 +499,20 @@ class BcmScreen(UnitScreen):
 
     # ────────────────────────────── Refresh & Rendering ──────────────────────────────
 
-    def _on_conn_or_busy(self) -> None:
-        if not self._is_open or not _qt_valid(self):
+    def _on_conn_or_busy(self, *, check_adapter: bool = True) -> None:
+        if not _qt_valid(self):
             return
-        self.refresh()
+        adapter = (self.conn.port, self.conn.interface)
+        if check_adapter and adapter != self._adapter:
+            self._session_gen += 1
+        self._adapter = adapter
+        if self._is_open:
+            self.refresh()
 
     def refresh(self) -> None:
         if not _qt_valid(self):
             return
+        self._discard_stale_cluster()
         self._refresh_identity()
         self._refresh_nav()
         self._render_page()
@@ -747,6 +762,8 @@ class BcmScreen(UnitScreen):
 
     def _on_profile_changed(self, _idx: int) -> None:
         val = str(self.cmb_profile.currentData() or "")
+        if val != self._profile_override:
+            self._session_gen += 1
         self._profile_override = val
         self._profile = bcm_detect_profile(self._passport, sw_profile=val or None)
         self._refresh_identity()
@@ -966,7 +983,7 @@ class BcmScreen(UnitScreen):
         busy = self.runner.is_busy
         bridge_blocked = self._via_gateway and not self._gateway_bridge
         bridge_tip = self._bridge_blocked_tip() if bridge_blocked else ""
-        if not self._cluster_source_manual and self._cluster_material is None:
+        if not self._cluster_source_manual and (self._cluster_material is None or self._cluster_source_digest is not None):
             self._sync_cluster_material_if_available(silent=True)
         cm = self._cluster_material or {}
         st = self._status
@@ -1508,6 +1525,43 @@ class BcmScreen(UnitScreen):
         elif self._status.get("ffb_slots"):
             self._apply_bcm_slots_to_drafts(refresh_ui=False)
 
+    @staticmethod
+    def _cluster_digest(info: dict[str, Any] | None) -> tuple[bytes, bytes | None] | None:
+        if not info or not info.get("dflash_bytes"):
+            return None
+        cf = info.get("cflash_bytes")
+        return hashlib.sha256(info["dflash_bytes"]).digest(), hashlib.sha256(cf).digest() if cf is not None else None
+
+    def _forget_cluster_source(self) -> None:
+        """Invalidate inherited values without discarding unrelated manual edits or BCM observations."""
+        old = self._cluster_material or {}
+        self._cluster_material = None
+        self._cluster_source_digest = None
+        for attr, field in (
+            ("_draft_ffb_kc", "kc_hex"),
+            ("_draft_ffb_kffb", "k_ffb_hex"),
+            ("_draft_ffb_gfa", "gfa_hex"),
+            ("_draft_new_gfa", "gfa_hex"),
+        ):
+            if attr == "_draft_ffb_kffb" and self._kffb_manual_override:
+                continue
+            value = getattr(self, attr)
+            if value and old.get(field) and str(value).upper() == str(old[field]).upper():
+                setattr(self, attr, None)
+        for i, row in enumerate(self._draft_ffb_rows):
+            if row.get("source") == "cluster":
+                self._draft_ffb_rows[i] = {"enabled": False, "serial": "", "counter": 0, "source": "manual"}
+
+    def _discard_stale_cluster(self) -> bool:
+        if self._cluster_source_manual or self._cluster_source_digest is None:
+            return False
+        current = self._cluster_provider() if self._cluster_provider is not None else None
+        if self._cluster_digest(current) == self._cluster_source_digest:
+            return False
+        self._forget_cluster_source()
+        self.note.emit(tr("ui.bcm.cluster_source_changed"))
+        return True
+
     def _sync_cluster_material_if_available(self, *, silent: bool = True, force: bool = False) -> None:
         if self._cluster_provider is None:
             return
@@ -1515,6 +1569,10 @@ class BcmScreen(UnitScreen):
             return
         cluster_info = self._cluster_provider()
         if not cluster_info or not cluster_info.get("dflash_bytes"):
+            if not self._cluster_source_manual and self._cluster_material is not None:
+                self._forget_cluster_source()
+                if not silent:
+                    self.refresh()
             if not silent:
                 QMessageBox.information(
                     self,
@@ -1522,6 +1580,11 @@ class BcmScreen(UnitScreen):
                     tr("ui.bcm.no_17_fpk_e_cluster_dataflash_open"),
                 )
             return
+        digest = self._cluster_digest(cluster_info)
+        if not force and digest == self._cluster_source_digest:
+            return
+        if self._cluster_source_digest is not None and digest != self._cluster_source_digest:
+            self._forget_cluster_source()
         if force:
             self._cluster_source_manual = False
             self._ffb_drafts_dirty = False
@@ -1532,6 +1595,7 @@ class BcmScreen(UnitScreen):
             cluster_info.get("cflash_bytes"),
             freq_code=freq,
         )
+        self._cluster_source_digest = digest
         if not self._ffb_drafts_dirty or force:
             self._apply_cluster_material_to_drafts(mat)
         else:
@@ -1546,6 +1610,8 @@ class BcmScreen(UnitScreen):
             self.refresh()
 
     def _fill_gfa_from_cluster(self) -> None:
+        if self._discard_stale_cluster():
+            self.refresh()
         gfa_hex = (self._cluster_material or {}).get("gfa_hex", "")
         if not gfa_hex and self._cluster_provider is not None:
             cluster_info = self._cluster_provider()
@@ -1588,6 +1654,7 @@ class BcmScreen(UnitScreen):
                 return
             freq = int(self._status.get("freq_code", self._draft_ffb_freq))
             mat = bcm_extract_cluster_ffb_material(raw, freq_code=freq)
+            self._forget_cluster_source()
             self._cluster_source_manual = True
             self._ffb_drafts_dirty = False
             self._kffb_manual_override = False
@@ -1618,6 +1685,26 @@ class BcmScreen(UnitScreen):
             return False
         return True
 
+    def _apply_result_identity(self, res: dict[str, Any]) -> None:
+        """A new unit on the same adapter must not inherit previous observations."""
+        incoming = res.get("passport") if isinstance(res.get("passport"), dict) else {}
+        changed = False
+        for field in ("part_number", "sw_version", "hw_part_number", "hw_version", "fazit", "serial", "vin"):
+            old = "".join(str(self._passport.get(field) or "").split()).upper()
+            new = "".join(str(incoming.get(field) or "").split()).upper()
+            if old.strip("-") and new.strip("-") and old != new:
+                changed = True
+                break
+        if changed:
+            routing = self._via_gateway, self._gateway_bridge, self._gateway_channel
+            self._reset_session_state()
+            self._via_gateway, self._gateway_bridge, self._gateway_channel = routing
+        self._passport.update(incoming)
+        if changed:
+            self._profile = bcm_detect_profile(self._passport)
+        elif isinstance(res.get("profile"), dict):
+            self._profile = res["profile"]
+
     def _record_session_report(self, res: dict[str, Any]) -> None:
         txt_path = str(res.get("report_txt_path") or "")
         if txt_path:
@@ -1632,6 +1719,9 @@ class BcmScreen(UnitScreen):
         sw_prof = self._selected_sw_profile()
         via_gw, gw_br, gw_ch = self._via_gateway, self._gateway_bridge, self._gateway_channel
         gen = self._session_gen
+        # The runner refreshes the screen on busy_changed. Invalidate the old
+        # read first so that a failed task cannot leave a green indication.
+        self._dtcs = None
         self.runner.run_task(
             tr("ui.bcm.polling_09_bcm_passport_status_ffb_keys"),
             lambda rep: can_bcm_read_all(
@@ -1651,16 +1741,13 @@ class BcmScreen(UnitScreen):
     def _on_all_read(self, res: dict[str, Any], *, expected_gen: int | None = None) -> None:
         if not self._callback_valid(expected_gen):
             return
-        if isinstance(res.get("passport"), dict):
-            self._passport.update(res["passport"])
+        self._apply_result_identity(res)
         if isinstance(res.get("status"), dict):
             self._status = res["status"]
             if self._status.get("rf_0a65_hex") and "freq_code" in self._status:
                 self._draft_ffb_freq = int(self._status["freq_code"])
-        if isinstance(res.get("profile"), dict):
-            self._profile = res["profile"]
-        if isinstance(res.get("dtcs"), list):
-            self._dtcs = list(res["dtcs"])
+        self._dtcs = confirmed_dtcs(res)
+
         def _as_virgin_flag(val: Any) -> bool:
             if isinstance(val, str):
                 return val.strip().lower() in ("true", "1", "yes")
@@ -1784,6 +1871,7 @@ class BcmScreen(UnitScreen):
         sw_prof = self._selected_sw_profile()
         via_gw = self._via_gateway
         gen = self._session_gen
+        self._dtcs = None
         self.runner.run_task(
             tr("ui.bcm.writing_09_bcm_nvm_3d_12"),
             lambda rep: can_bcm_write_nvm_backup(
@@ -1818,6 +1906,7 @@ class BcmScreen(UnitScreen):
         sw_prof = self._selected_sw_profile()
         via_gw = self._via_gateway
         gen = self._session_gen
+        self._dtcs = None
         self.runner.run_task(
             tr("ui.bcm.repairing_09_bcm_nvm_and_b2000"),
             lambda rep: can_bcm_repair_nvm_and_b2000(
@@ -1837,18 +1926,14 @@ class BcmScreen(UnitScreen):
     def _on_nvm_repair_or_write_done(self, res: dict[str, Any], *, expected_gen: int | None = None) -> None:
         if not self._callback_valid(expected_gen):
             return
-        if isinstance(res.get("passport"), dict):
-            self._passport.update(res["passport"])
+        self._apply_result_identity(res)
         st = res.get("status_after") if isinstance(res.get("status_after"), dict) else res.get("status")
         if isinstance(st, dict):
             self._status = st
             self._ika_virgin = bool(self._status.get("ika_virgin"))
             if self._status.get("rf_0a65_hex") and "freq_code" in self._status and not self._ffb_drafts_dirty:
                 self._draft_ffb_freq = int(self._status["freq_code"])
-        if isinstance(res.get("profile"), dict):
-            self._profile = res["profile"]
-        if isinstance(res.get("dtcs_after"), list):
-            self._dtcs = list(res["dtcs_after"])
+        self._dtcs = confirmed_dtcs(res, "dtcs_after")
         self._sync_ffb_drafts_from_state()
         self._record_session_report(res)
         self.refresh()
@@ -1857,15 +1942,12 @@ class BcmScreen(UnitScreen):
     def _on_status_read(self, res: dict[str, Any], *, expected_gen: int | None = None) -> None:
         if not self._callback_valid(expected_gen):
             return
-        if isinstance(res.get("passport"), dict):
-            self._passport.update(res["passport"])
+        self._apply_result_identity(res)
         if isinstance(res.get("status"), dict):
             self._status = res["status"]
             self._ika_virgin = bool(self._status.get("ika_virgin"))
             if self._status.get("rf_0a65_hex") and "freq_code" in self._status and not self._ffb_drafts_dirty:
                 self._draft_ffb_freq = int(self._status["freq_code"])
-        if isinstance(res.get("profile"), dict):
-            self._profile = res["profile"]
         self._sync_ffb_drafts_from_state()
         self._record_session_report(res)
         self.refresh()
@@ -1928,15 +2010,12 @@ class BcmScreen(UnitScreen):
     def _on_keys_read(self, res: dict[str, Any], *, expected_gen: int | None = None) -> None:
         if not self._callback_valid(expected_gen):
             return
-        if isinstance(res.get("passport"), dict):
-            self._passport.update(res["passport"])
+        self._apply_result_identity(res)
         if isinstance(res.get("status"), dict):
             self._status = res["status"]
             self._ika_virgin = bool(self._status.get("ika_virgin"))
             if self._status.get("rf_0a65_hex") and "freq_code" in self._status and not self._ffb_drafts_dirty:
                 self._draft_ffb_freq = int(self._status["freq_code"])
-        if isinstance(res.get("profile"), dict):
-            self._profile = res["profile"]
         def _as_virgin_flag(val: Any) -> bool:
             if isinstance(val, str):
                 return val.strip().lower() in ("true", "1", "yes")
@@ -1996,6 +2075,9 @@ class BcmScreen(UnitScreen):
 
     def action_write_keys(self, *, include_ika: bool) -> None:
         if self.runner.is_busy or not ensure_ready(self.conn, self):
+            return
+        if self._discard_stale_cluster():
+            self.refresh()
             return
         cur_ika_raw = (
             self.ed_write_cur_ika.text()
@@ -2152,6 +2234,9 @@ class BcmScreen(UnitScreen):
 
     def action_adapt_selected_ffb(self) -> None:
         if self.runner.is_busy or not ensure_ready(self.conn, self):
+            return
+        if self._discard_stale_cluster():
+            self.refresh()
             return
         cm = self._cluster_material or {}
         gfa_fallback = "" if self._status.get("cp_active") else (cm.get("gfa_hex") or "")
@@ -2435,6 +2520,7 @@ class BcmScreen(UnitScreen):
         if isinstance(res.get("status_after"), dict):
             self._status = res["status_after"]
         if isinstance(res.get("cluster_material"), dict):
+            self._cluster_source_digest = None
             self._apply_cluster_material_to_drafts(res["cluster_material"])
             if self._status.get("ffb_slots"):
                 self._apply_bcm_slots_to_drafts(refresh_ui=False)
@@ -2453,6 +2539,7 @@ class BcmScreen(UnitScreen):
         port, iface = self.conn.port, self.conn.interface
         via_gw = self._via_gateway
         gen = self._session_gen
+        self._dtcs = None
         self.runner.run_task(
             tr("ui.bcm.reading_09_bcm_fault_codes_19_02"),
             lambda rep: can_uds_read_dtc(
@@ -2474,6 +2561,7 @@ class BcmScreen(UnitScreen):
         sw_prof = self._selected_sw_profile()
         via_gw = self._via_gateway
         gen = self._session_gen
+        self._dtcs = None
         self.runner.run_task(
             tr("ui.bcm.clearing_09_bcm_fault_codes_14_ff"),
             lambda rep: can_bcm_clear_dtcs(
@@ -2489,5 +2577,5 @@ class BcmScreen(UnitScreen):
     def _on_dtc_read(self, res: dict[str, Any], *, expected_gen: int | None = None) -> None:
         if not self._callback_valid(expected_gen):
             return
-        self._dtcs = list(res.get("dtcs") or [])
+        self._dtcs = confirmed_dtcs(res)
         self.refresh()

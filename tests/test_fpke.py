@@ -1525,6 +1525,10 @@ def test_fpke_coil_key_learning_end_to_end_and_dialog(tmp_path: Path, monkeypatc
     class CoilLearnBus(FakeFpkeBus):
         def __init__(self) -> None:
             super().__init__()
+            self.ram[FPKE_83A_RAM_EEL67_ADDR] = (
+                bytes.fromhex("a1b2c3d4e5f60718") + b"\xff" * 24 + bytes([2, 2, 0, 0, 0])
+            )
+            self.ram[FPKE_83A_RAM_EEL68_ADDR + 0x42] = bytes([0] * 7 + [1, 1, 0])
             self.ram[FPKE_83A_RAM_S0_ADDR] = s0 + s1
             self.ram[FPKE_83A_RAM_SLOTS_FLAG_ADDR] = b"\x03"
             self.ram[FPKE_83A_RAM_RECOG_STATE_ADDR] = b"\x04"
@@ -1550,6 +1554,12 @@ def test_fpke_coil_key_learning_end_to_end_and_dialog(tmp_path: Path, monkeypatc
             self.ident_map[0x02FA] = b"\x01\x33\xea\x91\xd3"
 
         def _handle_uds(self, req: bytes) -> None:
+            if req[0] == 0x3D and int.from_bytes(req[2:6], "big") == FPKE_83A_RAM_EEL68_ADDR + 0x42:
+                super()._handle_uds(req)
+                self.allowed_cnt = self.ram[FPKE_83A_RAM_EEL67_ADDR][0x20]
+                self.mode_fam = 3 if self.ram[FPKE_83A_RAM_EEL68_ADDR + 0x42][7] == 5 else 2
+                self._sync_ident_map()
+                return
             if req[:3] == b"\x2e\x02\xf7":
                 assert len(req) == 87
                 self.last_02f7 = req
@@ -1820,6 +1830,10 @@ def test_fpke_coil_kessy_preservation_and_mode2_exit() -> None:
             return super()._read_region_slice(addr, size)
 
         def _handle_uds(self, req: bytes) -> None:
+            if req == b"\x22\x02\xed":
+                mode = self.ram[FPKE_83A_RAM_EEL68_ADDR + 0x42][7]
+                remaining = self.ram[FPKE_83A_RAM_EEL67_ADDR][0x20] - 1 if mode == 5 else 0
+                self.ident_map[0x02ED] = bytes([3 if mode == 5 else 2, 1, 3, 0x4C, 1, remaining, 0, 0, 1, 0])
             if req[:2] == b"\x3d\x44":
                 addr = int.from_bytes(req[2:6], "big")
                 size = int.from_bytes(req[6:10], "big")
@@ -3864,6 +3878,8 @@ def test_fpke_new_sw_profiles_trimmed_extra_area_bosch_rejection_and_level8_reco
 
 
 def test_fpke_02ee_transponder_status_and_nrc25_diagnostics() -> None:
+    from contitool.coil_state import CoilProgress
+    from contitool.i18n import tr
     """Verify `22 02EE` byte-0 transponder flags and actionable `7F 2E 25` diagnostics."""
     from contitool.can.transport import UdsNegativeResponse
     from contitool.fpke import (
@@ -3898,6 +3914,8 @@ def test_fpke_02ee_transponder_status_and_nrc25_diagnostics() -> None:
             learn_nrc: int | None = 0x25,
         ) -> None:
             self.b0_02ee = b0_02ee
+            self._active_coil_learn_mode = 5
+            self._coil_progress = CoilProgress(("0A046B5F", "0A0358E0"), 1)
             self.coil_02e4 = coil_02e4
             self.learn_nrc = learn_nrc
 
@@ -3937,7 +3955,7 @@ def test_fpke_02ee_transponder_status_and_nrc25_diagnostics() -> None:
     assert poll_locked["transponder_known"] is False
     assert poll_locked["transponder_own_unlisted"] is False
     assert "DEADBEEF" in poll_locked["summary"]
-    assert ("ЗАЛОЧЕН" in poll_locked["summary"]) or ("LOCKED" in poll_locked["summary"])
+    assert tr("can.fpke.locked_another_vehicle_used") in poll_locked["summary"]
     with pytest.raises(RuntimeError, match=r"NRC 0x25 / 7f2e25.*DEADBEEF"):
         fpke_learn_next_key_on_coil(lnk_locked)  # type: ignore[arg-type]
 
@@ -3952,7 +3970,7 @@ def test_fpke_02ee_transponder_status_and_nrc25_diagnostics() -> None:
     assert poll_own_unlisted["transponder_var_ok"] is True
     assert poll_own_unlisted["transponder_locked"] is True
     assert poll_own_unlisted["transponder_known"] is False
-    assert ("свой залоченный" in poll_own_unlisted["summary"]) or ("own locked key" in poll_own_unlisted["summary"])
+    assert tr("can.fpke.own_locked_unlisted") in poll_own_unlisted["summary"]
     assert "чужое авто" not in poll_own_unlisted["summary"]
     assert "another vehicle" not in poll_own_unlisted["summary"]
     with pytest.raises(RuntimeError, match=r"NRC 0x25 / 7f2e25.*0A099999.*0x67"):
@@ -3961,8 +3979,10 @@ def test_fpke_02ee_transponder_status_and_nrc25_diagnostics() -> None:
     # 3. Invisible / wrong-protocol key (e.g. MQB49/5C 6F0959752S on MQB48 cluster -> 02E4 returns 7F 22 22)
     lnk_missing = _StubCoilLink(b0_02ee=0x1C, coil_02e4=None)
     poll_missing = fpke_coil_poll_transponder(lnk_missing)  # type: ignore[arg-type]
+    assert poll_missing["ok"] is True
     assert poll_missing["coil_key_id"] is None
     assert poll_missing["transponder_locked"] is False
+    assert tr("can.fpke.no_chip_detected_coil") in poll_missing["summary"]
     with pytest.raises(RuntimeError, match=r"NRC 0x25 / 7f2e25.*MQB48"):
         fpke_learn_next_key_on_coil(lnk_missing)  # type: ignore[arg-type]
 
@@ -3980,7 +4000,7 @@ def test_fpke_02ee_transponder_status_and_nrc25_diagnostics() -> None:
     poll_blank = fpke_coil_poll_transponder(lnk_blank)  # type: ignore[arg-type]
     assert poll_blank["transponder_locked"] is False
     assert poll_blank["transponder_known"] is False
-    assert ("чистый" in poll_blank["summary"]) or ("blank" in poll_blank["summary"])
+    assert tr("can.fpke.blank_unlocked") in poll_blank["summary"]
     with pytest.raises(RuntimeError, match=r"NRC 0x25 / 7f2e25.*12345678"):
         fpke_learn_next_key_on_coil(lnk_blank)  # type: ignore[arg-type]
 

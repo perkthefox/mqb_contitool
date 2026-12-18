@@ -81,6 +81,7 @@ from contitool.core.elv_spc import (
 from contitool.core.fpke import is_fpke_dflash
 from contitool.core.kombi import is_kombi_dflash
 from contitool.gui.connection import CanConnection, ensure_ready
+from contitool.gui.diagnostics import confirmed_dtcs
 from contitool.gui.theme import mono_font, set_tone
 from contitool.gui.widgets.page import (
     copy_button,
@@ -116,6 +117,39 @@ _SIBLING_DFLASH_NAMES: tuple[str, ...] = (
     *ELV_SPC_DFLASH_FILENAMES,
     "elv_dflash.bin",
 )
+
+
+def _elv_identity_conflict(first: dict[str, Any], second: dict[str, Any]) -> bool:
+    """Compare only identifiers present on both sides of a partial status read."""
+    for field in ("part_number", "sw_version", "hw_part_number", "hw_version", "serial", "fazit", "vin", "asam_odx"):
+        old = "".join(str(first.get(field) or "").split()).upper()
+        new = "".join(str(second.get(field) or "").split()).upper()
+        if old.strip("-") and new.strip("-") and old != new:
+            return True
+    return False
+
+
+def _elv_report_matches(
+    report: dict[str, Any],
+    raw: bytes,
+    variant: str,
+    identity: dict[str, Any] | None,
+) -> bool:
+    """A neighbouring filename alone does not establish a common origin."""
+    if report.get("ecu_kind") not in (None, "elv") or report.get("variant") not in (None, variant):
+        return False
+    if report.get("dflash_size") not in (None, len(raw)):
+        return False
+    hashes = [report.get("dflash_sha256")]
+    for field in ("dflash_parsed", "dflash_analysis"):
+        section = report.get(field)
+        if isinstance(section, dict):
+            hashes.append(section.get("sha256"))
+    expected = {str(value).strip().lower() for value in hashes if value}
+    if expected != {hashlib.sha256(raw).hexdigest()}:
+        return False
+    passport = report.get("passport")
+    return not (identity and isinstance(passport, dict) and _elv_identity_conflict(identity, passport))
 
 
 def _elv_nav_title(key: str) -> str:
@@ -577,6 +611,7 @@ class ElvScreen(UnitScreen):
     changed = Signal()
     open_terminal_requested = Signal(str)
     note = Signal(str)
+    _k5_switched = Signal(int, str)
 
     def __init__(
         self,
@@ -590,6 +625,8 @@ class ElvScreen(UnitScreen):
         self.conn = conn
         self.runner = runner
         self._cluster_provider = cluster_provider
+        self._adapter = (conn.port, conn.interface)
+        self._k5_switched.connect(self._on_verified_k5_switched)
 
         self._session_gen: int = 0
         self._is_open: bool = False
@@ -649,7 +686,7 @@ class ElvScreen(UnitScreen):
         self._build_workspace("2B", ELV_GROUPS, self._workspace_actions())
 
         self.conn.changed.connect(self._on_conn_or_busy)
-        self.runner.busy_changed.connect(lambda _b: self._on_conn_or_busy())
+        self.runner.busy_changed.connect(lambda _b: self._on_conn_or_busy(check_adapter=False))
         self._unsub = subscribe_lang_change(lambda _l: self._refresh_all())
         self.destroyed.connect(lambda *_a, u=self._unsub: u())
         self.select("immo")
@@ -727,6 +764,8 @@ class ElvScreen(UnitScreen):
         return "elv_3q0905861" if u_name == "unknown" else u_name
 
     def _reset_drafts(self, *, keep_cur_k5: str = "") -> None:
+        # A refresh first syncs editor text. Never read it back from the previous document.
+        self._detach_draft_editors()
         self._draft_vin = ""
         self._draft_new_k5 = ""
         self._draft_power_class = ""
@@ -736,6 +775,27 @@ class ElvScreen(UnitScreen):
         self._draft_offline_idac = ""
         self._draft_virgin_k5 = ""
 
+    def _clear_elv_data(self) -> None:
+        self._passport = {}
+        self._status = {}
+        self._dflash_bytes = None
+        self._dflash_parsed = None
+        self._spc_dflash_analysis = None
+        self._dflash_path = None
+        self._active_seed10 = None
+        self._pflash_path = None
+        self._report_path = None
+        self._verify_02f9 = None
+        self._recovered_idp_hex = ""
+        self._recovered_idp_source = ""
+        self._dtcs = None
+        self._bootloader_check = None
+        self._show_eeelib_records = False
+        self._cluster_material = None
+        self._cluster_source_manual = False
+        self._cluster_dflash_sha = ""
+        self._reset_drafts()
+
     def select(self, key: str) -> None:
         if key in self._nav_items:
             self.nav.setCurrentItem(self._nav_items[key])
@@ -743,6 +803,7 @@ class ElvScreen(UnitScreen):
     def open_from_discovered(self, ecu: DiscoveredEcu) -> None:
         """Open the ELV screen from a bus scan card (`2B ELV`)."""
         self._session_gen += 1
+        self._clear_elv_data()
         self._is_open = True
         self._offline_mode = False
         self._via_gateway = bool(ecu.via_gateway)
@@ -760,21 +821,6 @@ class ElvScreen(UnitScreen):
             "asam_version": ecu.did_value("F1A2"),
             "in_bootloader": ecu.in_fbl,
         }
-        self._status = {}
-        self._dflash_bytes = None
-        self._dflash_parsed = None
-        self._spc_dflash_analysis = None
-        self._dflash_path = None
-        self._active_seed10 = None
-        self._pflash_path = None
-        self._report_path = None
-        self._verify_02f9 = None
-        self._recovered_idp_hex = ""
-        self._recovered_idp_source = ""
-        self._dtcs = None
-        self._bootloader_check = None
-        self._show_eeelib_records = False
-        self._draft_cur_k5 = ""
         self._refresh_cluster_from_provider()
         self._refresh_all()
         self.changed.emit()
@@ -786,10 +832,25 @@ class ElvScreen(UnitScreen):
         gateway_bridge: bool = False,
         gateway_channel: int = 0,
     ) -> None:
+        if (self._via_gateway, self._gateway_bridge, self._gateway_channel) != (
+            bool(via_gateway), bool(gateway_bridge), int(gateway_channel)
+        ):
+            self._session_gen += 1
         self._offline_mode = False
         self._via_gateway = bool(via_gateway)
         self._gateway_bridge = bool(gateway_bridge)
         self._gateway_channel = int(gateway_channel)
+        self._refresh_all()
+
+    def _on_verified_k5_switched(self, expected_gen: int, new_k5: str) -> None:
+        if not _qt_valid(self) or not self._is_open or self._session_gen != expected_gen:
+            return
+        self._dflash_bytes = None
+        self._dflash_parsed = None
+        self._spc_dflash_analysis = None
+        self._dflash_path = None
+        if new_k5:
+            self._draft_cur_k5 = new_k5.upper()
         self._refresh_all()
 
     def open_from_read_result(
@@ -802,7 +863,14 @@ class ElvScreen(UnitScreen):
         dflash_path: Path | None = None,
     ) -> None:
         """Open or update ELV workspace from `can_elv_status` or `can_elv_read_dflash` result."""
-        was_open = self._is_open
+        passport = res.get("passport") if isinstance(res.get("passport"), dict) else {}
+        incoming = res.get("dflash_bytes")
+        if (
+            not self._is_open
+            or _elv_identity_conflict(self._passport, passport)
+            or (incoming is not None and self._dflash_bytes is not None and incoming != self._dflash_bytes)
+        ):
+            self._clear_elv_data()
         self._session_gen += 1
         self._is_open = True
         self._offline_mode = False
@@ -811,33 +879,13 @@ class ElvScreen(UnitScreen):
         self._gateway_channel = int(gateway_channel)
         self._report_path = None
 
-        if not was_open:
-            self._passport = {}
-            self._status = {}
-            self._dflash_bytes = None
-            self._dflash_parsed = None
-            self._spc_dflash_analysis = None
-            self._dflash_path = None
-            self._active_seed10 = None
-            self._pflash_path = None
-            self._verify_02f9 = None
-            self._recovered_idp_hex = ""
-            self._recovered_idp_source = ""
-            self._bootloader_check = None
-            self._dtcs = None
-            self._show_eeelib_records = False
-            self._reset_drafts()
-
-        if isinstance(res.get("passport"), dict):
-            for k, v in res["passport"].items():
-                if v is not None and v != "":
-                    self._passport[k] = v
+        for k, v in passport.items():
+            if v is not None and v != "":
+                self._passport[k] = v
         if isinstance(res.get("status"), dict):
-            for k, v in res["status"].items():
-                if v is not None and v != "":
-                    self._status[k] = v
-        if res.get("dflash_bytes") is not None:
-            self._dflash_bytes = bytes(res["dflash_bytes"])
+            self._status = dict(res["status"])
+        if incoming is not None:
+            self._dflash_bytes = bytes(incoming)
         if isinstance(res.get("verify_02f9"), dict):
             self._verify_02f9 = dict(res["verify_02f9"])
         elif isinstance(res.get("dflash_parsed"), dict):
@@ -867,8 +915,8 @@ class ElvScreen(UnitScreen):
             self._dflash_path = dflash_path
         elif (res.get("saved_files") or {}).get("dflash"):
             self._dflash_path = Path(res["saved_files"]["dflash"])
-        if isinstance(res.get("dtcs"), list):
-            self._dtcs = list(res["dtcs"])
+        if "dtcs" in res:
+            self._dtcs = confirmed_dtcs(res)
 
         self._refresh_cluster_from_provider()
         self._refresh_all()
@@ -931,20 +979,26 @@ class ElvScreen(UnitScreen):
             spc_analysis = {k: v for k, v in raw_spc_analysis.items() if k not in ("dflash_parsed", "records")}
             sib_report: Path | None = None
             sib_data: dict[str, Any] = {}
+            unmatched = False
+            identity = spc_analysis.get("file_identity") or (spc_parsed_raw or {}).get("identity")
             if path.parent.is_dir():
                 for rname in ELV_SPC_REPORT_FILENAMES:
                     cand_r = path.parent / rname
                     if cand_r.is_file():
                         try:
                             loaded = json.loads(cand_r.read_text(encoding="utf-8"))
-                            if isinstance(loaded, dict):
+                            if isinstance(loaded, dict) and _elv_report_matches(loaded, data, ELV_VARIANT_SPC560D, identity):
                                 sib_data = loaded
                                 sib_report = cand_r
                                 break
+                            unmatched = True
                         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
                             continue
 
+            if unmatched and sib_report is None:
+                self.note.emit(tr("ui.elv.sibling_unconfirmed"))
             self._session_gen += 1
+            self._clear_elv_data()
             self._is_open = True
             self._offline_mode = True
             self._via_gateway = False
@@ -960,7 +1014,7 @@ class ElvScreen(UnitScreen):
             self._recovered_idp_hex = ""
             self._recovered_idp_source = ""
             self._bootloader_check = None
-            self._dtcs = list(sib_data["dtcs"]) if isinstance(sib_data.get("dtcs"), list) else None
+            self._dtcs = confirmed_dtcs(sib_data)
             self._show_eeelib_records = False
 
             if spc_parsed_raw is not None:
@@ -1040,6 +1094,7 @@ class ElvScreen(UnitScreen):
         parsed = _sanitize_dflash_parsed(parsed_raw)
 
         self._session_gen += 1
+        self._clear_elv_data()
         self._is_open = True
         self._offline_mode = True
         self._via_gateway = False
@@ -1127,6 +1182,7 @@ class ElvScreen(UnitScreen):
         sibling_seed10: bytes | None = None
         sibling_pflash_path: Path | None = None
         parent_dir = path.parent
+        unmatched = False
         if parent_dir.is_dir():
             for fname in _SIBLING_DFLASH_NAMES:
                 cand = parent_dir / fname
@@ -1135,7 +1191,11 @@ class ElvScreen(UnitScreen):
                 try:
                     raw_bin = cand.read_bytes()
                     if elv_is_dflash_bytes(raw_bin):
-                        sibling_parsed = elv_parse_dflash(raw_bin)
+                        candidate = elv_parse_dflash(raw_bin)
+                        if not _elv_report_matches(data, raw_bin, ELV_VARIANT_V850, candidate.get("identity")):
+                            unmatched = True
+                            continue
+                        sibling_parsed = candidate
                         if not sibling_parsed.get("encrypted_crc_ok", True):
                             sib_pf = self._find_sibling_pflash_seed10(parent_dir, raw_bin)
                             if sib_pf is not None:
@@ -1147,6 +1207,10 @@ class ElvScreen(UnitScreen):
                         data.get("variant") == ELV_VARIANT_SPC560D and len(raw_bin) == ELV_SPC_DFLASH_SIZE
                     ):
                         raw_spc_an = elv_spc_analyze_dflash(raw_bin)
+                        identity = raw_spc_an.get("file_identity") or (raw_spc_an.get("dflash_parsed") or {}).get("identity")
+                        if not _elv_report_matches(data, raw_bin, ELV_VARIANT_SPC560D, identity):
+                            unmatched = True
+                            continue
                         if isinstance(raw_spc_an.get("dflash_parsed"), dict):
                             sibling_parsed = dict(raw_spc_an["dflash_parsed"])
                         sibling_spc_analysis = {
@@ -1158,7 +1222,10 @@ class ElvScreen(UnitScreen):
                 except (OSError, ValueError):
                     continue
 
+        if unmatched and sibling_path is None:
+            self.note.emit(tr("ui.elv.sibling_unconfirmed"))
         self._session_gen += 1
+        self._clear_elv_data()
         self._is_open = True
         self._offline_mode = True
         self._via_gateway = False
@@ -1338,7 +1405,7 @@ class ElvScreen(UnitScreen):
         self._status = status_in
 
         self._verify_02f9 = verify_02f9_in
-        self._dtcs = list(data["dtcs"]) if isinstance(data.get("dtcs"), list) else None
+        self._dtcs = confirmed_dtcs(data)
 
         self._reset_drafts(keep_cur_k5=self.current_k5_hex)
         self._refresh_cluster_from_provider()
@@ -1353,26 +1420,7 @@ class ElvScreen(UnitScreen):
         self._gateway_bridge = False
         self._gateway_channel = 0
 
-        self._passport = {}
-        self._status = {}
-        self._dflash_bytes = None
-        self._dflash_parsed = None
-        self._spc_dflash_analysis = None
-        self._dflash_path = None
-        self._active_seed10 = None
-        self._pflash_path = None
-        self._report_path = None
-        self._verify_02f9 = None
-        self._recovered_idp_hex = ""
-        self._recovered_idp_source = ""
-        self._bootloader_check = None
-        self._dtcs = None
-
-        self._cluster_material = None
-        self._cluster_source_manual = False
-        self._cluster_dflash_sha = ""
-        self._show_eeelib_records = False
-        self._reset_drafts()
+        self._clear_elv_data()
 
         self._key = "immo"
         self._last_rendered_key = ""
@@ -1396,10 +1444,15 @@ class ElvScreen(UnitScreen):
             self._sync_drafts()
         super()._on_nav(item, prev)
 
-    def _on_conn_or_busy(self) -> None:
-        if not self._is_open or not _qt_valid(self):
+    def _on_conn_or_busy(self, *, check_adapter: bool = True) -> None:
+        if not _qt_valid(self):
             return
-        self._refresh_all()
+        adapter = (self.conn.port, self.conn.interface)
+        if check_adapter and adapter != self._adapter:
+            self._session_gen += 1
+        self._adapter = adapter
+        if self._is_open:
+            self._refresh_all()
 
     # ────────────────────────────── Architectural UI Helpers ──────────────────────────────
 
@@ -1530,7 +1583,8 @@ class ElvScreen(UnitScreen):
         cf_bytes = bytes(mat["cflash_bytes"]) if mat.get("cflash_bytes") is not None else None
         s0_hex = str(mat.get("s0_hex") or "")
         s1_hex = str(mat.get("s1_hex") or "")
-        cache_key = f"{hashlib.sha256(df_bytes).hexdigest()}:{s0_hex}:{s1_hex}:{len(cf_bytes) if cf_bytes else 0}"
+        cf_hash = hashlib.sha256(cf_bytes).hexdigest() if cf_bytes is not None else ""
+        cache_key = f"{hashlib.sha256(df_bytes).hexdigest()}:{s0_hex}:{s1_hex}:{cf_hash}"
 
         if not force and cache_key == self._cluster_dflash_sha and self._cluster_material is not None:
             return True
@@ -1807,7 +1861,7 @@ class ElvScreen(UnitScreen):
             ledger_row(tr("ui.elv.17_fpk_e_cluster"), cl_txt, cl_tone, cl_tip)
         )
 
-    def _render_page(self) -> None:
+    def _detach_draft_editors(self) -> None:
         self._ed_vin = None
         self._ed_new_k5 = None
         self._ed_pc = None
@@ -1816,6 +1870,9 @@ class ElvScreen(UnitScreen):
         self._ed_cur_k5 = None
         self._ed_offline_idac = None
         self._ed_virgin_k5 = None
+
+    def _render_page(self) -> None:
+        self._detach_draft_editors()
         self._eeelib_table = None
         self._btn_eeelib_toggle = None
         self._eeelib_count = 0
@@ -3600,6 +3657,8 @@ class ElvScreen(UnitScreen):
                 gateway_channel=gw_ch,
             )
 
+        # Clear the previous live reading before busy_changed refreshes the page.
+        self._dtcs = None
         self.runner.run_task(
             tr("ui.elv.poll_elv_2b_status"),
             lambda rep: can_elv_status(
@@ -3659,6 +3718,7 @@ class ElvScreen(UnitScreen):
                 gateway_channel=gw_ch,
             )
 
+        self._dtcs = None
         self.runner.run_task(
             tr("ui.elv.read_32_kb_elv_data_flash"),
             _task,
@@ -3743,6 +3803,7 @@ class ElvScreen(UnitScreen):
             )
             self.note.emit(tr("ui.elv.spc560d_elv_data_flash_saved"))
 
+        self._dtcs = None
         self.runner.run_task(
             tr("ui.elv.read_64_kb_spc560d_elv_data_flash"),
             _task,
@@ -3914,6 +3975,13 @@ class ElvScreen(UnitScreen):
                 gateway_channel=gw_ch,
                 reporter=rep,
             )
+            if res.get("ok") is not True:
+                if isinstance(res.get("verify_02f9"), dict) and res["verify_02f9"].get("match") is True:
+                    # 02F9 cryptographically proved the ELV already switched to new_k5 before verification failed.
+                    self._k5_switched.emit(gen, new_k5)
+                mode_after = elv_mode_label((res.get("post_status") or {}).get("mode"))
+                msg = tr("ui.elv.2e_02e2_write_finished_but_post_write", mode_after=mode_after)
+                raise RuntimeError(tr("ui.elv.post_adaptation_verification_failed") + "\n" + msg)
             res["session_dir"] = str(s_dir)
             return res
 
@@ -3927,30 +3995,20 @@ class ElvScreen(UnitScreen):
             if isinstance(res.get("verify_02f9"), dict):
                 self._verify_02f9 = dict(res["verify_02f9"])
 
-            if res.get("ok"):
-                self._dflash_bytes = None
-                self._dflash_parsed = None
-                self._spc_dflash_analysis = None
-                self._dflash_path = None
-                if res.get("idp_hex"):
-                    self._recovered_idp_hex = str(res["idp_hex"]).upper()
-                    self._recovered_idp_source = str(res.get("idp_source") or "wfs5")
-                self._draft_cur_k5 = new_k5
-                self._refresh_all()
-                self.changed.emit()
-                idp_note = f" (IDp: {self._recovered_idp_hex})" if self._recovered_idp_hex else ""
-                self.note.emit(
-                    tr("ui.elv.elv_adapted_vehicle_successfully_2e_02e2_idp", idp_note=idp_note)
-                )
-            else:
-                if (self._verify_02f9 or {}).get("match"):
-                    self._draft_cur_k5 = new_k5
-                self._refresh_all()
-                self.changed.emit()
-                mode_after = elv_mode_label(self._status.get("mode"))
-                msg = tr("ui.elv.2e_02e2_write_finished_but_post_write", mode_after=mode_after)
-                self.note.emit(msg.replace("\n", " "))
-                QMessageBox.warning(self, tr("ui.elv.post_adaptation_verification_failed"), msg)
+            self._dflash_bytes = None
+            self._dflash_parsed = None
+            self._spc_dflash_analysis = None
+            self._dflash_path = None
+            if res.get("idp_hex"):
+                self._recovered_idp_hex = str(res["idp_hex"]).upper()
+                self._recovered_idp_source = str(res.get("idp_source") or "wfs5")
+            self._draft_cur_k5 = new_k5
+            self._refresh_all()
+            self.changed.emit()
+            idp_note = f" (IDp: {self._recovered_idp_hex})" if self._recovered_idp_hex else ""
+            self.note.emit(
+                tr("ui.elv.elv_adapted_vehicle_successfully_2e_02e2_idp", idp_note=idp_note)
+            )
 
         self.runner.run_task(
             tr("ui.elv.adapt_elv_2e_02e2"),
@@ -4065,6 +4123,13 @@ class ElvScreen(UnitScreen):
                 gateway_channel=gw_ch,
                 reporter=rep,
             )
+            if res.get("ok") is not True:
+                if isinstance(res.get("verify_02f9"), dict) and res["verify_02f9"].get("match") is True:
+                    switched_k5 = str(res.get("virgin_k5_hex") or vir_k5 or "").upper()
+                    self._k5_switched.emit(gen, switched_k5)
+                mode_after = elv_mode_label((res.get("post_status") or {}).get("mode"))
+                msg = tr("ui.elv.virgin_reset_command_completed_but_post_write", mode_after=mode_after)
+                raise RuntimeError(tr("ui.elv.virgin_verification_failed") + "\n" + msg)
             res["session_dir"] = str(s_dir)
             return res
 
@@ -4078,25 +4143,15 @@ class ElvScreen(UnitScreen):
             if isinstance(res.get("verify_02f9"), dict):
                 self._verify_02f9 = dict(res["verify_02f9"])
 
-            if res.get("ok"):
-                self._dflash_bytes = None
-                self._dflash_parsed = None
-                self._spc_dflash_analysis = None
-                self._dflash_path = None
-                if res.get("virgin_k5_hex"):
-                    self._draft_cur_k5 = str(res["virgin_k5_hex"]).upper()
-                self._refresh_all()
-                self.changed.emit()
-                self.note.emit(tr("ui.elv.elv_reset_virgin_state_mode_1"))
-            else:
-                if (self._verify_02f9 or {}).get("match") and res.get("virgin_k5_hex"):
-                    self._draft_cur_k5 = str(res["virgin_k5_hex"]).upper()
-                self._refresh_all()
-                self.changed.emit()
-                mode_after = elv_mode_label(self._status.get("mode"))
-                msg = tr("ui.elv.virgin_reset_command_completed_but_post_write", mode_after=mode_after)
-                self.note.emit(msg.replace("\n", " "))
-                QMessageBox.warning(self, tr("ui.elv.virgin_verification_failed"), msg)
+            self._dflash_bytes = None
+            self._dflash_parsed = None
+            self._spc_dflash_analysis = None
+            self._dflash_path = None
+            if res.get("virgin_k5_hex"):
+                self._draft_cur_k5 = str(res["virgin_k5_hex"]).upper()
+            self._refresh_all()
+            self.changed.emit()
+            self.note.emit(tr("ui.elv.elv_reset_virgin_state_mode_1"))
 
         self.runner.run_task(
             tr("ui.elv.virginize_elv_2e_02e2"),
@@ -4199,6 +4254,11 @@ class ElvScreen(UnitScreen):
                 gateway_channel=gw_ch,
                 reporter=rep,
             )
+            if res.get("ok") is not True:
+                msg = tr("ui.elv.idac_reset_verification_failed")
+                if (res.get("post_status") or {}).get("idac_locked") is True:
+                    msg += "\n" + tr("ui.elv.2e_02e1_command_completed_but_cluster_locked")
+                raise RuntimeError(msg)
             res["session_dir"] = str(s_dir)
             return res
 
@@ -4236,15 +4296,10 @@ class ElvScreen(UnitScreen):
             self._refresh_all()
             self.changed.emit()
 
-            if res.get("ok"):
-                idp_note = f" (IDp: {idp_val})" if idp_val else ""
-                self.note.emit(
-                    tr("ui.elv.cluster_link_idac_reset_auto_learn_idp", idp_note=idp_note)
-                )
-            else:
-                msg = tr("ui.elv.2e_02e1_command_completed_but_cluster_locked")
-                self.note.emit(msg)
-                QMessageBox.warning(self, tr("ui.elv.idac_reset_verification_failed"), msg)
+            idp_note = f" (IDp: {idp_val})" if idp_val else ""
+            self.note.emit(
+                tr("ui.elv.cluster_link_idac_reset_auto_learn_idp", idp_note=idp_note)
+            )
 
         self.runner.run_task(
             tr("ui.elv.reset_elv_cluster_link_2e_02e1"),
@@ -4335,10 +4390,14 @@ class ElvScreen(UnitScreen):
         def _done(res: dict[str, Any]) -> None:
             if not _qt_valid(self) or not self._is_open or self._session_gen != gen:
                 return
-            self._dtcs = list(res.get("dtcs") or [])
+            self._dtcs = confirmed_dtcs(res)
+            if self._dtcs is None:
+                self.note.emit(tr("can.elv.dtc_unconfirmed"))
+                return
             self._refresh_all()
             self.note.emit(tr("ui.elv.2b_elv_fault_codes_cleared"))
 
+        self._dtcs = None
         self.runner.run_task(
             tr("ui.elv.clear_elv_dtcs"),
             lambda rep: can_elv_clear_dtc(
@@ -4374,9 +4433,12 @@ class ElvScreen(UnitScreen):
         def _done(res: dict[str, Any]) -> None:
             if not _qt_valid(self) or not self._is_open or self._session_gen != gen:
                 return
+            self._dtcs = confirmed_dtcs(res)
+            if self._dtcs is None:
+                self.note.emit(tr("can.elv.dtc_unconfirmed"))
+                return
             if isinstance(res.get("passport"), dict):
                 self._passport.update({k: v for k, v in res["passport"].items() if v not in (None, "")})
-            self._dtcs = list(res.get("dtcs") or [])
             if not res.get("b2000_remaining") and not self._offline_mode:
                 clean_b33 = elv_spc_decode_block33(ELV_SPC_CLEAN_BLK33_SAFETY_64B, crc_ok=True)
                 if isinstance(self._dflash_parsed, dict):
@@ -4401,6 +4463,7 @@ class ElvScreen(UnitScreen):
                 )
             self.note.emit(tr("ui.elv.b2000_can_reset_completed_note"))
 
+        self._dtcs = None
         self.runner.run_task(
             tr("ui.elv.reset_b2000_task_title"),
             lambda rep: can_elv_reset_b2000(
@@ -4514,9 +4577,8 @@ class ElvScreen(UnitScreen):
             self.changed.emit()
             self.note.emit(tr("ui.elv.elv_coding_written_coding_hex", coding_hex=self._passport.get("coding_hex", "")))
 
-        self.runner.run_task(
-            tr("ui.elv.write_coding_0600"),
-            lambda rep: can_elv_write_coding(
+        def _task(rep: Any) -> dict[str, Any]:
+            res = can_elv_write_coding(
                 port,
                 coding=coding_hex,
                 wsc=wsc_hex,
@@ -4525,6 +4587,13 @@ class ElvScreen(UnitScreen):
                 gateway_bridge=gw_br,
                 gateway_channel=gw_ch,
                 reporter=rep,
-            ),
+            )
+            if res.get("ok") is not True:
+                raise RuntimeError(tr("can.workflows.coding_0x0600_readback_mismatch_verify", verify=res.get("coding_hex") or "—"))
+            return res
+
+        self.runner.run_task(
+            tr("ui.elv.write_coding_0600"),
+            _task,
             on_success=_done,
         )

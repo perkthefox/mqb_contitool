@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from contitool.coil_state import key_slot_states
 from contitool.gui.cluster.fields import (
     bind_hex_validator,
     build_calculator,
@@ -135,6 +136,8 @@ def build_protection_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         sec_cp.body.addWidget(diag_strip)
 
     def _save_cp_changes(silent_if_unchanged: bool = False) -> bool:
+        if screen.runner.is_busy or screen._page_commit_fn is not _save_cp_changes:
+            return False
         df_cur, cf_cur = screen._own_dflash_and_cflash()
         if df_cur is None:
             return False
@@ -151,13 +154,12 @@ def build_protection_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
             return False
         if silent_if_unchanged and new_df == df_cur:
             return True
-        screen._commit_dflash_bytes(
+        return screen._commit_dflash_bytes(
             new_df,
             ""
             if silent_if_unchanged
             else tr("ui.cluster.protection.component_protection_keys_saved_working_dump"),
         )
-        return True
 
     screen._page_commit_fn = _save_cp_changes
     btn_write_cp = button(
@@ -165,7 +167,6 @@ def build_protection_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         "PrimaryBtn",
         slot=lambda: screen.write_dflash_to_ecu() if _save_cp_changes(True) else None,
     )
-    btn_write_cp.setEnabled(not screen.runner.is_busy)
     btn_apply_cp = button(
         tr("common.apply_copy_only"),
         slot=lambda: _save_cp_changes(False),
@@ -186,7 +187,8 @@ def build_keys_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
     odo = screen.document.dflash_info.get("odometer") or {}
     immo_cfg = screen.document.dflash_info.get("immo_config") or {}
     learned = int(tp.get("learned_keys", 0))
-    allowed = int(tp.get("allowed_keys", 8) or 8)
+    allowed_raw = tp.get("allowed_keys")
+    allowed = 8 if allowed_raw in (None, "") else int(allowed_raw)
     xor_fl = int(tp.get("session_xor_flags", 0))
 
     spn_odo, ed_coding = _add_instrument_fields(screen, lay, immo_cfg, meta, odo)
@@ -251,21 +253,18 @@ def build_keys_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         key_grid.addWidget(cell_w, r_i, c_i)
 
     def _refresh_key_badges() -> None:
-        lrn_cnt = spn_learned.value()
-        for idx, (ed_k, b_lbl) in enumerate(zip(key_edits, key_badges)):
-            raw = ed_k.text().strip().upper()
-            if not raw or raw == "FFFFFFFF":
+        ids = [edit.text().strip() for edit in key_edits]
+        states = key_slot_states(ids, spn_learned.value(), spn_allowed.value())
+        for ed_k, b_lbl, raw, state in zip(key_edits, key_badges, ids, states):
+            if state == "empty":
                 set_tone(ed_k, "")
                 b_lbl.setText(tr("ui.cluster.protection.free"))
                 set_tone(b_lbl, "muted")
-                b_lbl.setVisible(True)
-                continue
-            valid_hex = len(raw) == 8 and all(c in "0123456789ABCDEF" for c in raw)
-            if not valid_hex:
+            elif state == "invalid":
                 set_tone(ed_k, "err")
-                b_lbl.setText(f"{len(raw)}/8")
+                b_lbl.setText(f"{len(raw)}/8" if 0 < len(raw) < 8 else tr("common.invalid_key_id"))
                 set_tone(b_lbl, "err")
-            elif idx < lrn_cnt:
+            elif state == "active":
                 set_tone(ed_k, "")
                 b_lbl.setText(tr("ui.cluster.protection.active"))
                 set_tone(b_lbl, "ok")
@@ -278,11 +277,14 @@ def build_keys_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
     for ed_k in key_edits:
         ed_k.textChanged.connect(lambda _t: _refresh_key_badges())
     spn_learned.valueChanged.connect(lambda _v: _refresh_key_badges())
+    spn_allowed.valueChanged.connect(lambda _v: _refresh_key_badges())
     _refresh_key_badges()
 
     sec_tp.body.addLayout(key_grid)
 
     def _save_keys_and_odo(silent_if_unchanged: bool = False) -> bool:
+        if screen.runner.is_busy or screen._page_commit_fn is not _save_keys_and_odo:
+            return False
         df_cur, cf_cur = screen._own_dflash_and_cflash()
         if df_cur is None:
             return False
@@ -303,13 +305,12 @@ def build_keys_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
             return False
         if silent_if_unchanged and new_df == df_cur:
             return True
-        screen._commit_dflash_bytes(
+        return screen._commit_dflash_bytes(
             new_df,
             ""
             if silent_if_unchanged
             else tr("ui.cluster.protection.keys_odometer_saved_working_dump"),
         )
-        return True
 
     screen._page_commit_fn = _save_keys_and_odo
     btn_write_keys = button(
@@ -317,7 +318,6 @@ def build_keys_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         "PrimaryBtn",
         slot=lambda: screen.write_dflash_to_ecu() if _save_keys_and_odo(True) else None,
     )
-    btn_write_keys.setEnabled(not screen.runner.is_busy)
     btn_apply_keys = button(
         tr("common.apply_copy_only"),
         slot=lambda: _save_keys_and_odo(False),

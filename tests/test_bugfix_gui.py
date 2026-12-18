@@ -687,6 +687,14 @@ def test_fpke_coil_dialog_and_can_panel_safety(monkeypatch) -> None:
         },
     )
     dlg._update_s01_validation()
+    assert not dlg.btn_prepare_additive.isEnabled()
+    assert dlg.btn_start_02f7.isEnabled()  # Virgin clusters without EEL 0x68 CRCs still use 1B (2E 02F7)
+    dlg._expected_crc_a = "12345678"
+    dlg._update_s01_validation()
+    assert not dlg.btn_prepare_additive.isEnabled()
+    dlg._expected_crc_b = "87654321"
+    dlg._update_s01_validation()
+    assert dlg.btn_prepare_additive.isEnabled()
     assert dlg.btn_start_02f7.isEnabled()
 
     # 2. run_start_learning_02f7 requires QMessageBox.warning confirmation and aborts on No

@@ -1058,28 +1058,13 @@ class MainWindow(QMainWindow):
         self.bus_screen.set_scan_result(res)
         for ecu in res.ecus:
             ecu_pn = (ecu.part_number or "").replace(" ", "").upper()
-            if ecu.kind == "fpke" and self.fpke_screen.is_open:
-                has_fpke_pn = bool(
-                    any(it.get("did") in ("F187", "F191") for it in self.fpke_screen.ident_items)
-                    or (self.fpke_screen.dflash_info or {}).get("metadata", {}).get("part_number")
-                )
-                fpke_pn = self.fpke_screen.part_number.replace(" ", "").upper() if has_fpke_pn else ""
-                if not fpke_pn or not ecu_pn or fpke_pn == ecu_pn:
-                    self.fpke_screen.via_gateway = bool(ecu.via_gateway)
-                    self.fpke_screen.gateway_bridge = bool(ecu.bridge_available)
-                    self.fpke_screen.gateway_channel = 0 if ecu.gateway_channel is None else int(ecu.gateway_channel)
-                    self.fpke_screen.refresh()
-            elif ecu.kind == "kombi" and self.kombi_screen.is_open:
-                has_kombi_pn = bool(
-                    any(it.get("did") in ("F187", "F191") for it in self.kombi_screen.ident_items)
-                    or (self.kombi_screen.dflash_info or {}).get("metadata", {}).get("part_number")
-                )
-                kombi_pn = self.kombi_screen.part_number.replace(" ", "").upper() if has_kombi_pn else ""
-                if not kombi_pn or not ecu_pn or kombi_pn == ecu_pn:
-                    self.kombi_screen.via_gateway = bool(ecu.via_gateway)
-                    self.kombi_screen.gateway_bridge = bool(ecu.bridge_available)
-                    self.kombi_screen.gateway_channel = 0 if ecu.gateway_channel is None else int(ecu.gateway_channel)
-                    self.kombi_screen.refresh()
+            if ecu.kind in ("fpke", "kombi"):
+                screen = self.kombi_screen if ecu.kind == "kombi" else self.fpke_screen
+                if screen.is_open and ecu.ident and not screen.document.conflicts_with_scan(ecu.ident):
+                    screen.via_gateway = bool(ecu.via_gateway)
+                    screen.gateway_bridge = bool(ecu.bridge_available)
+                    screen.gateway_channel = int(ecu.gateway_channel or 0)
+                    screen.refresh()
             elif ecu.kind == "bcm" and self.bcm_screen.is_open:
                 bcm_pn = (
                     self.bcm_screen._passport.get("part_number")
@@ -1206,21 +1191,28 @@ class MainWindow(QMainWindow):
         self.terminal.ed_rx.setText("79B")
 
     def _on_bus_restore_ecu(self, ecu: DiscoveredEcu) -> None:
-        ident = ecu.to_ident_dict()
-        if ecu.kind == "kombi":
-            self._active_screen = "kombi"
-            self.kombi_screen.open_from_ident(ident)
-            self._refresh_header()
-            self._refresh_screen()
-            self.kombi_screen.restore_dflash_from_file()
-        elif ecu.kind == "fpke":
-            self._active_screen = "fpke"
-            self.fpke_screen.open_from_ident(ident)
-            self._refresh_header()
-            self._refresh_screen()
-            self.fpke_screen.restore_dflash_from_file()
+        if ecu.kind in ("kombi", "fpke"):
+            self._restore_cluster_backup(ecu.kind, ecu.to_ident_dict())
         else:
             self.restore_backup(force_j533=True)
+
+    def _restore_cluster_backup(self, kind: str, ident: dict[str, Any], *, close_gateway: bool = False) -> None:
+        from contitool.gui.cluster.state import ClusterDocument
+
+        screen = self.kombi_screen if kind == "kombi" else self.fpke_screen
+        doc = screen.document
+        has_dump = doc.working_dflash_bytes is not None or doc.cflash_bytes is not None or bool(doc.files)
+        if doc.is_open and has_dump and not doc.identifiers(ident.get("ident") or []):
+            # Bricked / bootloader cluster returned no ident: detach the unrelated open document
+            # without touching its saved files on disk so recovery can proceed immediately.
+            screen.document = ClusterDocument()
+        if close_gateway and self.ws.is_open and not self.bus_screen.has_scan:
+            self.ws.close()
+        self._active_screen = kind
+        screen.open_from_ident(ident)
+        self._refresh_header()
+        self._refresh_screen()
+        screen.restore_dflash_from_file()
 
     def _on_bus_open_terminal(self, ecu: DiscoveredEcu) -> None:
         self.set_mode("terminal")
@@ -1229,30 +1221,22 @@ class MainWindow(QMainWindow):
         self.terminal.ed_rx.setText(f"{ecu.uds_rx_id:03X}")
 
     def _on_bus_open_fpke_workspace(self, ecu: DiscoveredEcu) -> None:
-        ident = ecu.to_ident_dict()
-        if self.fpke_screen.is_open:
-            self.fpke_screen.via_gateway = bool(ecu.via_gateway)
-            self.fpke_screen.gateway_bridge = bool(ecu.bridge_available)
-            self.fpke_screen.gateway_channel = int(ecu.gateway_channel or 0)
-            if not self.fpke_screen.ident_items and ecu.ident:
-                self.fpke_screen.ident_items = list(ecu.ident)
-            self.fpke_screen.refresh()
-        else:
-            self.fpke_screen.open_from_ident(ident)
-        self.switch_ecu_view("fpke")
+        self._open_bus_cluster(self.fpke_screen, ecu)
 
     def _on_bus_open_kombi_workspace(self, ecu: DiscoveredEcu) -> None:
-        ident = ecu.to_ident_dict()
-        if self.kombi_screen.is_open:
-            self.kombi_screen.via_gateway = bool(ecu.via_gateway)
-            self.kombi_screen.gateway_bridge = bool(ecu.bridge_available)
-            self.kombi_screen.gateway_channel = int(ecu.gateway_channel or 0)
-            if not self.kombi_screen.ident_items and ecu.ident:
-                self.kombi_screen.ident_items = list(ecu.ident)
-            self.kombi_screen.refresh()
-        else:
-            self.kombi_screen.open_from_ident(ident)
-        self.switch_ecu_view("kombi")
+        self._open_bus_cluster(self.kombi_screen, ecu)
+
+    def _open_bus_cluster(self, screen: FpkeScreen, ecu: DiscoveredEcu) -> None:
+        if not screen.is_open or screen.document.conflicts_with_scan(ecu.ident):
+            screen.open_from_ident(ecu.to_ident_dict())
+        elif screen.document.identifiers(ecu.ident):
+            screen.via_gateway = bool(ecu.via_gateway)
+            screen.gateway_bridge = bool(ecu.bridge_available)
+            screen.gateway_channel = int(ecu.gateway_channel or 0)
+            if not screen.ident_items:
+                screen.ident_items = list(ecu.ident)
+            screen.refresh()
+        self.switch_ecu_view(ecu.kind)
 
     def read_over_can(self) -> None:
         """Check the link and show who answers first; the read starts only after the user confirms."""
@@ -1310,22 +1294,8 @@ class MainWindow(QMainWindow):
                 self._read_elv_over_can(ident)
                 return
             if dlg.restore_chosen:
-                if is_v850_kombi:
-                    if self.ws.is_open and not self.bus_screen.has_scan:
-                        self.ws.close()
-                    self._active_screen = "kombi"
-                    self.kombi_screen.open_from_ident(ident)
-                    self._refresh_header()
-                    self._refresh_screen()
-                    self.kombi_screen.restore_dflash_from_file()
-                elif is_fpke_cluster:
-                    if self.ws.is_open and not self.bus_screen.has_scan:
-                        self.ws.close()
-                    self._active_screen = "fpke"
-                    self.fpke_screen.open_from_ident(ident)
-                    self._refresh_header()
-                    self._refresh_screen()
-                    self.fpke_screen.restore_dflash_from_file()
+                if is_v850_kombi or is_fpke_cluster:
+                    self._restore_cluster_backup("kombi" if is_v850_kombi else "fpke", ident, close_gateway=True)
                 else:
                     self._force_j533_restore = True
                     try:
@@ -1711,7 +1681,7 @@ class MainWindow(QMainWindow):
             if self.ws.is_open and not self.bus_screen.has_scan:
                 self.ws.close()
             self._active_screen = "fpke"
-            self.fpke_screen.ident_items = ident_list
+            self.fpke_screen.begin_can_read_result(ident_list)
             self.fpke_screen.idauth_info = res.get("idauth")
             self.fpke_screen.open_from_files(
                 detected,
@@ -1762,7 +1732,7 @@ class MainWindow(QMainWindow):
             if self.ws.is_open and not self.bus_screen.has_scan:
                 self.ws.close()
             self._active_screen = "kombi"
-            self.kombi_screen.ident_items = ident_list
+            self.kombi_screen.begin_can_read_result(ident_list)
             self.kombi_screen.open_from_files(
                 detected,
                 folder=folder,
