@@ -9,8 +9,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QCloseEvent, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QFileDialog,
     QMainWindow,
@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from contitool import __version__
+from contitool import __version__, session_log
 from contitool.can import (
     BusScanResult,
     DiscoveredEcu,
@@ -270,6 +270,8 @@ class MainWindow(QMainWindow):
             document.changed.connect(self._refresh_screen)
             document.changed.connect(self._refresh_header)
         self.conn.changed.connect(self._refresh_header)
+        self.conn.changed.connect(self._record_adapter_change)
+        self._record_adapter_change()
         self.console.btn_toggle_log.toggled.connect(self._set_console_visible)
         self.console.btn_hide.clicked.connect(lambda: self._set_console_visible(False))
         self.runner.operation_started.connect(self._on_operation_started)
@@ -359,12 +361,14 @@ class MainWindow(QMainWindow):
         self.menu_help = mb.addMenu("")
         self.act_guide = act(self.show_guide, QKeySequence.StandardKey.HelpContents)
         self.act_problem = act(self.report_problem)
+        self.act_open_logs = act(self.open_logs_folder)
         self.updates = UpdateChecker(self)
         self.act_updates = act(lambda: self.updates.check(manual=True))
         self.act_about = act(self.show_about)
         self.act_about.setMenuRole(QAction.MenuRole.AboutRole)
         self.menu_help.addAction(self.act_guide)
         self.menu_help.addAction(self.act_problem)
+        self.menu_help.addAction(self.act_open_logs)
         self.menu_help.addAction(self.act_updates)
         self.menu_help.addAction(self.act_about)
 
@@ -510,6 +514,7 @@ class MainWindow(QMainWindow):
         if target == "start" and any(doc.is_open for doc in self._documents.values()):
             target = "home"
         self._active_screen = target
+        session_log.record_event("UI", f"View -> {target}")
         self._sync_mode()
 
     def set_mode(self, mode: str) -> None:
@@ -529,6 +534,7 @@ class MainWindow(QMainWindow):
                 previous = self._last_workspace
                 self._active_screen = previous if previous and self._documents[previous].is_open else "start"
         self.modes.setCurrentWidget(self.terminal if term else self.splitter)
+        session_log.record_event("UI", f"Mode -> {'terminal' if term else self._active_screen}")
         self._sync_mode()
 
     def _sync_mode(self) -> None:
@@ -2057,6 +2063,24 @@ class MainWindow(QMainWindow):
                                       fbl_modulus=fbl_modulus, fbl_open=fbl_open, reporter=rep),
         )
 
+    def _record_adapter_change(self) -> None:
+        session_log.record_adapter(
+            interface=self.conn.interface,
+            port=self.conn.port,
+            title=self.conn.title,
+            out_dir=str(self.conn.out_dir),
+        )
+
+    def open_logs_folder(self) -> None:
+        """Open the current session's log folder (or the `_logs` directory) in the OS file manager."""
+        session_log.flush_active_session()
+        target = session_log.active_session_dir() or session_log.logs_root(self.conn.out_dir)
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+
     def report_problem(self) -> None:
         """Help menu: about the last failed operation, or everything since the last operation started."""
         since = self.runner.started_at or self._opened_at
@@ -2234,6 +2258,7 @@ class MainWindow(QMainWindow):
         self.menu_help.setTitle(tr("common.help"))
         self.act_guide.setText(tr("ui.main_window.bench_guide"))
         self.act_problem.setText(tr("common.report_problem"))
+        self.act_open_logs.setText(tr("ui.main_window.open_logs_folder"))
         self.act_updates.setText(tr("ui.main_window.check_updates"))
         self.act_about.setText(tr("ui.main_window.about_contitool"))
         self._refresh_header()

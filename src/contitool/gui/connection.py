@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid as _qt_valid
 
+from contitool import session_log
 from contitool.can import (
     SUPPORTED_CAN_INTERFACES,
     FoundAdapter,
@@ -507,17 +508,32 @@ class ConnectionDialog(Dialog):
         self._accept_driver()
         set_tone(self.lbl_check, "")
         self.lbl_check.setText(tr("ui.connection.checking_link_ecu"))
+        title = tr("ui.connection.link_check")
         self._check = OperationWorker(
-            tr("ui.connection.link_check"), lambda rep: can_identify(port, interface=iface, reporter=rep), self
+            title, lambda rep: can_identify(port, interface=iface, reporter=rep), self
         )
         self._check.setObjectName("link-check")
-        self._check.succeeded.connect(self._check_ok)
         started = time.time()
+        session_log.record_operation_start(title)
+
+        def ok(res: dict[str, Any]) -> None:
+            session_log.record_operation_end(
+                title, status="ok", elapsed_sec=max(0.0, time.time() - started)
+            )
+            self._check_ok(res)
 
         def failed(msg: str, tb: str) -> None:
-            self._check_failure = Failure(tr("ui.connection.link_check"), msg, tb, started)
+            session_log.record_operation_end(
+                title,
+                status="error",
+                summary=msg,
+                elapsed_sec=max(0.0, time.time() - started),
+                traceback_text=tb,
+            )
+            self._check_failure = Failure(title, msg, tb, started)
             self._check_done(msg, "err")
 
+        self._check.succeeded.connect(ok)
         self._check.failed.connect(failed)
         self._check.start()
         self._sync()

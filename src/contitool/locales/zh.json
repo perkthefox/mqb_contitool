@@ -8017,6 +8017,7 @@
     "ui.main_window.odis_would_not_flash_kind_onto_ecu": "\n\n⚠ ODIS 不会将此 {kind} 刷写到该控制单元，原因如下： ",
     "ui.main_window.open_dump_folder": "打开转储文件夹…",
     "ui.main_window.open_files": "打开文件…",
+    "ui.main_window.open_logs_folder": "打开会话日志文件夹",
     "ui.main_window.operation_progress": "正在执行操作",
     "ui.main_window.patched_codeflash_cflash_bin_bootloader_has_not": "CodeFlash（Cflash.bin）中修改过的引导程序尚未保存到磁盘，退出后更改将丢失。\n\n是否放弃保存并退出？",
     "ui.main_window.patched_codeflash_cflash_bin_bootloader_has_not_2": "CodeFlash（Cflash.bin）中修改过的引导程序尚未保存到磁盘，关闭后更改将丢失。\n\n是否放弃保存并关闭？",

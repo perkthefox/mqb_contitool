@@ -11,6 +11,7 @@ from typing import Any
 
 from PySide6.QtCore import QObject, QThread, Qt, Signal, Slot
 
+from contitool import session_log
 from contitool.can.diagnostics import can_failure_summary
 from contitool.i18n import tr
 from contitool.progress import (
@@ -145,6 +146,7 @@ class OperationRunner(QObject):
         self._on_success = on_success
         self._resolve_path = resolve_path
         self.started_at = time.time()
+        session_log.record_operation_start(title)
         self.busy_changed.emit(True)
         self.operation_started.emit(title)
 
@@ -175,21 +177,42 @@ class OperationRunner(QObject):
 
         self._cleanup_worker()
         self.was_cancelled = False
+        session_log.record_operation_end(
+            title,
+            status="ok",
+            summary=title,
+            elapsed_sec=max(0.0, time.time() - self.started_at),
+        )
         self.operation_finished.emit(True, title, target_path)
         if on_success is not None:
             on_success(res)
 
     @Slot(str)
     def _on_worker_cancel(self, msg: str) -> None:
+        title = self._active_title
         self._cleanup_worker()
         self.was_cancelled = True
+        session_log.record_operation_end(
+            title,
+            status="cancelled",
+            summary=msg,
+            elapsed_sec=max(0.0, time.time() - self.started_at),
+        )
         self.operation_finished.emit(False, msg, None)
 
     @Slot(str, str)
     def _on_worker_fail(self, msg: str, tb: str) -> None:
-        self.last_failure = Failure(self._active_title, msg, tb, self.started_at)
+        title = self._active_title
+        self.last_failure = Failure(title, msg, tb, self.started_at)
         self._cleanup_worker()
         self.was_cancelled = False
+        session_log.record_operation_end(
+            title,
+            status="error",
+            summary=msg,
+            elapsed_sec=max(0.0, time.time() - self.started_at),
+            traceback_text=tb,
+        )
         self.operation_finished.emit(False, msg, None)
 
     def _cleanup_worker(self) -> None:

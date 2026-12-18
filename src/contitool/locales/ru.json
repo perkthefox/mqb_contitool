@@ -8017,6 +8017,7 @@
     "ui.main_window.odis_would_not_flash_kind_onto_ecu": "\n\n⚠ ODIS не стал бы лить этот {kind} на этот блок: ",
     "ui.main_window.open_dump_folder": "Открыть папку с дампами…",
     "ui.main_window.open_files": "Открыть файлы…",
+    "ui.main_window.open_logs_folder": "Открыть папку логов сессии",
     "ui.main_window.operation_progress": "Операция выполняется",
     "ui.main_window.patched_codeflash_cflash_bin_bootloader_has_not": "Патч загрузчика в CodeFlash (Cflash.bin) ещё не сохранён на диск и будет потерян.\n\nВыйти без сохранения?",
     "ui.main_window.patched_codeflash_cflash_bin_bootloader_has_not_2": "Патч загрузчика в CodeFlash (Cflash.bin) ещё не сохранён на диск и будет потерян.\n\nЗакрыть без сохранения?",

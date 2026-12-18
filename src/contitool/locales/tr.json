@@ -8017,6 +8017,7 @@
     "ui.main_window.odis_would_not_flash_kind_onto_ecu": "\n\n⚠ ODIS bu {kind} dosyasını bu ECU'ya yüklemezdi: ",
     "ui.main_window.open_dump_folder": "Bellek dökümü klasörünü aç…",
     "ui.main_window.open_files": "Dosyaları aç…",
+    "ui.main_window.open_logs_folder": "Oturum günlükleri klasörünü aç",
     "ui.main_window.operation_progress": "İşlem sürüyor",
     "ui.main_window.patched_codeflash_cflash_bin_bootloader_has_not": "CodeFlash (Cflash.bin) içindeki önyükleyici yaması henüz diske kaydedilmedi ve kaybolacak.\n\nKaydetmeden çıkılsın mı?",
     "ui.main_window.patched_codeflash_cflash_bin_bootloader_has_not_2": "CodeFlash (Cflash.bin) içindeki önyükleyici yaması henüz diske kaydedilmedi ve kaybolacak.\n\nKaydetmeden kapatılsın mı?",

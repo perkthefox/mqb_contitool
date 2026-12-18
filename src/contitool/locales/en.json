@@ -8017,6 +8017,7 @@
     "ui.main_window.odis_would_not_flash_kind_onto_ecu": "\n\n⚠ ODIS would not flash this {kind} onto this ECU: ",
     "ui.main_window.open_dump_folder": "Open dump folder…",
     "ui.main_window.open_files": "Open files…",
+    "ui.main_window.open_logs_folder": "Open session logs folder",
     "ui.main_window.operation_progress": "Operation in progress",
     "ui.main_window.patched_codeflash_cflash_bin_bootloader_has_not": "The patched CodeFlash (Cflash.bin) bootloader has not been saved to disk and will be lost.\n\nQuit without saving?",
     "ui.main_window.patched_codeflash_cflash_bin_bootloader_has_not_2": "The patched CodeFlash (Cflash.bin) bootloader has not been saved to disk and will be lost.\n\nClose without saving?",

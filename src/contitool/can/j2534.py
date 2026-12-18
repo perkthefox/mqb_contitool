@@ -11,6 +11,7 @@ from collections.abc import Iterator
 import contextlib
 import ctypes
 import dataclasses
+from pathlib import Path
 import struct
 import sys
 import threading
@@ -21,6 +22,7 @@ import can
 
 from contitool.can.transport import positive_prefix
 from contitool.i18n import tr
+from contitool import session_log as _session_log
 
 PROTOCOL_CAN = 5
 PROTOCOL_ISO15765 = 6
@@ -174,6 +176,8 @@ def _bitness_message(dev: J2534Device) -> str:
 class J2534Bus(can.BusABC):
     """Raw CAN over a J2534 PassThru device. `channel` is the driver DLL path (or a device name, see resolve_device)."""
 
+    _contitool_native_trace = True
+
     def __init__(self, channel: str = "", bitrate: int = 500_000, *, dll: Any = None, **kwargs: Any) -> None:
         path = channel if dll is not None else resolve_device(channel or "")
         if dll is None:
@@ -199,7 +203,9 @@ class J2534Bus(can.BusABC):
                 self._dll.PassThruClose(self._dev.value)
             raise
         self.channel_info = f"J2534 {path}"
+        self._trace_tag = f"j2534:{Path(path).name or str(path) or 'default'}"
         super().__init__(channel=path, **kwargs)
+        _session_log.record_bus_event("bus_open", bus=self._trace_tag, extra={"bitrate": bitrate, "path": str(path)})
 
     def _connect_raw_can(self) -> None:
         # Both ID widths if the device can (the gateway's 0x17F00010 is 29-bit); our work needs only 11-bit
@@ -294,7 +300,16 @@ class J2534Bus(can.BusABC):
             if not self._pending:
                 self._read(0, _RX_BATCH)  # whatever is buffered, without waiting
             if self._pending or timeout == 0:
-                return (self._pending.popleft() if self._pending else None), False
+                msg = self._pending.popleft() if self._pending else None
+                if msg is not None:
+                    _session_log.record_can_frame(
+                        "rx",
+                        getattr(self, "_trace_tag", "j2534"),
+                        int(msg.arbitration_id),
+                        bool(msg.is_extended_id),
+                        bytes(msg.data),
+                    )
+                return msg, False
         # Slice waits to <=50 ms so a background keepalive TX never stalls on `_io_lock` inside vendor DLLs.
         deadline = (time.monotonic() + 1.0) if timeout is None else (time.monotonic() + max(0.001, timeout))
         while True:
@@ -306,7 +321,15 @@ class J2534Bus(can.BusABC):
                 if not self._pending:
                     self._read(slice_ms, 1)
                 if self._pending:
-                    return self._pending.popleft(), False
+                    msg = self._pending.popleft()
+                    _session_log.record_can_frame(
+                        "rx",
+                        getattr(self, "_trace_tag", "j2534"),
+                        int(msg.arbitration_id),
+                        bool(msg.is_extended_id),
+                        bytes(msg.data),
+                    )
+                    return msg, False
                 if slice_ms >= int(rem * 1000) and timeout is not None:
                     return None, False
 
@@ -324,9 +347,28 @@ class J2534Bus(can.BusABC):
         return n.value
 
     def send(self, msg: can.Message, timeout: float | None = None) -> None:
+        bus_tag = getattr(self, "_trace_tag", "j2534")
+        _session_log.record_can_frame(
+            "tx",
+            bus_tag,
+            int(msg.arbitration_id),
+            bool(msg.is_extended_id),
+            bytes(msg.data),
+        )
         out = PassThruMsg(PROTOCOL_CAN, 0, CAN_29BIT_ID if msg.is_extended_id else 0, 0, 4 + msg.dlc)
         out.Data[: 4 + msg.dlc] = list(msg.arbitration_id.to_bytes(4, "big") + bytes(msg.data))
-        self._write_count(self._chan.value, out, 1, 100 if timeout is None else int(timeout * 1000))
+        try:
+            self._write_count(self._chan.value, out, 1, 100 if timeout is None else int(timeout * 1000))
+        except BaseException as exc:
+            _session_log.record_bus_event(
+                "tx_err",
+                bus=bus_tag,
+                extra={
+                    "id": f"0x{int(msg.arbitration_id):08X}" if msg.is_extended_id else f"0x{int(msg.arbitration_id):03X}",
+                    "error": f"{type(exc).__name__}: {exc}",
+                },
+            )
+            raise
 
     def send_batch(self, msgs: list[can.Message], timeout: float | None = None) -> None:
         """Write a whole block of ConsecutiveFrames in one PassThruWriteMsgs call instead of one USB/TCP call each."""
@@ -338,6 +380,7 @@ class J2534Bus(can.BusABC):
         timeout_ms = 500 if timeout is None else max(100, int(timeout * 1000))
         idx = 0
         total = len(msgs)
+        bus_tag = getattr(self, "_trace_tag", "j2534")
         while idx < total:
             rem = total - idx
             arr = (PassThruMsg * rem)()
@@ -347,7 +390,24 @@ class J2534Bus(can.BusABC):
                 arr[i].TxFlags = CAN_29BIT_ID if msg.is_extended_id else 0
                 arr[i].DataSize = len(raw)
                 arr[i].Data[: len(raw)] = list(raw)
-            idx += self._write_count(self._chan.value, arr, rem, timeout_ms)
+            try:
+                written = self._write_count(self._chan.value, arr, rem, timeout_ms)
+            except BaseException as exc:
+                _session_log.record_bus_event(
+                    "tx_err",
+                    bus=bus_tag,
+                    extra={"batch_len": rem, "error": f"{type(exc).__name__}: {exc}"},
+                )
+                raise
+            for msg in msgs[idx : idx + written]:
+                _session_log.record_can_frame(
+                    "tx",
+                    bus_tag,
+                    int(msg.arbitration_id),
+                    bool(msg.is_extended_id),
+                    bytes(msg.data),
+                )
+            idx += written
 
     @contextlib.contextmanager
     def uds_session(self, tx_id: int = 0x710, rx_id: int = 0x77A) -> Iterator[bool]:
@@ -358,6 +418,11 @@ class J2534Bus(can.BusABC):
             else:
                 self.uds_refusal = (
                     f"ISO15765 channel already active for 0x{self._uds_tx_id:03X}/0x{self._uds_rx_id:03X}"
+                )
+                _session_log.record_bus_event(
+                    "uds_session_open",
+                    bus=getattr(self, "_trace_tag", "j2534"),
+                    extra={"tx_id": f"0x{tx_id:03X}", "rx_id": f"0x{rx_id:03X}", "active": False, "refusal": self.uds_refusal},
                 )
                 yield False
             return
@@ -408,11 +473,26 @@ class J2534Bus(can.BusABC):
             # Not sticky: a busy or rebooting ECU fails the probe too, and remembering that would condemn every
             # later flash in this process to the slow frame-by-frame path.
             self._connect_raw_can()
+            _session_log.record_bus_event(
+                "uds_session_open",
+                bus=getattr(self, "_trace_tag", "j2534"),
+                extra={"tx_id": f"0x{tx_id:03X}", "rx_id": f"0x{rx_id:03X}", "active": False, "refusal": self.uds_refusal},
+            )
             yield False
             return
+        _session_log.record_bus_event(
+            "uds_session_open",
+            bus=getattr(self, "_trace_tag", "j2534"),
+            extra={"tx_id": f"0x{tx_id:03X}", "rx_id": f"0x{rx_id:03X}", "active": True},
+        )
         try:
             yield True
         finally:
+            _session_log.record_bus_event(
+                "uds_session_close",
+                bus=getattr(self, "_trace_tag", "j2534"),
+                extra={"tx_id": f"0x{tx_id:03X}", "rx_id": f"0x{rx_id:03X}"},
+            )
             self.end_uds_session()
 
     def end_uds_session(self) -> None:
@@ -439,12 +519,20 @@ class J2534Bus(can.BusABC):
             raise ValueError("Empty UDS payload")
         if len(payload) > _ISO15765_MAX_PAYLOAD:
             raise ValueError(tr("can.j2534.uds_payload_too_large", size=len(payload)))
+        bus_tag = getattr(self, "_trace_tag", "j2534")
         req_sid, want = payload[0], positive_prefix(payload)
         self._drain_uds_rx()  # a late answer to an earlier request must not be read as the answer to this one
         raw_tx = self._uds_tx_id.to_bytes(4, "big") + payload
         out = PassThruMsg(PROTOCOL_ISO15765, 0, ISO15765_FRAME_PAD, 0, len(raw_tx))
         out.Data[: len(raw_tx)] = list(raw_tx)
-        self._write_count(self._uds_chan, out, 1, max(2000, int(timeout * 1000)))
+        _session_log.record_can_uds("uds_tx", bus_tag, self._uds_tx_id, payload, extended=self._uds_tx_id > 0x7FF)
+        try:
+            self._write_count(self._uds_chan, out, 1, max(2000, int(timeout * 1000)))
+        except BaseException as exc:
+            _session_log.record_can_uds_error(
+                bus_tag, self._uds_tx_id, f"{type(exc).__name__}: {exc}", extended=self._uds_tx_id > 0x7FF
+            )
+            raise
 
         # P2 bounds the wait for the first byte; after a `7F xx 78` the ECU gets P2* for the next one. Without
         # this a dead ECU held the caller for the whole operation timeout — 120 s for an erase.
@@ -457,12 +545,18 @@ class J2534Bus(can.BusABC):
             wait_end = deadline if assembling else slice_end
             if now >= wait_end:
                 if assembling:
-                    raise J2534ResponseTimeout(tr(
+                    exc_to = J2534ResponseTimeout(tr(
                         "can.j2534.assembly_timeout", timeout=f"{timeout:.3f}", rx_id=f"0x{self._uds_rx_id:03X}",
                     ))
+                    _session_log.record_can_uds_error(bus_tag, self._uds_tx_id, f"{type(exc_to).__name__}: {exc_to}")
+                    raise exc_to
                 if pending:
-                    raise J2534ResponseTimeout(tr("can.j2534.pending_timeout", rx_id=f"0x{self._uds_rx_id:03X}"))
-                raise TimeoutError(f"UDS response timeout ({timeout:.1f}s) for {payload[:8].hex()}")
+                    exc_to = J2534ResponseTimeout(tr("can.j2534.pending_timeout", rx_id=f"0x{self._uds_rx_id:03X}"))
+                    _session_log.record_can_uds_error(bus_tag, self._uds_tx_id, f"{type(exc_to).__name__}: {exc_to}")
+                    raise exc_to
+                exc_to = TimeoutError(f"UDS response timeout ({timeout:.1f}s) for {payload[:8].hex()}")
+                _session_log.record_can_uds_error(bus_tag, self._uds_tx_id, f"{type(exc_to).__name__}: {exc_to}")
+                raise exc_to
             # Ask for 1 message so PassThruReadMsgs returns immediately when a response arrives instead of
             # waiting out the full 250 ms slice trying to fill a 256-message batch.
             try:
@@ -471,6 +565,7 @@ class J2534Bus(can.BusABC):
                 if assembling or pending:
                     # Preserve the driver status and do not replay a request already being answered.
                     exc.delivery_uncertain = True
+                _session_log.record_can_uds_error(bus_tag, self._uds_tx_id, f"{type(exc).__name__}: {exc}")
                 raise
             for m in self._rx_buf[:received]:
                 if m.RxStatus & (TX_MSG_TYPE | TX_INDICATION) or m.DataSize < 4:
@@ -484,7 +579,11 @@ class J2534Bus(can.BusABC):
                         assembling = True
                     continue
                 if m.DataSize > 4 + _ISO15765_MAX_PAYLOAD:
-                    raise RuntimeError(tr("can.j2534.uds_payload_too_large", size=m.DataSize - 4))
+                    err = RuntimeError(tr("can.j2534.uds_payload_too_large", size=m.DataSize - 4))
+                    _session_log.record_can_uds_error(
+                        bus_tag, self._uds_tx_id, f"{type(err).__name__}: {err}", extended=self._uds_tx_id > 0x7FF
+                    )
+                    raise err
                 resp = bytes(m.Data[4 : m.DataSize])
                 if not resp:
                     continue
@@ -495,8 +594,12 @@ class J2534Bus(can.BusABC):
                     continue  # an answer to some earlier request (a 76 of the previous block, say)
                 if allow_pending and len(resp) >= 3 and resp[0] == 0x7F and resp[2] == 0x78:
                     pending = True
+                    _session_log.record_can_uds(
+                        "uds_pending", bus_tag, self._uds_rx_id, resp, extended=self._uds_rx_id > 0x7FF
+                    )
                     slice_end = min(deadline, time.monotonic() + _P2_STAR_WAIT)
                     continue
+                _session_log.record_can_uds("uds_rx", bus_tag, self._uds_rx_id, resp, extended=self._uds_rx_id > 0x7FF)
                 return resp
 
     def _drain_uds_rx(self) -> None:
@@ -513,6 +616,7 @@ class J2534Bus(can.BusABC):
     def shutdown(self) -> None:
         if self._is_shutdown:
             return
+        _session_log.record_bus_event("bus_close", bus=getattr(self, "_trace_tag", "j2534"))
         super().shutdown()
         with self._io_lock:
             try:

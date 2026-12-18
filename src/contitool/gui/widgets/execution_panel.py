@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from contitool import session_log
 from contitool.cli.formatting import format_bytes_human, format_eta
 from contitool.gui import icons, theme
 from contitool.gui.widgets.labels import PathLabel
@@ -440,8 +441,10 @@ class ExecutionPanel(QFrame):
     def note(self, message: str) -> None:
         """A standalone line not tied to a running operation."""
         now = time.time()
+        entry = LogEntry(level="info", message=message, timestamp=now)
+        session_log.record_log(entry)
         self._add_item(_Note(now, message))
-        self._on_log(LogEntry(level="info", message=message, timestamp=now))
+        self._on_log(entry)
 
     def clear_logs(self) -> None:
         self._items.clear()

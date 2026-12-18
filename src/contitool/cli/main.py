@@ -13,7 +13,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from contitool import __version__
+from contitool import __version__, session_log
 from contitool.can import (
     FPKE_DEFAULT_FRAME_DELAY,
     FPKE_NATIVE_INTERFACES,
@@ -4285,18 +4285,35 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd is None or args.cmd in ("gui", "wizard"):
         return cmd_gui(args)
-    try:
-        err_color = (not getattr(args, "no_color", False)) and sys.stderr.isatty() and ("NO_COLOR" not in os.environ)
-        print(format_startup_banner(Style(err_color)), file=sys.stderr)
-        return args.func(args)
-    except (ValueError, RuntimeError, OSError) as exc:
-        print(f"\n✗ {tr("common.error")}: {exc}", file=sys.stderr)
-        print(_issue_hint(), file=sys.stderr)
-        return 1
-    except Exception:  # noqa: BLE001 - an unexpected error: keep the traceback, point at the issue tracker
-        traceback.print_exc()
-        print(_issue_hint(), file=sys.stderr)
-        return 1
+    with session_log.session_scope(mode="cli", command=str(args.cmd), argv=raw_argv) as sess:
+        if getattr(args, "interface", None) or getattr(args, "port", None):
+            session_log.record_adapter(
+                interface=str(getattr(args, "interface", "") or ""),
+                port=str(getattr(args, "port", "") or ""),
+                out_dir=str(getattr(args, "output_dir", "") or ""),
+            )
+        try:
+            err_color = (not getattr(args, "no_color", False)) and sys.stderr.isatty() and ("NO_COLOR" not in os.environ)
+            print(format_startup_banner(Style(err_color)), file=sys.stderr)
+            rc = args.func(args)
+            if sess is not None and rc != 0:
+                sess.set_exit_reason(f"exit:{rc}")
+            session_log.record_event("CLI", f"Command '{args.cmd}' exited with code {rc}")
+            return rc
+        except (ValueError, RuntimeError, OSError) as exc:
+            session_log.record_exception("cli", type(exc), exc, exc.__traceback__)
+            if sess is not None:
+                sess.set_exit_reason(f"error:{type(exc).__name__}")
+            print(f"\n✗ {tr("common.error")}: {exc}", file=sys.stderr)
+            print(_issue_hint(), file=sys.stderr)
+            return 1
+        except Exception as exc:  # noqa: BLE001 - an unexpected error: keep the traceback, point at the issue tracker
+            session_log.record_exception("cli", type(exc), exc, exc.__traceback__)
+            if sess is not None:
+                sess.set_exit_reason(f"error:{type(exc).__name__}")
+            traceback.print_exc()
+            print(_issue_hint(), file=sys.stderr)
+            return 1
 
 
 def _issue_hint() -> str:

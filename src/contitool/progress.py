@@ -14,6 +14,7 @@ import threading
 import time
 from typing import Literal
 
+from contitool import session_log as _session_log
 from contitool.i18n import tr
 
 LogLevel = Literal["info", "success", "warning", "error", "step", "can"]
@@ -157,6 +158,7 @@ class OperationReporter:
 
     def log(self, message: str, *, level: LogLevel = "info") -> None:
         entry = LogEntry(timestamp=time.time(), level=level, message=message)
+        _session_log.record_log(entry)
         if self._on_log is not None:
             self._on_log(entry)
 

@@ -20,6 +20,7 @@ import zlib
 
 import can
 
+from contitool import session_log as _session_log
 from contitool.can.diagnostics import annotate_can_failure
 from contitool.can.hw_applets import (
     _Rh850Builder,
@@ -1483,6 +1484,32 @@ class FpkeCanLink:
                 if interface == "slcan":
                     _tune_slcan_bus(self.bus)
             self._timer_held = _acquire_win_timer()
+            self._attached_bus_trace = False
+            self._link_open_logged = False
+            if (
+                bus is not None
+                and _session_log.active_session() is not None
+                and not getattr(self.bus, "_contitool_native_trace", False)
+                and not getattr(self.bus, "_contitool_session_traced", False)
+            ):
+                _session_log.attach_bus_trace(
+                    self.bus,
+                    f"{interface or 'bus'}:{port or 'injected'}",
+                    emit_open=False,
+                )
+                self._attached_bus_trace = bool(getattr(self.bus, "_contitool_session_traced", False))
+            self._link_open_logged = True
+            _session_log.record_bus_event(
+                "link_open",
+                bus=getattr(self.bus, "_trace_tag", f"{interface}:{port}"),
+                extra={
+                    "link": type(self).__name__,
+                    "ecu_kind": self.ecu_kind,
+                    "via_gateway": self.via_gateway,
+                    "tx_id": f"0x{self.UDS_TX_ID:03X}",
+                    "rx_id": f"0x{self.UDS_RX_ID:03X}",
+                },
+            )
         except BaseException:
             self.close()
             raise
@@ -1520,6 +1547,21 @@ class FpkeCanLink:
         self._coil_attempt_uncertain = False
         self.stop_drive_simulation()
         self.stop_keepalive()
+        if getattr(self, "_link_open_logged", False) and not getattr(self, "_link_close_logged", False):
+            self._link_close_logged = True
+            _session_log.record_bus_event(
+                "link_close",
+                bus=getattr(getattr(self, "bus", None), "_trace_tag", f"{getattr(self, 'interface', '')}:{getattr(self, 'port', '')}"),
+                extra={
+                    "link": type(self).__name__,
+                    "ecu_kind": getattr(self, "ecu_kind", ""),
+                    "tx_frames": getattr(self, "tx_frames", 0),
+                    "rx_frames": getattr(self, "rx_frames", 0),
+                },
+            )
+        if getattr(self, "_attached_bus_trace", False) and getattr(self, "bus", None) is not None:
+            _session_log.detach_bus_trace(self.bus)
+            self._attached_bus_trace = False
         if getattr(self, "_timer_held", False):
             _release_win_timer()
             self._timer_held = False
@@ -1566,15 +1608,53 @@ class FpkeCanLink:
                         + "\n"
                     )
 
+    def _write_uds_jsonl(self, direction: str, arb_id: int, data: bytes, *, error: str = "") -> None:
+        """Write bounded hardware ISO-TP UDS trace lines directly to per-op `can.jsonl` without polluting `.can.log`."""
+        with self._log_lock:
+            if self._log_file is not None:
+                rec: dict[str, Any] = {
+                    "time": time.time(),
+                    "direction": direction,
+                    "id": f"0x{arb_id:03X}",
+                    "extended": False,
+                    "dlc": len(data),
+                    "data": data[:16].hex(),
+                }
+                if error:
+                    rec["error"] = error
+                self._log_file.write(json.dumps(rec) + "\n")
+
     @contextlib.contextmanager
     def suspend_rx_trace(self) -> Iterator[None]:
+        bus_tag = getattr(
+            getattr(self, "bus", None),
+            "_trace_tag",
+            f"{getattr(self, 'interface', '')}:{getattr(self, 'port', '')}",
+        )
         self._rx_trace_suspended += 1
+        _session_log.push_can_trace_suspend(reason="rx_stream", bus=bus_tag)
         try:
             yield
         finally:
             self._rx_trace_suspended -= 1
+            _session_log.pop_can_trace_suspend(bus=bus_tag)
 
     def write_stream_summary(self, address: int, expected: int, received: int, frames: int) -> None:
+        _session_log.record_bus_event(
+            "rx_stream_summary",
+            bus=getattr(
+                getattr(self, "bus", None),
+                "_trace_tag",
+                f"{getattr(self, 'interface', '')}:{getattr(self, 'port', '')}",
+            ),
+            extra={
+                "id": f"0x{self.STREAM_RX_ID:03X}",
+                "address": f"0x{address:08X}",
+                "expected_bytes": expected,
+                "received_bytes": received,
+                "frames": frames,
+            },
+        )
         with self._log_lock:
             if self._log_file is not None:
                 self._log_file.write(
@@ -2084,7 +2164,15 @@ class FpkeCanLink:
             with self.uds_session() as active:
                 if not active:
                     raise TimeoutError(f"UDS response timeout ({timeout:.1f}s) for {req[:8].hex()}")
-                resp = self.bus.request_uds(req, timeout=timeout, allow_pending=allow_pending)
+                self._write_uds_jsonl("uds_tx", self.UDS_TX_ID, req)
+                self.tx_frames += 1
+                try:
+                    resp = self.bus.request_uds(req, timeout=timeout, allow_pending=allow_pending)
+                except BaseException as exc:
+                    self._write_uds_jsonl("uds_err", self.UDS_TX_ID, req, error=f"{type(exc).__name__}: {exc}")
+                    raise
+                self._write_uds_jsonl("uds_rx", self.UDS_RX_ID, resp)
+                self.rx_frames += 1
                 return _checked_response(req_sid, resp, expected_sid, req=req)
         self.drain_rx(quick=True)
         self.send_uds(req)

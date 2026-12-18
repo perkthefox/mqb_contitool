@@ -1,5 +1,24 @@
 # Changelog / История изменений
 
+## 2.3.0-rc44 — 2026-12-18
+
+> [!IMPORTANT]
+> **RC44** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC44** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC43
+
+- **Принудительное постоянное логирование каждой сессии ContiTool (GUI и CLI), включая сырые CAN-трейсы (`contitool_runs/_logs/<сессия>/`).** Каждый запуск программы автоматически создаёт каталог сессии с файлами `session.log` (полный журнал операций, шагов, адаптера, переключений экранов, проверки связи, CAN-терминала, ошибок и traceback), `can_trace.jsonl` (асинхронная запись всех сырых CAN-кадров и полных аппаратных ISO-TP UDS-обменов по `D-PDU` / `J2534` / `CanHacker` / `slcan` / `gs_usb` / `socketcan`, включая `7F xx 78` и ошибки передачи, без задержек горячих CAN-потоков и с автоматической паузой на 200k-фреймовых потоках чтения и 1 мс окне ELV SPC560D) и `meta.json` (метаданные, счётчики и очищенный от ключей `argv`). Реализованы ротация логов (устойчивая к блокировкам файлов на Windows) и автоочистка старых сессий с защитой параллельно запущенных экземпляров.
+- **Быстрый доступ к логам и безопасная интеграция в «Отчёт о проблеме».** В меню **Справка** добавлен пункт **«Открыть папку логов сессии»** (переведён на RU / EN / TR / ZH). При формировании ZIP-отчёта активная сессия принудительно сбрасывается на диск; по умолчанию (без галочки «Приложить дампы памяти») в архив попадают только замаскированные `session.log` и `meta.json` (сырые `can_trace*.jsonl` исключаются наряду с `*.can.log`, чтобы не раскрывать ключи и hex-VIN, а при явном прикладывании дампов добавляются с вырезкой head/tail в пределах лимита GitHub).
+- **Исправлена запись аппаратного UDS в операционный `can.jsonl` для `17 FPK_E` / `17 Kombi` через `D-PDU` / `VNCI` / `J2534`.** Ранее ветка `_needs_hw_uds()` в `FpkeCanLink.request_uds` не логировала `uds_tx`/`uds_rx`, из-за чего операционный `can.jsonl` оставался пустым (0 байт); теперь заголовки `uds_tx`/`uds_rx`/`uds_err` пишутся напрямую в `can.jsonl` без засорения формата `.can.log`.
+
+### 🇬🇧 Changes since RC43
+
+- **Always-On Per-Session Logging for Every GUI & CLI Launch, Including Raw CAN Traces (`contitool_runs/_logs/<session>/`).** Every run now creates a dedicated session folder containing `session.log` (full program & operation journal, adapter changes, UI navigation, Connection Dialog link checks, CAN terminal summaries, errors, and tracebacks), `can_trace.jsonl` (asynchronous background capture of all raw CAN frames and full hardware ISO-TP UDS PDUs across `D-PDU`, `J2534`, `CanHacker`, `slcan`, `gs_usb`, and `socketcan` — including `7F xx 78` pending and TX/UDS errors — with lock-free suspension during high-rate 200k-frame memory streams and the 1 ms SPC560D ELV polling loop), and `meta.json` (session metadata, counters, and secret-scrubbed `argv`). Includes Windows-lock-resilient log rotation and automatic retention pruning that never touches live sessions of concurrent instances.
+- **Quick Log Access & Privacy-Preserving Problem Report Integration.** Added **Help → Open session logs folder** (localized in EN / RU / TR / ZH). `build_report_zip()` flushes the active session before archiving; default public reports (without dumps) include only redacted `session.log` and `meta.json` (excluding raw `can_trace*.jsonl` alongside `*.can.log` so vehicle keys and hex VINs never leak), while reports with dumps explicitly attached include bounded head/tail excerpts of `can_trace*.jsonl` within GitHub's attachment budget.
+- **Fixed Hardware ISO-TP UDS Logging in `17 FPK_E` / `17 Kombi` `can.jsonl` on `D-PDU` / `VNCI` / `J2534`.** `FpkeCanLink.request_uds()` previously left per-operation `can.jsonl` empty (0 bytes) on the `_needs_hw_uds()` path; bounded `uds_tx`/`uds_rx`/`uds_err` records are now written directly to `can.jsonl` without polluting the 8-byte `.can.log` frame history.
+
 ## 2.3.0-rc43 — 2026-12-18
 
 > [!IMPORTANT]

@@ -35,6 +35,7 @@ import can
 
 from contitool.can.transport import positive_prefix
 from contitool.i18n import tr
+from contitool import session_log as _session_log
 
 U32, S32, U8 = C.c_uint32, C.c_int32, C.c_uint8
 
@@ -395,6 +396,8 @@ def discover_dpdu() -> list[dict[str, str]]:
 class DPduBus(can.BusABC):
     """Raw CAN on CAN1 (OBD pins 6/14) of a VAS 6154 / VNCI. `channel` picks a D-PDU API by (part of) its name."""
 
+    _contitool_native_trace = True
+
     def __init__(self, channel: str = "", bitrate: int = 500_000, *, dll: Any = None, module_wait: float = 15.0,
                  **kwargs: Any) -> None:
         self.channel_key, self.bitrate = channel, bitrate  # what open_session matches a kept-open link against
@@ -478,6 +481,8 @@ class DPduBus(can.BusABC):
         # stack frame that outlives the primitive, and nothing guarantees this driver copies them all at the call
         self._cop_keep: dict[tuple[int, int], tuple] = {}
         self._vci_updated = False
+        self._trace_tag = f"dpdu:{channel or self.driver_version or 'default'}"
+        self._tx_echo_logged = 0
         reflashing = False
         max_attempts = 2
         attempt = 0
@@ -510,6 +515,16 @@ class DPduBus(can.BusABC):
         self._stop.clear()  # a first attempt that failed went through _teardown, which sets it
         self._rx_thread = threading.Thread(target=self._rx_loop, name="dpdu-rx", daemon=True)
         self._rx_thread.start()
+        _session_log.record_bus_event(
+            "bus_open",
+            bus=self._trace_tag,
+            extra={
+                "bitrate": bitrate,
+                "driver": self.driver_version,
+                "module": self.describe(),
+                "mode": "uds_only" if self.uds_only else ("nonraw" if self.nonraw else "raw"),
+            },
+        )
 
     def _open(self, bitrate: int, module_wait: float) -> None:
         """Take the first module that actually gives a raw CAN link.
@@ -694,6 +709,14 @@ class DPduBus(can.BusABC):
             while time.monotonic() < end:
                 self._drain_rx_links()
                 if self._pending:
+                    for m in list(self._pending):
+                        _session_log.record_can_frame(
+                            "rx",
+                            getattr(self, "_trace_tag", "dpdu"),
+                            int(m.arbitration_id),
+                            bool(m.is_extended_id),
+                            bytes(m.data),
+                        )
                     self._pending.clear()
                     return True
                 time.sleep(RX_POLL)
@@ -1037,7 +1060,16 @@ class DPduBus(can.BusABC):
             return False
         end = time.monotonic() + NONRAW_VERIFY_WAIT
         while time.monotonic() < end:
-            if any(m.arbitration_id == 0x77A for m in list(self._pending)):
+            snap = list(self._pending)
+            if any(m.arbitration_id == 0x77A for m in snap):
+                for m in snap:
+                    _session_log.record_can_frame(
+                        "rx",
+                        getattr(self, "_trace_tag", "dpdu"),
+                        int(m.arbitration_id),
+                        bool(m.is_extended_id),
+                        bytes(m.data),
+                    )
                 self._pending.clear()
                 return True
             time.sleep(RX_POLL)
@@ -1087,6 +1119,7 @@ class DPduBus(can.BusABC):
             _prime_modules.add(self._prime_key())
             self.spent = False
             self._refresh_last_module()
+            _session_log.record_bus_event("bus_mode_change", bus=getattr(self, "_trace_tag", "dpdu"), extra={"mode": "raw_primed"})
             return True
         self._pause_raw()
         try:
@@ -1099,6 +1132,7 @@ class DPduBus(can.BusABC):
                 self._rx_thread = threading.Thread(target=self._rx_loop, name="dpdu-rx", daemon=True)
                 self._rx_thread.start()
                 self._refresh_last_module()
+                _session_log.record_bus_event("bus_mode_change", bus=getattr(self, "_trace_tag", "dpdu"), extra={"mode": "nonraw"})
                 return True
         except can.CanError:
             pass
@@ -1110,6 +1144,7 @@ class DPduBus(can.BusABC):
             self.spent = False
             self._rx_error = None
             self._refresh_last_module()
+            _session_log.record_bus_event("bus_mode_change", bus=getattr(self, "_trace_tag", "dpdu"), extra={"mode": "uds_only"})
             return True
         self._close_uds_link()
         self._close_links()
@@ -1135,10 +1170,20 @@ class DPduBus(can.BusABC):
                     if self._uds_ids
                     else "hardware UDS link already active"
                 )
+                _session_log.record_bus_event(
+                    "uds_session_open",
+                    bus=getattr(self, "_trace_tag", "dpdu"),
+                    extra={"tx_id": f"0x{tx_id:03X}", "rx_id": f"0x{rx_id:03X}", "active": False, "refusal": self.uds_refusal},
+                )
                 yield False
                 return
             if not self.hmod:
                 self.uds_refusal = "no D-PDU module"
+                _session_log.record_bus_event(
+                    "uds_session_open",
+                    bus=getattr(self, "_trace_tag", "dpdu"),
+                    extra={"tx_id": f"0x{tx_id:03X}", "rx_id": f"0x{rx_id:03X}", "active": False, "refusal": self.uds_refusal},
+                )
                 yield False
                 return
             bus = self._object_id(OBJT_BUSTYPE, NONRAW_BUS)
@@ -1147,6 +1192,11 @@ class DPduBus(can.BusABC):
             missing = [n for n, v in ((NONRAW_BUS, bus), ("pin HI", hi), ("pin LOW", low)) if v is None]
             if missing or not protos:
                 self.uds_refusal = "driver lacks " + ", ".join(missing or [" / ".join(UDS_PROTOCOLS)])
+                _session_log.record_bus_event(
+                    "uds_session_open",
+                    bus=getattr(self, "_trace_tag", "dpdu"),
+                    extra={"tx_id": f"0x{tx_id:03X}", "rx_id": f"0x{rx_id:03X}", "active": False, "refusal": self.uds_refusal},
+                )
                 yield False
                 return
             prev_ids = self._uds_ids or (0x710, 0x77A)
@@ -1160,6 +1210,11 @@ class DPduBus(can.BusABC):
                 self._close_uds_link()
                 opened = False
             if not opened:
+                _session_log.record_bus_event(
+                    "uds_session_open",
+                    bus=getattr(self, "_trace_tag", "dpdu"),
+                    extra={"tx_id": f"0x{tx_id:03X}", "rx_id": f"0x{rx_id:03X}", "active": False, "refusal": self.uds_refusal},
+                )
                 try:
                     if not self._open_uds_link(bus, protos, hi, low, prev_ids[0], prev_ids[1], verify=False):
                         self.spent = True
@@ -1167,9 +1222,19 @@ class DPduBus(can.BusABC):
                     self.spent = True
                 yield False
                 return
+            _session_log.record_bus_event(
+                "uds_session_open",
+                bus=getattr(self, "_trace_tag", "dpdu"),
+                extra={"tx_id": f"0x{tx_id:03X}", "rx_id": f"0x{rx_id:03X}", "active": True},
+            )
             try:
                 yield True
             finally:
+                _session_log.record_bus_event(
+                    "uds_session_close",
+                    bus=getattr(self, "_trace_tag", "dpdu"),
+                    extra={"tx_id": f"0x{tx_id:03X}", "rx_id": f"0x{rx_id:03X}"},
+                )
                 self._close_uds_link()
                 try:
                     if not self._open_uds_link(bus, protos, hi, low, prev_ids[0], prev_ids[1], verify=False):
@@ -1179,6 +1244,11 @@ class DPduBus(can.BusABC):
             return
         if not self.hmod:
             self.uds_refusal = "no D-PDU module"
+            _session_log.record_bus_event(
+                "uds_session_open",
+                bus=getattr(self, "_trace_tag", "dpdu"),
+                extra={"tx_id": f"0x{tx_id:03X}", "rx_id": f"0x{rx_id:03X}", "active": False, "refusal": self.uds_refusal},
+            )
             yield False
             return
         bus = self._object_id(OBJT_BUSTYPE, NONRAW_BUS)
@@ -1187,6 +1257,11 @@ class DPduBus(can.BusABC):
         missing = [n for n, v in ((NONRAW_BUS, bus), ("pin HI", hi), ("pin LOW", low)) if v is None]
         if missing or not protos:
             self.uds_refusal = "driver lacks " + ", ".join(missing or [" / ".join(UDS_PROTOCOLS)])
+            _session_log.record_bus_event(
+                "uds_session_open",
+                bus=getattr(self, "_trace_tag", "dpdu"),
+                extra={"tx_id": f"0x{tx_id:03X}", "rx_id": f"0x{rx_id:03X}", "active": False, "refusal": self.uds_refusal},
+            )
             yield False
             return
         self._pause_raw()
@@ -1201,12 +1276,27 @@ class DPduBus(can.BusABC):
         if not opened:
             # One refusal is not proof the adapter can never do it — a busy or rebooting ECU fails the probe too,
             # and sticking would silently condemn every later flash in this process to the slow RawMode path.
+            _session_log.record_bus_event(
+                "uds_session_open",
+                bus=getattr(self, "_trace_tag", "dpdu"),
+                extra={"tx_id": f"0x{tx_id:03X}", "rx_id": f"0x{rx_id:03X}", "active": False, "refusal": self.uds_refusal},
+            )
             self._resume_raw()
             yield False
             return
+        _session_log.record_bus_event(
+            "uds_session_open",
+            bus=getattr(self, "_trace_tag", "dpdu"),
+            extra={"tx_id": f"0x{tx_id:03X}", "rx_id": f"0x{rx_id:03X}", "active": True},
+        )
         try:
             yield True
         finally:
+            _session_log.record_bus_event(
+                "uds_session_close",
+                bus=getattr(self, "_trace_tag", "dpdu"),
+                extra={"tx_id": f"0x{tx_id:03X}", "rx_id": f"0x{rx_id:03X}"},
+            )
             self.end_uds_session()
 
     def end_uds_session(self) -> None:
@@ -1255,13 +1345,22 @@ class DPduBus(can.BusABC):
             raise ValueError("Empty UDS payload")
         self._drain_uds_leftovers(hcll)
         response = _UdsResponse()
+        bus_tag = getattr(self, "_trace_tag", "dpdu")
+        tx_id, rx_id = self._uds_ids or (0x710, 0x77A)
+        _session_log.record_can_uds("uds_tx", bus_tag, tx_id, payload, extended=tx_id > 0x7FF)
         try:
-            return self._exchange_uds(hcll, payload, response, timeout, allow_pending)
+            resp = self._exchange_uds(hcll, payload, response, timeout, allow_pending)
+            _session_log.record_can_uds("uds_rx", bus_tag, rx_id, resp, extended=rx_id > 0x7FF)
+            return resp
         except (can.CanError, TimeoutError) as exc:
             # The transport may otherwise retry the same request on hardware
             # or send it again over software ISO-TP after reopening RawMode.
             if response.delivery_uncertain:
                 exc.delivery_uncertain = True
+            _session_log.record_can_uds_error(bus_tag, tx_id, f"{type(exc).__name__}: {exc}", extended=tx_id > 0x7FF)
+            raise
+        except Exception as exc:
+            _session_log.record_can_uds_error(bus_tag, tx_id, f"{type(exc).__name__}: {exc}", extended=tx_id > 0x7FF)
             raise
 
     def _exchange_uds(self, hcll: int, payload: bytes, response: _UdsResponse, timeout: float,
@@ -1319,6 +1418,14 @@ class DPduBus(can.BusABC):
                             continue
                         if allow_pending and len(raw) >= 3 and raw[0] == 0x7F and raw[1] == req_sid and raw[2] == 0x78:
                             response.pending = True
+                            pend_rx = (self._uds_ids or (0x710, 0x77A))[1]
+                            _session_log.record_can_uds(
+                                "uds_pending",
+                                getattr(self, "_trace_tag", "dpdu"),
+                                pend_rx,
+                                raw,
+                                extended=pend_rx > 0x7FF,
+                            )
                         else:
                             response.data = raw
                     elif ev.ItemType == IT_ERROR:
@@ -1719,6 +1826,26 @@ class DPduBus(can.BusABC):
             trace = self.echo_trace
             if trace is not None:
                 trace.append((time.time(), raw, flags))
+            # Only RawMode echoes carry the 4-byte CAN ID prefix; skip normal 8-byte TX echoes (already logged on send)
+            # and cap unsolicited/short echoes so a noisy VCI never starves the RX thread.
+            if (
+                rx_id is None
+                and _session_log.active_session() is not None
+                and len(raw) >= 4
+                and getattr(self, "_tx_echo_logged", 0) < 200
+            ):
+                echo_id = int.from_bytes(raw[:4], "big") & 0x1FFFFFFF
+                echo_data = raw[4:]
+                if len(echo_data) != 8:
+                    self._tx_echo_logged = getattr(self, "_tx_echo_logged", 0) + 1
+                    _session_log.record_can_frame(
+                        "tx_echo",
+                        getattr(self, "_trace_tag", "dpdu"),
+                        echo_id,
+                        len(flags) >= 3 and bool(flags[2] & 0x01),
+                        echo_data,
+                        flags=flags,
+                    )
             return  # the VCI's echo of a frame we sent
         # One result is one classic CAN frame. Fixed-ID results contain the
         # payload alone. RawMode adds the 4-byte big-endian arbitration ID.
@@ -1752,7 +1879,15 @@ class DPduBus(can.BusABC):
                 if self.spent or self._stop.is_set():
                     raise can.CanOperationError(tr("can.dpdu.d_pdu_link_no_longer_works"))
                 if self._pending:
-                    return self._pending.popleft(), False
+                    msg = self._pending.popleft()
+                    _session_log.record_can_frame(
+                        "rx",
+                        getattr(self, "_trace_tag", "dpdu"),
+                        int(msg.arbitration_id),
+                        bool(msg.is_extended_id),
+                        bytes(msg.data),
+                    )
+                    return msg, False
                 remaining = CALLBACK_WAIT if end is None else end - time.monotonic()
                 if remaining <= 0:
                     return None, False
@@ -1871,6 +2006,13 @@ class DPduBus(can.BusABC):
                         self._tx_in_flight[tx_link, hcop] = started_at
                         self._tx_poll_after = started_at + CALLBACK_WAIT
                         self._tx_cop_count += 1
+                        _session_log.record_can_frame(
+                            "tx",
+                            getattr(self, "_trace_tag", "dpdu"),
+                            int(msg.arbitration_id),
+                            bool(msg.is_extended_id),
+                            bytes(msg.data),
+                        )
                         return
                     saw_queue_full = True
                     self._tx_slow_streak = 0
@@ -1984,6 +2126,7 @@ class DPduBus(can.BusABC):
     def shutdown(self) -> None:
         if self._is_shutdown:
             return
+        _session_log.record_bus_event("bus_close", bus=getattr(self, "_trace_tag", "dpdu"))
         self.spent = True
         if not self._stop_receiver():
             # Keep the callback and all ctypes objects alive. A later close or

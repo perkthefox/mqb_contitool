@@ -12,6 +12,7 @@ from typing import Any
 
 from PySide6.QtCore import QThread, Signal
 
+from contitool import session_log
 from contitool.can import J533CanLink
 from contitool.can.transport import P2_STAR_WAIT
 from contitool.i18n import tr
@@ -159,10 +160,16 @@ class CanSession(QThread):
         try:
             link = J533CanLink(self._port, interface=self._interface, bitrate=self._bitrate, bus=self._bus)
         except Exception as exc:  # adapter missing, port busy, driver not installed…
-            self.closed.emit(str(exc) or type(exc).__name__)
+            err_msg = str(exc) or type(exc).__name__
+            session_log.record_event(
+                "TERM",
+                f"Connect failed ({self._interface} {self._port or '-'} @ {self._bitrate}): {err_msg}",
+            )
+            self.closed.emit(err_msg)
             return
         link.bus = _Tap(link.bus, self._record)
         self._t0 = time.monotonic()
+        session_log.record_event("TERM", f"Connected ({self._interface} {self._port or '-'} @ {self._bitrate})")
         self.opened.emit()
         error = ""
         try:
@@ -175,23 +182,41 @@ class CanSession(QThread):
                 try:
                     self._run_command(link, cmd)
                 except Exception as exc:  # one bad request must not end the session
-                    self._push("error", None, note=str(exc) or type(exc).__name__)
+                    err_msg = str(exc) or type(exc).__name__
+                    session_log.record_event("TERM", f"Command error: {err_msg}")
+                    self._push("error", None, note=err_msg)
         except Exception as exc:  # the bus itself failed (adapter unplugged)
             error = str(exc) or type(exc).__name__
+            session_log.record_event("TERM", f"Bus error: {error}")
         finally:
             link.close()
+            session_log.record_event("TERM", f"Disconnected{f' ({error})' if error else ''}")
         self.closed.emit(error)
+
+    @staticmethod
+    def _term_head_hex(payload: bytes) -> str:
+        """Keep only the service/DID header (<=3 B) in `session.log`; full raw bytes stay in `can_trace.jsonl`."""
+        head = payload[:3].hex(" ").upper()
+        return f"{head} …" if len(payload) > 3 else head
 
     def _run_command(self, link: J533CanLink, cmd: tuple[Any, ...]) -> None:
         if cmd[0] == "frame":
             import can
 
             _, arb_id, data, extended = cmd
+            session_log.record_event(
+                "TERM",
+                f"TX frame {'EXT ' if extended else ''}0x{arb_id:X} [{len(data)}]",
+            )
             link.bus.send(can.Message(arbitration_id=arb_id, data=data, is_extended_id=extended), timeout=1.0)
             return
 
         _, tx_id, rx_id, payload, timeout = cmd
         link.UDS_TX_ID, link.UDS_RX_ID = tx_id, rx_id
+        session_log.record_event(
+            "TERM",
+            f"UDS TX 0x{tx_id:X}->0x{rx_id:X} [{len(payload)}] {self._term_head_hex(payload)}",
+        )
         self._push("uds-req", tx_id, payload)
         retried_fallback = False
         while not self._stop.is_set():
@@ -212,7 +237,12 @@ class CanSession(QThread):
                     resp = link.bus.request_uds(payload, timeout=timeout, allow_pending=True)
                 else:
                     raise RuntimeError(tr("ui.can_session.d_pdu_adapter_works_only_over_uds"))
-                self._push("uds-resp", rx_id, resp, describe_uds(resp))
+                desc = describe_uds(resp)
+                session_log.record_event(
+                    "TERM",
+                    f"UDS RX 0x{rx_id:X} [{len(resp)}] {self._term_head_hex(resp)}{f' ({desc})' if desc else ''}",
+                )
+                self._push("uds-resp", rx_id, resp, desc)
                 return
             link.drain_rx()
             try:
@@ -247,5 +277,10 @@ class CanSession(QThread):
                 if len(resp) >= 3 and resp[0] == 0x7F and resp[2] == 0x78:
                     deadline = time.monotonic() + P2_STAR_WAIT  # a 7F xx 78 extends the wait by P2*
                     continue
-                self._push("uds-resp", rx_id, resp, describe_uds(resp))
+                desc = describe_uds(resp)
+                session_log.record_event(
+                    "TERM",
+                    f"UDS RX 0x{rx_id:X} [{len(resp)}] {self._term_head_hex(resp)}{f' ({desc})' if desc else ''}",
+                )
+                self._push("uds-resp", rx_id, resp, desc)
                 return

@@ -15,7 +15,7 @@ import urllib.parse
 import zipfile
 from pathlib import Path
 
-from contitool import __version__
+from contitool import __version__, session_log
 from contitool.i18n import get_lang, tr
 
 ISSUES_PAGE = "https://github.com/perkthefox/mqb_contitool/issues"
@@ -25,6 +25,7 @@ CAN_LOG_STREAM_LIMIT = 16 * 1024 * 1024  # files larger than this use bounded he
 CAN_LOG_TAIL_BYTES = 4 * 1024 * 1024  # tail window read for oversized can.jsonl logs
 DRIVER_LOG_BUDGET = 40 * 1024 * 1024  # uncompressed; the D-PDU driver rotates 8 MB files, a backup writes dozens
 DRIVER_LOG_TAIL = 8 * 1024 * 1024  # a single log bigger than this goes in as its tail, never whole
+SESSION_LOG_BUDGET = 12 * 1024 * 1024  # uncompressed cap for _logs/ session files so ZIP stays under GitHub's 25 MB limit
 DUMP_BUDGET = 40 * 1024 * 1024  # uncompressed *.bin of the operation when dumps go in: a few full sets at most
 GITHUB_ATTACH_LIMIT = 25 * 1024 * 1024  # what GitHub takes as one issue attachment
 URL_LIMIT = 7500  # characters of the whole URL, encoded: GitHub refuses a new-issue URL much over 8 KB
@@ -90,9 +91,9 @@ _JSON_HEX_SECRET = re.compile(
     re.IGNORECASE,
 )
 _LABELED_SECRET = re.compile(
-    r"(?<![A-Za-z0-9_])((?:(?:active_|new_)?IKA|(?:new_)?GFA(?:_working|_raw)?|K_ffb|K_?c|CS|K_?5|S0|S1|IDCODE|SL7_key|Sync[01]?|Slot [AB])(?:_hex)?"
+    r"(?<![A-Za-z0-9_])((?:(?:active_|new_)?IKA|(?:new_)?GFA(?:_working|_raw)?|K_ffb|K_?c|CS|K_?5|S0|S1|IDCODE|SL7_key|FD11(?:_key)?|Seed10|Sync[01]?|Slot [AB])(?:_hex)?"
     r"(?:[ \t]*\([^)\n]{1,24}\))?[ \t]*(?:[:=][ \t]*[\"']?|[ \t]+\(?|\()[ \t]*(?:0x)?)"
-    r"([0-9a-fA-F]{64}|[0-9a-fA-F]{32}|(?:[0-9a-fA-F]{2}[ :\-]){15}[0-9a-fA-F]{2})(?![0-9a-fA-F])",
+    r"((?:[0-9a-fA-F]{2}[ :\-]){31}[0-9a-fA-F]{2}|[0-9a-fA-F]{64}|(?:[0-9a-fA-F]{2}[ :\-]){15}[0-9a-fA-F]{2}|[0-9a-fA-F]{32}|(?:[0-9a-fA-F]{2}[ :\-]){9}[0-9a-fA-F]{2}|[0-9a-fA-F]{20})(?![0-9a-fA-F])",
     re.IGNORECASE,
 )
 
@@ -245,18 +246,22 @@ def session_files(out_dir: Path, since: float, *, with_dumps: bool = False) -> l
         candidates = list(out_dir.rglob("*"))
     except OSError:
         return []
-    skip = (".zip", ".pem") if with_dumps else (".bin", ".zip", ".pem")
+    skip = (".zip", ".pem", ".tmp") if with_dumps else (".bin", ".zip", ".pem", ".tmp")
     found: list[Path] = []
     for p in candidates:
         try:
             if p.is_symlink() or not p.is_file():
                 continue
-            if p.suffix.lower() in skip:
+            if p.name.startswith(".") or p.suffix.lower() in skip:
                 continue
             name_lc = p.name.lower()
+            is_raw_session_can_trace = name_lc == "can_trace.jsonl" or (
+                name_lc.startswith("can_trace.") and name_lc.endswith(".jsonl")
+            )
             if not with_dumps and (
                 p.suffix.lower() not in _SESSION_TEXT_TYPES
                 or name_lc in _SECRET_SESSION_FILENAMES
+                or is_raw_session_can_trace
                 or name_lc.endswith((".can.log", "_immo_passport.json", "_transfer_plan.json"))
                 or name_lc.startswith("[sync]_")
                 or name_lc == "mqb_dealer_sync.txt"
@@ -452,6 +457,7 @@ def build_report_zip(
     `dumps` (None = no dumps at all): the dumps loaded in the program, by name inside dumps/ — with them also the
     memory dumps the operation itself wrote (backups before a write, readbacks), up to DUMP_BUDGET."""
     dest.parent.mkdir(parents=True, exist_ok=True)
+    session_log.flush_active_session()
     readme = tr(
         "report.contitool_problem_report_issue_md_text_github",
         state=(tr("report.dumps_memory_dumps_loaded_program_sessions_also") if dumps is not None else ''),
@@ -471,21 +477,67 @@ def build_report_zip(
                 continue
             z.writestr(arc, raw_dump)
         budget = DUMP_BUDGET
-        for p in session_files(out_dir, failure.started, with_dumps=dumps is not None):
+        logs_budget = SESSION_LOG_BUDGET
+        session_entries: list[tuple[str, Path, bool]] = [
+            (
+                mask_ids("sessions/" + p.relative_to(out_dir).as_posix()),
+                p,
+                "_logs" in (part.lower() for part in p.relative_to(out_dir).parts),
+            )
+            for p in session_files(out_dir, failure.started, with_dumps=dumps is not None)
+        ]
+        active_sess_dir = session_log.active_session_dir()
+        if active_sess_dir is not None and active_sess_dir.is_dir():
+            in_out_dir = False
             try:
-                arc = mask_ids("sessions/" + p.relative_to(out_dir).as_posix())
+                in_out_dir = out_dir.is_dir() and active_sess_dir.resolve().is_relative_to(out_dir.resolve())
+            except OSError:
+                in_out_dir = False
+            if not in_out_dir:
+                seen_arcs = {arc for arc, _, _ in session_entries}
+                for p in session_files(active_sess_dir, failure.started, with_dumps=dumps is not None):
+                    arc = mask_ids(f"sessions/_logs/{active_sess_dir.name}/{p.relative_to(active_sess_dir).as_posix()}")
+                    if arc not in seen_arcs:
+                        session_entries.append((arc, p, True))
+                        seen_arcs.add(arc)
+
+        # Within `_logs/`, prioritize meta.json and active session.log / can_trace.jsonl before rotated segments.
+        def _entry_priority(item: tuple[str, Path, bool]) -> tuple[int, int, str]:
+            arc, p, in_logs = item
+            if not in_logs:
+                return (0, 0, arc)
+            nm = p.name.lower()
+            if nm == "meta.json":
+                rank = 0
+            elif nm == "session.log":
+                rank = 1
+            elif nm == "can_trace.jsonl":
+                rank = 2
+            else:
+                rank = 3
+            return (1, rank, arc)
+
+        for arc, p, in_logs in sorted(session_entries, key=_entry_priority):
+            try:
                 st_size = p.stat().st_size
                 if p.suffix.lower() == ".bin":
                     if st_size > budget:
                         continue
                     payload: str | bytes = p.read_bytes()
                     budget -= len(payload)
-                elif p.name.lower() == "can.jsonl":
+                elif p.suffix.lower() == ".jsonl":
                     payload = mask_ids(_can_log_excerpt(p))
+                elif p.suffix.lower() == ".log" and st_size > DRIVER_LOG_TAIL:
+                    with p.open("rb") as fh:
+                        fh.seek(-DRIVER_LOG_TAIL, os.SEEK_END)
+                        fh.readline()  # discard partial first line so split secrets cannot bypass masking
+                        raw_tail = fh.read()
+                    payload = mask_ids(raw_tail.decode("utf-8", errors="replace"))
                 elif st_size <= 20 * 1024 * 1024:
                     if p.suffix.lower() in _SESSION_TEXT_TYPES:
                         text = p.read_text(encoding="utf-8", errors="replace")
-                        if dumps is None and (
+                        is_session_journal = in_logs and p.suffix.lower() == ".log" and p.name.lower().startswith("session.")
+                        if dumps is None and not is_session_journal and (
                             ("Sync (32 B)" in text and "Sync0 (P7)" in text)
                             or ("S0 (16 B)" in text and "Slot A" in text)
                         ):
@@ -502,6 +554,11 @@ def build_report_zip(
                     continue
             except OSError:
                 continue
+            if in_logs:
+                payload_len = len(payload.encode("utf-8")) if isinstance(payload, str) else len(payload)
+                if payload_len > logs_budget:
+                    continue
+                logs_budget -= payload_len
             z.writestr(arc, payload)
         dirs = driver_log_dirs() if driver_dirs is None else driver_dirs
         # Only the driver this operation ran on: another one's logs mislead. A 2.0.1c report for a run on the

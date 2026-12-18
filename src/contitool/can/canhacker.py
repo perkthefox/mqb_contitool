@@ -34,6 +34,7 @@ import can
 import serial  # pyserial
 
 from contitool.i18n import tr
+from contitool import session_log as _session_log
 
 # --------------------------------------------------------------------------- #
 # Protocol constants
@@ -223,6 +224,8 @@ class CanHackerBus(can.BusABC):
     request/response packets by sequence number and enqueueing bus frames for `recv()`.
     """
 
+    _contitool_native_trace = True
+
     def __init__(
         self,
         channel: str = "",
@@ -252,6 +255,7 @@ class CanHackerBus(can.BusABC):
         self.last_device_error_seq: int | None = None
         self.resyncs = 0
         self._stop = threading.Event()
+        self._bus_opened = False
         self._reader: threading.Thread | None = None
         self._ts_last: int | None = None
         self._ts_wraps = 0
@@ -297,6 +301,13 @@ class CanHackerBus(can.BusABC):
         except BaseException:
             self.shutdown()
             raise
+        self._trace_tag = f"canhacker:{channel or 'default'}:ch{self.channel_no}"
+        self._bus_opened = True
+        _session_log.record_bus_event(
+            "bus_open",
+            bus=self._trace_tag,
+            extra={"bitrate": bitrate, "channel_no": self.channel_no, "open_channel": open_channel},
+        )
 
     # ---------------------------------------------------------------- low level
     def _sync(self, attempts: int = 5) -> None:
@@ -571,21 +582,48 @@ class CanHackerBus(can.BusABC):
 
     # ---------------------------------------------------------------- BusABC
     def send(self, msg: can.Message, timeout: float | None = None) -> None:
+        bus_tag = getattr(self, "_trace_tag", "canhacker")
+        _session_log.record_can_frame(
+            "tx",
+            bus_tag,
+            int(msg.arbitration_id),
+            bool(msg.is_extended_id),
+            bytes(msg.data),
+        )
         mflags = (MF_EXTID if msg.is_extended_id else 0) | (MF_RTR if msg.is_remote_frame else 0) | MF_BLOCK_TX
         raw_id = msg.arbitration_id & (0x1FFFFFFF if msg.is_extended_id else 0x7FF)
         payload = struct.pack("<IIII", mflags, 0, raw_id, len(msg.data)) + bytes(msg.data)
-        self._write_packet(CMD_MESSAGE, self._next_seq(), (self.channel_no & 0x07) << 13, payload, timeout)
+        try:
+            self._write_packet(CMD_MESSAGE, self._next_seq(), (self.channel_no & 0x07) << 13, payload, timeout)
+        except BaseException as exc:
+            _session_log.record_bus_event(
+                "tx_err",
+                bus=bus_tag,
+                extra={
+                    "id": f"0x{int(msg.arbitration_id):08X}" if msg.is_extended_id else f"0x{int(msg.arbitration_id):03X}",
+                    "error": f"{type(exc).__name__}: {exc}",
+                },
+            )
+            raise
 
     def send_batch(self, msgs: list[can.Message], timeout: float | None = None) -> None:
         """Send frames in wire-paced 16-frame USB-CDC sub-batches so `BS=0, STmin=0` blocks never overflow STM32 CAN TX."""
         self._check_io()
         if not msgs:
             return
+        bus_tag = getattr(self, "_trace_tag", "canhacker")
         max_sub = 16
         for start in range(0, len(msgs), max_sub):
             sub = msgs[start : start + max_sub]
             blobs: list[bytes] = []
             for msg in sub:
+                _session_log.record_can_frame(
+                    "tx",
+                    bus_tag,
+                    int(msg.arbitration_id),
+                    bool(msg.is_extended_id),
+                    bytes(msg.data),
+                )
                 mflags = (MF_EXTID if msg.is_extended_id else 0) | (MF_RTR if msg.is_remote_frame else 0) | MF_BLOCK_TX
                 raw_id = msg.arbitration_id & (0x1FFFFFFF if msg.is_extended_id else 0x7FF)
                 payload = struct.pack("<IIII", mflags, 0, raw_id, len(msg.data)) + bytes(msg.data)
@@ -594,7 +632,15 @@ class CanHackerBus(can.BusABC):
                     + struct.pack("<HH", (self.channel_no & 0x07) << 13, len(payload))
                     + payload
                 )
-            self._write_serial(b"".join(blobs), timeout)
+            try:
+                self._write_serial(b"".join(blobs), timeout)
+            except BaseException as exc:
+                _session_log.record_bus_event(
+                    "tx_err",
+                    bus=bus_tag,
+                    extra={"batch_len": len(sub), "error": f"{type(exc).__name__}: {exc}"},
+                )
+                raise
             if start + max_sub < len(msgs):
                 time.sleep(0.00028 * len(sub))
 
@@ -611,11 +657,21 @@ class CanHackerBus(can.BusABC):
         if self._io_failure is not None or self.dropped or self._stop.is_set():
             self._wake_receiver()  # hand the shutdown signal to another waiting receiver
             self._check_io()
+        if msg is not None:
+            _session_log.record_can_frame(
+                "rx",
+                getattr(self, "_trace_tag", "canhacker"),
+                int(msg.arbitration_id),
+                bool(msg.is_extended_id),
+                bytes(msg.data),
+            )
         return msg, False
 
     def shutdown(self) -> None:
         if self._stop.is_set():
             return
+        if getattr(self, "_bus_opened", True):
+            _session_log.record_bus_event("bus_close", bus=getattr(self, "_trace_tag", "canhacker"))
         if self._reader is not None and self._io_failure is None:
             with contextlib.suppress(CarBusError, can.CanError, OSError):
                 self._device_close()

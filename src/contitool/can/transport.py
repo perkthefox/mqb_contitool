@@ -20,6 +20,7 @@ from contitool.can.diagnostics import annotate_can_failure
 from contitool.can.payloads import LOADER_SYNC, build_loader_packet
 from contitool.i18n import tr
 from contitool.progress import NULL_REPORTER, OperationReporter
+from contitool import session_log as _session_log
 
 P2_STAR_WAIT = 6.0  # P2*server 5.0 s + 1 s for adapter latency
 # Handing one classic frame to the adapter: 0.25 ms on the wire at 500 kbit/s plus USB/TCP latency. A second is
@@ -174,7 +175,7 @@ def _validate_and_open_can_bus(kwargs: dict[str, Any]) -> Any:
     port_str = str(kwargs.get("channel") or "").strip()
     call_kwargs = _normalize_gs_usb_open_kwargs(kwargs) if interface == "gs_usb" else kwargs
     try:
-        return can.interface.Bus(**call_kwargs)
+        bus = can.interface.Bus(**call_kwargs)
     except (ModuleNotFoundError, ImportError) as exc:
         if interface == "gs_usb" or "usb" in str(exc).lower():
             raise RuntimeError(
@@ -193,6 +194,11 @@ def _validate_and_open_can_bus(kwargs: dict[str, Any]) -> Any:
                 tr("can.transport.interface_gs_usb_candlelight_requires_pyusb_libusb", exc=exc)
             ) from exc
         raise
+    return _session_log.attach_bus_trace(
+        bus,
+        f"{interface or 'can'}:{port_str or 'default'}",
+        extra={"bitrate": call_kwargs.get("bitrate")},
+    )
 
 
 def shutdown_owned_bus(bus: Any, interface: str) -> None:
@@ -538,6 +544,30 @@ class J533CanLink:
             self._echo_owner = self._log_file is not None and "echo_trace" in getattr(self.bus, "__dict__", {})
             if self._echo_owner:
                 self.bus.echo_trace = collections.deque(maxlen=ECHO_TRACE_QUEUE)
+            self._attached_bus_trace = False
+            self._link_open_logged = False
+            if (
+                bus is not None
+                and _session_log.active_session() is not None
+                and not getattr(self.bus, "_contitool_native_trace", False)
+                and not getattr(self.bus, "_contitool_session_traced", False)
+            ):
+                _session_log.attach_bus_trace(
+                    self.bus,
+                    f"{interface or 'bus'}:{port or 'injected'}",
+                    emit_open=False,
+                )
+                self._attached_bus_trace = bool(getattr(self.bus, "_contitool_session_traced", False))
+            self._link_open_logged = True
+            _session_log.record_bus_event(
+                "link_open",
+                bus=getattr(self.bus, "_trace_tag", f"{interface}:{port}"),
+                extra={
+                    "link": type(self).__name__,
+                    "tx_id": f"0x{self.UDS_TX_ID:03X}",
+                    "rx_id": f"0x{self.UDS_RX_ID:03X}",
+                },
+            )
         except BaseException:
             self.close()
             raise
@@ -577,6 +607,16 @@ class J533CanLink:
             )
 
     def close(self) -> None:
+        if getattr(self, "_link_open_logged", False) and not getattr(self, "_link_close_logged", False):
+            self._link_close_logged = True
+            _session_log.record_bus_event(
+                "link_close",
+                bus=getattr(getattr(self, "bus", None), "_trace_tag", f"{getattr(self, 'interface', '')}:{getattr(self, 'port', '')}"),
+                extra={"link": type(self).__name__, "tx_frames": getattr(self, "tx_frames", 0), "rx_frames": getattr(self, "rx_frames", 0)},
+            )
+        if getattr(self, "_attached_bus_trace", False) and getattr(self, "bus", None) is not None:
+            _session_log.detach_bus_trace(self.bus)
+            self._attached_bus_trace = False
         if getattr(self, "_echo_owner", False):
             try:
                 self._flush_echoes()
@@ -635,14 +675,36 @@ class J533CanLink:
     @contextlib.contextmanager
     def suspend_rx_trace(self) -> Iterator[None]:
         """Skip per-frame JSONL writes during 200k-frame memory streams so disk I/O / GIL never starves VCI RX (#28)."""
+        bus_tag = getattr(
+            getattr(self, "bus", None),
+            "_trace_tag",
+            f"{getattr(self, 'interface', '')}:{getattr(self, 'port', '')}",
+        )
         self._rx_trace_suspended += 1
+        _session_log.push_can_trace_suspend(reason="rx_stream", bus=bus_tag)
         try:
             yield
         finally:
             self._rx_trace_suspended -= 1
+            _session_log.pop_can_trace_suspend(bus=bus_tag)
 
     def write_stream_summary(self, address: int, expected: int, received: int, frames: int) -> None:
         """Record one compact summary line in `can.jsonl` for a streamed `0x6F1` memory burst."""
+        _session_log.record_bus_event(
+            "rx_stream_summary",
+            bus=getattr(
+                getattr(self, "bus", None),
+                "_trace_tag",
+                f"{getattr(self, 'interface', '')}:{getattr(self, 'port', '')}",
+            ),
+            extra={
+                "id": f"0x{self.LOADER_RX_ID:03X}",
+                "address": f"0x{address:08X}",
+                "expected_bytes": expected,
+                "received_bytes": received,
+                "frames": frames,
+            },
+        )
         if self._log_file is not None:
             self._log_file.write(
                 json.dumps(
