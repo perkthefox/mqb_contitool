@@ -146,13 +146,16 @@ def _initial_language() -> None:
     set_lang("ru")
 
 
-@pytest.fixture(autouse=True, scope="session")
-def _isolated_qsettings(tmp_path_factory: pytest.TempPathFactory) -> None:
-    """Keep GUI tests away from real ContiTool settings (recent folders, adapter, history)."""
+@pytest.fixture(autouse=True)
+def _isolated_qsettings(tmp_path: Path) -> None:
+    """Keep GUI tests away from real ContiTool settings and prevent QSettings leakage across tests."""
     from PySide6.QtCore import QSettings
 
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)
-    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path_factory.mktemp("qsettings")))
+    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path / "qsettings"))
+    s = QSettings()
+    s.clear()
+    s.sync()
 
 
 @pytest.fixture(autouse=True)

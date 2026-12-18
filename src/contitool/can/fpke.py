@@ -5908,6 +5908,9 @@ def fpke_start_relearn_existing_keys_mode3(
             diag_poll = _poll_after_coil_rejection(link, exc, reporter)
             if diag_poll.get("mode_family") == 3:
                 mode3_committed = True
+                with contextlib.suppress(RuntimeError):
+                    link._coil_progress = confirm_open(diag_poll, allowed_keys, first_registered=False)
+                    link._coil_attempt_uncertain = False
             coil_id = diag_poll.get("coil_key_id")
             tp_locked = bool(diag_poll.get("transponder_locked"))
             tp_known = bool(diag_poll.get("transponder_known"))

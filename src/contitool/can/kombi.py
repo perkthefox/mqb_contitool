@@ -2248,6 +2248,59 @@ def kombi_read_all_eel_in_session(
     return dflash_64k, eel_logical_bytes, meta
 
 
+# Engine-bonnet (hood) contact DID on the MQB BCM (09). The cluster can withhold the SL 7
+# SecurityAccess seed (27 03) while the bonnet is closed, causing a bonnet-closed Kombi read
+# to time out without an NRC. Not absolute: opening the bonnet latches the tamper-unlock for
+# the session. Measured live on 565920790F: open = 0xF1 (bit 0 = 1), closed = 0xF0 (bit 0 = 0).
+KOMBI_BCM_BONNET_DID = 0x1961
+_BCM_UDS_TX_ID = 0x70E
+_BCM_UDS_RX_ID = 0x778
+
+
+def _preflight_warn_bonnet_closed(link: Any, *, reporter: OperationReporter = NULL_REPORTER) -> None:
+    """Best-effort check of the BCM (09) engine-bonnet contact before an SL 7 read in-car (`via_gateway=True`).
+
+    Skipped on direct bench links (`via_gateway=False`, where no BCM is attached) and on hardware-bound
+    `uds_only` D-PDU channels (where mutating `UDS_TX_ID`/`UDS_RX_ID` does not retarget 09; in that case
+    `_read_ident_dids` during scan and the `27 03` timeout hint cover the advisory). No reply / NRC / any
+    error is ignored silently and link addressing is always restored.
+    """
+    if not getattr(link, "via_gateway", False) or getattr(link, "uds_only", False):
+        return
+    tx0 = getattr(link, "UDS_TX_ID", None)
+    rx0 = getattr(link, "UDS_RX_ID", None)
+    pad0 = getattr(link, "UDS_FC_PAD", None)
+    did_req = bytes([0x22, KOMBI_BCM_BONNET_DID >> 8, KOMBI_BCM_BONNET_DID & 0xFF])
+    try:
+        link.UDS_TX_ID = _BCM_UDS_TX_ID
+        link.UDS_RX_ID = _BCM_UDS_RX_ID
+        with contextlib.suppress(Exception):
+            link.UDS_FC_PAD = 0xAA
+        bonnet = b""
+        try:
+            bonnet = link.request_uds(did_req, 0x62, timeout=0.5)[3:]
+        except UdsNegativeResponse:
+            with contextlib.suppress(UdsNegativeResponse, TimeoutError, RuntimeError, OSError, ValueError):
+                link.request_uds(b"\x10\x03", 0x50, timeout=0.5)
+                bonnet = link.request_uds(did_req, 0x62, timeout=0.5)[3:]
+        except (TimeoutError, RuntimeError, OSError, ValueError):
+            pass
+        if bonnet and not (bonnet[0] & 0x01):
+            reporter.warning(tr("can.kombi.bonnet_contact_closed_preflight_advisory"))
+    except OperationCancelledError:
+        raise
+    except Exception:
+        pass
+    finally:
+        if tx0 is not None:
+            link.UDS_TX_ID = tx0
+        if rx0 is not None:
+            link.UDS_RX_ID = rx0
+        if pad0 is not None:
+            with contextlib.suppress(Exception):
+                link.UDS_FC_PAD = pad0
+
+
 def can_kombi_full_read(
     port: str,
     *,
@@ -2302,7 +2355,14 @@ def can_kombi_full_read(
                 total_steps,
                 tr("can.kombi.establishing_fd11_supplier_level_7_sl_7"),
             )
-            sl7_info = kombi_ensure_sl7(link, wake_seconds=wake_seconds, reporter=reporter)
+            _preflight_warn_bonnet_closed(link, reporter=reporter)
+            try:
+                sl7_info = kombi_ensure_sl7(link, wake_seconds=wake_seconds, reporter=reporter)
+            except TimeoutError as exc:
+                msg_low = str(exc).lower()
+                if via_gateway or "2703" in msg_low or "27 03" in msg_low:
+                    reporter.warning(tr("can.kombi.sl7_seed_timeout_bonnet_hint"))
+                raise
             if not ident:
                 sup = _check_kombi_link_support(link, reporter=reporter)
                 prof = _get_link_kombi_profile(link)
@@ -4838,17 +4898,47 @@ def _kombi_register_own_locked_0x9911_key_in_eel67(
                 # Firmware 0x00195408 (`22 02EE`) checks ONLY `K_c` (`CS`) + `LOCK`, NOT `Slot A / Slot B` (`0x070..0x07F`),
                 # whereas normal `KL.15` startup (`0x0019809E`) lights `SAFE` (WFS 0x12) unless BOTH `Slot A` and `Slot B`
                 # match `EEL 0x0068` `CRC_A` & `CRC_B`. Verify decrypted `Slot A/B` RAM before modifying `EEL 0x0067`!
+                # Firmware `0x001973D6` zeroes BOTH `(slot_a - 0x10, slot_b - 0x10)` and `(slot_a, slot_b)` at the start of
+                # every `Job 6` (`Mode 3`) / `Job 7` (`Mode 4/5`). Crucially, `Job 6` (`0x00196942` / `0x00196A4E` on SW 0310,
+                # `0x00178434` / `0x00178540` on SW 2220) decrypts transponder `Slot A/B` IN PLACE at `(slot_a - 0x10,
+                # slot_b - 0x10)` and leaves `(slot_a, slot_b)` zeroed, whereas `0x0019655A` (`Job 3/4/5/7`) writes plaintext
+                # into `(slot_a, slot_b)`. Neither pair is ever populated from `EEL 0x0069` (`0x0019A3E0`), so checking both
+                # pairs cryptographically proves live transponder Slot A/B sync with zero stale-RAM false positives.
+                slots_flag: int | None = None
                 if prof.get("immo_mode0_unlock_method") != "fde3_sl7_restore":
                     slots_flag = fpke_read_memory_0x23(link, int(prof["ram_slots_flag_addr"]), 1)[0]
                     if (slots_flag & 0x03) != 0x03:
                         raise OwnLockedKeyMissingSyncError(
                             tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25_cs_only_no_sync", coil_id=clean_id)
                         )
-                raw_slot_a = fpke_read_memory_0x23(link, int(prof["ram_slot_a_addr"]), 16)
-                raw_slot_b = fpke_read_memory_0x23(link, int(prof["ram_slot_b_addr"]), 16)
-                s0_ab, s1_ab = fpke_s0_s1_from_slots(raw_slot_a, raw_slot_b)
-                ver_ab = fpke_verify_s0_s1(s0_ab, s1_ab, exp_crc_a, exp_crc_b)
-                if not ver_ab["valid"]:
+                slot_a_addr = int(prof["ram_slot_a_addr"])
+                slot_b_addr = int(prof["ram_slot_b_addr"])
+                job_status = b""
+                with contextlib.suppress(Exception):
+                    job_status = fpke_read_memory_0x23(link, slot_a_addr + 0x30, 4, timeout=1.5)
+                job6_valid = False
+                std_valid = False
+                with contextlib.suppress(Exception):
+                    raw_j6_a = fpke_read_memory_0x23(link, slot_a_addr - 0x10, 16)
+                    raw_j6_b = fpke_read_memory_0x23(link, slot_b_addr - 0x10, 16)
+                    if len(raw_j6_a) == 16 and len(raw_j6_b) == 16:
+                        s0_j6, s1_j6 = fpke_s0_s1_from_slots(raw_j6_a, raw_j6_b)
+                        job6_valid = bool(fpke_verify_s0_s1(s0_j6, s1_j6, exp_crc_a, exp_crc_b)["valid"])
+                if not job6_valid:
+                    with contextlib.suppress(Exception):
+                        raw_slot_a = fpke_read_memory_0x23(link, slot_a_addr, 16)
+                        raw_slot_b = fpke_read_memory_0x23(link, slot_b_addr, 16)
+                        if len(raw_slot_a) == 16 and len(raw_slot_b) == 16:
+                            s0_ab, s1_ab = fpke_s0_s1_from_slots(raw_slot_a, raw_slot_b)
+                            std_valid = bool(fpke_verify_s0_s1(s0_ab, s1_ab, exp_crc_a, exp_crc_b)["valid"])
+                reporter.can_log(
+                    f"Kombi Mode 3 Slot A/B verify ({clean_id}): "
+                    f"slots_flag={f'0x{slots_flag:02X}' if slots_flag is not None else '—'}, "
+                    f"job_status@0x{slot_a_addr + 0x30:08X}={job_status.hex().upper() or '—'}, "
+                    f"job6_buf(0x{slot_a_addr - 0x10:08X}/0x{slot_b_addr - 0x10:08X})={job6_valid}, "
+                    f"std_buf(0x{slot_a_addr:08X}/0x{slot_b_addr:08X})={std_valid}"
+                )
+                if not (job6_valid or std_valid):
                     raise OwnLockedKeyMissingSyncError(
                         tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25_cs_only_no_sync", coil_id=clean_id)
                     )

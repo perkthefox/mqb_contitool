@@ -483,6 +483,20 @@ def _read_ident_dids(
         value = text.strip() if text and all(32 <= ord(ch) < 127 for ch in text) else raw.hex().upper()
         ident.append({"did": f"{did:04X}", "label_ru": ru, "label_en": en, "value": value})
         reporter.can_log(f"  {did:04X} {localized(ru, en)}: {value}")
+
+    # Best-effort engine-bonnet (hood) contact check on BCM (09, UDS rx 0x778).
+    # On MQB the cluster can withhold the SL 7 SecurityAccess seed (27 03) while the bonnet
+    # is closed, causing a Kombi DataFlash read to time out without an NRC. Opening the bonnet
+    # latches the tamper-unlock for the session, so this is an advisory hint, never a hard block.
+    # DID 0x1961 Bonnet_Contact_Switch (verified live on 565920790F): open = 0xF1 (bit 0 = 1),
+    # closed = 0xF0 (bit 0 = 0). No reply / NRC / any error -> ignore silently.
+    if getattr(link, "UDS_RX_ID", None) == 0x778:
+        from contitool.can.transport import UdsNegativeResponse
+
+        with contextlib.suppress(*LINK_ERRORS, UdsNegativeResponse):
+            bonnet = link.request_uds(b"\x22\x19\x61", 0x62, timeout=0.6)[3:]
+            if bonnet and not (bonnet[0] & 0x01):
+                reporter.warning(tr("can.ecus.bonnet_contact_closed_sl7_advisory"))
     return ident
 
 

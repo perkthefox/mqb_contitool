@@ -140,6 +140,7 @@ class ClusterLearningDialog(Dialog):
         self._progress: CoilProgress | None = None
         self._step_ready = False
         self._clean_learn_rejection = False
+        self._mode3_committed_on_error: CoilProgress | None = None
         self._allow_route_change = False
         self._own_task = False
         self._route_changed_during_task = False
@@ -211,7 +212,17 @@ class ClusterLearningDialog(Dialog):
         self._own_task = False
         clean_reject = self._clean_learn_rejection
         self._clean_learn_rejection = False
-        if not (clean_reject and self._progress is not None and self._progress.remaining > 0 and self._learning_route == self._route()):
+        committed_mode3 = self._mode3_committed_on_error
+        self._mode3_committed_on_error = None
+        if committed_mode3 is not None and not self._route_changed_during_task and self._task_route == self._route():
+            # Mode 3 (2E 02E1 01) already committed on the cluster even though Key #1 failed —
+            # preserve Mode 3 state so subsequent polls and 40 01 retries do not misclassify it as Mode 5.
+            self._active_coil_learn_mode = 3
+            self._progress = committed_mode3
+            self._learning_route = self._task_route
+            self._additive_preserved_keys = 0
+            self._step_ready = committed_mode3.remaining > 0
+        elif not (clean_reject and self._progress is not None and self._progress.remaining > 0 and self._learning_route == self._route()):
             self._step_ready = False
         self._set_status(message or tr("ui.dialog.cluster_learning.interrupted"), "warn" if self.runner.was_cancelled else "err")
         self._on_runner_busy(False)
@@ -526,6 +537,7 @@ class ClusterLearningDialog(Dialog):
                     res = fpke_coil_poll_transponder(lnk, reporter=rep)
                     if res.get("ok"):
                         lnk._coil_attempt_uncertain = False
+                        res["_link_learn_mode"] = getattr(lnk, "_active_coil_learn_mode", None)
                     return res
         else:
             params = self._prepare_link_params()
@@ -544,6 +556,7 @@ class ClusterLearningDialog(Dialog):
                 res = fpke_coil_poll_transponder(lnk, reporter=rep)
                 if res.get("ok"):
                     lnk._coil_attempt_uncertain = False
+                    res["_link_learn_mode"] = getattr(lnk, "_active_coil_learn_mode", None)
                     if res.get("mode_family") in (2, 3) and res.get("remaining_keys", 0) > 0:
                         with contextlib.suppress(RuntimeError):
                             lnk._coil_progress = checked_progress(res)
@@ -564,7 +577,11 @@ class ClusterLearningDialog(Dialog):
                     self._progress = polled
                     self._learning_route = self._route()
                     if self._active_coil_learn_mode is None:
-                        self._active_coil_learn_mode = 5 if mode_fam == 3 else 2
+                        link_mode = res.get("_link_learn_mode")
+                        if link_mode in (2, 3, 5):
+                            self._active_coil_learn_mode = int(link_mode)
+                        else:
+                            self._active_coil_learn_mode = 5 if mode_fam == 3 else 2
                     self._step_ready = True
                 elif mode_fam == 2 and polled is not None and polled.remaining == 0:
                     # Cluster is in normal mode (no active learning session): unlock Step 1 buttons.
@@ -750,16 +767,29 @@ class ClusterLearningDialog(Dialog):
                 return
             self._accept_progress(res, 3)
 
+        def _mode3_fn(lnk: Any, rep: Any) -> dict[str, Any]:
+            self._mode3_committed_on_error = None
+            try:
+                return fpke_start_relearn_existing_keys_mode3(
+                    lnk,
+                    kc_hex=self._kc_hex,
+                    allowed_keys=target_n,
+                    sl7_key=self._fd11_l7_hex or None,
+                    expected_fd11_id=self._fd11_id_hex or None,
+                    reporter=rep,
+                )
+            except Exception:
+                if (
+                    getattr(lnk, "_active_coil_learn_mode", None) == 3
+                    and getattr(lnk, "_coil_progress", None) is not None
+                    and getattr(lnk, "_coil_attempt_uncertain", True) is False
+                ):
+                    self._mode3_committed_on_error = lnk._coil_progress
+                raise
+
         self._run_l8_task(
             tr("ui.dialog.cluster_learning.opening_odis_mode3_relearn_session"),
-            lambda lnk, rep: fpke_start_relearn_existing_keys_mode3(
-                lnk,
-                kc_hex=self._kc_hex,
-                allowed_keys=target_n,
-                sl7_key=self._fd11_l7_hex or None,
-                expected_fd11_id=self._fd11_id_hex or None,
-                reporter=rep,
-            ),
+            _mode3_fn,
             done,
             needs_level8=False,
         )

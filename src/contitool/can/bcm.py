@@ -2613,6 +2613,15 @@ def can_bcm_write_keys(
     eff_gfa_input = new_gfa if _has_key_input(new_gfa) else restore_gfa
     new_gfa_bytes = _norm_key_16b(eff_gfa_input, "new_gfa") if _has_key_input(eff_gfa_input) else None
 
+    if new_ika_bytes is not None and (
+        new_ika_bytes == BCM_CP_AES_CHECK_PT
+        or (
+            new_ika_bytes in BCM_KNOWN_VIRGIN_IKAS
+            and (new_gfa_bytes is not None or cur_ika_bytes in BCM_KNOWN_VIRGIN_IKAS)
+        )
+    ):
+        raise ValueError(tr("can.bcm.refusing_virgin_ika_as_new_ika"))
+
     if new_ika_bytes is None and new_gfa_bytes is None:
         raise ValueError("At least one of new_ika or new_gfa must be specified for can_bcm_write_keys()")
 

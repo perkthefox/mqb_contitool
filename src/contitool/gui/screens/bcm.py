@@ -918,10 +918,11 @@ class BcmScreen(UnitScreen):
             "InlineBtn",
             slot=lambda: self.ed_write_new_ika.setText(self.ed_write_cur_ika.text().strip()),
         )
+        new_ika_trailing: tuple[Any, ...] = (btn_gen_ika,) if is_ika_virgin else (btn_gen_ika, btn_same_ika)
         c_new_ika, b_new_ika = field_box(
             tr("common.new_ika_did_0x00be_optional"),
             self.ed_write_new_ika,
-            trailing=(btn_gen_ika, btn_same_ika),
+            trailing=new_ika_trailing,
             tip=tr("ui.bcm.writing_2e_00be_erases_gfa_ff_16"),
         )
         self._bind_hex_validator(self.ed_write_new_ika, b_new_ika, 16, allow_empty=True)
@@ -2136,6 +2137,16 @@ class BcmScreen(UnitScreen):
                     self,
                     tr("common.invalid_new_ika"),
                     tr("ui.bcm.new_ika_did_0x00be_must_contain_exactly"),
+                )
+                return
+            from contitool.core.bcm import BCM_CP_AES_CHECK_PT, BCM_KNOWN_VIRGIN_IKAS
+
+            new_ika_bytes = bytes.fromhex(new_ika)
+            if new_ika_bytes in BCM_KNOWN_VIRGIN_IKAS or new_ika_bytes == BCM_CP_AES_CHECK_PT:
+                QMessageBox.warning(
+                    self,
+                    tr("common.invalid_new_ika"),
+                    tr("can.bcm.refusing_virgin_ika_as_new_ika"),
                 )
                 return
         else:
