@@ -728,7 +728,7 @@ Interpretation:
 | Are security EEL records readable? | Selected records denied with `7F 23 33` |
 | Does live programming SA2 work? | Not reached; entry/preconditions blocked |
 | What blocks prepared entry? | Explicit restriction `0x02`; exact meaning unresolved |
-| Is the physical MCU confirmed? | No |
+| Is the physical MCU confirmed? | Yes: `R7F701407`, subsequently confirmed in Step 21 |
 | Is there a complete RAM / DataFlash backup? | No; only three partial diagnostic records |
 | Is a reset needed now? | No reset is requested; original diagnostics/default session restored |
 
@@ -758,3 +758,340 @@ Interpretation:
 - No reset or power-cycle is requested now.
 - The partial records and raw traces remain private, and the next required
   evidence/tests are documented above.
+
+## Step 20 - Received ODIS export and PCB photos; resumed static analysis
+
+- User supplied the [ODIS HTML report](hw/Cod_Anp_17_s3_cluster_20261218T113718.html)
+  and four PCB photos in the [hardware evidence folder](hw/).
+- Also inspected the matching
+  [ODIS XML result log](hw/Cod_Anp_17_s3_cluster_20261218T113718.xml).
+- HEIC is not directly viewable by the analysis image tool. Used macOS `sips`
+  to make session-local JPEG previews, inspected them, and removed only those
+  temporary previews afterward. All original inputs are unchanged.
+- This resumed **file analysis only**. No CAN commands, reset, memory write,
+  coding change, or flashing operation was sent.
+- Input sizes/hashes and sanitized findings are recorded in
+  [ODIS/PCB results](bench-2026-12-18/14-odis-pcb.result.json).
+
+## Step 21 - Physical MCU positively identified
+
+- [MCU close-up](hw/IMG_2047.heic) clearly shows:
+  - **`R7F701407`**
+  - OEM marking **`A2C03036600`**
+- The [whole-board photo](hw/IMG_2045.heic) corroborates the same marking.
+  The adjacent ISSI component is separate from this MCU.
+- A public
+  [device SDK header](https://github.com/HidetoKimura/rh850_u2a_freertos/blob/b8843707240e2484be0639aaa2d79fdad27dae17/source/drivers/etnb0/r_dev_api.h#L226)
+  maps `R_DEV_R7F701407` to **`D1M1H_5M`**. It distinguishes this variant from
+  `R7F701402` / `D1L2`.
+- This replaces the earlier **unconfirmed MCU** finding. The exact device
+  variant is now known; generic family/ISA names are not a substitute for a
+  matching firmware layout.
+- The current software still selects fallback EEL lengths **5 / 43 / 16**
+  for records `0x0001 / 0x0030 / 0x0060`, versus the observed **88 / 44 / 16**.
+  It still uses staging `0xFEDD5508` and SL 7 address `0xFEDD5530`.
+- These facts do **not** validate replacement RAM offsets, authorize an
+  unrelated virtual-cockpit loader, or explain away the access denials.
+  No production profile or protocol sequence was changed.
+
+## Step 22 - ODIS report matches the target, but is not a live-state scan
+
+- Identification reports exactly:
+  - **`8V0920856`**
+  - **SW `2700`, HW `H21`**
+  - **EV_DashBoardVDDMQBAB / `009068`**
+- Its recorded operations are:
+  1. `001 Identification`
+  2. `006 Read coding`
+  3. `007 Read adaptation`
+- There is **no fault-memory operation, live measured-values operation, or
+  named programming-precondition result** in this export.
+- The companion XML has root `protocol`; it is an ODIS result log, not the
+  full ODX diagnostic definitions. No diagnostic request/response definition
+  elements were found.
+- The GFA/IKA and IMS download/login entries contain no actual exported key
+  or login/download data. They show empty/`[not initialized]` representations.
+  **This does not prove that the ECU's keys are erased or that it is virgin.**
+- Coding includes steering-column locking enabled, and
+  `Ignition_activ_e_vehicle`, `DigitalKey`, and `Two_keys` set to `no`.
+  These are **configuration fields**, not the live KL15 state, current key
+  recognition, or a count of adapted keys.
+- Therefore this report cannot yet assign a cluster-specific meaning to the
+  precondition restriction **`0x02`**.
+- The sanitized findings omit VIN, workstation/account identifiers, raw
+  coding, and sensitive byte streams. Keep the original ODIS exports private
+  if sharing the investigation externally.
+
+## Step 23 - Remaining useful input and safe next tests
+
+No additional MCU/PCB photos are needed for identification.
+
+The next useful ODIS export is for **control unit 17**, under the same bench
+setup used for the precondition test:
+
+1. **Read fault memory**, including DTC status; do not clear it.
+2. **Read live measured values** for:
+   - terminal 15 / ignition state;
+   - terminal 30 / supply voltage;
+   - vehicle speed and engine RPM, including missing/invalid signal status;
+   - immobilizer / start authorization and current key recognition;
+   - steering-column lock / authorization status, if available.
+3. If ODIS exposes the **known `0x0203` programming-precondition check** with
+   named conditions, capture that result/screen. The raw `02` alone is already
+   known; its decoded meaning is what is missing.
+4. Note whether a key reader with the cluster's matching key, an ELV, and/or
+   a gateway are actually connected on the bench. Coding flags do not prove
+   those devices are present.
+
+If a value is unavailable, record it as unavailable rather than substituting
+zero or assuming a successful state. Do not execute IMS download/login,
+adapt keys, change coding, clear faults, or flash the FRF for this check.
+
+- Hardware testing remains paused pending the relevant state/setup evidence.
+- No reset or power-cycle is requested by this static review.
+
+## Step 24 - Clarified the actual source-to-replacement goal
+
+- User explained that the `8V0920856` is a used replacement from another car.
+  The goal is to retain the original cluster's vehicle data, back it up, and
+  use ContiTool's donor-transfer function to migrate that data into the
+  replacement.
+- The additional ODIS data requested in Step 23 is unavailable. That
+  checklist is **not a prerequisite for continuing this investigation**.
+  No further ODIS scan or previous-car matching key is requested for the next
+  static comparison.
+- Asked only for the original/source cluster's identity and backup status.
+  User provided a
+  [complete source-backup ZIP](old_cluster_backup/2026-12-18_00-32-43_kombi_read.zip).
+- Work remains non-destructive. A transfer goal does not justify a blind
+  whole-image write or temporarily wiping the replacement without a
+  trustworthy backup and a verified restoration path.
+
+## Step 25 - Traced ContiTool's existing donor-transfer implementation
+
+- The [Kombi transfer core](../src/contitool/core/kombi.py#L2496) and
+  [GUI transfer action](../src/contitool/gui/cluster/actions/transfer.py#L141)
+  exist. They merge selected identity-data sections into an **actual
+  recipient DataFlash working image**.
+- This is **not a universal byte-for-byte firmware clone**. The transfer
+  intentionally preserves recipient part/software, dataset, coding, and
+  FD11 supplier keys. An original-cluster backup does not automatically
+  unlock the replacement's FD11 access.
+- The [legacy backup workflow](../src/contitool/can/kombi.py#L2251) obtains
+  FD11 supplier level 7 before reading protected EEL records. It does not
+  enter programming session `10 02` as its direct transfer prerequisite.
+  The earlier `0x0203 -> 02` remains an unresolved block on the experimental
+  programming alternative, not a reason to keep requesting unavailable
+  ODIS measurements before examining the standard transfer path.
+- Confirmed locally that `8V0920856 / 2700` still selects the generic
+  `0310` profile with staging `0xFEDD5508`, SL 7 address `0xFEDD5530`,
+  132 records, and a 9,533-byte logical image.
+- Existing offline transfer regression:
+  `QT_QPA_PLATFORM=offscreen ./.venv/bin/python -m pytest -q tests/test_kombi.py -k 'dflash_build_analyze_edit_and_transfer'`
+  -> **1 passed, 14 deselected**.
+  This validates the existing synthetic legacy transfer behavior, **not
+  end-to-end support for this replacement hardware**.
+- No production code or hardware protocol was changed.
+
+## Step 26 - Verified the original-cluster backup archive
+
+- REA inspected the ZIP as a static archive without executing its contents.
+  Inventory Evidence:
+  `ev_98a86da092fe754badfb755db8b124b9a8b41cdd07c28040ea6e7269cf238e99`.
+- ZIP SHA-256:
+  `7836df410f3dc9699179c562dbd7db1bd3ae2595cad6752034e01f7cd2c559fa`.
+  All ZIP member CRC checks passed.
+- There are **11 ZIP members: 10 files and one directory**. REA's 12-node
+  graph also includes the archive itself. The persisted-results validator
+  caught and corrected that counting distinction.
+- The original/source cluster is **`8V0920873L`, SW `0311`**,
+  `EV_DashBoardVDDMQBAB`.
+- There are **two snapshots**, not duplicate exact member paths:
+  - ZIP root: report timestamp `2026-12-18T03:30:28.585863+00:00`.
+  - Full session folder: report timestamp
+    `2026-12-18T03:35:13.695629+00:00`.
+- Both snapshots contain:
+  - `Dflash.bin`: **65,536 B**.
+  - `EelLogical.bin`: **9,533 B**, **132 records**.
+  - A report matching the actual DataFlash/logical SHA-256 values.
+  - Recorded supplier level **7**, personalized immobilizer data, and no
+    missing secret records according to the repository parser.
+- For both snapshots, logical EEL normalization exactly reproduces the
+  64-KiB container. FD11 level-6/7 key CRCs, access CRC, and all four checked
+  EEL CRC-16 values pass.
+- The full session folder additionally contains **3,145,728 B CodeFlash**
+  matching its report, plus an Immo passport matching the parsed binary.
+- The snapshots differ at EEL IDs
+  `0x0024 / 0x0063 / 0x006C / 0x0072 / 0x0074`.
+  However, their full Immo passports and FD11 level-6/7, IKA, and GFA keys
+  are identical. The only changed component-protection passport field is
+  `prng_0`.
+- Use the **later full session folder as the analysis reference**. Both
+  snapshots remain intact; they were not merged or edited.
+- Both historical reports state `flash_writes=false`. This review did not
+  perform a fresh source hardware readback or restoration test.
+- There is no `DflashPhysical.bin`. This is a consistent **ContiTool
+  CodeFlash + logical EEL backup**, not a raw physical DataFlash image for
+  blindly programming another MCU.
+- One local analysis formatter initially treated `crc16_checks` as a list.
+  Corrected it to the repository's dictionary schema; the complete checks
+  then passed. This was a script error, not a cluster error.
+- The raw source ZIP is already tracked by Git and contains vehicle
+  credentials and identifiers. **Do not publish it unredacted.** No file
+  was removed, untracked, or rewritten; the derived review omits those values.
+
+## Step 27 - Source backup is usable; replacement access/layout is still missing
+
+| Property | Original/source | Used replacement |
+| --- | --- | --- |
+| Part / SW | `8V0920873L / 0311` | `8V0920856 / 2700` |
+| Working DataFlash backup | Verified archive consistency | Not obtained |
+| Supplier level observed | 7 in saved read reports | 2 in our bench tests |
+| EEL `0x0001` length | 5 B | 88 B |
+| EEL `0x0030` length | 43 B | 44 B |
+| EEL `0x0060` length | 16 B | 16 B |
+| Physical MCU evidence | Not photographed/confirmed | `R7F701407 / D1M1H_5M` |
+| Native RAM access | Source read workflow succeeded | Tested reads: `7F 23 33` |
+
+- The source also reports `officially_supported=false`, despite having
+  completed a consistent read. Therefore **that flag alone is not the
+  diagnosis**. The actual replacement RAM denials and different record
+  lengths establish the missing access/layout support.
+- The three known replacement records do not establish a complete EEL
+  profile. Existing FPK_E tables use a different `0x0001` length as well;
+  matching the 44-byte coding length is not justification for swapping in
+  a generic FPK_E loader.
+- A working source backup is now available. The remaining work is a
+  firmware-specific replacement read/access method, its actual EEL layout,
+  and a verified write/restore path. Manufacturer identity alone does not
+  establish cross-cluster compatibility.
+- Do **not** write the original 3-MiB CodeFlash or its 64-KiB synthetic
+  DataFlash container wholesale into the replacement. Its MCU variant and
+  observed layout differ, and its complete backup is still missing.
+- No transfer candidate was fabricated from partial replacement records.
+  End-to-end cloning remains **unverified**.
+- The full sanitized review is in
+  [source-backup and transfer results](bench-2026-12-18/15-donor-transfer-support.result.json).
+
+## Step 28 - Next bounded live test, only when the replacement is bench-ready
+
+- No new source-cluster read or extra ODIS export is needed now.
+- Before any more CAN commands, confirm that **the used `8V0920856`** is
+  again on the isolated, stable-power bench with CANable, not installed in
+  the car and not confused with the original cluster.
+- Proposed next test: a bounded **read-only EEL header inventory** of
+  metadata records, including the previously untested `0x0066` identifier
+  header. This can distinguish more of the replacement's layout without
+  guessing RAM offsets.
+- Use identification, previously verified SA1, and short `0x23` reads only.
+  No SL 7 key guesses, `2E FDE3`, memory writes, resets, flashing, coding
+  changes, or clearing of faults.
+- This inventory would be **partial diagnostic evidence**, not a complete
+  backup or proof that cloning is ready.
+
+## Step 29 - Checked public MCU references without guessing a memory map
+
+- Searched public GitHub code for the exact `R7F701407` device marking
+  (first 10 results). The useful result was the already identified device
+  SDK classification; unrelated third-party pages were not treated as
+  memory-map evidence.
+- A DuckDuckGo lookup for `R7F701407 D1M1H RAM memory map` stopped at a
+  human-verification challenge. No bypass was attempted.
+- No authoritative RAM map was obtained in this pass. The SDK variant name
+  alone does not justify new RAM offsets or a generic RH850/FPK_E loader.
+- The bounded EEL metadata test in Step 28 avoids that assumption. It still
+  requires fresh confirmation that the replacement is on the isolated bench.
+
+## Step 30 - Ran the approved 13-header inventory on the replacement
+
+- User confirmed the replacement was on the isolated, stable **13.5 V**
+  bench, with CANable connected to this Mac, and approved the bounded test.
+- CANable was present and neither serial node had an open owner before
+  connecting. Verified **`8V0920856 / 2700`** before any authentication.
+- Entered `10 03`, then `10 4F`. One SA1 key exchange using the previously
+  verified `+0xB80B` algorithm was accepted. No guessed or SL 7 keys were sent.
+- Sent exactly **13** two-byte `23 44` EEL header requests:
+
+| EEL ID | Replacement header result |
+| --- | --- |
+| `0x0001` | 88 B |
+| `0x0002` | 132 B |
+| `0x0003` | 252 B |
+| `0x0030` | 44 B |
+| `0x0038` | 68 B |
+| `0x003E` | 196 B |
+| `0x0043` | 16 B |
+| `0x0045` | 96 B |
+| `0x0046` | 136 B |
+| `0x0060` | 16 B |
+| `0x0061` | 132 B |
+| `0x0062` | 132 B |
+| `0x0066` | `7F 23 33` |
+
+- **12 headers readable; one denied.** Even the header at the legacy
+  FD11-identifier location `0x0066` remains denied after accepted SA1.
+- The test took **2.495 seconds**. Restored default session with `10 01`;
+  identification afterward remained **`8V0920856 / 2700`**.
+- Closed the link. A subsequent ownership check found no open owner on
+  either serial node. No keepalive or other CAN process was left running.
+- Decoded the private raw TX trace to verify the actual requests, rather
+  than relying only on the script's declared scope:
+  - `0x10`: **3** requests (`03`, `4F`, `01`).
+  - `0x22`: **4** identification requests.
+  - `0x23`: **13**, each exactly the intended address and two-byte size.
+  - `0x27`: **2** requests (the verified SA1 exchange).
+  - All transmitted frames used **`0x714`**. No `0x11`, `0x2E`, `0x3D`,
+    download/flash, or generic FPK_E loader command was transmitted.
+- No new native RAM probe, memory-write command, reset, fault clear,
+  programming session, or timer-reset operation was performed.
+- [Header inventory results](bench-2026-12-18/16-target-eel-headers.result.json)
+  contain the sanitized outcomes. Matching raw traces remain ignored/private.
+
+## Step 31 - No bundled reference layout matches all observed headers
+
+Compared the 12 readable replacement headers with the actual original backup
+and the bundled reference tables:
+
+| Reference | Exact lengths matching the replacement |
+| --- | --- |
+| Actual `8V0920873L / 0311` source backup | 5 / 12 |
+| Kombi `0310` | 5 / 12 |
+| Kombi `2210` | 3 / 12 |
+| Kombi `2220` | 4 / 12 |
+| FPK_E `83A` | 9 / 12 |
+| FPK_E `1703` | 9 / 12 |
+| FPK_E `4192` | 9 / 12 |
+
+- The replacement is **closer to the FPK_E record layouts than to the
+  selected legacy Kombi layout**, but no reference matches all 12.
+- The FPK_E mismatches are `0x0001`, `0x0038`, and `0x003E`.
+  This is partial format evidence, **not proof of FPK_E loader/CPU/access
+  compatibility**.
+- No existing table, RAM offset, checksum, loader, or backend was changed
+  based on these partial matches.
+- [Layout comparison and raw-trace validation](bench-2026-12-18/17-eel-layout-comparison.result.json)
+  records the exact comparisons and scope checks.
+
+## Step 32 - Current cloning status and what must happen before writing
+
+- **Original/source backup:** consistent, personalized, and available.
+  No additional original-cluster read or ODIS scan is needed now.
+- **Replacement transport/basic access:** CAN, ISO-TP, identification, SA1,
+  and ordinary EEL reads work. This is not a blanket inability to communicate
+  with the replacement.
+- **Replacement protected access:** still unresolved. The earlier RAM
+  denials and the current `0x0066` header denial prevent a trustworthy complete
+  replacement backup through the current route.
+- **Replacement format:** differs from the source and has no exact bundled
+  reference profile. A blind copy of the original firmware/DataFlash is not
+  an implementation of safe donor transfer for this MCU.
+- To finish the requested transfer, ContiTool needs a verified
+  **`R7F701407 / SW 2700` access/read path**, its complete record layout,
+  format-aware migration preserving replacement hardware-specific data, and
+  a verified write/restoration procedure.
+- No complete replacement backup, transfer candidate, or end-to-end clone
+  was produced. **Cloning is not ready yet.**
+- No further live test or reset is requested at this point. The default
+  session and unchanged identification were verified, and the adapter was
+  released. Do not flash the source image or use the FRF as a casual
+  troubleshooting experiment while the replacement access/layout is unverified.

@@ -55,6 +55,7 @@ from contitool.core.fpke import (
 from contitool.core.kombi import (
     EEL_KOMBI_0310_IDS,
     EEL_KOMBI_2220_IDS,
+    EEL_KOMBI_2700_IDS,
     KOMBI_0312_RAM_SL7_KEY_ADDR,
     KOMBI_0312_RAM_STAGING_ADDR,
     KOMBI_2210_RAM_STAGING_ADDR,
@@ -63,6 +64,8 @@ from contitool.core.kombi import (
     KOMBI_2220_RAM_SL7_KEY_ADDR,
     KOMBI_2220_SA1_DELTA,
     KOMBI_2220_WR_PRIVILEGED_EEL_IDS,
+    KOMBI_2700_CFLASH_SIZE,
+    KOMBI_2700_DFLASH_BASE_ADDR,
     KOMBI_ALIGN4_EEL_IDS,
     KOMBI_CFLASH_ADDR,
     KOMBI_CFLASH_SIZE,
@@ -71,6 +74,7 @@ from contitool.core.kombi import (
     KOMBI_DFLASH_SYNTH_SIZE,
     KOMBI_EEL_2210_LOGICAL_SIZE,
     KOMBI_EEL_2220_LOGICAL_SIZE,
+    KOMBI_EEL_2700_LOGICAL_SIZE,
     KOMBI_EEL_IMMO_MODE_VADDR,
     KOMBI_EEL_LOGICAL_SIZE,
     KOMBI_EEL_VIRTUAL_BASE,
@@ -90,6 +94,7 @@ from contitool.core.kombi import (
     KOMBI_RAM_STAGING_ADDR,
     KOMBI_REQUIRED_SL,
     KOMBI_RETAIN_ODO_DPOOL_ADDR,
+    KOMBI_RH850_WR_PRIVILEGED_EEL_IDS,
     KOMBI_SA1_DELTA,
     KOMBI_SA1_LOCKOUT_RESET_DELTA,
     KOMBI_UDS_RX_ID,
@@ -209,6 +214,11 @@ _KOMBI_PRESERVED_RUNTIME_KEYS: tuple[str, ...] = (
     "secdata_derived",
     "eel_ids",
     "eel_logical_size",
+    "is_rh850",
+    "sa1_ram_locked",
+    "cflash_size",
+    "dflash_base_addr",
+    "eel_desc_addr",
     "nvm_block_immo",
     "nvm_block_delta",
     "immo_mode0_unlock_method",
@@ -1147,6 +1157,55 @@ def kombi_extract_sl7_key(
                 return k16_pre, meta_pre
         return None
 
+    # On RH850 Kombi VDD (e.g. 8V0 920 856 SW 2700/2800), RD_tbl0 rejects all native RAM reads in 10 4F + SA1.
+    # Probe SA1 RAM readability BEFORE issuing a dummy 2E FD 11 04 proof so we never arm a 10-minute FD11 lockout.
+    if prof.get("sa1_ram_locked"):
+        try:
+            _unlock_sa1(allow_session_reset=False, clear_delay_timer=True)
+        except OperationCancelledError:
+            raise
+        except Exception:
+            pass
+        else:
+            locked_probes = 0
+            readable_probe = False
+            for probe_addr in (
+                int(prof.get("ram_eel_phys_table_addr", 0xFEDA0E70)),
+                0xFEDC0000,
+                0xFEDE0000,
+            ):
+                try:
+                    fpke_read_memory_0x23(link, probe_addr, 4, timeout=1.0)
+                    readable_probe = True
+                    break
+                except OperationCancelledError:
+                    raise
+                except UdsNegativeResponse as exc:
+                    if exc.sid == 0x23 and exc.nrc == 0x33:
+                        locked_probes += 1
+                except Exception:
+                    pass
+            if not readable_probe and locked_probes == 3:
+                saved_hit = _has_saved_kombi_reports() and _authenticate_fd11_from_saved_sessions(
+                    link, reporter=reporter
+                )
+                if saved_hit:
+                    fd11_id_s, saved_key_s, src_path_s = saved_hit
+                    return saved_key_s, {
+                        "staging_addr": "SAVED_SESSION_CACHE",
+                        "key_hex": saved_key_s.hex(),
+                        "crc32_le": f"0x{zlib.crc32(saved_key_s) & 0xFFFFFFFF:08X}",
+                        "crc32_valid": True,
+                        "fd11_identifier": fd11_id_s,
+                        "saved_key_source": src_path_s,
+                    }
+                with contextlib.suppress(Exception):
+                    link.request_uds(b"\x10\x01", 0x50, timeout=1.0)
+                unit_label = _kombi_unit_label(link, prof)
+                raise RuntimeError(
+                    tr("can.kombi.cluster_firmware_unit_rejects_uds_0x23_ram", unit=unit_label)
+                )
+
     # On SW 2220 (8V0 920 860 E), check 0xFEDD2480 in 10 4F + SA1 first in case EEL 0x0063 is already staged in RAM
     timer_already_ready = False
     if prof["sw_profile"] == "2220":
@@ -1439,6 +1498,27 @@ def _extract_sl7_key_from_dflash(dflash_bytes: bytes | None) -> tuple[bytes | No
                 if raw is not None:
                     return raw, fd11_id
     return None, None
+
+
+def _has_saved_kombi_reports() -> bool:
+    """Return True if at least one saved `kombi_report.json` / `kombi_write_report.json` exists in `contitool_runs`."""
+    try:
+        from contitool.storage import runs_root
+
+        cand_roots = [
+            runs_root(),
+            Path.home() / "Documents" / "ContiTool" / "contitool_runs",
+            Path.cwd() / "contitool_runs",
+        ]
+    except Exception:
+        cand_roots = [Path.home() / "Documents" / "ContiTool" / "contitool_runs", Path.cwd() / "contitool_runs"]
+    for root in cand_roots:
+        with contextlib.suppress(OSError):
+            if root.is_dir():
+                for pat in ("**/kombi_report.json", "**/kombi_write_report.json"):
+                    if next(root.glob(pat), None) is not None:
+                        return True
+    return False
 
 
 def _find_saved_kombi_sl7_key_for_fd11_id(fd11_id_hex: str) -> tuple[bytes, str] | None:
@@ -1851,9 +1931,22 @@ def _discover_live_kombi_eel_layout(
     desc_table_addr = int.from_bytes(fe30[3:7], "big")
     n_blocks = int.from_bytes(fe30[7:9], "big")
     phys_table_addr = int.from_bytes(fe30[15:19], "big")
-    valid_phys = 0xFEDC0000 <= phys_table_addr <= 0xFEDFFFFF
-    if not (64 <= n_blocks <= 200 and 0x00008000 <= desc_table_addr <= 0x002F0000):
+    valid_v850_phys = 0xFEDC0000 <= phys_table_addr <= 0xFEDFFFFF
+    valid_rh850_phys = 0xFED80000 <= phys_table_addr < 0xFEDC0000
+    if not (64 <= n_blocks <= 240 and 0x00008000 <= desc_table_addr <= 0x004F0000):
         return
+    if valid_rh850_phys:
+        prof["is_rh850"] = True
+        prof["auto_discovered_ram"] = True
+        prof["ram_eel_phys_table_addr"] = phys_table_addr
+        prof["eel_desc_addr"] = desc_table_addr
+        prof["cflash_size"] = KOMBI_2700_CFLASH_SIZE
+        prof["dflash_base_addr"] = KOMBI_2700_DFLASH_BASE_ADDR
+        prof["wr_privileged_eel_ids"] = KOMBI_RH850_WR_PRIVILEGED_EEL_IDS
+        if n_blocks == len(EEL_KOMBI_2700_IDS) and len(prof.get("eel_ids") or {}) != n_blocks:
+            prof["eel_ids"] = dict(EEL_KOMBI_2700_IDS)
+            prof["eel_logical_size"] = KOMBI_EEL_2700_LOGICAL_SIZE
+        _save_discovered_kombi_layout(link, prof)
     try:
         raw_desc = _read_chunked_0x23(link, desc_table_addr, n_blocks * 4, chunk_size=256)
     except Exception:
@@ -1871,9 +1964,11 @@ def _discover_live_kombi_eel_layout(
         changed = live_ids != cur_ids
         prof["eel_ids"] = live_ids
         prof["eel_logical_size"] = sum(live_ids.values())
-        if valid_phys:
+        if valid_v850_phys:
             prof["ram_eel_phys_table_addr"] = phys_table_addr
             prof.update(kombi_derive_secdata_addresses(phys_table_addr, live_ids))
+        elif valid_rh850_phys:
+            prof["ram_eel_phys_table_addr"] = phys_table_addr
         _save_discovered_kombi_layout(link, prof)
         if changed:
             reporter.can_log(
@@ -2046,14 +2141,63 @@ def kombi_read_all_eel_in_session(
         }
 
     relocated_staging = False
+    rh850_df_cache: bytes | None = None
+    if prof.get("is_rh850"):
+        dflash_base_rh = int(prof.get("dflash_base_addr", KOMBI_2700_DFLASH_BASE_ADDR))
+        with contextlib.suppress(Exception):
+            probe16 = fpke_read_memory_0x23(link, dflash_base_rh, 16, timeout=1.5)
+            if len(probe16) == 16:
+                rh_buf = bytearray(probe16)
+                rem_sz = KOMBI_DFLASH_SYNTH_SIZE - 16
+                for idx_rh, sz_rh in enumerate(partition_chunks(rem_sz, 500)):
+                    reporter.check_cancelled()
+                    addr_rh = dflash_base_rh + 16 + idx_rh * 500
+                    rh_buf.extend(fpke_read_memory_0x23(link, addr_rh, sz_rh, timeout=3.0))
+                    if idx_rh % 24 == 0 and idx_rh > 0:
+                        with contextlib.suppress(Exception):
+                            link.request_uds(b"\x3e\x00", 0x7E, timeout=1.0)
+                if len(rh_buf) == KOMBI_DFLASH_SYNTH_SIZE and is_kombi_dflash(bytes(rh_buf)):
+                    rh850_df_cache = bytes(rh_buf)
+
     for name, cmd, sz, eid, eoff in KOMBI_FD11_STAGED_SUBBLOCKS:
         reporter.check_cancelled()
+        if rh850_df_cache is not None:
+            lay_rh = kombi_eel_layout(rh850_df_cache)
+            with contextlib.suppress(Exception):
+                rec_rh, _ = eel_read_record_any(lay_rh, rh850_df_cache, eid)
+                if len(rec_rh) >= eoff + sz:
+                    staged_rh = bytes(rec_rh[eoff : eoff + sz])
+                    pl_rh = staged_rh[:-4]
+                    cs_rh = int.from_bytes(staged_rh[-4:], "little")
+                    cc_rh = zlib.crc32(pl_rh) & 0xFFFFFFFF
+                    subblocks_meta[name] = {
+                        "cmd": cmd.hex(),
+                        "eel_id": f"0x{eid:04X}",
+                        "offset": f"0x{eoff:02X}",
+                        "size": sz,
+                        "payload_hex": pl_rh.hex(),
+                        "crc32_le": f"0x{cs_rh:08X}",
+                        "crc32_ok": cs_rh == cc_rh,
+                    }
+                    if eid == 0x0063:
+                        eel_0063[eoff : eoff + sz] = staged_rh
+                    elif eid == 0x0064 and eoff + sz <= len(eel_0064):
+                        eel_0064[eoff : eoff + sz] = staged_rh
+                    continue
         with contextlib.suppress(UdsNegativeResponse, Exception):
             link.request_uds(cmd, 0x6E, timeout=2.0)
-        staged = fpke_read_memory_0x23(link, staging_addr, sz, timeout=2.0)
-        payload = staged[:-4]
-        crc_stored = int.from_bytes(staged[-4:], "little")
-        crc_calc = zlib.crc32(payload) & 0xFFFFFFFF
+        staged = b""
+        try:
+            staged = fpke_read_memory_0x23(link, staging_addr, sz, timeout=2.0)
+            payload = staged[:-4]
+            crc_stored = int.from_bytes(staged[-4:], "little")
+            crc_calc = zlib.crc32(payload) & 0xFFFFFFFF
+        except Exception:
+            if not prof.get("is_rh850"):
+                raise
+            payload = b"\xff" * (sz - 4)
+            crc_stored = 0xFFFFFFFF
+            crc_calc = 0
         if crc_stored != crc_calc and not relocated_staging and sz == 20:
             relocated_staging = True
             for cand_stg in KOMBI_KNOWN_STAGING_ADDRS:
@@ -2074,19 +2218,41 @@ def kombi_read_all_eel_in_session(
                         prof["auto_discovered_ram"] = True
                         _save_discovered_kombi_layout(link, prof)
                         break
-        subblocks_meta[name] = {
-            "cmd": cmd.hex(),
-            "eel_id": f"0x{eid:04X}",
-            "offset": f"0x{eoff:02X}",
-            "size": sz,
-            "payload_hex": payload.hex(),
-            "crc32_le": f"0x{crc_stored:08X}",
-            "crc32_ok": crc_stored == crc_calc,
-        }
-        if eid == 0x0063:
-            eel_0063[eoff : eoff + sz] = staged
-        elif eid == 0x0064 and eoff + sz <= len(eel_0064):
-            eel_0064[eoff : eoff + sz] = staged
+            if crc_stored != crc_calc and prof.get("is_rh850"):
+                # Scan R7F701407 NvM .bss region (0xFEDA1000..0xFEDC0000) for staged 20B CRC-valid subblock
+                for base_rh_s in range(0xFEDA1000, 0xFEDC0000, 480):
+                    with contextlib.suppress(Exception):
+                        seg_rh = fpke_read_memory_0x23(link, base_rh_s, 500, timeout=1.2)
+                        for pos_rh in range(0, len(seg_rh) - 19, 4):
+                            ok_rh, _, c_st_rh, _ = _is_valid_kombi_sl7_record(seg_rh[pos_rh : pos_rh + 20])
+                            if ok_rh:
+                                cand_stg_rh = base_rh_s + pos_rh
+                                staged = bytes(seg_rh[pos_rh : pos_rh + 20])
+                                payload = staged[:-4]
+                                crc_stored = c_st_rh
+                                crc_calc = c_st_rh
+                                staging_addr = cand_stg_rh
+                                prof["ram_staging_addr"] = cand_stg_rh
+                                prof["ram_sl7_key_addr"] = cand_stg_rh + 0x28
+                                prof["auto_discovered_ram"] = True
+                                _save_discovered_kombi_layout(link, prof)
+                                break
+                    if crc_stored == crc_calc:
+                        break
+        if len(staged) == sz:
+            subblocks_meta[name] = {
+                "cmd": cmd.hex(),
+                "eel_id": f"0x{eid:04X}",
+                "offset": f"0x{eoff:02X}",
+                "size": sz,
+                "payload_hex": payload.hex(),
+                "crc32_le": f"0x{crc_stored:08X}",
+                "crc32_ok": crc_stored == crc_calc,
+            }
+            if eid == 0x0063:
+                eel_0063[eoff : eoff + sz] = staged
+            elif eid == 0x0064 and eoff + sz <= len(eel_0064):
+                eel_0064[eoff : eoff + sz] = staged
 
     if eel_ids[0x0064] > 0x2A:
         tail_sz = eel_ids[0x0064] - 0x2A
@@ -2140,24 +2306,32 @@ def kombi_read_all_eel_in_session(
                     payload = _read_chunked_0x23(link, vaddr2, eel_size - 2, chunk_size=128)
                     raw_rec = struct.pack("<H", eel_size) + payload
                 except Exception as exc2:
-                    if eel_id not in KOMBI_NVM_STAGED_EEL_MAP:
-                        raise
-                    # On SW 2220 / SW 4270 / SW 0570 (when immo_mode != 0), RD_tbl0[12..13] blocks direct 0xEF006500..0xEF006FFF reads at SL 7;
-                    # reload NvM block (0x4A..0x54 + nvm_block_delta) via 2E FD 3A into the staging buffer and read via 0x23!
-                    if "nvm_block_delta" not in prof:
-                        _discover_kombi_nvm_block_delta(link, prof, reporter=reporter)
-                    nvm_blk = _kombi_nvm_block_for_eel(prof, eel_id)
-                    nvm_len = _kombi_staged_eel_payload_len(eel_id, eel_ids)
-                    kombi_nvm_reload_block(link, nvm_blk, strict=True)
-                    staged_payload = _read_chunked_0x23(link, staging_addr, nvm_len, chunk_size=128)
-                    padded_payload = bytes(staged_payload).ljust(eel_size - 2, b"\xff")[: eel_size - 2]
-                    raw_rec = struct.pack("<H", eel_size) + padded_payload
-                    staged_eel_ids.add(eel_id)
-                    if (
-                        (isinstance(exc0, UdsNegativeResponse) and exc0.sid == 0x23 and exc0.nrc == 0x33)
-                        or (isinstance(exc2, UdsNegativeResponse) and exc2.sid == 0x23 and exc2.nrc == 0x33)
-                    ):
-                        staged_nrc33_seen = True
+                    if rh850_df_cache is not None:
+                        lay_rh_fb = kombi_eel_layout(rh850_df_cache)
+                        try:
+                            rec_fb, _ = eel_read_record_any(lay_rh_fb, rh850_df_cache, eel_id)
+                            raw_rec = (struct.pack("<H", eel_size) + bytes(rec_fb[2:])).ljust(eel_size, b"\xff")[:eel_size]
+                        except KeyError:
+                            raw_rec = struct.pack("<H", eel_size) + (b"\xff" * (eel_size - 2))
+                    else:
+                        if eel_id not in KOMBI_NVM_STAGED_EEL_MAP:
+                            raise
+                        # On SW 2220 / SW 4270 / SW 0570 (when immo_mode != 0), RD_tbl0[12..13] blocks direct 0xEF006500..0xEF006FFF reads at SL 7;
+                        # reload NvM block (0x4A..0x54 + nvm_block_delta) via 2E FD 3A into the staging buffer and read via 0x23!
+                        if "nvm_block_delta" not in prof:
+                            _discover_kombi_nvm_block_delta(link, prof, reporter=reporter)
+                        nvm_blk = _kombi_nvm_block_for_eel(prof, eel_id)
+                        nvm_len = _kombi_staged_eel_payload_len(eel_id, eel_ids)
+                        kombi_nvm_reload_block(link, nvm_blk, strict=True)
+                        staged_payload = _read_chunked_0x23(link, staging_addr, nvm_len, chunk_size=128)
+                        padded_payload = bytes(staged_payload).ljust(eel_size - 2, b"\xff")[: eel_size - 2]
+                        raw_rec = struct.pack("<H", eel_size) + padded_payload
+                        staged_eel_ids.add(eel_id)
+                        if (
+                            (isinstance(exc0, UdsNegativeResponse) and exc0.sid == 0x23 and exc0.nrc == 0x33)
+                            or (isinstance(exc2, UdsNegativeResponse) and exc2.sid == 0x23 and exc2.nrc == 0x33)
+                        ):
+                            staged_nrc33_seen = True
 
         records[eel_id] = raw_rec
         logical_concat.extend(raw_rec)
@@ -2220,7 +2394,7 @@ def kombi_read_all_eel_in_session(
             )
 
     eel_logical_bytes = bytes(logical_concat)
-    dflash_64k = build_kombi_eel_dflash(records, eel_ids=eel_ids)
+    dflash_64k = rh850_df_cache if rh850_df_cache is not None else build_kombi_eel_dflash(records, eel_ids=eel_ids)
     meta: dict[str, Any] = {
         "mode": "eel_sl7_0x23_and_phys_32k" if physical_dflash_bytes is not None else "eel_sl7_0x23",
         "protocol": (
@@ -2259,6 +2433,8 @@ def can_kombi_full_read(
     include_cflash: bool | None = None,
     read_physical_dflash: bool = False,
     cflash_bytes: bytes | None = None,
+    sl7_key: bytes | str | None = None,
+    dflash_for_sl7: bytes | Path | None = None,
     ident: list[dict[str, str]] | None = None,
     keep_open: bool = False,
     via_gateway: bool = False,
@@ -2267,11 +2443,21 @@ def can_kombi_full_read(
     bus: Any | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
-    """Complete single-session keyless read of Continental V850E2 `17 Kombi VDD` (`5NA 920 740 B` `SW 0310` / `8V0 920 860 E` `SW 2220`)."""
+    """Complete single-session read of Continental `17 Kombi VDD` (`V850E2` keyless or `RH850` with `SL 7` key)."""
     from contitool.can.workflows import default_session_dir
 
     if include_cflash is not None:
         read_cflash = bool(include_cflash)
+    eff_sl7_key = _normalize_sl7_key_bytes(sl7_key)
+    eff_fd11_id: str | None = None
+    if eff_sl7_key is None and dflash_for_sl7 is not None:
+        with contextlib.suppress(Exception):
+            raw_hint = (
+                Path(dflash_for_sl7).read_bytes()
+                if isinstance(dflash_for_sl7, (str, Path))
+                else bytes(dflash_for_sl7)
+            )
+            eff_sl7_key, eff_fd11_id = _extract_sl7_key_from_dflash(raw_hint)
     out_dir = session_dir or default_session_dir(out_root, "kombi_read")
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -2302,7 +2488,13 @@ def can_kombi_full_read(
                 total_steps,
                 tr("can.kombi.establishing_fd11_supplier_level_7_sl_7"),
             )
-            sl7_info = kombi_ensure_sl7(link, wake_seconds=wake_seconds, reporter=reporter)
+            sl7_info = kombi_ensure_sl7(
+                link,
+                sl7_key=eff_sl7_key,
+                expected_fd11_id=eff_fd11_id,
+                wake_seconds=wake_seconds,
+                reporter=reporter,
+            )
             if not ident:
                 sup = _check_kombi_link_support(link, reporter=reporter)
                 prof = _get_link_kombi_profile(link)
@@ -2331,15 +2523,16 @@ def can_kombi_full_read(
             opt_results: dict[str, Any] = {}
             if read_cflash:
                 step_no += 1
+                eff_cflash_size = int(prof.get("cflash_size", KOMBI_CFLASH_SIZE))
                 reporter.step(step_no, total_steps, tr("can.kombi.reading_codeflash_3_mb"))
                 cf_data = bytearray()
-                chunks = partition_chunks(KOMBI_CFLASH_SIZE, 500)
+                chunks = partition_chunks(eff_cflash_size, 500)
                 reporter.reset_stage_timer()
                 for idx, sz in enumerate(chunks):
                     reporter.check_cancelled()
                     addr = KOMBI_CFLASH_ADDR + idx * 500
                     cf_data.extend(fpke_read_memory_0x23(link, addr, sz))
-                    reporter.progress(len(cf_data), KOMBI_CFLASH_SIZE, unit="B", detail=f"CodeFlash @ 0x{addr:08X}")
+                    reporter.progress(len(cf_data), eff_cflash_size, unit="B", detail=f"CodeFlash @ 0x{addr:08X}")
                 cflash_bytes = bytes(cf_data)
                 cf_path = out_dir / "Cflash.bin"
                 atomic_write(cf_path, cflash_bytes)
@@ -2410,6 +2603,282 @@ def can_kombi_full_read(
                     "can.kombi.kombi_dataflash_n_eel_actual_eel_blocks",
                     n_eel_actual=n_eel_actual,
                     wall_s=f"{report['wall_s']:.1f}",
+                    out_dir=out_dir,
+                )
+            )
+            return report
+        finally:
+            link.save_can_log(can_log_path)
+
+
+def can_kombi_sa1_read(
+    port: str,
+    *,
+    interface: str = "slcan",
+    session_dir: Path | None = None,
+    out_root: Path | None = None,
+    wake_seconds: float = 1.0,
+    ident: list[dict[str, str]] | None = None,
+    keep_open: bool = False,
+    via_gateway: bool = False,
+    bus: Any | None = None,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, Any]:
+    """Read all `SA1`-accessible EEL DataFlash records (`0xEF00xxxx`), `22 FE 30` EEL layout, and UDS `02ED`/`02EE` passport
+    without sending `2E FD 11` proofs (never arms the FD11 lockout timer on `SW 2501`/`2700`+ RH850 Kombi VDD).
+
+    Saves `EelReadable_SA1.bin`, `eel_records/eel_XXXX.bin`, and `kombi_sa1_report.json` (`partial_sa1_only=True`,
+    `complete_backup=False`) so partial captures can never be mistaken for a complete `SL 7` `Dflash.bin` backup.
+    """
+    from contitool.can.workflows import default_session_dir
+    from contitool.core.fpke import _clean_ascii, decode_fpke_02ed, decode_fpke_02ee, vote_fpke_odometer
+
+    out_dir = session_dir or default_session_dir(out_root, "kombi_sa1_read")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rec_dir = out_dir / "eel_records"
+    rec_dir.mkdir(parents=True, exist_ok=True)
+    sa1_bin_path = out_dir / "EelReadable_SA1.bin"
+    report_path = out_dir / "kombi_sa1_report.json"
+    can_log_path = out_dir / "kombi.can.log"
+    started = time.monotonic()
+
+    with _managed_kombi_session(
+        port,
+        interface=interface,
+        log_path=out_dir / "can.jsonl",
+        bus=bus,
+        keep_open=keep_open and not via_gateway,
+        via_gateway=via_gateway,
+    ) as link:
+        try:
+            if not link.via_gateway:
+                link.start_keepalive()
+                if wake_seconds > 0 and not _is_fake_test_bus(link):
+                    _sleep_cancelable(min(wake_seconds, 1.5), reporter=reporter)
+
+            reporter.step(1, 2, tr("can.kombi.sa1_reading_passport_and_layout"))
+            link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+
+            ident_out: list[dict[str, str]] = list(ident) if ident else []
+            if not ident_out:
+                for did_num, lbl_ru, lbl_en in (
+                    (0xF187, "Номер детали", "Part number"),
+                    (0xF191, "Номер АО", "Hardware number"),
+                    (0xF189, "Версия ПО", "Software version"),
+                    (0xF1A3, "Версия АО", "Hardware version"),
+                    (0xF197, "Система", "System name"),
+                    (0xF190, "VIN", "VIN"),
+                    (0xF17C, "FAZIT", "FAZIT"),
+                    (0xF19E, "ODX вариант", "ODX variant"),
+                    (0xF1A2, "ODX версия", "ODX version"),
+                    (0xF1A0, "Набор данных", "Dataset"),
+                ):
+                    with contextlib.suppress(Exception):
+                        r_id = link.request_uds(struct.pack(">BH", 0x22, did_num), 0x62, timeout=1.0)
+                        val_s = r_id[3:].decode("latin1", errors="ignore").strip("\x00 ")
+                        if val_s:
+                            ident_out.append(
+                                {"did": f"{did_num:04X}", "value": val_s, "label_ru": lbl_ru, "label_en": lbl_en}
+                            )
+
+            sup = _check_kombi_link_support(link, ident=ident_out or None, reporter=reporter)
+            prof = _get_link_kombi_profile(link, ident=ident_out or None)
+
+            uds_state: dict[str, Any] = {}
+            for did_num, key_name in (
+                (0x0600, "coding_0600_hex"),
+                (0x2203, "odometer_2203_hex"),
+                (0x02ED, "immo_02ed_hex"),
+                (0x02EE, "slaves_02ee_hex"),
+                (0x02F9, "elv_02f9_hex"),
+                (0x02FA, "immo_02fa_hex"),
+            ):
+                with contextlib.suppress(Exception):
+                    r_st = link.request_uds(struct.pack(">BH", 0x22, did_num), 0x62, timeout=1.0)
+                    uds_state[key_name] = r_st[3:].hex().upper()
+            if "odometer_2203_hex" in uds_state:
+                raw_2203 = bytes.fromhex(uds_state["odometer_2203_hex"])
+                if len(raw_2203) == 3:
+                    uds_state["odometer_2203_km"] = int.from_bytes(raw_2203, "big")
+            if "immo_02ed_hex" in uds_state:
+                uds_state["immo_02ed"] = decode_fpke_02ed(bytes.fromhex(uds_state["immo_02ed_hex"]))
+            if "slaves_02ee_hex" in uds_state:
+                uds_state["slaves_02ee"] = decode_fpke_02ee(bytes.fromhex(uds_state["slaves_02ee_hex"]))
+
+            fe30_info: dict[str, Any] | None = None
+            with contextlib.suppress(Exception):
+                link.request_uds(b"\x10\x60", 0x50, timeout=1.5)
+                _discover_live_kombi_eel_layout(link, prof, reporter=reporter)
+                fe30 = link.request_uds(b"\x22\xfe\x30", 0x62, timeout=1.5)
+                if len(fe30) >= 21 and fe30[:3] == b"\x62\xfe\x30":
+                    fe30_info = {
+                        "desc_table_addr": f"0x{int.from_bytes(fe30[3:7], 'big'):08X}",
+                        "n_blocks": int.from_bytes(fe30[7:9], "big"),
+                        "vb_blocks": int.from_bytes(fe30[9:13], "big"),
+                        "threshold": int.from_bytes(fe30[13:15], "big"),
+                        "phys_table_addr": f"0x{int.from_bytes(fe30[15:19], 'big'):08X}",
+                        "raw_hex": fe30[3:].hex().upper(),
+                    }
+
+            n_eel = int((fe30_info or {}).get("n_blocks") or len(prof["eel_ids"]))
+            sa1_delta = int(prof["sa1_delta"])
+            link.request_uds(b"\x10\x4f", 0x50, timeout=2.0)
+            seed_r = link.request_uds(b"\x27\x03", 0x67, timeout=2.0)
+            if len(seed_r) == 6:
+                seed_u32 = int.from_bytes(seed_r[2:6], "big")
+                if seed_u32 != 0:
+                    key_b = ((seed_u32 + sa1_delta) & 0xFFFFFFFF).to_bytes(4, "big")
+                    try:
+                        link.request_uds(b"\x27\x04" + key_b, 0x67, timeout=2.0)
+                    except UdsNegativeResponse as exc:
+                        if exc.sid != 0x27 or exc.nrc != 0x35:
+                            raise
+                        alt_delta = KOMBI_2220_SA1_DELTA if sa1_delta == KOMBI_SA1_DELTA else KOMBI_SA1_DELTA
+                        seed_r2 = link.request_uds(b"\x27\x03", 0x67, timeout=2.0)
+                        seed2 = int.from_bytes(seed_r2[2:6], "big")
+                        if seed2 != 0:
+                            link.request_uds(
+                                b"\x27\x04" + ((seed2 + alt_delta) & 0xFFFFFFFF).to_bytes(4, "big"),
+                                0x67,
+                                timeout=2.0,
+                            )
+                        prof["sa1_delta"] = alt_delta
+                        _save_discovered_kombi_layout(link, prof)
+
+            reporter.step(2, 2, tr("can.kombi.sa1_reading_accessible_eel_blocks", n_eel=n_eel))
+            reporter.reset_stage_timer()
+            readable_records: dict[int, bytes] = {}
+            readable_lengths: dict[str, int] = {}
+            protected_ids: list[str] = []
+            sa1_stream = bytearray()
+
+            for eid in range(1, n_eel + 1):
+                reporter.check_cancelled()
+                if eid % 20 == 0:
+                    with contextlib.suppress(Exception):
+                        link.request_uds(b"\x3e\x00", 0x7E, timeout=1.0)
+                vaddr = KOMBI_EEL_VIRTUAL_BASE | (eid << 8)
+                try:
+                    hdr = fpke_read_memory_0x23(link, vaddr, 2, timeout=1.5)
+                    decl_len = int.from_bytes(hdr, "little")
+                    if not (3 <= decl_len <= 512):
+                        continue
+                    full_rec = _read_chunked_0x23(link, vaddr, decl_len, chunk_size=128, timeout=2.5)
+                    full_rec = struct.pack("<H", decl_len) + bytes(full_rec[2:])
+                    readable_records[eid] = full_rec
+                    readable_lengths[f"0x{eid:04X}"] = decl_len
+                    atomic_write(rec_dir / f"eel_{eid:04x}.bin", full_rec)
+                    sa1_stream.extend(struct.pack("<H", eid) + full_rec)
+                except UdsNegativeResponse as exc:
+                    if exc.nrc == 0x33:
+                        protected_ids.append(f"0x{eid:04X}")
+                    elif exc.nrc == 0x31:
+                        break
+                reporter.progress(eid, n_eel, unit="blk", detail=f"EEL 0x{eid:04X}")
+
+            with contextlib.suppress(Exception):
+                link.request_uds(b"\x10\x01", 0x50, timeout=1.5)
+
+            atomic_write(sa1_bin_path, bytes(sa1_stream))
+
+            meta: dict[str, Any] = {}
+            r45 = readable_records.get(0x0045)
+            if r45 is not None and len(r45) >= 76:
+                sw_tag = _clean_ascii(r45[2:6])
+                if sw_tag.isdigit():
+                    meta["sw_version_eel"] = sw_tag
+                odx_str = _clean_ascii(r45[12:37])
+                if odx_str:
+                    meta["asam_odx"] = odx_str
+                pn_s = _clean_ascii(r45[37:49])
+                if pn_s:
+                    meta["part_number"] = pn_s
+                hw_s = _clean_ascii(r45[64:76])
+                if hw_s:
+                    meta["hw_part_number"] = hw_s
+            r46 = readable_records.get(0x0046)
+            if r46 is not None and len(r46) >= 23:
+                ds_pn = _clean_ascii(r46[11:22])
+                if ds_pn:
+                    meta["dataset_pn"] = ds_pn
+            r02 = readable_records.get(0x0002)
+            if r02 is not None and len(r02) >= 9:
+                plat = _clean_ascii(r02[3:9]).strip("_ ")
+                if len(plat) >= 4:
+                    meta["vehicle_platform"] = plat
+            r30 = readable_records.get(0x0030)
+            crc16_checks: dict[str, dict[str, Any]] = {}
+            if r30 is not None and len(r30) >= 43:
+                meta["coding_hex"] = r30[11:31].hex().upper()
+                c_st30 = int.from_bytes(r30[41:43], "big")
+                c_ca30 = kombi_crc16_ccitt(r30[2:41])
+                meta["coding_crc16_hex"] = f"{c_st30:04X}"
+                meta["coding_crc16_valid"] = c_st30 == c_ca30
+                crc16_checks["0x30"] = {
+                    "stored": f"{c_st30:04X}",
+                    "calculated": f"{c_ca30:04X}",
+                    "valid": c_st30 == c_ca30,
+                }
+            raa = readable_records.get(0x00AA)
+            if raa is not None and len(raa) == 148 and raa[2:146] != b"\xff" * 144:
+                c_staa = int.from_bytes(raa[146:148], "big")
+                c_caaa = kombi_crc16_ccitt(raa[2:146])
+                crc16_checks["0xAA"] = {
+                    "stored": f"{c_staa:04X}",
+                    "calculated": f"{c_caaa:04X}",
+                    "valid": c_staa == c_caaa,
+                }
+            odo_info = vote_fpke_odometer(readable_records.get(0x0060), readable_records.get(0x0035))
+            if odo_info["odometer_km"] is not None:
+                meta["odometer_km"] = odo_info["odometer_km"]
+                meta["odometer_unanimous"] = odo_info["unanimous"]
+                meta["odometer_repair_count"] = odo_info["repair_count"]
+
+            total_cnt = len(readable_records) + len(protected_ids)
+            wall_s = round(time.monotonic() - started, 3)
+            report: dict[str, Any] = {
+                "schema": "contitool.kombi.sa1_snapshot.v1",
+                "ecu_kind": "kombi",
+                "target": prof["target_label"],
+                "platform": prof.get("platform"),
+                "sw_profile": prof["sw_profile"],
+                "partial_sa1_only": True,
+                "complete_backup": False,
+                "officially_supported": bool(sup["verified"]),
+                "support_warning": sup["warning"],
+                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                "port": port,
+                "interface": interface,
+                "via_gateway": bool(via_gateway),
+                "flash_writes": False,
+                "ident": ident_out,
+                "fe30_layout": fe30_info,
+                "eel_total_ids": total_cnt or n_eel,
+                "readable_eel_count": len(readable_records),
+                "protected_eel_count": len(protected_ids),
+                "readable_bytes_total": sum(len(v) for v in readable_records.values()),
+                "readable_eel_lengths": readable_lengths,
+                "protected_eel_ids": protected_ids,
+                "metadata": meta,
+                "odometer": odo_info,
+                "crc16_checks": crc16_checks,
+                "uds_state": uds_state,
+                "sa1_bundle_output": str(sa1_bin_path),
+                "sa1_bundle_sha256": hashlib.sha256(bytes(sa1_stream)).hexdigest(),
+                "records_dir": str(rec_dir),
+                "report_path": str(report_path),
+                "session_dir": str(out_dir),
+                "can_log": str(can_log_path),
+                "wall_s": wall_s,
+            }
+            atomic_write(report_path, (json.dumps(report, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+            reporter.success(
+                tr(
+                    "can.kombi.sa1_read_completed",
+                    readable_cnt=len(readable_records),
+                    total_cnt=total_cnt or n_eel,
+                    protected_cnt=len(protected_ids),
+                    wall_s=f"{wall_s:.1f}",
                     out_dir=out_dir,
                 )
             )
@@ -3816,8 +4285,8 @@ def can_kombi_write_dflash(
                         eel_updates[sec_eid] = live_diff[sec_eid]
                 change_summary = summarize_kombi_dflash_changes(dflash_before, cand_bytes)
 
-            # Ensure EEL 0x0030 carries a valid big-endian CRC-16/CCITT-FALSE at rec[-2:] on SW 0310
-            if 0x0030 in eel_updates and len(eel_updates[0x0030]) == 43 and prof["sw_profile"] != "2220":
+            # Ensure EEL 0x0030 carries a valid big-endian CRC-16/CCITT-FALSE at rec[41:43] on SW 0310 / RH850 SW 2700
+            if 0x0030 in eel_updates and len(eel_updates[0x0030]) in (43, 44) and prof["sw_profile"] != "2220":
                 r30_mut = bytearray(eel_updates[0x0030])
                 struct.pack_into(">H", r30_mut, 41, kombi_crc16_ccitt(bytes(r30_mut[2:41])))
                 eel_updates[0x0030] = bytes(r30_mut)
@@ -5333,6 +5802,7 @@ __all__ = [
     "can_kombi_full_read",
     "can_kombi_reset_b2000",
     "can_kombi_run_sl7_action",
+    "can_kombi_sa1_read",
     "can_kombi_write_dflash",
     "close_active_fpke_link",
     "get_active_fpke_link",

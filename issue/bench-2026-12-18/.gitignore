@@ -1,1 +1,6 @@
 *.can.log
+*.bin
+eel-records-*/
+contitool-live-*/
+
+

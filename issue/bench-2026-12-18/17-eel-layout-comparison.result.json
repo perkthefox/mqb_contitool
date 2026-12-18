@@ -1,0 +1,262 @@
+{
+  "operation": "partial-recipient-layout-comparison-and-trace-validation",
+  "source_part_sw": "8V0920873L / 0311",
+  "recipient_part_sw": "8V0920856 / 2700",
+  "recipient_readable_lengths": {
+    "0x0001": 88,
+    "0x0002": 132,
+    "0x0003": 252,
+    "0x0030": 44,
+    "0x0038": 68,
+    "0x003E": 196,
+    "0x0043": 16,
+    "0x0045": 96,
+    "0x0046": 136,
+    "0x0060": 16,
+    "0x0061": 132,
+    "0x0062": 132
+  },
+  "source_lengths_at_same_ids": {
+    "0x0001": 5,
+    "0x0002": 130,
+    "0x0003": 249,
+    "0x0030": 43,
+    "0x0038": 55,
+    "0x003E": 196,
+    "0x0043": 14,
+    "0x0045": 95,
+    "0x0046": 136,
+    "0x0060": 16,
+    "0x0061": 132,
+    "0x0062": 132
+  },
+  "reference_comparisons": {
+    "actual_source_backup": {
+      "matched_lengths": 5,
+      "checked_lengths": 12,
+      "mismatches": {
+        "0x0001": {
+          "recipient": 88,
+          "reference": 5
+        },
+        "0x0002": {
+          "recipient": 132,
+          "reference": 130
+        },
+        "0x0003": {
+          "recipient": 252,
+          "reference": 249
+        },
+        "0x0030": {
+          "recipient": 44,
+          "reference": 43
+        },
+        "0x0038": {
+          "recipient": 68,
+          "reference": 55
+        },
+        "0x0043": {
+          "recipient": 16,
+          "reference": 14
+        },
+        "0x0045": {
+          "recipient": 96,
+          "reference": 95
+        }
+      }
+    },
+    "kombi_0310": {
+      "matched_lengths": 5,
+      "checked_lengths": 12,
+      "mismatches": {
+        "0x0001": {
+          "recipient": 88,
+          "reference": 5
+        },
+        "0x0002": {
+          "recipient": 132,
+          "reference": 130
+        },
+        "0x0003": {
+          "recipient": 252,
+          "reference": 249
+        },
+        "0x0030": {
+          "recipient": 44,
+          "reference": 43
+        },
+        "0x0038": {
+          "recipient": 68,
+          "reference": 55
+        },
+        "0x0043": {
+          "recipient": 16,
+          "reference": 14
+        },
+        "0x0045": {
+          "recipient": 96,
+          "reference": 95
+        }
+      }
+    },
+    "kombi_2210": {
+      "matched_lengths": 3,
+      "checked_lengths": 12,
+      "mismatches": {
+        "0x0001": {
+          "recipient": 88,
+          "reference": 5
+        },
+        "0x0002": {
+          "recipient": 132,
+          "reference": 130
+        },
+        "0x0003": {
+          "recipient": 252,
+          "reference": 174
+        },
+        "0x0030": {
+          "recipient": 44,
+          "reference": 43
+        },
+        "0x0038": {
+          "recipient": 68,
+          "reference": 51
+        },
+        "0x003E": {
+          "recipient": 196,
+          "reference": 183
+        },
+        "0x0043": {
+          "recipient": 16,
+          "reference": 11
+        },
+        "0x0045": {
+          "recipient": 96,
+          "reference": 95
+        },
+        "0x0046": {
+          "recipient": 136,
+          "reference": 120
+        }
+      }
+    },
+    "kombi_2220": {
+      "matched_lengths": 4,
+      "checked_lengths": 12,
+      "mismatches": {
+        "0x0001": {
+          "recipient": 88,
+          "reference": 5
+        },
+        "0x0002": {
+          "recipient": 132,
+          "reference": 130
+        },
+        "0x0003": {
+          "recipient": 252,
+          "reference": 174
+        },
+        "0x0030": {
+          "recipient": 44,
+          "reference": 43
+        },
+        "0x0038": {
+          "recipient": 68,
+          "reference": 52
+        },
+        "0x003E": {
+          "recipient": 196,
+          "reference": 188
+        },
+        "0x0043": {
+          "recipient": 16,
+          "reference": 14
+        },
+        "0x0045": {
+          "recipient": 96,
+          "reference": 95
+        }
+      }
+    },
+    "fpke_83a": {
+      "matched_lengths": 9,
+      "checked_lengths": 12,
+      "mismatches": {
+        "0x0001": {
+          "recipient": 88,
+          "reference": 252
+        },
+        "0x0038": {
+          "recipient": 68,
+          "reference": 184
+        },
+        "0x003E": {
+          "recipient": 196,
+          "reference": 214
+        }
+      }
+    },
+    "fpke_1703": {
+      "matched_lengths": 9,
+      "checked_lengths": 12,
+      "mismatches": {
+        "0x0001": {
+          "recipient": 88,
+          "reference": 252
+        },
+        "0x0038": {
+          "recipient": 68,
+          "reference": 134
+        },
+        "0x003E": {
+          "recipient": 196,
+          "reference": 210
+        }
+      }
+    },
+    "fpke_4192": {
+      "matched_lengths": 9,
+      "checked_lengths": 12,
+      "mismatches": {
+        "0x0001": {
+          "recipient": 88,
+          "reference": 252
+        },
+        "0x0038": {
+          "recipient": 68,
+          "reference": 184
+        },
+        "0x003E": {
+          "recipient": 196,
+          "reference": 214
+        }
+      }
+    }
+  },
+  "complete_reference_matches": [],
+  "raw_trace_validation": {
+    "passed": true,
+    "tx_ids": [
+      "0x714"
+    ],
+    "service_counts": {
+      "0x10": 3,
+      "0x22": 4,
+      "0x23": 13,
+      "0x27": 2
+    },
+    "exact_two_byte_header_requests": 13,
+    "memory_write_services": 0,
+    "reset_services": 0,
+    "fd11_write_services": 0
+  },
+  "default_session_restored": true,
+  "identity_unchanged": true,
+  "transport_closed": true,
+  "full_recipient_layout_inferred": false,
+  "generic_fpke_loader_sent": false,
+  "full_backup_obtained": false,
+  "clone_support_verified": false,
+  "limitation": "Record-size similarity is partial layout evidence, not proof of compatible MCU execution, access method, protected-record format, or writer."
+}

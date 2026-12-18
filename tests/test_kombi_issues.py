@@ -3347,6 +3347,449 @@ def test_kombi_blank_key_job7_job9_half_locked_recovery_02f7_ocu_and_kessy_2220(
         win.close()
 
 
+# ───────────────────────── Audi 8V0920856 (SW 2700, RH850 R7F701407, 180 EEL blocks) ─────────────────────────
+
+
+def _build_8v0920856_sw2700_records(
+    *,
+    vin: str = "WAUB1GFF6KA000001",
+    fd11_id: bytes = bytes.fromhex("100e100606003f0001101907015543"),
+    sl6_key: bytes = bytes.fromhex("112233445566778899aabbccddeeff27"),
+    sl7_key: bytes = bytes.fromhex("2132435465768798a9bacbdcedfe0f27"),
+    ika_key: bytes = bytes.fromhex("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"),
+    gfa_key: bytes = bytes.fromhex("b0b1b2b3b4b5b6b7b8b9babbbcbdbebf"),
+) -> dict[int, bytes]:
+    from contitool.core.kombi import EEL_KOMBI_2700_IDS
+
+    recs: dict[int, bytes] = {}
+    for eid, sz in sorted(EEL_KOMBI_2700_IDS.items()):
+        recs[eid] = struct.pack("<H", sz) + (b"\xff" * (sz - 2))
+
+    # Hardware-verified records from live 8V0920856 SW 2700 bench capture
+    r01 = bytearray(b"\x58\x00\x43\x58\x01" + (b"." * 80) + b"\xff\xff\xff")
+    recs[0x0001] = bytes(r01)
+
+    r02 = bytearray(recs[0x0002])
+    r02[2:11] = b"\xffAU370\x19\x22\xff"
+    recs[0x0002] = bytes(r02)
+
+    # Exact 44-byte EEL 0x0030 with big-endian CRC16 @ [41:43] = 0xEBCD and 0xFF pad @ [43]
+    recs[0x0030] = bytes.fromhex(
+        "2c0026121811111111111107ad091b2f8000080880ff01180000000000000000000000000000000000ebcdff"
+    )
+    recs[0x0035] = b"\x04\x00\x00\x00"
+
+    # Non-CRC16 RH850 records 0x0038 (68 B), 0x003E (196 B), 0x0043 (16 B) — must NOT be overwritten by B2000 repair!
+    r38 = bytearray(struct.pack("<H", 68) + (b"\x11" * 64) + b"\x12\x34")
+    recs[0x0038] = bytes(r38)
+    r3e = bytearray(struct.pack("<H", 196) + (b"\x22" * 192) + b"\x77\xe3")
+    recs[0x003E] = bytes(r3e)
+    r43 = bytearray(struct.pack("<H", 16) + bytes.fromhex("26121811111111111100ffffffff"))
+    recs[0x0043] = bytes(r43)
+
+    r45 = bytearray(recs[0x0045])
+    r45[2:6] = b"2700"
+    r45[6:12] = b"009068"
+    r45[12:32] = b"EV_DashBoardVDDMQBAB"
+    r45[37:49] = b"8V0920856   "
+    r45[64:76] = b"8V0920856   "
+    recs[0x0045] = bytes(r45)
+
+    r46 = bytearray(recs[0x0046])
+    r46[11:26] = b"8V0909525AD----"
+    recs[0x0046] = bytes(r46)
+
+    # 115,128 km = 57,564 * 2 (0x0000E0DC)
+    r60 = bytearray(struct.pack("<H", 16) + b"\xff\xff" + (b"\x00" * 12))
+    struct.pack_into("<3I", r60, 4, 0x0000E0DC, 0x0000E0DC, 0x0000E0DC)
+    recs[0x0060] = bytes(r60)
+
+    r63 = bytearray(struct.pack("<H", 128) + (b"\xff" * 126))
+    r63[0x02:0x16] = _pack_crc32(fd11_id.ljust(16, b"\xff"))
+    r63[0x16:0x2A] = _pack_crc32(sl6_key)
+    r63[0x2A:0x3E] = _pack_crc32(sl7_key)
+    r63[0x3E:0x52] = _pack_crc32(bytes(range(0x10, 0x20)))
+    r63[0x52:0x76] = _pack_crc32(bytes.fromhex("1122334400010203") + (b"\xff" * 24))
+    r63[0x76:0x7E] = _pack_crc32(bytes.fromhex("fc03fc03"))
+    recs[0x0063] = bytes(r63)
+
+    r64 = bytearray(struct.pack("<H", 148) + (b"\xff" * 146))
+    r64[0x02:0x16] = _pack_crc32(bytes(range(0x20, 0x30)))
+    r64[0x16:0x2A] = _pack_crc32(b"\xff" * 16)
+    recs[0x0064] = bytes(r64)
+
+    r66 = bytearray(struct.pack("<H", 24) + (b"\xff" * 22))
+    r66[0x02:0x06] = bytes.fromhex("a1b2c3d4")
+    r66[0x0C:0x10] = bytes.fromhex("e5f60718")
+    recs[0x0066] = bytes(r66)
+
+    r67 = bytearray(struct.pack("<H", 40) + (b"\xff" * 38))
+    r67[2:6] = bytes.fromhex("10203040")
+    r67[6:10] = bytes.fromhex("50607080")
+    r67[0x22] = 2
+    r67[0x23] = 0x22
+    r67[0x24:0x27] = bytes([0, 0, 0])
+    recs[0x0067] = bytes(r67)
+
+    r68 = bytearray(struct.pack("<H", 128) + (b"\xff" * 126))
+    r68[0x02:0x06] = b"\x05\x04\x14\x32"
+    r68[0x16] = 0x03
+    r68[0x17:0x28] = vin.encode("ascii")
+    r68[0x28:0x38] = bytes(range(0x40, 0x50))
+    r68[0x38:0x40] = bytes(range(0x50, 0x58))
+    r68[0x40] = 0x4A
+    r68[0x41] = 0x23
+    r68[0x42] = 0x03
+    r68[0x45:0x4B] = b"\x00" * 6
+    r68[0x4B] = 0x01
+    r68[0x4C] = 0x01
+    r68[0x4D] = 0x80
+    recs[0x0068] = bytes(r68)
+
+    r69 = bytearray(struct.pack("<H", 36) + (b"\xff" * 34))
+    recs[0x0069] = bytes(r69)
+
+    r6a = bytearray(struct.pack("<H", 124) + (b"\xff" * 122))
+    recs[0x006A] = bytes(r6a)
+
+    # 84-byte RH850 EEL 0x006B: IKA @ +0x02..+0x11, GFA (bank 0) @ +0x12..+0x21
+    r6b = bytearray(struct.pack("<H", 84) + (b"\xff" * 82))
+    r6b[0x02:0x12] = ika_key
+    r6b[0x12:0x22] = gfa_key
+    recs[0x006B] = bytes(r6b)
+
+    r6c = bytearray(struct.pack("<H", 20) + bytes(range(0x70, 0x80)) + b"\xff\xff")
+    recs[0x006C] = bytes(r6c)
+
+    r6d = bytearray(struct.pack("<H", 100) + bytes.fromhex("00004d4d4d4d57415501") + (b"\x00" * 88))
+    recs[0x006D] = bytes(r6d)
+
+    # 148-byte EEL 0x00AA with big-endian CRC-16 @ [146:148]
+    raa = bytearray(struct.pack("<H", 148) + (b"\x33" * 144) + b"\x00\x00")
+    struct.pack_into(">H", raa, 146, kombi_crc16_ccitt(bytes(raa[2:146])))
+    recs[0x00AA] = bytes(raa)
+    return recs
+
+
+def test_8v0920856_sw2700_rh850_profile_layout_and_detection(tmp_path: Path) -> None:
+    """Verify `8V0920856 (SW 2700/2800)` 180-record RH850 layout, programmer dump recognition (including `.FBL_RSAKEY`),
+    5 MiB `Cflash.bin` detection, and strict non-regression on `FPK_E` (`83A` / `1703`)."""
+    from contitool.core.fpke import (
+        EEL_83A_IDS,
+        EEL_1703_IDS,
+        apply_fpke_dflash_fbl_rsa_key,
+        detect_fpke_files,
+        eel_append_records,
+    )
+    from contitool.core.kombi import (
+        EEL_KOMBI_2700_IDS,
+        KOMBI_2700_CFLASH_SIZE,
+        KOMBI_EEL_2700_LOGICAL_SIZE,
+        _build_empty_eel_t01_pool,
+        detect_kombi_files,
+        kombi_eel_layout,
+    )
+
+    prof = get_kombi_sw_profile("2700", "8V0920856")
+    assert prof["sw_profile"] == "2700"
+    assert prof["platform"] == "RH850-KOMBI-2700"
+    assert prof["is_rh850"] is True
+    assert prof["sa1_ram_locked"] is True
+    assert prof["cflash_size"] == KOMBI_2700_CFLASH_SIZE == 0x500000
+    assert prof["ram_eel_phys_table_addr"] == 0xFEDA0E70
+    assert len(prof["eel_ids"]) == 180
+    assert prof["eel_logical_size"] == KOMBI_EEL_2700_LOGICAL_SIZE == 13856
+    assert all(sz % 4 == 0 for sz in EEL_KOMBI_2700_IDS.values())
+
+    recs = _build_8v0920856_sw2700_records()
+    logical_blob = b"".join(recs[eid] for eid in sorted(recs))
+    assert len(logical_blob) == KOMBI_EEL_2700_LOGICAL_SIZE
+    assert is_kombi_dflash(logical_blob) is True
+
+    df_synth = build_kombi_eel_dflash(recs, eel_ids=EEL_KOMBI_2700_IDS)
+    df_prog_with_rsa = apply_fpke_dflash_fbl_rsa_key(df_synth, restore_stock=True, populate_metadata=True)
+    assert is_kombi_dflash(df_synth) is True
+    assert is_kombi_dflash(df_prog_with_rsa) is True
+
+    lay = kombi_eel_layout(df_prog_with_rsa)
+    assert len(lay["ids"]) == 180
+    assert lay["ids"][1] == 88
+    assert lay["ids"][0x30] == 44
+    assert lay["ids"][0x6B] == 84
+    assert lay["ids"][180] == 12
+
+    dump_dir = tmp_path / "8v0920856_prog"
+    dump_dir.mkdir()
+    (dump_dir / "Dflash.bin").write_bytes(df_prog_with_rsa)
+    (dump_dir / "Cflash.bin").write_bytes(b"\xff" * KOMBI_2700_CFLASH_SIZE)
+    assert detect_fpke_files([dump_dir]) == {}
+    det_k = detect_kombi_files([dump_dir])
+    assert det_k["dflash"] == dump_dir / "Dflash.bin"
+    assert det_k["cflash"] == dump_dir / "Cflash.bin"
+
+    # Genuine FPK_E pools (83A 235-ID and 1703 162-ID) must NEVER be misclassified as Kombi
+    for fpke_ids, odx_bytes in ((EEL_83A_IDS, b"EV_DashBoardVDDMQBA0"), (EEL_1703_IDS, b"EV_DashBoardVDDMQBA0")):
+        f_recs = {eid: struct.pack("<H", sz) + (b"\xaa" * (sz - 2)) for eid, sz in sorted(fpke_ids.items())}
+        r45_f = bytearray(f_recs[0x45])
+        r45_f[12:32] = odx_bytes
+        f_recs[0x45] = bytes(r45_f)
+        f_pool = eel_append_records(
+            _build_empty_eel_t01_pool(f_recs[1]),
+            f_recs,
+            layout={"vb": 0x800, "n_vb": 28, "base": 0, "threshold": 8, "ids": fpke_ids},
+        )
+        assert is_kombi_dflash(f_pool) is False
+
+
+def test_8v0920856_crc16_b2000_repair_and_donor_transfer_from_v850e2() -> None:
+    """Verify 44-byte `EEL 0x0030` (`[41:43]` CRC-16) & `0x00AA` integrity, safe `B2000` repair preserving
+    `0x0038`/`0x003E`/`0x0043`, and cross-generation donor transfer from V850E2 `8V0920873L` (`50 B` `0x6B`)
+    to RH850 `8V0920856` (`84 B` `0x6B`)."""
+    from contitool.core.kombi import (
+        EEL_KOMBI_2700_IDS,
+        analyze_kombi_b2000_dflash,
+        eel_read_record_any,
+        extract_kombi_immo_passport,
+        kombi_eel_layout,
+        repair_kombi_b2000_dflash,
+        transfer_kombi_donor_to_target,
+    )
+
+    recs_b = _build_8v0920856_sw2700_records()
+    # Latch permanent B200041 slot in 0x005D (matching live 8V0920856 observation) and corrupt 0x0030 CRC16
+    recs_b[0x005D] = bytes.fromhex("0c000101ffffe003000000ff")
+    df_b = build_kombi_eel_dflash(recs_b, eel_ids=EEL_KOMBI_2700_IDS)
+
+    info_b = analyze_kombi_dflash(df_b)
+    assert info_b["platform"] == "RH850-KOMBI-2700"
+    assert info_b["mcu"] == "Renesas RH850/D1M1H (R7F701407)"
+    assert info_b["metadata"]["part_number"] == "8V0920856"
+    assert info_b["metadata"]["sw_version_eel"] == "2700"
+    assert info_b["metadata"]["dataset_pn"] == "8V0909525AD"
+    assert info_b["metadata"]["odometer_km"] == 115128
+    assert info_b["metadata"]["coding_crc16_hex"] == "EBCD"
+    assert info_b["metadata"]["coding_crc16_valid"] is True
+    assert info_b["crc16_checks"]["0x30"]["valid"] is True
+    assert info_b["crc16_checks"]["0xAA"]["valid"] is True
+    assert "0x3E" not in info_b["crc16_checks"]
+
+    # Corrupt r30[41:43] CRC16 and verify B2000 repair fixes r30[41:43] + clears 0x005D WITHOUT touching 0x38/0x3E/0x43
+    bad_recs = dict(recs_b)
+    r30_bad = bytearray(bad_recs[0x0030])
+    r30_bad[41:43] = b"\x00\x00"
+    bad_recs[0x0030] = bytes(r30_bad)
+    df_bad = build_kombi_eel_dflash(bad_recs, eel_ids=EEL_KOMBI_2700_IDS)
+    b2_before = analyze_kombi_b2000_dflash(df_bad)
+    assert [s["eel_id"] for s in b2_before["b2000_slots"]] == [0x005D]
+    assert [r["eel_id"] for r in b2_before["bad_crc16_records"]] == [0x0030]
+
+    df_rep, rep_meta = repair_kombi_b2000_dflash(df_bad)
+    assert rep_meta["repaired_crc16_ids"] == ["0x0030"]
+    assert rep_meta["after"]["needs_repair"] is False
+    lay_rep = kombi_eel_layout(df_rep)
+    assert eel_read_record_any(lay_rep, df_rep, 0x0030)[0] == recs_b[0x0030]
+    assert eel_read_record_any(lay_rep, df_rep, 0x0038)[0] == recs_b[0x0038]
+    assert eel_read_record_any(lay_rep, df_rep, 0x003E)[0] == recs_b[0x003E]
+    assert eel_read_record_any(lay_rep, df_rep, 0x0043)[0] == recs_b[0x0043]
+
+    # Cross-generation Donor A (8V0920873L SW 0311 V850E2, 132 blocks, 50B 0x006B) -> Recipient B (8V0920856 RH850, 180 blocks, 84B 0x006B)
+    donor_recs = _build_records_for_table(
+        EEL_KOMBI_0310_IDS,
+        vin="WAUZZZ8V0FA000002",
+        part_number="8V0920873L  ",
+        sw_version="0311",
+        fd11_id=bytes.fromhex("100e100606003f0000000000000873"),
+        sl6_key=bytes.fromhex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        sl7_key=bytes.fromhex("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+        r68_kessy_byte=0x80,
+    )
+    donor_df = build_kombi_eel_dflash(donor_recs, eel_ids=EEL_KOMBI_0310_IDS)
+    donor_pass = extract_kombi_immo_passport(donor_df)
+
+    merged_df, summary = transfer_kombi_donor_to_target(
+        donor_df,
+        df_rep,
+        copy_immo=True,
+        copy_keys=True,
+        copy_odometer=True,
+        copy_cp=True,
+    )
+    assert summary["donor_part_number"] == "8V0920873L"
+    assert summary["target_part_number"] == "8V0920856"
+    assert summary["vin"] == "WAUZZZ8V0FA000002"
+    assert summary["odometer_km"] == 100000
+
+    after_pass = extract_kombi_immo_passport(merged_df)
+    assert after_pass["eel_total_ids"] == 180
+    assert after_pass["immo"]["cs"] == donor_pass["immo"]["cs"]
+    assert after_pass["immo"]["power_class_hex"] == donor_pass["immo"]["power_class_hex"]
+    assert after_pass["immo"]["mac4"] == donor_pass["immo"]["mac4"]
+    assert after_pass["immo"]["keys"] == donor_pass["immo"]["keys"]
+    # Verify V850E2 50B EEL 0x006B (+0x22 IKA, +0x12 GFA) mapped accurately into RH850 84B EEL 0x006B (+0x02 IKA, +0x12 GFA)!
+    assert after_pass["component_protection_separate"]["ika_cp3"] == donor_pass["component_protection_separate"]["ika_cp3"]
+    assert after_pass["component_protection_separate"]["cp1_gfa"] == donor_pass["component_protection_separate"]["cp1_gfa"]
+    # Recipient B's own FD11 SL 7 key, coding (+ CRC16), SW 2700, and dataset 8V0909525AD remain intact!
+    after_info = analyze_kombi_dflash(merged_df)
+    by_key = {it["key_id"]: it["hex"] for it in after_info["items"]}
+    assert by_key["fd11_l7"] == "2132435465768798a9bacbdcedfe0f27"
+    assert after_info["metadata"]["coding_crc16_valid"] is True
+    assert after_info["metadata"]["dataset_pn"] == "8V0909525AD"
+
+
+def test_8v0920856_fe30_discovery_lockfree_fastfail_known_sl7_and_sa1_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify live CAN behavior on `8V0920856 SW 2700`:
+    1) Keyless `kombi_extract_sl7_key` fails fast without sending dummy `2E FD 11 04` (never arming the 600s FD11 timer);
+    2) `can_kombi_sa1_read` captures all 129 readable EEL records + `22 FE 30` (180 blocks, `0xFEDA0E70`) + `02ED`;
+    3) `can_kombi_full_read(..., dflash_for_sl7=...)` reuses the programmer dump's `SL 7` key and reads all 180 records."""
+    from contitool.can.kombi import can_kombi_full_read, can_kombi_sa1_read
+    from contitool.core.kombi import EEL_KOMBI_2700_IDS
+
+    monkeypatch.setattr(can_kombi_mod, "_has_saved_kombi_reports", lambda: False)
+    recs = _build_8v0920856_sw2700_records()
+    sl7_key = bytes.fromhex("2132435465768798a9bacbdcedfe0f27")
+    fd11_id = bytes.fromhex("100e100606003f0001101907015543")
+    prog_df = build_kombi_eel_dflash(recs, eel_ids=EEL_KOMBI_2700_IDS)
+    protected_set = {95, *range(99, 149)}
+
+    class _Mock8V0920856Link:
+        def __init__(self) -> None:
+            self.via_gateway = False
+            self.level8_active = False
+            self.session = 0x01
+            self.sa1_unlocked = False
+            self.sl_level = 2
+            self.fd11_04_calls = 0
+            self.seed = 0x12345678
+            self.last_ch = b""
+            self.last_t16 = b""
+            self.last_t8 = b""
+
+        def start_keepalive(self, _s: float = 0.0) -> None:
+            return None
+
+        def save_can_log(self, path: Path) -> None:
+            path.write_text("", encoding="utf-8")
+
+        def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:  # noqa: ARG002
+            if req in (b"\x10\x01", b"\x10\x03", b"\x10\x4f", b"\x10\x60"):
+                self.session = req[1]
+                self.sa1_unlocked = False
+                if self.session == 0x01:
+                    self.sl_level = 2
+                return bytes([0x50, req[1], 0x00, 0x32, 0x00, 0xC8])
+            if req == b"\x3e\x00":
+                return b"\x7e\x00"
+            if req == b"\x22\xf1\x87":
+                return b"\x62\xf1\x878V0920856   "
+            if req == b"\x22\xf1\x89":
+                return b"\x62\xf1\x892700"
+            if req == b"\x22\xf1\x9e":
+                return b"\x62\xf1\x9eEV_DashBoardVDDMQBAB"
+            if req == b"\x22\x06\x00":
+                return b"\x62\x06\x00" + recs[0x0030][11:31]
+            if req == b"\x22\x22\x03":
+                return b"\x62\x22\x03\x01\xc1\xb8"
+            if req == b"\x22\x02\xed":
+                return bytes.fromhex("6202ed0201034a020000000100")
+            if req == b"\x22\x02\xee":
+                return bytes.fromhex("6202ee1c00c0000000c0c00000")
+            if req == b"\x22\xfe\x30" and self.session == 0x60:
+                return bytes.fromhex("62fe300003151000b4000000200008feda0e700010")
+            if req == b"\x27\x03":
+                return b"\x67\x03" + self.seed.to_bytes(4, "big")
+            if req[:2] == b"\x27\x04":
+                if int.from_bytes(req[2:6], "big") != ((self.seed + KOMBI_SA1_DELTA) & 0xFFFFFFFF):
+                    raise UdsNegativeResponse(0x27, 0x35, b"\x7f\x27\x35")
+                self.sa1_unlocked = True
+                return b"\x67\x04"
+            if req == b"\x2e\xfd\x11\x0e":
+                return b"\x6e\xfd\x11\x00\x00\x00"
+            if req == b"\x2e\xfd\x11\x01":
+                return bytes([0x6E, 0xFD, 0x11, self.sl_level])
+            if req[:4] == b"\x2e\xfd\x11\x03" and len(req) == 29:
+                self.last_t16 = req[4:20]
+                self.last_t8 = req[20:28]
+                self.last_ch = b"\x6e\xfd\x11" + bytes(range(1, 9)) + fd11_id
+                return self.last_ch
+            if req[:4] == b"\x2e\xfd\x11\x04":
+                self.fd11_04_calls += 1
+                exp = build_fd11_proof(self.last_ch, sl7_key, t16=self.last_t16, t8=self.last_t8)
+                if req[4:] == exp:
+                    self.sl_level = 7
+                    return b"\x6e\xfd\x11"
+                raise UdsNegativeResponse(0x2E, 0x35, b"\x7f\x2e\x35")
+            if req[:2] == b"\x23\x44" and len(req) == 10:
+                addr, sz = struct.unpack(">II", req[2:10])
+                # At SL 7 in 10 60: 0x00031510 EEL descriptor table and 0xFF200000 64K RH850 DataFlash are readable
+                if self.session == 0x60 and self.sl_level == 7:
+                    if 0x00031510 <= addr and addr + sz <= 0x00031510 + 180 * 4:
+                        tbl_bytes = b"".join(struct.pack("<HH", k, v) for k, v in sorted(EEL_KOMBI_2700_IDS.items()))
+                        off = addr - 0x00031510
+                        return b"\x63" + tbl_bytes[off : off + sz]
+                    if 0xFF200000 <= addr and addr + sz <= 0xFF200000 + len(prog_df):
+                        off = addr - 0xFF200000
+                        return b"\x63" + prog_df[off : off + sz]
+                    if (addr & 0xFFFF0000) == 0xEF000000:
+                        eid = (addr >> 8) & 0xFF
+                        boff = addr & 0xFF
+                        if eid in recs and boff + sz <= len(recs[eid]):
+                            return b"\x63" + recs[eid][boff : boff + sz]
+                # In 10 4F + SA1: unprotected logical EEL records are readable; protected EEL & native RAM return 7F 23 33
+                if self.session == 0x4F and self.sa1_unlocked and (addr & 0xFFFF0000) == 0xEF000000:
+                    eid = (addr >> 8) & 0xFF
+                    boff = addr & 0xFF
+                    if eid > 180 or eid == 0:
+                        raise UdsNegativeResponse(0x23, 0x31, b"\x7f\x23\x31")
+                    if eid in protected_set:
+                        raise UdsNegativeResponse(0x23, 0x33, b"\x7f\x23\x33")
+                    return b"\x63" + recs[eid][boff : boff + sz]
+                raise UdsNegativeResponse(0x23, 0x33, b"\x7f\x23\x33")
+            raise UdsNegativeResponse(req[0], 0x31, b"\x7f")
+
+    mock_link = _Mock8V0920856Link()
+
+    @contextlib.contextmanager
+    def _mock_sess(*_a: Any, **_kw: Any) -> Any:
+        yield mock_link
+
+    monkeypatch.setattr(can_kombi_mod, "_managed_kombi_session", _mock_sess)
+
+    # 1) Keyless full read fails fast and sends ZERO 2E FD 11 04 proofs (so FD11 timer stays un-armed!)
+    with pytest.raises(RuntimeError) as exc_lock:
+        can_kombi_full_read("MOCK", session_dir=tmp_path / "keyless_fail", wake_seconds=0.0)
+    assert "8V0920856" in str(exc_lock.value)
+    assert mock_link.fd11_04_calls == 0
+
+    # 2) SA1 snapshot reads all 129 accessible EEL records + 22 FE 30 layout + 02ED state cleanly
+    sa1_rep = can_kombi_sa1_read("MOCK", session_dir=tmp_path / "sa1_snap", wake_seconds=0.0)
+    assert sa1_rep["partial_sa1_only"] is True
+    assert sa1_rep["complete_backup"] is False
+    assert sa1_rep["eel_total_ids"] == 180
+    assert sa1_rep["readable_eel_count"] == 129
+    assert sa1_rep["protected_eel_count"] == 51
+    assert sa1_rep["fe30_layout"]["phys_table_addr"] == "0xFEDA0E70"
+    assert sa1_rep["metadata"]["odometer_km"] == 115128
+    assert sa1_rep["metadata"]["coding_crc16_valid"] is True
+    assert sa1_rep["uds_state"]["immo_02ed"]["power_class_hex"] == "0x4A"
+    assert mock_link.fd11_04_calls == 0
+
+    # 3) Full read with dflash_for_sl7 reuses SL 7 key and reads all 180 EEL records end-to-end
+    full_rep = can_kombi_full_read(
+        "MOCK",
+        session_dir=tmp_path / "sl7_full",
+        dflash_for_sl7=prog_df,
+        wake_seconds=0.0,
+    )
+    assert full_rep["dflash"]["eel_blocks_read"] == 180
+    assert full_rep["secrets"]["platform"] == "RH850-KOMBI-2700"
+    assert full_rep["secrets"]["metadata"]["vin"] == "WAUB1GFF6KA000001"
+    assert full_rep["secrets"]["metadata"]["odometer_km"] == 115128
+
+
+
 
 
 

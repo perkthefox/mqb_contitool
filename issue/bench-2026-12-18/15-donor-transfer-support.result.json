@@ -1,0 +1,166 @@
+{
+  "operation": "source-backup-and-donor-transfer-support-review",
+  "goal": {
+    "source": "Original Continental cluster whose vehicle data must be retained",
+    "recipient": "Used replacement 8V0920856, SW 2700, HW H21",
+    "requested_outcome": "A trustworthy source backup followed by source-to-replacement data transfer",
+    "additional_target_odis_data_available": false,
+    "additional_target_odis_data_required_for_this_review": false
+  },
+  "source_archive": {
+    "file": "old_cluster_backup/2026-12-18_00-32-43_kombi_read.zip",
+    "bytes": 10821250,
+    "sha256": "7836df410f3dc9699179c562dbd7db1bd3ae2595cad6752034e01f7cd2c559fa",
+    "expanded_bytes": 85914243,
+    "member_count": 11,
+    "regular_file_member_count": 10,
+    "directory_member_count": 1,
+    "zip_crc_check": "passed",
+    "rea_inventory_evidence_id": "ev_98a86da092fe754badfb755db8b124b9a8b41cdd07c28040ea6e7269cf238e99",
+    "rea_inventory_scope": "Complete central-directory inventory; not a hardware readback or restore test",
+    "identity": {
+      "part_number": "8V0920873L",
+      "software_version": "0311",
+      "odx_identifier": "EV_DashBoardVDDMQBAB",
+      "physical_mcu_confirmed": false
+    },
+    "snapshots": [
+      {
+        "prefix": "",
+        "timestamp_utc": "2026-12-18T03:30:28.585863+00:00",
+        "dflash_bytes": 65536,
+        "dflash_sha256": "c8e25efc00f0b9136f1750d6521fb3ac49b5d5488d9f7619bc4d9bdb40611add",
+        "logical_bytes": 9533,
+        "logical_sha256": "1368dcd288903f4028f330139178ce2c85d0041ea2231305e54f49cb2e8d4f10",
+        "reported_eel_blocks_read": 132,
+        "supplier_level": 7,
+        "logical_matches_container": true,
+        "report_hashes_match": true,
+        "access_crc32_valid": true,
+        "fd11_l6_crc_valid": true,
+        "fd11_l7_crc_valid": true,
+        "all_four_checked_crc16_valid": true,
+        "missing_secret_records": [],
+        "personalized": true,
+        "wiped_eel_0063": false,
+        "reported_flash_writes": false
+      },
+      {
+        "prefix": "2026-12-18_00-32-43_kombi_read/",
+        "timestamp_utc": "2026-12-18T03:35:13.695629+00:00",
+        "dflash_bytes": 65536,
+        "dflash_sha256": "731c7e8dd12ab1617f685e2a1475e3499ab6c11be999b2e2202e130c907d1839",
+        "logical_bytes": 9533,
+        "logical_sha256": "689c2ada7981b313068a6a70e6f46455e351cafea93af4d96bc283a131506ea8",
+        "cflash_bytes": 3145728,
+        "cflash_sha256": "5880ffb2ff28943bf0c21aa28529f75f26c4e506372c73a0ea832d91ba7672b6",
+        "reported_eel_blocks_read": 132,
+        "supplier_level": 7,
+        "logical_matches_container": true,
+        "report_hashes_match": true,
+        "cflash_matches_report": true,
+        "binary_immo_matches_saved_passport": true,
+        "access_crc32_valid": true,
+        "fd11_l6_crc_valid": true,
+        "fd11_l7_crc_valid": true,
+        "all_four_checked_crc16_valid": true,
+        "missing_secret_records": [],
+        "personalized": true,
+        "virgin_fd11": false,
+        "wiped_eel_0063": false,
+        "reported_flash_writes": false
+      }
+    ],
+    "snapshot_comparison": {
+      "changed_eel_ids": ["0x0024", "0x0063", "0x006C", "0x0072", "0x0074"],
+      "full_immo_passports_identical": true,
+      "fd11_l6_key_identical": true,
+      "fd11_l7_key_identical": true,
+      "ika_cp3_identical": true,
+      "cp1_gfa_identical": true,
+      "only_changed_component_protection_passport_field": "prng_0",
+      "reference_snapshot": "2026-12-18_00-32-43_kombi_read/",
+      "snapshots_merged_or_modified": false
+    },
+    "physical_dflash_member_present": false,
+    "raw_archive_tracked_by_git": true,
+    "raw_archive_contains_vehicle_credentials": true,
+    "scope": "Consistent ContiTool CodeFlash plus logical EEL backup; not a raw physical DataFlash image or a verified restore"
+  },
+  "recipient_support": {
+    "part_number": "8V0920856",
+    "software_version": "2700",
+    "hardware_version": "H21",
+    "physical_mcu": "R7F701407",
+    "device_sdk_variant": "D1M1H_5M",
+    "current_software_verified_flag": false,
+    "selected_profile": "0310",
+    "selected_platform": "V850E2-KOMBI-0310",
+    "selected_eel_record_count": 132,
+    "selected_logical_size": 9533,
+    "selected_ram_staging_address": "0xFEDD5508",
+    "selected_ram_sl7_address": "0xFEDD5530",
+    "generic_codeflash_read_bytes": 3145728,
+    "full_recipient_backup_obtained": false,
+    "prior_ram_read_result": "7F 23 33",
+    "prior_supplier_level": 2,
+    "record_length_comparison": {
+      "0x0001": {"source": 5, "recipient_observed": 88},
+      "0x0030": {"source": 43, "recipient_observed": 44},
+      "0x0060": {"source": 16, "recipient_observed": 16}
+    },
+    "source_also_reported_officially_supported_false": true,
+    "limitation": "An unverified flag alone is not proof of failure. Actual recipient RAM denials and record-layout differences establish the unresolved access/layout gap."
+  },
+  "transfer_workflow": {
+    "exists": true,
+    "operation": "Selected DataFlash identity-data migration, not a blind firmware/image clone",
+    "source_inputs": ["Supported DataFlash dump", "Immo passport JSON", "MQB-IMMO.bin"],
+    "recipient_input": "An actual supported recipient DataFlash working image",
+    "preserves_recipient": ["Part number/software", "Dataset", "Coding", "FD11 supplier keys"],
+    "legacy_read_access": "FD11 supplier level 7 before protected EEL read",
+    "programming_session_0x02_is_a_direct_legacy_transfer_prerequisite": false,
+    "transfer_candidate_created": false,
+    "receiver_write_support_validated": false,
+    "end_to_end_clone_verified": false
+  },
+  "validation": [
+    {
+      "command": "QT_QPA_PLATFORM=offscreen ./.venv/bin/python -m pytest -q tests/test_kombi.py -k 'dflash_build_analyze_edit_and_transfer'",
+      "result": "1 passed, 14 deselected",
+      "scope": "Existing synthetic legacy DataFlash transfer behavior; not this recipient hardware"
+    },
+    {
+      "check": "ZIP CRC, both logical/container pairs, report digests, source protected-record presence, FD11 key CRCs, four EEL CRC-16 checks per snapshot, saved passport comparison",
+      "result": "passed"
+    },
+    {
+      "check": "First analysis script assumed crc16_checks was a list",
+      "result": "Local formatter KeyError; corrected to the repository's dictionary schema and reran successfully"
+    }
+  ],
+  "source_code_evidence": [
+    "src/contitool/core/kombi.py:308",
+    "src/contitool/core/kombi.py:513",
+    "src/contitool/core/kombi.py:830",
+    "src/contitool/core/kombi.py:992",
+    "src/contitool/core/kombi.py:2358",
+    "src/contitool/core/kombi.py:2496",
+    "src/contitool/can/kombi.py:2251",
+    "src/contitool/gui/cluster/actions/transfer.py:141"
+  ],
+  "additional_reference_search": {
+    "github_exact_device_query": "R7F701407",
+    "github_result_limit": 10,
+    "github_result": "Device SDK classification and unrelated third-party pages; no verified memory map",
+    "duckduckgo_query": "R7F701407 D1M1H RAM memory map",
+    "duckduckgo_result": "Human-verification challenge; search stopped without bypass",
+    "authoritative_device_ram_map_obtained": false,
+    "new_ram_offsets_claimed": false
+  },
+  "can_commands_sent": 0,
+  "memory_writes_sent": false,
+  "ecu_reset_sent": false,
+  "production_source_changed": false,
+  "privacy": "No VIN, per-unit identifiers, credential bytes, raw dump contents, or raw CAN frames are reproduced."
+}

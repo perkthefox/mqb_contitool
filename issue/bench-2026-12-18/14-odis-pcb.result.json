@@ -1,0 +1,130 @@
+{
+  "timestamp_utc": "2026-12-18T15:56:12.599552+00:00",
+  "operation": "odis-and-pcb-static-review",
+  "inputs": [
+    {
+      "file": "hw/Cod_Anp_17_s3_cluster_20261218T113718.html",
+      "bytes": 210000,
+      "sha256": "fee2a71f034d2fbab21d0d2a900cd8d9fbf66c93593812e1e8188219042302d1"
+    },
+    {
+      "file": "hw/Cod_Anp_17_s3_cluster_20261218T113718.xml",
+      "bytes": 108305,
+      "sha256": "cb7bc2c0c1b04349fa5c0793965e471607d0609e5231ff923f58cb28f1a5b6a3"
+    },
+    {
+      "file": "hw/IMG_2045.heic",
+      "bytes": 4858554,
+      "sha256": "b045329fa8afac6dd4b700c7eec185267c0cb1c8737dc7769e603f0c6234ed09"
+    },
+    {
+      "file": "hw/IMG_2046.heic",
+      "bytes": 482255,
+      "sha256": "4e6072f4ff334690a99ffa70b45649901e294eb5de1c27ad9b2be6bc2df06046"
+    },
+    {
+      "file": "hw/IMG_2047.heic",
+      "bytes": 527247,
+      "sha256": "f113be2fcac2fc7646fc51d41e9ff1044270f7c0ff7ad8ba364ffb5c55bcbfa7"
+    },
+    {
+      "file": "hw/IMG_2049.heic",
+      "bytes": 130064,
+      "sha256": "fef3cc2b2c80f4b6e864269ebefdf3685d941b5ae1ae41ef3014ab3dd82d3b37"
+    }
+  ],
+  "identity": {
+    "system": "KOMBI",
+    "software_version": "2700",
+    "hardware_version": "H21",
+    "part_number": "8V0920856",
+    "hardware_part_number": "8V0920856",
+    "odx_identifier": "EV_DashBoardVDDMQBAB",
+    "odx_version": "009068"
+  },
+  "identity_matches_previous_part_sw_hw_odx": true,
+  "mcu_photo_observation": {
+    "marking": "R7F701407",
+    "oem_marking": "A2C03036600",
+    "best_photo": "hw/IMG_2047.heic",
+    "corroborating_overview": "hw/IMG_2045.heic",
+    "device_sdk_classification": "D1M1H_5M",
+    "device_sdk_reference": "https://github.com/HidetoKimura/rh850_u2a_freertos/blob/b8843707240e2484be0639aaa2d79fdad27dae17/source/drivers/etnb0/r_dev_api.h#L226",
+    "marketing_family_not_inferred_from_default_profile": true
+  },
+  "odis_sections": [
+    "001 Identification",
+    "006 Read coding",
+    "007 Read adaptation"
+  ],
+  "fault_memory_section_present": false,
+  "live_measured_values_section_present": false,
+  "full_odx_definition_counts": {
+    "DIAG-SERVICE": 0,
+    "REQUEST": 0,
+    "POS-RESPONSE": 0,
+    "NEG-RESPONSE": 0
+  },
+  "coding_configuration_not_live_state": {
+    "[LN]_electric_steering_column_locking :": "[VN]_yes",
+    "[LN]_Ignition_activ_e_vehicle :": "[VN]_no",
+    "[LO]_DigitalKey :": "[VN]_no",
+    "[LO]_Two_keys :": "[VN]_no"
+  },
+  "security_channels": [
+    {
+      "name": "[VN]_GFA-Key",
+      "nonempty_data_field_count": 0,
+      "actual_key_or_login_data_in_export": false
+    },
+    {
+      "name": "[VN]_IKA-Key",
+      "nonempty_data_field_count": 0,
+      "actual_key_or_login_data_in_export": false
+    },
+    {
+      "name": "[VO]_Immobilizer - Download IMS",
+      "nonempty_data_field_count": 0,
+      "actual_key_or_login_data_in_export": false
+    },
+    {
+      "name": "[LO]_Immobilizer_download_data",
+      "nonempty_data_field_count": 0,
+      "actual_key_or_login_data_in_export": false
+    },
+    {
+      "name": "[VO]_Immobilizer - Download IMS2",
+      "nonempty_data_field_count": 0,
+      "actual_key_or_login_data_in_export": false
+    },
+    {
+      "name": "[LO]_Immobilizer_download_data",
+      "nonempty_data_field_count": 0,
+      "actual_key_or_login_data_in_export": false
+    },
+    {
+      "name": "[VO]_Immobilizer - Login",
+      "nonempty_data_field_count": 0,
+      "actual_key_or_login_data_in_export": false
+    },
+    {
+      "name": "[LO]_Immobilizer_login_data",
+      "nonempty_data_field_count": 0,
+      "actual_key_or_login_data_in_export": false
+    }
+  ],
+  "current_fallback_profile": {
+    "eel_lengths": {
+      "0x0001": 5,
+      "0x0030": 43,
+      "0x0060": 16
+    },
+    "ram_staging_address": "0xFEDD5508",
+    "ram_sl7_address": "0xFEDD5530"
+  },
+  "precondition_0x02_meaning": "not_resolved_by_this_export",
+  "can_commands_sent": 0,
+  "ecu_reset_sent": false,
+  "memory_writes_sent": false,
+  "privacy": "Derived report omits vehicle identifiers, account names, raw coding, key bytes, and login/download values."
+}

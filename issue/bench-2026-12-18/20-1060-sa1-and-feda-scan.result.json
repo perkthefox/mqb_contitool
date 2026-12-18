@@ -1,0 +1,87 @@
+{
+  "fe_dids_1060_sa1": {
+    "0xFE01": {
+      "len": 84,
+      "hex": "3401001a3e0e011a1a09021ad90d031adb0d041ada0d051ad90d061adb0d071a00000000fd07091a250c0a1a00000000ffff03000000fcffffff03000000fcffffff03000000fcffffff03000000fcffffef0300"
+    },
+    "0xFE0C": {
+      "len": 3,
+      "hex": "023837"
+    },
+    "0xFE22": {
+      "len": 10,
+      "hex": "4d51425f5f5f5f5f5f5f"
+    },
+    "0xFE23": {
+      "len": 10,
+      "hex": "41553337305f5f5f5f5f"
+    },
+    "0xFE24": {
+      "len": 2,
+      "hex": "435f"
+    },
+    "0xFE25": {
+      "len": 2,
+      "hex": "0001"
+    },
+    "0xFE2E": {
+      "len": 334,
+      "hex": "00007ffb0002f700000000001b028e94467b8e94467b3631313300031960000000011b02fcf87eddfcf87edd4f4c444cef00440a0000000233020000000067b110b630303030003d7fd00000000313029ebcfea09ebcfea04f4c444c004d800000000004130280031c0280031c024f4c444c004e000000000005130288989672889896724f4c444ca00000000000000613029ec746c69ec746c64f4c444ca0260000000000071302ce1814c6ce1814c64f4c444ca0d2000000000008130292d7d99592d7d9954f4c444c00000000000000f02202ffffffffffffffffffffffff00000000000000f12202ffffffffffffffffffffffff00000000000000ff0400ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    "0xFE2F": {
+      "len": 16,
+      "hex": "00004de4000002e04358010707000000"
+    },
+    "0xFE30": {
+      "len": 18,
+      "hex": "0003151000b4000000200008feda0e700010"
+    },
+    "0xFE32": {
+      "len": 4,
+      "hex": "000001dc"
+    },
+    "0xFE33": {
+      "len": 4,
+      "hex": "00003818"
+    }
+  },
+  "reads_1060_sa1": {
+    "0xEF000100": {
+      "status": "nrc",
+      "nrc": "0x33"
+    },
+    "0xEF005F00": {
+      "status": "nrc",
+      "nrc": "0x33"
+    },
+    "0xEF006300": {
+      "status": "nrc",
+      "nrc": "0x33"
+    },
+    "0xEF006600": {
+      "status": "nrc",
+      "nrc": "0x33"
+    },
+    "0x00031510": {
+      "status": "nrc",
+      "nrc": "0x33"
+    },
+    "0xFEDA0E70": {
+      "status": "nrc",
+      "nrc": "0x33"
+    },
+    "0xFEDAA000": {
+      "status": "nrc",
+      "nrc": "0x33"
+    },
+    "0xFEDB0000": {
+      "status": "nrc",
+      "nrc": "0x33"
+    }
+  },
+  "feda_scan_104f_sa1": {
+    "readable": [],
+    "nrc31": [],
+    "nrc33_count": 320
+  }
+}

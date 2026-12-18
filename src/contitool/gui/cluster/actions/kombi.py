@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Callable
+import inspect
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -127,18 +128,26 @@ def read_cluster(screen: KombiScreen, *, task_fn: Callable[..., Any]) -> None:
         return
     read_cf = screen.options.cflash
     via_gw = screen.document.via_gateway
+    hint_df = screen.document.working_dflash_bytes or screen.document.orig_dflash_bytes
 
     def task(rep: Any) -> dict[str, Any]:
-        return task_fn(
-            port,
-            interface=iface,
-            session_dir=sdir,
-            read_cflash=read_cf,
-            ident=ident_list,
-            keep_open=not via_gw,
-            via_gateway=via_gw,
-            reporter=rep,
-        )
+        kwargs: dict[str, Any] = {
+            "interface": iface,
+            "session_dir": sdir,
+            "read_cflash": read_cf,
+            "ident": ident_list,
+            "keep_open": not via_gw,
+            "via_gateway": via_gw,
+            "reporter": rep,
+        }
+        if hint_df is not None:
+            with contextlib.suppress(TypeError, ValueError):
+                sig = inspect.signature(task_fn)
+                if "dflash_for_sl7" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                ):
+                    kwargs["dflash_for_sl7"] = hint_df
+        return task_fn(port, **kwargs)
 
     def done(res: dict[str, Any]) -> None:
         if not _qt_valid(screen) or not screen.document.is_open or screen._session_gen != gen:

@@ -1,0 +1,147 @@
+{
+  "schema": "contitool.bench.eel_headers.v1",
+  "timestamp_utc": "2026-12-18T17:36:59.325601+00:00",
+  "operation": "bounded-read-only-recipient-eel-header-inventory",
+  "operator_confirmed_isolated_13_5v_bench": true,
+  "interface": "slcan",
+  "bitrate": 500000,
+  "planned_header_probes": 13,
+  "records": [
+    {
+      "eel_id": "0x0001",
+      "address": "0xEF000100",
+      "requested_bytes": 2,
+      "status": "readable-header",
+      "declared_record_bytes": 88,
+      "response_hex": "635800"
+    },
+    {
+      "eel_id": "0x0002",
+      "address": "0xEF000200",
+      "requested_bytes": 2,
+      "status": "readable-header",
+      "declared_record_bytes": 132,
+      "response_hex": "638400"
+    },
+    {
+      "eel_id": "0x0003",
+      "address": "0xEF000300",
+      "requested_bytes": 2,
+      "status": "readable-header",
+      "declared_record_bytes": 252,
+      "response_hex": "63fc00"
+    },
+    {
+      "eel_id": "0x0030",
+      "address": "0xEF003000",
+      "requested_bytes": 2,
+      "status": "readable-header",
+      "declared_record_bytes": 44,
+      "response_hex": "632c00"
+    },
+    {
+      "eel_id": "0x0038",
+      "address": "0xEF003800",
+      "requested_bytes": 2,
+      "status": "readable-header",
+      "declared_record_bytes": 68,
+      "response_hex": "634400"
+    },
+    {
+      "eel_id": "0x003E",
+      "address": "0xEF003E00",
+      "requested_bytes": 2,
+      "status": "readable-header",
+      "declared_record_bytes": 196,
+      "response_hex": "63c400"
+    },
+    {
+      "eel_id": "0x0043",
+      "address": "0xEF004300",
+      "requested_bytes": 2,
+      "status": "readable-header",
+      "declared_record_bytes": 16,
+      "response_hex": "631000"
+    },
+    {
+      "eel_id": "0x0045",
+      "address": "0xEF004500",
+      "requested_bytes": 2,
+      "status": "readable-header",
+      "declared_record_bytes": 96,
+      "response_hex": "636000"
+    },
+    {
+      "eel_id": "0x0046",
+      "address": "0xEF004600",
+      "requested_bytes": 2,
+      "status": "readable-header",
+      "declared_record_bytes": 136,
+      "response_hex": "638800"
+    },
+    {
+      "eel_id": "0x0060",
+      "address": "0xEF006000",
+      "requested_bytes": 2,
+      "status": "readable-header",
+      "declared_record_bytes": 16,
+      "response_hex": "631000"
+    },
+    {
+      "eel_id": "0x0061",
+      "address": "0xEF006100",
+      "requested_bytes": 2,
+      "status": "readable-header",
+      "declared_record_bytes": 132,
+      "response_hex": "638400"
+    },
+    {
+      "eel_id": "0x0062",
+      "address": "0xEF006200",
+      "requested_bytes": 2,
+      "status": "readable-header",
+      "declared_record_bytes": 132,
+      "response_hex": "638400"
+    },
+    {
+      "eel_id": "0x0066",
+      "address": "0xEF006600",
+      "requested_bytes": 2,
+      "status": "denied",
+      "nrc": "0x33",
+      "response_hex": "7f2333"
+    }
+  ],
+  "inventory_complete": true,
+  "default_session_restored": true,
+  "memory_writes_sent": false,
+  "ecu_reset_sent": false,
+  "sl7_key_attempts": 0,
+  "sa1_key_attempts": 1,
+  "full_backup_obtained": false,
+  "native_ram_probed": false,
+  "identity_before": {
+    "F187": "8V0920856",
+    "F189": "2700"
+  },
+  "sa1_status": "accepted-previously-verified-algorithm",
+  "identity_after": {
+    "F187": "8V0920856",
+    "F189": "2700"
+  },
+  "request_service_counts": {
+    "0x10": 3,
+    "0x22": 4,
+    "0x23": 13,
+    "0x27": 2
+  },
+  "record_status_counts": {
+    "readable-header": 12,
+    "denied": 1
+  },
+  "elapsed_seconds": 2.495,
+  "completed_with_restoration": true,
+  "tx_frames": 37,
+  "rx_frames": 76,
+  "transport_closed": true
+}

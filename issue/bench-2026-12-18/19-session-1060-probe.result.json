@@ -1,0 +1,349 @@
+{
+  "dids_1003_extra": {
+    "0x02ED": {
+      "status": "ok",
+      "len": 10,
+      "hex": "0201034a020000000100"
+    },
+    "0x02EE": {
+      "status": "ok",
+      "len": 10,
+      "hex": "1c00c0000000c0c00000"
+    },
+    "0x00BD": {
+      "status": "nrc",
+      "nrc": "0x31"
+    },
+    "0x00BE": {
+      "status": "nrc",
+      "nrc": "0x31"
+    },
+    "0xF18C": {
+      "status": "nrc",
+      "nrc": "0x31"
+    },
+    "0xF1A0": {
+      "status": "ok",
+      "len": 11,
+      "hex": "3856303930393532354144"
+    },
+    "0xF1A1": {
+      "status": "ok",
+      "len": 4,
+      "hex": "2d2d2d2d"
+    },
+    "0xF1A4": {
+      "status": "ok",
+      "len": 12,
+      "hex": "000000000000000000000000"
+    }
+  },
+  "dids_1060": {
+    "0xFE30": {
+      "status": "ok",
+      "len": 18,
+      "hex": "0003151000b4000000200008feda0e700010"
+    },
+    "0xFE00": {
+      "status": "nrc",
+      "nrc": "0x31"
+    },
+    "0xFE01": {
+      "status": "ok",
+      "len": 84,
+      "hex": "1e00001a330e011ae008021ad80d031ada0d041ada0d051ada0d061ada0d071a000000001c08091a550c0a1a00000000fdff03000200fcfffdff03000200fcfffdff03000200fcfffdff03000200fcff00000000"
+    },
+    "0xFE10": {
+      "status": "nrc",
+      "nrc": "0x31"
+    },
+    "0xFD00": {
+      "status": "nrc",
+      "nrc": "0x31"
+    },
+    "0xFD01": {
+      "status": "nrc",
+      "nrc": "0x31"
+    },
+    "0xFD10": {
+      "status": "nrc",
+      "nrc": "0x31"
+    },
+    "0xFD11": {
+      "status": "nrc",
+      "nrc": "0x31"
+    },
+    "0xFD3A": {
+      "status": "nrc",
+      "nrc": "0x31"
+    },
+    "0x02ED": {
+      "status": "ok",
+      "len": 10,
+      "hex": "0201034a020000000100"
+    },
+    "0x0514": {
+      "status": "ok",
+      "len": 1,
+      "hex": "00"
+    },
+    "0x00BD": {
+      "status": "nrc",
+      "nrc": "0x31"
+    },
+    "0x00BE": {
+      "status": "nrc",
+      "nrc": "0x31"
+    }
+  },
+  "reads_1060": {
+    "0xEF000100": {
+      "status": "nrc",
+      "nrc": "0x33"
+    },
+    "0xEF005F00": {
+      "status": "nrc",
+      "nrc": "0x33"
+    },
+    "0xEF006300": {
+      "status": "nrc",
+      "nrc": "0x33"
+    },
+    "0xEF006600": {
+      "status": "nrc",
+      "nrc": "0x33"
+    },
+    "0xFEDD0000": {
+      "status": "nrc",
+      "nrc": "0x33"
+    },
+    "0xFEDF0000": {
+      "status": "nrc",
+      "nrc": "0x33"
+    },
+    "0x00000000": {
+      "status": "nrc",
+      "nrc": "0x33"
+    },
+    "0xFF200000": {
+      "status": "nrc",
+      "nrc": "0x33"
+    }
+  },
+  "sa_subfuncs": {
+    "10_60": {
+      "0x01": {
+        "status": "nrc",
+        "nrc": "0x12"
+      },
+      "0x03": {
+        "status": "seed_ok",
+        "seed_len": 4
+      },
+      "0x05": {
+        "status": "nrc",
+        "nrc": "0x12"
+      },
+      "0x09": {
+        "status": "nrc",
+        "nrc": "0x12"
+      },
+      "0x11": {
+        "status": "nrc",
+        "nrc": "0x12"
+      },
+      "0x13": {
+        "status": "nrc",
+        "nrc": "0x12"
+      },
+      "0x21": {
+        "status": "nrc",
+        "nrc": "0x12"
+      },
+      "0x61": {
+        "status": "nrc",
+        "nrc": "0x12"
+      }
+    },
+    "10_03": {
+      "0x01": {
+        "status": "nrc",
+        "nrc": "0x12"
+      },
+      "0x03": {
+        "status": "seed_ok",
+        "seed_len": 4
+      },
+      "0x05": {
+        "status": "nrc",
+        "nrc": "0x12"
+      },
+      "0x09": {
+        "status": "nrc",
+        "nrc": "0x12"
+      },
+      "0x11": {
+        "status": "nrc",
+        "nrc": "0x12"
+      },
+      "0x13": {
+        "status": "nrc",
+        "nrc": "0x12"
+      },
+      "0x21": {
+        "status": "nrc",
+        "nrc": "0x12"
+      },
+      "0x61": {
+        "status": "nrc",
+        "nrc": "0x12"
+      }
+    },
+    "10_4F": {
+      "0x01": {
+        "status": "nrc",
+        "nrc": "0x12"
+      },
+      "0x03": {
+        "status": "seed_ok",
+        "seed_len": 4
+      },
+      "0x05": {
+        "status": "nrc",
+        "nrc": "0x12"
+      },
+      "0x09": {
+        "status": "nrc",
+        "nrc": "0x12"
+      },
+      "0x11": {
+        "status": "nrc",
+        "nrc": "0x12"
+      },
+      "0x13": {
+        "status": "nrc",
+        "nrc": "0x12"
+      },
+      "0x21": {
+        "status": "nrc",
+        "nrc": "0x12"
+      },
+      "0x61": {
+        "status": "nrc",
+        "nrc": "0x12"
+      }
+    }
+  },
+  "decoded_02ED": {
+    "raw_hex": "0201034A020000000100",
+    "life_state": 2,
+    "identity_counter": 1,
+    "brand_id": 3,
+    "power_class": 74,
+    "power_class_hex": "0x4A",
+    "learned_keys": 2,
+    "remaining_keys": 0,
+    "config_status": 1,
+    "keyless_coded": true,
+    "restart_window_disabled": false
+  },
+  "decoded_02EE": {
+    "raw_hex": "1C00C0000000C0C00000",
+    "s0_s1_present": 28,
+    "slots_a_b_loaded": 0,
+    "key_status_byte": 28,
+    "transponder_var_ok": false,
+    "transponder_known": false,
+    "transponder_locked": false,
+    "partners": [
+      {
+        "index": 0,
+        "code": "MSG_1",
+        "label_ru": "ECU 1 (\u0414\u0432\u0438\u0433\u0430\u0442\u0435\u043b\u044c)",
+        "label_en": "ECU 1 (Engine)",
+        "status_byte": 192,
+        "id_known": false,
+        "adapted": false,
+        "mac_verified": false,
+        "response_sent": false
+      },
+      {
+        "index": 1,
+        "code": "GSG",
+        "label_ru": "TCU (\u041a\u043e\u0440\u043e\u0431\u043a\u0430 \u043f\u0435\u0440\u0435\u0434\u0430\u0447)",
+        "label_en": "TCU (Gearbox)",
+        "status_byte": 192,
+        "id_known": false,
+        "adapted": false,
+        "mac_verified": false,
+        "response_sent": false
+      },
+      {
+        "index": 2,
+        "code": "MSG_2",
+        "label_ru": "ECU 2 / \u0418\u043d\u0432\u0435\u0440\u0442\u043e\u0440",
+        "label_en": "ECU 2 / Inverter",
+        "status_byte": 0,
+        "id_known": false,
+        "adapted": false,
+        "mac_verified": false,
+        "response_sent": false
+      },
+      {
+        "index": 3,
+        "code": "MSG_3",
+        "label_ru": "ECU 3",
+        "label_en": "ECU 3",
+        "status_byte": 0,
+        "id_known": false,
+        "adapted": false,
+        "mac_verified": false,
+        "response_sent": false
+      },
+      {
+        "index": 4,
+        "code": "MSG_4",
+        "label_ru": "ECU 4",
+        "label_en": "ECU 4",
+        "status_byte": 0,
+        "id_known": false,
+        "adapted": false,
+        "mac_verified": false,
+        "response_sent": false
+      },
+      {
+        "index": 5,
+        "code": "ELV",
+        "label_ru": "ELV (\u0411\u043b\u043e\u043a\u0438\u0440\u0430\u0442\u043e\u0440 \u0440\u0443\u043b\u044f)",
+        "label_en": "ELV (Steering lock)",
+        "status_byte": 192,
+        "id_known": false,
+        "adapted": false,
+        "mac_verified": false,
+        "response_sent": false
+      },
+      {
+        "index": 6,
+        "code": "OCU",
+        "label_ru": "OCU (\u0422\u0435\u043b\u0435\u043c\u0430\u0442\u0438\u043a\u0430)",
+        "label_en": "OCU (Telematics)",
+        "status_byte": 0,
+        "id_known": false,
+        "adapted": false,
+        "mac_verified": false,
+        "response_sent": false
+      },
+      {
+        "index": 7,
+        "code": "VTS",
+        "label_ru": "VTS (\u041e\u0445\u0440\u0430\u043d\u043d\u0430\u044f \u0441\u0438\u0441\u0442\u0435\u043c\u0430)",
+        "label_en": "VTS (Vehicle tracking)",
+        "status_byte": 0,
+        "id_known": false,
+        "adapted": false,
+        "mac_verified": false,
+        "response_sent": false
+      }
+    ]
+  }
+}

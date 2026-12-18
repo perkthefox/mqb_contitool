@@ -1983,13 +1983,68 @@ def cmd_kombi(args: argparse.Namespace) -> int:
             mark = "✓" if res.get("ok", True) else "⚠"
             print(f"\n{mark} {res['summary']}")
             return 0 if res.get("ok", True) else 2
+        if action == "read-sa1":
+            from contitool.can.kombi import can_kombi_sa1_read
+
+            sdir_sa1 = default_session_dir(base_out, "kombi_sa1_read")
+            res_sa1 = can_kombi_sa1_read(
+                port,
+                interface=args.interface,
+                session_dir=sdir_sa1,
+                wake_seconds=args.wake_seconds,
+                via_gateway=via_gw,
+                reporter=rep,
+            )
+            if out_file is not None:
+                import shutil
+
+                out_file.parent.mkdir(parents=True, exist_ok=True)
+                src_art = (
+                    Path(res_sa1["report_path"])
+                    if out_file.suffix.lower() == ".json"
+                    else Path(res_sa1["sa1_bundle_output"])
+                )
+                shutil.copy2(src_art, out_file)
+            meta_s = res_sa1.get("metadata") or {}
+            im_02ed = (res_sa1.get("uds_state") or {}).get("immo_02ed") or {}
+            print(
+                format_kombi_report(
+                    dflash_info=None,
+                    ident=res_sa1.get("ident"),
+                )
+            )
+            print(
+                f"\n  EEL Layout (22 FE 30)    : {res_sa1['eel_total_ids']} blocks "
+                f"({res_sa1['readable_eel_count']} readable @ SA1, {res_sa1['protected_eel_count']} protected @ SL 7)"
+            )
+            if meta_s.get("dataset_pn"):
+                print(f"  Dataset (EEL 0x46)       : {meta_s['dataset_pn']}")
+            if meta_s.get("coding_hex"):
+                crc_tag = (
+                    f"  [CRC-16={meta_s.get('coding_crc16_hex')}: {'OK' if meta_s.get('coding_crc16_valid') else 'FAIL'}]"
+                    if meta_s.get("coding_crc16_valid") is not None
+                    else ""
+                )
+                print(f"  Coding (EEL 0x30)        : {meta_s['coding_hex']}{crc_tag}")
+            if "odometer_km" in meta_s:
+                print(f"  Odometer (EEL 0x60)      : {meta_s['odometer_km']} km")
+            if im_02ed.get("power_class_hex"):
+                print(
+                    f"  Immo State (22 02ED)     : PowerClass={im_02ed['power_class_hex']}, "
+                    f"learned_keys={im_02ed.get('learned_keys')}, keyless={im_02ed.get('keyless_coded')}"
+                )
+            extra_out_sa1 = f" | Output: {out_file}" if out_file is not None else ""
+            print(f"\n✓ SA1 Snapshot Session: {res_sa1['session_dir']} | Report: {res_sa1['report_path']}{extra_out_sa1}")
+            return 0
         sdir = default_session_dir(base_out, "kombi_read")
+        sl7_hint_df = clean_user_path(args.dflash) if getattr(args, "dflash", None) else None
         res = can_kombi_full_read(
             port,
             interface=args.interface,
             session_dir=sdir,
             wake_seconds=args.wake_seconds,
             cflash_bytes=cf_bytes,
+            dflash_for_sl7=sl7_hint_df,
             via_gateway=via_gw,
             gateway_bridge=via_gw,
             gateway_channel=gw_ch,
@@ -3943,6 +3998,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         choices=(
             "inspect",
             "read",
+            "read-sa1",
             "write-dflash",
             "reset-b2000",
             "repair-b2000-dflash",

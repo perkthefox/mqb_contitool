@@ -248,8 +248,42 @@ EEL_KOMBI_2210_IDS: dict[int, int] = {
     70: 120,
 }
 KOMBI_EEL_2210_LOGICAL_SIZE = sum(EEL_KOMBI_2210_IDS.values())  # 8,321 bytes
+
+# 180-entry EEL block size table on Audi 8V0 920 856 (SW 2700/2800, RH850/D1M1H R7F701407, 22 FE30 @ 0x00031510, total = 13,856 bytes)
+KOMBI_2700_CFLASH_SIZE = 0x00500000  # 5 MiB R7F701407 internal CodeFlash (0x00000000..0x004FFFFF)
+KOMBI_2700_DFLASH_BASE_ADDR = 0xFF200000  # 64 KiB RH850 DataFlash (28 x 2 KiB EEL T01 VBs + .FBL_RSAKEY + ICUS)
+KOMBI_2700_EEL_DESC_ADDR = 0x00031510  # CodeFlash EEL ID-L table reported by 22 FE30 (180 blocks)
+KOMBI_2700_RAM_EEL_PHYS_TABLE_ADDR = 0xFEDA0E70  # .EEL_Data RAM index table reported by 22 FE30 on R7F701407
+EEL_KOMBI_2700_IDS: dict[int, int] = {
+    1: 88, 2: 132, 3: 252, 4: 116, 5: 92, 6: 172, 7: 128, 8: 248, 9: 248, 10: 248,
+    11: 244, 12: 204, 13: 116, 14: 248, 15: 200, 16: 248, 17: 200, 18: 248, 19: 200, 20: 248,
+    21: 200, 22: 248, 23: 200, 24: 248, 25: 200, 26: 248, 27: 200, 28: 248, 29: 200, 30: 164,
+    31: 4, 32: 160, 33: 4, 34: 48, 35: 8, 36: 24, 37: 28, 38: 16, 39: 4, 40: 20,
+    41: 4, 42: 12, 43: 16, 44: 84, 45: 28, 46: 36, 47: 24, 48: 44, 49: 64, 50: 16,
+    51: 24, 52: 8, 53: 4, 54: 52, 55: 12, 56: 68, 57: 8, 58: 132, 59: 152, 60: 96,
+    61: 124, 62: 196, 63: 140, 64: 64, 65: 32, 66: 20, 67: 16, 68: 56, 69: 96, 70: 136,
+    71: 12, 72: 12, 73: 12, 74: 12, 75: 12, 76: 12, 77: 12, 78: 12, 79: 12, 80: 12,
+    81: 12, 82: 12, 83: 12, 84: 12, 85: 12, 86: 12, 87: 12, 88: 12, 89: 12, 90: 12,
+    91: 12, 92: 12, 93: 12, 94: 12, 95: 4, 96: 16, 97: 132, 98: 132, 99: 128, 100: 148,
+    101: 36, 102: 24, 103: 40, 104: 128, 105: 36, 106: 124, 107: 84, 108: 20, 109: 100, 110: 4,
+    111: 8, 112: 36, 113: 20, 114: 84, 115: 68, 116: 132, 117: 36, 118: 180, 119: 164, 120: 164,
+    121: 164, 122: 164, 123: 164, 124: 164, 125: 164, 126: 164, 127: 84, 128: 44, 129: 44, 130: 44,
+    131: 44, 132: 44, 133: 44, 134: 44, 135: 44, 136: 44, 137: 44, 138: 44, 139: 44, 140: 44,
+    141: 44, 142: 44, 143: 44, 144: 32, 145: 36, 146: 36, 147: 20, 148: 4, 149: 88, 150: 8,
+    151: 24, 152: 24, 153: 24, 154: 24, 155: 24, 156: 24, 157: 24, 158: 24, 159: 24, 160: 24,
+    161: 24, 162: 24, 163: 24, 164: 24, 165: 24, 166: 24, 167: 52, 168: 44, 169: 84, 170: 148,
+    171: 244, 172: 244, 173: 12, 174: 12, 175: 12, 176: 12, 177: 12, 178: 12, 179: 124, 180: 12,
+}
+KOMBI_EEL_2700_LOGICAL_SIZE = sum(EEL_KOMBI_2700_IDS.values())  # 13,856 bytes
+KOMBI_RH850_WR_PRIVILEGED_EEL_IDS: frozenset[int] = KOMBI_2220_WR_PRIVILEGED_EEL_IDS | frozenset(range(0x005F, 0x0095))
+
 KOMBI_EEL_LOGICAL_SIZES: frozenset[int] = frozenset(
-    {KOMBI_EEL_LOGICAL_SIZE, KOMBI_EEL_2220_LOGICAL_SIZE, KOMBI_EEL_2210_LOGICAL_SIZE}
+    {
+        KOMBI_EEL_LOGICAL_SIZE,
+        KOMBI_EEL_2220_LOGICAL_SIZE,
+        KOMBI_EEL_2210_LOGICAL_SIZE,
+        KOMBI_EEL_2700_LOGICAL_SIZE,
+    }
 )
 
 # Verified V850E2 SW 2210 (5E0 920 861 B, Škoda Octavia III) RAM / EEL addresses
@@ -594,6 +628,49 @@ def get_kombi_sw_profile(
             "ram_eel69_addr": KOMBI_2220_RAM_EEL69_ADDR,
             "eel68_kessy_payload_offset": 0x3F,
             "secdata_scan_range": KOMBI_2220_SECDATA_SCAN_RANGE,
+        }
+    if pn_norm.startswith("8V0920856") or sw_norm in ("2700", "2800"):
+        lbl_sw = sw_norm or "2700"
+        lbl_pn = pn_norm or "8V0920856"
+        return {
+            "sw_profile": "2700",
+            "platform": f"RH850-KOMBI-{lbl_sw}",
+            "mcu": "Renesas RH850/D1M1H (R7F701407)",
+            "is_rh850": True,
+            "sa1_ram_locked": True,
+            "auto_discovered_ram": True,
+            "target_label": f"Audi Kombi MQB RH850 SW {lbl_sw} ({lbl_pn})",
+            "sa1_delta": KOMBI_SA1_DELTA,
+            "sa1_lockout_reset_delta": KOMBI_SA1_LOCKOUT_RESET_DELTA,
+            "cflash_size": KOMBI_2700_CFLASH_SIZE,
+            "dflash_base_addr": KOMBI_2700_DFLASH_BASE_ADDR,
+            "eel_desc_addr": KOMBI_2700_EEL_DESC_ADDR,
+            "ram_staging_addr": KOMBI_RAM_STAGING_ADDR,
+            "ram_sl7_key_addr": KOMBI_RAM_SL7_KEY_ADDR,
+            "ram_eel_phys_table_addr": KOMBI_2700_RAM_EEL_PHYS_TABLE_ADDR,
+            "ram_level_addr": KOMBI_RAM_LEVEL_ADDR,
+            "ram_immo_mode_addr": KOMBI_RAM_IMMO_MODE_ADDR,
+            "ram_odo_mirror_addr": KOMBI_RAM_ODO_MIRROR_ADDR,
+            "ram_odo_meters_addr": KOMBI_RAM_ODO_METERS_ADDR,
+            "ram_odo_dpool_addr": KOMBI_RAM_ODO_DPOOL_ADDR,
+            "retain_odo_dpool_addr": KOMBI_RETAIN_ODO_DPOOL_ADDR,
+            "eel_ids": EEL_KOMBI_2700_IDS,
+            "eel_logical_size": KOMBI_EEL_2700_LOGICAL_SIZE,
+            "can_switch_immo_mode0_at_sl7": False,
+            "immo_mode0_unlock_method": "fde3_sl7_restore",
+            "ram_fd11_state_addr": None,
+            "wr_privileged_eel_ids": KOMBI_RH850_WR_PRIVILEGED_EEL_IDS,
+            "ram_s0_addr": KOMBI_RAM_S0_ADDR,
+            "ram_slots_flag_addr": KOMBI_RAM_SLOTS_FLAG_ADDR,
+            "ram_recog_state_addr": KOMBI_RAM_RECOG_STATE_ADDR,
+            "ram_last_key_id_addr": None,
+            "ram_slot_a_addr": KOMBI_RAM_SLOT_A_ADDR,
+            "ram_slot_b_addr": KOMBI_RAM_SLOT_B_ADDR,
+            "ram_eel67_addr": KOMBI_RAM_EEL67_ADDR,
+            "ram_eel68_addr": KOMBI_RAM_EEL68_ADDR,
+            "ram_eel69_addr": KOMBI_RAM_EEL69_ADDR,
+            "eel68_kessy_payload_offset": 0x4B,
+            "secdata_scan_range": (0xFEDA0E70, 0xFEDA2000),
         }
     if sw_norm == "0312" or pn_norm.startswith(("5F0920750", "5F0920759", "5NA920850")):
         lbl_sw = sw_norm or "0310"
@@ -989,39 +1066,90 @@ def _eel_ref_match_counts(
     return ok_0310, ok_2220, max(ok_83a, ok_1703)
 
 
+def _is_rh850_kombi_t01_pool(
+    dflash: bytes,
+    raw_latest: dict[int, tuple[int, int, int | None]],
+) -> bool:
+    """Return True when a 64 KiB EEL T01 pool belongs to an RH850 `17 Kombi VDD` (`EV_DashBoardVDDMQBAB`, e.g. `8V0920856 SW 2700`), not `FPK_E`."""
+    if not raw_latest:
+        return False
+    r45_upper = ""
+    if 0x0045 in raw_latest:
+        vb45, top45, _slot45 = raw_latest[0x0045]
+        hdr45 = int.from_bytes(dflash[top45 : top45 + 2], "little")
+        if 32 <= hdr45 <= 256 and top45 - ((hdr45 + 3) & ~3) + 4 >= vb45 * 0x800 + 0x18:
+            with contextlib.suppress(Exception):
+                rec45 = _eel_record_bytes({"base": 0, "vb": 0x800, "ids": {0x0045: hdr45}}, dflash, 0x0045, top45)
+                r45_upper = _clean_ascii(rec45[2:]).upper()
+    if any(tok in r45_upper for tok in ("MQBA0", "FPK", "AU27")):
+        return False
+    ok_0310, ok_2220, ok_fpke = _eel_ref_match_counts(dflash, raw_latest)
+    ok_2700 = sum(
+        1
+        for ident, (_vb, top, _slot) in raw_latest.items()
+        if int.from_bytes(dflash[top : top + 2], "little") == EEL_KOMBI_2700_IDS.get(ident, -1)
+    )
+    id1_sz = int.from_bytes(dflash[raw_latest[1][1] : raw_latest[1][1] + 2], "little") if 1 in raw_latest else -1
+    max_id = max(raw_latest)
+    if "VDDMQBAB" in r45_upper and (max_id > 155 or id1_sz == 88 or ok_2700 > max(ok_0310, ok_2220)):
+        return True
+    if max_id > 205 or id1_sz >= 200:
+        return False
+    return bool(
+        ok_2700 > ok_fpke
+        and ok_2700 > max(ok_0310, ok_2220)
+        and (156 <= max_id <= 205 or id1_sz == 88)
+    )
+
+
 def kombi_eel_layout(
     dflash: bytes | None = None,
     *,
     ids: dict[int, int] | None = None,
 ) -> dict[str, Any]:
-    """Return the 28-VB EEL T01 container layout descriptor for Kombi V850E2 (`0310` 132-record, `2220` 130-record, or dynamic)."""
+    """Return the 28-VB EEL T01 container layout descriptor for Kombi (`0310` 132-record, `2220` 130-record, `2700` 180-record RH850, or dynamic)."""
     chosen_ids = dict(ids) if ids is not None else None
     if chosen_ids is None and dflash is not None and len(dflash) == KOMBI_DFLASH_SYNTH_SIZE:
         raw_latest = _scan_eel_t01_drps(dflash)
-        ok_0310, ok_2220, ok_fpke = _eel_ref_match_counts(dflash, raw_latest)
-        has_high_id = any(ident > 130 for ident in raw_latest)
-        if not has_high_id and raw_latest and ok_2220 > ok_0310:
-            chosen_ids = dict(EEL_KOMBI_2220_IDS)
-        else:
-            chosen_ids = dict(EEL_KOMBI_0310_IDS)
-        # Adapt to self-describing `<H` record headers from other V850E2 SW revisions (e.g. 6P0 920 740 A SW 1422),
-        # while strictly refusing to reshape an RH850 FPK_E pool (`162`/`235` IDs, `ID 1 = 252 B`, `ok_fpke >= ok_kombi`).
-        ok_kombi = max(ok_0310, ok_2220)
-        id1_ok = 1 not in raw_latest or int.from_bytes(dflash[raw_latest[1][1] : raw_latest[1][1] + 2], "little") <= 64
-        if raw_latest and max(raw_latest) <= 155 and id1_ok and ok_kombi > ok_fpke:
-            adapted: dict[int, int] = {}
+        if _is_rh850_kombi_t01_pool(dflash, raw_latest):
+            from contitool.core.fpke import _refine_eel_ids_from_dflash
+
+            chosen_ids = _refine_eel_ids_from_dflash(dflash, EEL_KOMBI_2700_IDS, vb_sz=0x800, n_vb=28, base=0)
             for ident, (_vb, top, slot_padded) in raw_latest.items():
                 hdr_sz = int.from_bytes(dflash[top : top + 2], "little")
-                if 3 <= hdr_sz <= 512 and (slot_padded is None or ((hdr_sz + 3) & ~3) == slot_padded):
-                    adapted[ident] = hdr_sz
-            if len(adapted) >= 80 and (
-                ok_kombi >= 32 or len(adapted) >= 100 or len(adapted) >= int(len(raw_latest) * 0.85)
-            ):
-                for ident, hdr_sz in adapted.items():
+                if 3 <= hdr_sz <= 512 and slot_padded is not None and ((hdr_sz + 3) & ~3) == slot_padded:
                     chosen_ids[ident] = hdr_sz
-                max_present = max(raw_latest)
-                for extra_id in [k for k in chosen_ids if k > max_present]:
-                    del chosen_ids[extra_id]
+            max_present = max(raw_latest)
+            if max_present > max(chosen_ids):
+                for ident in sorted(k for k in raw_latest if k > max(chosen_ids)):
+                    hdr_sz = int.from_bytes(dflash[raw_latest[ident][1] : raw_latest[ident][1] + 2], "little")
+                    if 3 <= hdr_sz <= 512:
+                        chosen_ids[ident] = hdr_sz
+        else:
+            ok_0310, ok_2220, ok_fpke = _eel_ref_match_counts(dflash, raw_latest)
+            has_high_id = any(ident > 130 for ident in raw_latest)
+            if not has_high_id and raw_latest and ok_2220 > ok_0310:
+                chosen_ids = dict(EEL_KOMBI_2220_IDS)
+            else:
+                chosen_ids = dict(EEL_KOMBI_0310_IDS)
+            # Adapt to self-describing `<H` record headers from other V850E2 SW revisions (e.g. 6P0 920 740 A SW 1422),
+            # while strictly refusing to reshape an RH850 FPK_E pool (`162`/`235` IDs, `ID 1 = 252 B`, `ok_fpke >= ok_kombi`).
+            ok_kombi = max(ok_0310, ok_2220)
+            id1_ok = 1 not in raw_latest or int.from_bytes(dflash[raw_latest[1][1] : raw_latest[1][1] + 2], "little") <= 64
+            if raw_latest and max(raw_latest) <= 155 and id1_ok and ok_kombi > ok_fpke:
+                adapted: dict[int, int] = {}
+                for ident, (_vb, top, slot_padded) in raw_latest.items():
+                    hdr_sz = int.from_bytes(dflash[top : top + 2], "little")
+                    if 3 <= hdr_sz <= 512 and (slot_padded is None or ((hdr_sz + 3) & ~3) == slot_padded):
+                        adapted[ident] = hdr_sz
+                if len(adapted) >= 80 and (
+                    ok_kombi >= 32 or len(adapted) >= 100 or len(adapted) >= int(len(raw_latest) * 0.85)
+                ):
+                    for ident, hdr_sz in adapted.items():
+                        chosen_ids[ident] = hdr_sz
+                    max_present = max(raw_latest)
+                    for extra_id in [k for k in chosen_ids if k > max_present]:
+                        del chosen_ids[extra_id]
     if chosen_ids is None:
         chosen_ids = dict(EEL_KOMBI_0310_IDS)
     return {
@@ -1039,18 +1167,28 @@ def _choose_kombi_eel_ids_for_records(
 ) -> dict[int, int]:
     if eel_ids is not None:
         return dict(eel_ids)
-    base_ids = dict(EEL_KOMBI_0310_IDS)
-    if 131 not in records and 132 not in records:
-        r64 = records.get(0x64)
-        r66 = records.get(0x66)
-        r03 = records.get(0x03)
-        if (
-            (r64 is not None and len(r64) in (42, 40))
-            or (r66 is not None and len(r66) in (17, 15))
-            or (r03 is not None and len(r03) in (174, 172))
-            or len(records) == len(EEL_KOMBI_2220_IDS)
-        ):
-            base_ids = dict(EEL_KOMBI_2220_IDS)
+    r01 = records.get(0x01)
+    r6b = records.get(0x6B)
+    if (
+        max(records, default=0) > 155
+        or len(records) == len(EEL_KOMBI_2700_IDS)
+        or (r01 is not None and len(r01) in (88, 86))
+        or (r6b is not None and len(r6b) in (84, 82))
+    ):
+        base_ids = dict(EEL_KOMBI_2700_IDS)
+    else:
+        base_ids = dict(EEL_KOMBI_0310_IDS)
+        if 131 not in records and 132 not in records:
+            r64 = records.get(0x64)
+            r66 = records.get(0x66)
+            r03 = records.get(0x03)
+            if (
+                (r64 is not None and len(r64) in (42, 40))
+                or (r66 is not None and len(r66) in (17, 15))
+                or (r03 is not None and len(r03) in (174, 172))
+                or len(records) == len(EEL_KOMBI_2220_IDS)
+            ):
+                base_ids = dict(EEL_KOMBI_2220_IDS)
     # If a full dynamic record set (>= 64 records, each with a matching `<H` header) is passed, adapt individual block sizes
     if len(records) >= 64 and all(
         len(raw) >= 3 and int.from_bytes(raw[:2], "little") == len(raw) for raw in records.values()
@@ -1113,13 +1251,15 @@ def build_kombi_eel_dflash(
 
 
 def unpack_kombi_logical_eel(blob: bytes) -> dict[int, bytes]:
-    """Unpack a contiguous `9,533`-byte (`SW 0310`), `8,334`-byte (`SW 2220`), `8,321`-byte (`SW 2210`), or self-describing `<H`-prefixed logical EEL dump."""
+    """Unpack a contiguous `9,533`-byte (`SW 0310`), `8,334`-byte (`SW 2220`), `8,321`-byte (`SW 2210`), `13,856`-byte (`SW 2700`), or self-describing `<H`-prefixed logical EEL dump."""
     if len(blob) == KOMBI_EEL_LOGICAL_SIZE:
         target_ids: dict[int, int] | None = EEL_KOMBI_0310_IDS
     elif len(blob) == KOMBI_EEL_2220_LOGICAL_SIZE:
         target_ids = EEL_KOMBI_2220_IDS
     elif len(blob) == KOMBI_EEL_2210_LOGICAL_SIZE:
         target_ids = EEL_KOMBI_2210_IDS
+    elif len(blob) == KOMBI_EEL_2700_LOGICAL_SIZE:
+        target_ids = EEL_KOMBI_2700_IDS
     else:
         target_ids = None
     if target_ids is not None:
@@ -1367,12 +1507,14 @@ def normalize_kombi_dflash_input(data: bytes) -> bytes:
 
 
 def is_kombi_dflash(data: bytes) -> bool:
-    """True when `data` is a valid Kombi V850E2 DataFlash dump (`32 KiB` physical, `64 KiB` V850 programmer dump, logical EEL, or `64 KiB` EEL T01)."""
+    """True when `data` is a valid Kombi DataFlash dump (`32 KiB` physical, `64 KiB` V850 programmer dump, logical EEL, or `64 KiB` V850E2/RH850 EEL T01)."""
     if len(data) in KOMBI_EEL_LOGICAL_SIZES:
         if len(data) == KOMBI_EEL_2220_LOGICAL_SIZE:
             target_ids = EEL_KOMBI_2220_IDS
         elif len(data) == KOMBI_EEL_2210_LOGICAL_SIZE:
             target_ids = EEL_KOMBI_2210_IDS
+        elif len(data) == KOMBI_EEL_2700_LOGICAL_SIZE:
+            target_ids = EEL_KOMBI_2700_IDS
         else:
             target_ids = EEL_KOMBI_0310_IDS
         off = 0
@@ -1403,23 +1545,29 @@ def is_kombi_dflash(data: bytes) -> bool:
             except Exception:
                 pass
         if is_fpke_dflash(data):
-            rsa_end = FPKE_DFLASH_FBL_RSAKEY_OFFSET + FPKE_DFLASH_FBL_RSAKEY_SIZE
-            if data[FPKE_DFLASH_FBL_RSAKEY_OFFSET:rsa_end] != b"\xff" * FPKE_DFLASH_FBL_RSAKEY_SIZE:
-                return False
             raw_latest = _scan_eel_t01_drps(data)
-            if not raw_latest or max(raw_latest) > 155:
-                return False
-            if 1 in raw_latest and int.from_bytes(data[raw_latest[1][1] : raw_latest[1][1] + 2], "little") > 64:
-                return False
-            ok_0310, ok_2220, ok_fpke = _eel_ref_match_counts(data, raw_latest)
-            if max(ok_0310, ok_2220) <= ok_fpke:
+            if not raw_latest:
                 return False
             hdr_slot_ok = 0
             for _ident, (_vb, top, slot_padded) in raw_latest.items():
                 hdr_sz = int.from_bytes(data[top : top + 2], "little")
                 if 3 <= hdr_sz <= 512 and (slot_padded is None or ((hdr_sz + 3) & ~3) == slot_padded):
                     hdr_slot_ok += 1
-            return hdr_slot_ok >= 80
+            if hdr_slot_ok < 80:
+                return False
+            if _is_rh850_kombi_t01_pool(data, raw_latest):
+                return True
+            rsa_end = FPKE_DFLASH_FBL_RSAKEY_OFFSET + FPKE_DFLASH_FBL_RSAKEY_SIZE
+            if data[FPKE_DFLASH_FBL_RSAKEY_OFFSET:rsa_end] != b"\xff" * FPKE_DFLASH_FBL_RSAKEY_SIZE:
+                return False
+            if max(raw_latest) > 155:
+                return False
+            if 1 in raw_latest and int.from_bytes(data[raw_latest[1][1] : raw_latest[1][1] + 2], "little") > 64:
+                return False
+            ok_0310, ok_2220, ok_fpke = _eel_ref_match_counts(data, raw_latest)
+            if max(ok_0310, ok_2220) <= ok_fpke:
+                return False
+            return True
         return False
     if 4096 <= len(data) < KOMBI_DFLASH_POOL_SIZE:
         try:
@@ -1462,7 +1610,7 @@ def detect_kombi_files(paths: list[Path]) -> dict[str, Path]:
             if is_kombi_dflash(raw):
                 found.setdefault("eel_logical", p)
                 found.setdefault("dflash", p)
-        elif sz in (0x200000, KOMBI_CFLASH_SIZE, 0x400000):
+        elif sz in (0x200000, KOMBI_CFLASH_SIZE, 0x400000, KOMBI_2700_CFLASH_SIZE):
             found.setdefault("cflash", p)
     return found
 
@@ -1485,6 +1633,7 @@ def analyze_kombi_dflash(dflash: bytes, cflash: bytes | None = None) -> dict[str
     for ident in (
         0x30, 0x35, 0x38, 0x3E, 0x43, 0x45, 0x46,
         0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6B, 0x6C, 0x6D, 0x6E,
+        0x74, 0x90, 0xAA,
     ):
         if ident not in lay["ids"]:
             continue
@@ -1603,6 +1752,35 @@ def analyze_kombi_dflash(dflash: bytes, cflash: bytes | None = None) -> dict[str
                 "crc_valid": None,
             }
         )
+    elif 0x6B in records and len(records[0x6B]) >= 0x52:
+        # RH850 Kombi VDD (84 B record, same layout as RH850 FPK_E):
+        #   +0x02..+0x11: CP /3 IKA (16 B)
+        #   +0x12..+0x51: CP /1 banks 0..3 (4 x 16 B; bank 0 = GFA)
+        r6b = records[0x6B]
+        items.append(
+            {
+                "key_id": "ika_cp3",
+                "name": "IKA / CP working key /3",
+                "hex": r6b[0x02:0x12].hex(),
+                "role": "Component protection individual working key (EEL 0x6B+0x02)",
+                "crc_valid": None,
+            }
+        )
+        for idx in range(4):
+            raw_bank = r6b[0x12 + idx * 16 : 0x22 + idx * 16]
+            items.append(
+                {
+                    "key_id": f"cp1_bank_{idx}",
+                    "name": "CP /1 bank 0 (GFA)" if idx == 0 else f"CP /1 bank {idx}",
+                    "hex": raw_bank.hex(),
+                    "role": (
+                        "Component protection slot 1 / GFA key (EEL 0x6B+0x12)"
+                        if idx == 0
+                        else "Additional CP key-bank material"
+                    ),
+                    "crc_valid": None,
+                }
+            )
 
     known_hex = {it["hex"] for it in items}
     crc_fields: list[dict[str, Any]] = []
@@ -1638,6 +1816,20 @@ def analyze_kombi_dflash(dflash: bytes, cflash: bytes | None = None) -> dict[str
         "A_crc32_le": r68_opt[0x38:0x3C].hex() if len(r68_opt) >= 0x3C else "",
         "B_crc32_le": r68_opt[0x3C:0x40].hex() if len(r68_opt) >= 0x40 else "",
     }
+    is_rh850 = (
+        len(lay["ids"]) >= 160
+        or lay["ids"].get(0x006B, 50) >= 84
+        or lay["ids"].get(0x0001, 5) == 88
+    )
+    r74_opt = records.get(0x74, b"")
+    r90_opt = records.get(0x90, b"")
+    cp2_she_prov = bool(
+        is_rh850
+        and (
+            (len(r74_opt) >= 6 and r74_opt[2:6] not in (b"\x00" * 4, b"\xff" * 4))
+            or (len(r90_opt) >= 0x20 and r90_opt[0x10:0x20] not in (b"\x00" * 16, b"\xff" * 16))
+        )
+    )
     cp_err_cnt = int.from_bytes(r6d_opt[0x02:0x04], "little") if len(r6d_opt) >= 0x04 else None
     cp_adapted = (r6d_opt[0x0B] == 1) if len(r6d_opt) >= 0x0C else None
     cp_vin_prefix = _clean_ascii(r6d_opt[0x08:0x0B]) if len(r6d_opt) >= 0x0B else ""
@@ -1645,11 +1837,13 @@ def analyze_kombi_dflash(dflash: bytes, cflash: bytes | None = None) -> dict[str
         "prng_0": r6c_opt[0x02:0x12].hex() if len(r6c_opt) >= 0x12 else "",
         "record_2_first_10": r6d_opt[0x02:0x0C].hex() if len(r6d_opt) >= 0x0C else "",
         "error_counter": cp_err_cnt if cp_err_cnt != 0xFFFF else None,
-        "active": bool(cp_err_cnt is not None and cp_err_cnt != 0xFFFF and cp_err_cnt >= 0x1F),
-        "adapted": cp_adapted,
+        "active": bool(cp_err_cnt is not None and cp_err_cnt != 0xFFFF and cp_err_cnt >= 0x1F and not cp2_she_prov),
+        "adapted": True if cp2_she_prov and not cp_adapted else cp_adapted,
         "vin_prefix": cp_vin_prefix,
         "j533_ref_hex": r6d_opt[0x04:0x08].hex().upper() if len(r6d_opt) >= 0x08 else "",
     }
+    if is_rh850:
+        cp_state["cp2_she_provisioned"] = cp2_she_prov
 
     r66_raw = records.get(0x66)
     r66_for_immo = r66_raw.ljust(0x16, b"\xff") if (r66_raw is not None and 0x11 <= len(r66_raw) < 0x16) else r66_raw
@@ -1690,8 +1884,11 @@ def analyze_kombi_dflash(dflash: bytes, cflash: bytes | None = None) -> dict[str
         if ds_pn:
             meta["dataset_pn"] = ds_pn
     is_2220 = (
-        lay["ids"].get(0x0066, 22) <= 17
-        or meta.get("sw_version_eel") == "2220"
+        not is_rh850
+        and (
+            lay["ids"].get(0x0066, 22) <= 17
+            or meta.get("sw_version_eel") == "2220"
+        )
     )
     if 0x30 in records and len(records[0x30]) >= 31:
         r30 = records[0x30]
@@ -1702,32 +1899,62 @@ def analyze_kombi_dflash(dflash: bytes, cflash: bytes | None = None) -> dict[str
             if not (is_2220 and crc_stored == 0x0000):
                 meta["coding_crc16_hex"] = f"{crc_stored:04X}"
                 meta["coding_crc16_valid"] = crc_stored == crc_calc
+        elif len(r30) == 44 and is_rh850:
+            crc_stored = int.from_bytes(r30[41:43], "big")
+            crc_calc = kombi_crc16_ccitt(r30[2:41])
+            meta["coding_crc16_hex"] = f"{crc_stored:04X}"
+            meta["coding_crc16_valid"] = crc_stored == crc_calc
     if odo_info["odometer_km"] is not None:
         meta["odometer_km"] = odo_info["odometer_km"]
         meta["odometer_unanimous"] = odo_info["unanimous"]
         meta["odometer_repair_count"] = odo_info["repair_count"]
 
-    crc16_ids = frozenset({0x003E}) if is_2220 else KOMBI_CRC16_EEL_IDS
     crc16_checks: dict[str, dict[str, Any]] = {}
-    for cid in sorted(crc16_ids):
-        rec = records.get(cid)
-        if rec is not None and len(rec) >= 6:
-            c_stored = int.from_bytes(rec[-2:], "big")
-            c_calc = kombi_crc16_ccitt(rec[2:-2])
-            crc16_checks[f"0x{cid:02X}"] = {
-                "stored": f"{c_stored:04X}",
-                "calculated": f"{c_calc:04X}",
-                "valid": c_stored == c_calc,
-            }
+    if is_rh850:
+        for cid, crc_off in ((0x0030, 41), (0x00AA, 146)):
+            rec = records.get(cid)
+            if rec is not None and len(rec) >= crc_off + 2 and rec[2:crc_off] != (b"\xff" * (crc_off - 2)):
+                c_stored = int.from_bytes(rec[crc_off : crc_off + 2], "big")
+                c_calc = kombi_crc16_ccitt(rec[2:crc_off])
+                crc16_checks[f"0x{cid:02X}"] = {
+                    "stored": f"{c_stored:04X}",
+                    "calculated": f"{c_calc:04X}",
+                    "valid": c_stored == c_calc,
+                }
+    else:
+        crc16_ids = frozenset({0x003E}) if is_2220 else KOMBI_CRC16_EEL_IDS
+        for cid in sorted(crc16_ids):
+            rec = records.get(cid)
+            if rec is not None and len(rec) >= 6:
+                c_stored = int.from_bytes(rec[-2:], "big")
+                c_calc = kombi_crc16_ccitt(rec[2:-2])
+                crc16_checks[f"0x{cid:02X}"] = {
+                    "stored": f"{c_stored:04X}",
+                    "calculated": f"{c_calc:04X}",
+                    "valid": c_stored == c_calc,
+                }
 
     secret_sources = {k: v for k, v in sources.items() if int(k, 16) >= 0x63}
+    rh850_sw = meta.get("sw_version_eel") or "2700"
     return {
-        "platform": "V850E2-KOMBI-2220" if is_2220 else "V850E2-KOMBI-0310",
-        "mcu": "Renesas/NEC V850E2/Dx4 (uPD70F3526)",
+        "platform": (
+            f"RH850-KOMBI-{rh850_sw}"
+            if is_rh850
+            else ("V850E2-KOMBI-2220" if is_2220 else "V850E2-KOMBI-0310")
+        ),
+        "mcu": (
+            "Renesas RH850/D1M1H (R7F701407)"
+            if is_rh850
+            else "Renesas/NEC V850E2/Dx4 (uPD70F3526)"
+        ),
         "access_method": (
-            "uds_0x23_fd11_sl7_staging_0xfedd2480"
-            if is_2220
-            else "uds_0x23_fd11_sl7_staging_0xfedd5530"
+            "uds_0x23_fd11_sl7_rh850"
+            if is_rh850
+            else (
+                "uds_0x23_fd11_sl7_staging_0xfedd2480"
+                if is_2220
+                else "uds_0x23_fd11_sl7_staging_0xfedd5530"
+            )
         ),
         "sha256": hashlib.sha256(norm_df).hexdigest(),
         "pool": {
@@ -2110,14 +2337,21 @@ def apply_kombi_dflash_edits(
             r68_sync[0x44] = new_flags
             updates[0x68] = bytes(r68_sync)
 
-    # 4. EEL 0x6B (50 B) & 0x6D (18 B): V850E2 Component Protection keys & status
-    #    EEL 0x6B: +0x02..+0x11 CP /4 VIN tail, +0x12..+0x21 CP /1 GFA (00BD), +0x22..+0x31 CP /3 IKA (00BE)
+    # 4. EEL 0x6B (50 B V850E2 / 84 B RH850) & 0x6D: Component Protection keys & status
+    #    V850E2 (50 B): +0x02..+0x11 CP /4 VIN tail, +0x12..+0x21 CP /1 GFA (00BD), +0x22..+0x31 CP /3 IKA (00BE)
+    #    RH850  (84 B): +0x02..+0x11 CP /3 IKA,      +0x12..+0x21 CP /1 bank 0 (GFA)
     if ika_key_hex is not None or gfa_key_hex is not None:
         r6b = _base_record(0x6B)
-        if ika_key_hex is not None:
-            r6b[0x22:0x32] = _parse_exact_hex(ika_key_hex, 16, "IKA (/3)")
-        if gfa_key_hex is not None:
-            r6b[0x12:0x22] = _parse_exact_hex(gfa_key_hex, 16, "GFA (/1)")
+        if len(r6b) >= 0x52:
+            if ika_key_hex is not None:
+                r6b[0x02:0x12] = _parse_exact_hex(ika_key_hex, 16, "IKA (/3)")
+            if gfa_key_hex is not None:
+                r6b[0x12:0x22] = _parse_exact_hex(gfa_key_hex, 16, "GFA (/1)")
+        else:
+            if ika_key_hex is not None:
+                r6b[0x22:0x32] = _parse_exact_hex(ika_key_hex, 16, "IKA (/3)")
+            if gfa_key_hex is not None:
+                r6b[0x12:0x22] = _parse_exact_hex(gfa_key_hex, 16, "GFA (/1)")
         updates[0x6B] = bytes(r6b)
 
     if reset_cp_counter:
@@ -2147,17 +2381,19 @@ def apply_kombi_dflash_edits(
             r35[2:4] = b"\x00\x00"
             updates[0x35] = bytes(r35)
 
-    # 6. EEL 0x30 (43 B): Long Coding (+ big-endian CRC-16/CCITT-FALSE at r30[41:43] on SW 0310; 0x0000 pad on SW 2220)
+    # 6. EEL 0x30 (43 B V850E2 / 44 B RH850): Long Coding (+ big-endian CRC-16/CCITT-FALSE at r30[41:43]; 0x0000 pad on SW 2220)
     if coding_hex is not None:
         r30 = _base_record(0x30)
         new_cod_20 = _parse_exact_hex(coding_hex, 20, "Coding (0x30)", allow_empty=False)
         if bytes(r30[11:31]) != new_cod_20:
-            is_2220_pool = lay["ids"].get(0x0066, 22) <= 17
-            has_crc16_30 = len(r30) == 43 and not (is_2220_pool and bytes(r30[-2:]) == b"\x00\x00")
+            is_2220_pool = len(lay["ids"]) < 160 and lay["ids"].get(0x0066, 22) <= 17
             r30[11:31] = new_cod_20
-            if has_crc16_30:
-                crc16 = kombi_crc16_ccitt(bytes(r30[2:-2]))
-                struct.pack_into(">H", r30, len(r30) - 2, crc16)
+            if len(r30) == 43 and not (is_2220_pool and bytes(r30[-2:]) == b"\x00\x00"):
+                crc16 = kombi_crc16_ccitt(bytes(r30[2:41]))
+                struct.pack_into(">H", r30, 41, crc16)
+            elif len(r30) == 44:
+                crc16 = kombi_crc16_ccitt(bytes(r30[2:41]))
+                struct.pack_into(">H", r30, 41, crc16)
             updates[0x30] = bytes(r30)
 
     changed_updates = {
@@ -2625,7 +2861,12 @@ def format_kombi_report(
         pool = dflash_info.get("pool") or {}
         meta = dflash_info.get("metadata") or {}
         tot_ids = int(pool.get("total_ids", 132) or 132)
-        log_sz = KOMBI_EEL_2220_LOGICAL_SIZE if tot_ids == len(EEL_KOMBI_2220_IDS) else KOMBI_EEL_LOGICAL_SIZE
+        if tot_ids == len(EEL_KOMBI_2700_IDS):
+            log_sz = KOMBI_EEL_2700_LOGICAL_SIZE
+        elif tot_ids == len(EEL_KOMBI_2220_IDS):
+            log_sz = KOMBI_EEL_2220_LOGICAL_SIZE
+        else:
+            log_sz = KOMBI_EEL_LOGICAL_SIZE
         lines.append("")
         lines.append(
             tr("core.kombi.kombi_v850e2_dataflash_tot_ids_eel_blocks", tot_ids=tot_ids)
@@ -2761,7 +3002,12 @@ def analyze_kombi_b2000_dflash(
     norm_df = normalize_kombi_dflash_input(dflash)
     lay = kombi_eel_layout(norm_df)
     tot_ids = len(lay["ids"])
-    is_2220 = lay["ids"].get(0x0066, 22) <= 17
+    is_rh850 = (
+        tot_ids >= 160
+        or lay["ids"].get(0x006B, 50) >= 84
+        or lay["ids"].get(0x0001, 5) == 88
+    )
+    is_2220 = not is_rh850 and lay["ids"].get(0x0066, 22) <= 17
     b2000_map, dem_off = find_cluster_dem_b2000_events(
         cflash,
         family="kombi",
@@ -2806,25 +3052,45 @@ def analyze_kombi_b2000_dflash(
         rec60, _ = eel_read_record_any(lay, norm_df, 0x0060)
     odo_check = _inspect_eel_0x60_odometer(rec60)
 
-    crc16_ids = frozenset({0x003E}) if is_2220 else KOMBI_CRC16_EEL_IDS
     bad_crc16: list[dict[str, Any]] = []
-    for cid in sorted(crc16_ids):
-        if cid not in lay["ids"]:
-            continue
-        with contextlib.suppress(KeyError):
-            crec, _ = eel_read_record_any(lay, norm_df, cid)
-            if len(crec) >= 6 and crec[2:] != (b"\xff" * (len(crec) - 2)):
-                stored_c = int.from_bytes(crec[-2:], "big")
-                calc_c = kombi_crc16_ccitt(crec[2:-2])
-                if stored_c != calc_c:
-                    bad_crc16.append(
-                        {
-                            "eel_id": cid,
-                            "eel_id_hex": f"0x{cid:04X}",
-                            "stored_crc16": f"0x{stored_c:04X}",
-                            "calculated_crc16": f"0x{calc_c:04X}",
-                        }
-                    )
+    if is_rh850:
+        for cid, crc_off in ((0x0030, 41), (0x00AA, 146)):
+            if cid not in lay["ids"]:
+                continue
+            with contextlib.suppress(KeyError):
+                crec, _ = eel_read_record_any(lay, norm_df, cid)
+                if len(crec) >= crc_off + 2 and crec[2:crc_off] != (b"\xff" * (crc_off - 2)):
+                    stored_c = int.from_bytes(crec[crc_off : crc_off + 2], "big")
+                    calc_c = kombi_crc16_ccitt(crec[2:crc_off])
+                    if stored_c != calc_c:
+                        bad_crc16.append(
+                            {
+                                "eel_id": cid,
+                                "eel_id_hex": f"0x{cid:04X}",
+                                "crc_offset": crc_off,
+                                "stored_crc16": f"0x{stored_c:04X}",
+                                "calculated_crc16": f"0x{calc_c:04X}",
+                            }
+                        )
+    else:
+        crc16_ids = frozenset({0x003E}) if is_2220 else KOMBI_CRC16_EEL_IDS
+        for cid in sorted(crc16_ids):
+            if cid not in lay["ids"]:
+                continue
+            with contextlib.suppress(KeyError):
+                crec, _ = eel_read_record_any(lay, norm_df, cid)
+                if len(crec) >= 6 and crec[2:] != (b"\xff" * (len(crec) - 2)):
+                    stored_c = int.from_bytes(crec[-2:], "big")
+                    calc_c = kombi_crc16_ccitt(crec[2:-2])
+                    if stored_c != calc_c:
+                        bad_crc16.append(
+                            {
+                                "eel_id": cid,
+                                "eel_id_hex": f"0x{cid:04X}",
+                                "stored_crc16": f"0x{stored_c:04X}",
+                                "calculated_crc16": f"0x{calc_c:04X}",
+                            }
+                        )
 
     has_speaker_b2000 = any(s.get("event_id") == 4 for s in b2000_slots)
     has_rom_crc_b2000 = any(s.get("event_id") == 0 for s in b2000_slots)
@@ -2889,7 +3155,8 @@ def repair_kombi_b2000_dflash(
         cid = int(bad["eel_id"])
         crec, _ = eel_read_record_any(lay, norm_df, cid)
         rbuf = bytearray(crec)
-        struct.pack_into(">H", rbuf, len(rbuf) - 2, kombi_crc16_ccitt(bytes(rbuf[2:-2])))
+        crc_off = int(bad.get("crc_offset") or (len(rbuf) - 2))
+        struct.pack_into(">H", rbuf, crc_off, kombi_crc16_ccitt(bytes(rbuf[2:crc_off])))
         updates[cid] = bytes(rbuf)
         repaired_crc16_ids.append(f"0x{cid:04X}")
 
@@ -2913,7 +3180,16 @@ apply_kombi_cflash_speaker_patch = apply_cluster_speaker_patch
 
 __all__ = [
     "EEL_KOMBI_0310_IDS",
+    "EEL_KOMBI_2210_IDS",
     "EEL_KOMBI_2220_IDS",
+    "EEL_KOMBI_2700_IDS",
+    "KOMBI_2700_CFLASH_SIZE",
+    "KOMBI_2700_DFLASH_BASE_ADDR",
+    "KOMBI_2700_EEL_DESC_ADDR",
+    "KOMBI_2700_RAM_EEL_PHYS_TABLE_ADDR",
+    "KOMBI_EEL_2210_LOGICAL_SIZE",
+    "KOMBI_EEL_2700_LOGICAL_SIZE",
+    "KOMBI_RH850_WR_PRIVILEGED_EEL_IDS",
     "KOMBI_2220_FDE3_AFFECTED_EEL_IDS",
     "KOMBI_2220_RAM_EEL_PHYS_TABLE_ADDR",
     "KOMBI_2220_RAM_FD11_STATE_ADDR",
