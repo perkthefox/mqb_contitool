@@ -1,0 +1,2422 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?><?xml-stylesheet type="text/xsl" href="ODIS_E_PROTOCOL.xsl" ?>
+<protocol xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="ODIS_E_PROTOCOL.xsd">
+    <time_of_issue>2026-12-18T11:38:05-03:00</time_of_issue>
+    <charset>UTF-8</charset>
+    <orientation_right_to_left>false</orientation_right_to_left>
+    <information>
+        <document_name>Ergebnisprotokoll</document_name>
+        <software_name>ODIS Engineering</software_name>
+        <login_account>DESKTOP-C86J0IM/Wender</login_account>
+        <pc_name>DESKTOP-C86J0IM</pc_name>
+        <pc_os>Windows 10 Professional 2009 Build 19045  (Windows 10 Pro)</pc_os>
+        <pc_ecu>Intel64 Family 6 Model 140 Stepping 1, GenuineIntel</pc_ecu>
+        <pc_hardware_id>25af489839f415508eaaacc1ab0680b5</pc_hardware_id>
+        <pc_ram>16777216</pc_ram>
+        <diag_hardware>VAS6154A</diag_hardware>
+        <workshop_code>
+            <serial_number>AGJ1E</serial_number>
+            <importer_number>219</importer_number>
+            <dealer_number>18212</dealer_number>
+            <fingerprint>111111111111</fingerprint>
+        </workshop_code>
+        <version>
+            <number>0401_1-20250120</number>
+            <showBeta>false</showBeta>
+            <release>19.0.0</release>
+            <kernel>24.0.0 (Volkswagen AG)</kernel>
+            <mcd>3.0.0</mcd>
+            <ecf>58.9.0</ecf>
+            <pdu_api>30.3.0</pdu_api>
+        </version>
+        <confidentiality_level>(Confidentiality level: confidential)</confidentiality_level>
+    </information>
+    <vehicle>
+        <vehicle_data>
+            <display_name>vin</display_name>
+            <display_value></display_value>
+        </vehicle_data>
+        <vehicle_data>
+            <display_name>battery_state</display_name>
+            <display_value>11:34:09  Current battery voltage: ?V</display_value>
+        </vehicle_data>
+        <vehicle_data>
+            <display_name>battery_state</display_name>
+            <display_value>11:34:11  Battery voltage has reached 12V again</display_value>
+        </vehicle_data>
+        <vehicle_data>
+            <display_name>battery_state</display_name>
+            <display_value>11:34:47  Battery voltage has lowered below 12V</display_value>
+        </vehicle_data>
+        <vehicle_data>
+            <display_name>battery_state</display_name>
+            <display_value>11:35:32  Battery voltage has reached 12V again</display_value>
+        </vehicle_data>
+        <vehicle_data>
+            <display_name>battery_state</display_name>
+            <display_value>11:35:35  Battery voltage has lowered below 12V</display_value>
+        </vehicle_data>
+        <vehicle_data>
+            <display_name>battery_state</display_name>
+            <display_value>11:37:39  Battery voltage has reached 12V again</display_value>
+        </vehicle_data>
+        <vehicle_data>
+            <display_name>battery_state</display_name>
+            <display_value>11:37:42  Battery voltage has lowered below 12V</display_value>
+        </vehicle_data>
+        <vehicle_data>
+            <display_name>battery_state</display_name>
+            <display_value>11:38:00  Battery voltage has reached 12V again</display_value>
+        </vehicle_data>
+        <vehicle_data>
+            <display_name>battery_state</display_name>
+            <display_value>11:38:03  Battery voltage has lowered below 12V</display_value>
+        </vehicle_data>
+        <vehicle_data>
+            <display_name>battery_state</display_name>
+            <display_value>11:38:12  Battery voltage has reached 12V again</display_value>
+        </vehicle_data>
+        <odx_info>
+            <display_name>project</display_name>
+            <display_value>AU37X (Engineering)</display_value>
+        </odx_info>
+        <odx_info>
+            <display_name>project_version</display_name>
+            <display_value>2.504</display_value>
+        </odx_info>
+        <odx_info>
+            <display_name>vehicle_info</display_name>
+            <display_value>VINFO_AU37XCAN</display_value>
+        </odx_info>
+        <communications>
+            <ecus type="ecu_data_transfer">
+                <ecu>
+                    <time_stamp>2026-12-18T11:38:05</time_stamp>
+                    <ecu_id>0017</ecu_id>
+                    <ecu_name>instrument cluster</ecu_name>
+                    <logicallink>LL_DashBoardUDS</logicallink>
+                    <tester_odx_variant>EV_DashBoardVDDMQBAB_009</tester_odx_variant>
+                    <ecu_master type="ident">
+                        <time_stamp>2026-12-18T11:38:05</time_stamp>
+                        <display_name>001 Identification</display_name>
+                        <values>
+                            <ti_name>IDE00013</ti_name>
+                            <display_name>System designation</display_name>
+                            <display_value>KOMBI        </display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE00008</ti_name>
+                            <display_name>Software version</display_name>
+                            <display_value>2700</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE00016</ti_name>
+                            <display_name>Hardware version</display_name>
+                            <display_value>H21</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE00007</ti_name>
+                            <display_name>VW/Audi part number</display_name>
+                            <display_value>8V0920856  </display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE00012</ti_name>
+                            <display_name>Hardware part number</display_name>
+                            <display_value>8V0920856  </display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE00003</ti_name>
+                            <display_name>Coding</display_name>
+                            <display_value>0BED181B3B88CF050281A8001800000000000000</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE00072</ti_name>
+                            <display_name>ASAM/ODX file identification</display_name>
+                            <display_value>EV_DashBoardVDDMQBAB</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE00073</ti_name>
+                            <display_name>ASAM/ODX file version</display_name>
+                            <display_value>009068</display_value>
+                        </values>
+                    </ecu_master>
+                    <ecu_master type="coding_read">
+                        <time_stamp>2026-12-18T11:38:07</time_stamp>
+                        <display_name>006 Coding</display_name>
+                        <values>
+                            <display_name>Byte00</display_name>
+                            <bin_value>00001011</bin_value>
+                            <hex_value>0B</hex_value>
+                        </values>
+                        <values>
+                            <display_name>Byte01</display_name>
+                            <bin_value>11101101</bin_value>
+                            <hex_value>ED</hex_value>
+                        </values>
+                        <values>
+                            <display_name>Byte02</display_name>
+                            <bin_value>00011000</bin_value>
+                            <hex_value>18</hex_value>
+                        </values>
+                        <values>
+                            <display_name>Byte03</display_name>
+                            <bin_value>00011011</bin_value>
+                            <hex_value>1B</hex_value>
+                        </values>
+                        <values>
+                            <display_name>Byte04</display_name>
+                            <bin_value>00111011</bin_value>
+                            <hex_value>3B</hex_value>
+                        </values>
+                        <values>
+                            <display_name>Byte05</display_name>
+                            <bin_value>10001000</bin_value>
+                            <hex_value>88</hex_value>
+                        </values>
+                        <values>
+                            <display_name>Byte06</display_name>
+                            <bin_value>11001111</bin_value>
+                            <hex_value>CF</hex_value>
+                        </values>
+                        <values>
+                            <display_name>Byte07</display_name>
+                            <bin_value>00000101</bin_value>
+                            <hex_value>05</hex_value>
+                        </values>
+                        <values>
+                            <display_name>Byte08</display_name>
+                            <bin_value>00000010</bin_value>
+                            <hex_value>02</hex_value>
+                        </values>
+                        <values>
+                            <display_name>Byte09</display_name>
+                            <bin_value>10000001</bin_value>
+                            <hex_value>81</hex_value>
+                        </values>
+                        <values>
+                            <display_name>Byte10</display_name>
+                            <bin_value>10101000</bin_value>
+                            <hex_value>A8</hex_value>
+                        </values>
+                        <values>
+                            <display_name>Byte11</display_name>
+                            <bin_value>00000000</bin_value>
+                            <hex_value>00</hex_value>
+                        </values>
+                        <values>
+                            <display_name>Byte12</display_name>
+                            <bin_value>00011000</bin_value>
+                            <hex_value>18</hex_value>
+                        </values>
+                        <values>
+                            <display_name>Byte13</display_name>
+                            <bin_value>00000000</bin_value>
+                            <hex_value>00</hex_value>
+                        </values>
+                        <values>
+                            <display_name>Byte14</display_name>
+                            <bin_value>00000000</bin_value>
+                            <hex_value>00</hex_value>
+                        </values>
+                        <values>
+                            <display_name>Byte15</display_name>
+                            <bin_value>00000000</bin_value>
+                            <hex_value>00</hex_value>
+                        </values>
+                        <values>
+                            <display_name>Byte16</display_name>
+                            <bin_value>00000000</bin_value>
+                            <hex_value>00</hex_value>
+                        </values>
+                        <values>
+                            <display_name>Byte17</display_name>
+                            <bin_value>00000000</bin_value>
+                            <hex_value>00</hex_value>
+                        </values>
+                        <values>
+                            <display_name>Byte18</display_name>
+                            <bin_value>00000000</bin_value>
+                            <hex_value>00</hex_value>
+                        </values>
+                        <values>
+                            <display_name>Byte19</display_name>
+                            <bin_value>00000000</bin_value>
+                            <hex_value>00</hex_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE04170</ti_name>
+                            <display_name>[LN]_day illumination scales</display_name>
+                            <ti_value>MAS00104</ti_value>
+                            <display_value>[VN]_with</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE04171</ti_name>
+                            <display_name>[LN]_day illumination needles</display_name>
+                            <ti_value>MAS00104</ti_value>
+                            <display_value>[VN]_with</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE00344</ti_name>
+                            <display_name>[LN]_belt warning</display_name>
+                            <ti_value>MAS01130</ti_value>
+                            <display_value>[VN]_us</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE02444</ti_name>
+                            <display_name>[LN]_steering wheel</display_name>
+                            <ti_value>MAS01110</ti_value>
+                            <display_value>[VN]_left_side_steering_wheel</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE03348</ti_name>
+                            <display_name>[LN]_speed warning</display_name>
+                            <ti_value>MAS00063</ti_value>
+                            <display_value>[VN]_off</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE01087</ti_name>
+                            <display_name>[LN]_scenering</display_name>
+                            <ti_value>MAS00104</ti_value>
+                            <display_value>[VN]_yes</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE03347</ti_name>
+                            <display_name>[LN]_driver information system</display_name>
+                            <ti_value>IDE02489</ti_value>
+                            <display_value>[VN]_yes</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS03555</ti_name>
+                            <display_name>[LN]_laptimer</display_name>
+                            <ti_value>MAS00104</ti_value>
+                            <display_value>[VN]_yes</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE04526</ti_name>
+                            <display_name>[LN]_key warning us</display_name>
+                            <ti_value>MAS00656</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE03721</ti_name>
+                            <display_name>[LN]_speed_regulation_high</display_name>
+                            <ti_value>MAS00104</ti_value>
+                            <display_value>[VN]_yes</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS04407</ti_name>
+                            <display_name>[LN]_bva warning bkl</display_name>
+                            <ti_value>MAS00104</ti_value>
+                            <display_value>[VN]_with_bkl</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS03910</ti_name>
+                            <display_name>[LN]_bcme</display_name>
+                            <ti_value>MAS00104</ti_value>
+                            <display_value>[VN]_yes</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS00888</ti_name>
+                            <display_name>[LN]_tank_variant</display_name>
+                            <ti_value>MAS01129</ti_value>
+                            <display_value>[VN]_variant_1</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE00991</ti_name>
+                            <display_name>[LN]_derivative</display_name>
+                            <ti_value>MAS01131</ti_value>
+                            <display_value>[VN]_derivative_4</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE00845</ti_name>
+                            <display_name>[LN]_wheel_circumference</display_name>
+                            <ti_value>MAS03101</ti_value>
+                            <display_value>[VN]_circumference_4</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS01090</ti_name>
+                            <display_name>[LN]_gearbox_type</display_name>
+                            <ti_value>MAS01091</ti_value>
+                            <display_value>[VN]_automatic</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS04384</ti_name>
+                            <display_name>[LN]_electric_steering_column_locking</display_name>
+                            <ti_value>MAS00104</ti_value>
+                            <display_value>[VN]_yes</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE07016</ti_name>
+                            <display_name>[LN]_Tyre_Pressure_Monitoring</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE04939</ti_name>
+                            <display_name>[LN]_Tyre_Monitor_Display</display_name>
+                            <ti_value>MAS00104</ti_value>
+                            <display_value>[VN]_yes</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS00809</ti_name>
+                            <display_name>[LN]_electrical_parking_brake</display_name>
+                            <ti_value>MAS00104</ti_value>
+                            <display_value>[VN]_yes</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS03686</ti_name>
+                            <display_name>[LN]_adaptive_cruise_control</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE03640</ti_name>
+                            <display_name>[LN]_Dynamic cornering lighting</display_name>
+                            <ti_value>MAS00104</ti_value>
+                            <display_value>[VN]_yes</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE04525</ti_name>
+                            <display_name>[LN]_damper control electronic</display_name>
+                            <ti_value>MAS00104</ti_value>
+                            <display_value>[VN]_yes</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE07960</ti_name>
+                            <display_name>[LN]_Electric_steering</display_name>
+                            <ti_value>MAS00104</ti_value>
+                            <display_value>[VN]_yes</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS01891</ti_name>
+                            <display_name>[LN]_Lane_assist</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS00911</ti_name>
+                            <display_name>[LN]_all_wheel_drive</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS01938</ti_name>
+                            <display_name>[LN]_traffic_sign_display</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS03385</ti_name>
+                            <display_name>[LN]_lane_change_assistant</display_name>
+                            <ti_value>MAS00104</ti_value>
+                            <display_value>[VN]_yes</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE03726</ti_name>
+                            <display_name>[LN]_parking_assistant</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS02570</ti_name>
+                            <display_name>[LN]_lock_electronics</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE05342</ti_name>
+                            <display_name>[LN]_hybrid</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS05421</ti_name>
+                            <display_name>[LN]_audio</display_name>
+                            <ti_value>MAS00104</ti_value>
+                            <display_value>[VN]_yes</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS02201</ti_name>
+                            <display_name>[LN]_temperature</display_name>
+                            <ti_value>MAS03389</ti_value>
+                            <display_value>[VN]_fahrenheit</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE00301</ti_name>
+                            <display_name>[LN]_distance</display_name>
+                            <ti_value>MAS03058</ti_value>
+                            <display_value>[VN]_miles</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS01456</ti_name>
+                            <display_name>[LN]_speed</display_name>
+                            <ti_value>MAS03060</ti_value>
+                            <display_value>[VN]_mph</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS03034</ti_name>
+                            <display_name>[LN]_pressure</display_name>
+                            <ti_value>MAS03055</ti_value>
+                            <display_value>[VN]_psi</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS03032</ti_name>
+                            <display_name>[LN]_volume</display_name>
+                            <ti_value>MAS03048</ti_value>
+                            <display_value>[VN]_gallone_us</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE06005</ti_name>
+                            <display_name>[LN]_time</display_name>
+                            <ti_value>MAS03065</ti_value>
+                            <display_value>[VN]_12h_AM/PM</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS01230</ti_name>
+                            <display_name>[LN]_date</display_name>
+                            <ti_value>MAS03062</ti_value>
+                            <display_value>[VN]_mmddyy</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS05638</ti_name>
+                            <display_name>[LN]_consumption_petrol_or_diesel</display_name>
+                            <ti_value>MAS03050</ti_value>
+                            <display_value>[VN]_mpg (US)</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS05637</ti_name>
+                            <display_name>[LN]_consumption_gas</display_name>
+                            <ti_value>MAS04597</ti_value>
+                            <display_value>[VN]_kg_per_100km</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE00343</ti_name>
+                            <display_name>[LN]_language option</display_name>
+                            <ti_value>MAS00648</ti_value>
+                            <display_value>[VN]_english_us</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE04172</ti_name>
+                            <display_name>[LN]_start_up_screen</display_name>
+                            <ti_value>MAS01130</ti_value>
+                            <display_value>[VN]_variant_2</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE03947</ti_name>
+                            <display_name>[LN]_compass_display</display_name>
+                            <ti_value>MAS02986</ti_value>
+                            <display_value>[VN]_position_top</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS05734</ti_name>
+                            <display_name>[LN]_Braking_distance_reduction_installation</display_name>
+                            <ti_value>MAS00104</ti_value>
+                            <display_value>[VN]_yes</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS04408</ti_name>
+                            <display_name>[LN]_personalization</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE00295</ti_name>
+                            <display_name>[LN]_digital_oil_temperature_display</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE04175</ti_name>
+                            <display_name>[LN]_g_tronic_display</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS01957</ti_name>
+                            <display_name>[LN]_ambient_temperature</display_name>
+                            <ti_value>MAS00104</ti_value>
+                            <display_value>[VN]_yes</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE04848</ti_name>
+                            <display_name>[LN]_refuel_volume</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS03690</ti_name>
+                            <display_name>[LN]_phone</display_name>
+                            <ti_value>MAS00104</ti_value>
+                            <display_value>[VN]_yes</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS04323</ti_name>
+                            <display_name>[LN]_navigation_compass</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS04812</ti_name>
+                            <display_name>[LN]_joker_button</display_name>
+                            <ti_value>MAS00104</ti_value>
+                            <display_value>[VN]_yes</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS05735</ti_name>
+                            <display_name>[LN]_Braking_distance_reduction_BAP</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS05797</ti_name>
+                            <display_name>[LN]_Lane_assist_BAP</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS05798</ti_name>
+                            <display_name>[LN]_Tyre_Pressure_Monitoring_BAP</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS05799</ti_name>
+                            <display_name>[LN]_Lane_change_assistant_BAP</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS05800</ti_name>
+                            <display_name>[LN]_Hybrid_BAP</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS08940</ti_name>
+                            <display_name>[LN]_pedestrian_protection</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS06008</ti_name>
+                            <display_name>[LN]_Sound_actuator</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE07944</ti_name>
+                            <display_name>[LN]_Brake_booster</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>IDE01763</ti_name>
+                            <display_name>[LN]_gauge_dimming</display_name>
+                            <ti_value>IDE05724</ti_value>
+                            <display_value>[VN]_terminal_58xt</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS07160</ti_name>
+                            <display_name>[LN]_radio_list</display_name>
+                            <ti_value>MAS07162</ti_value>
+                            <display_value>[VN]_station_and_fequency</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS08214</ti_name>
+                            <display_name>[LN]_Leaving_warning</display_name>
+                            <ti_value>MAS00104</ti_value>
+                            <display_value>[VN]_yes</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS08201</ti_name>
+                            <display_name>[LN]_Car_trailer_assistant</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS08213</ti_name>
+                            <display_name>[LN]_Blind_spot_detection</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <display_name>[LO]_parking_assistant_3</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS07917</ti_name>
+                            <display_name>[LN]_pedestrian_protection_BAP</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS05875</ti_name>
+                            <display_name>[LN]_Average consumption for electric drive</display_name>
+                            <ti_value>MAS07935</ti_value>
+                            <display_value>[VN]_KWh_per_100km</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS10719</ti_name>
+                            <display_name>[LN]_predictive_efficiency_assistent_BAP</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <display_name>[LO]_Towing_capacity_display</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS13665</ti_name>
+                            <display_name>[LN]_Towing_capacity_mass</display_name>
+                            <ti_value>MAS13666</ti_value>
+                            <display_value>[VN]_kg</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS13668</ti_name>
+                            <display_name>[LN]_Emergency_call</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <ti_name>MAS12880</ti_name>
+                            <display_name>[LN]_Ignition_activ_e_vehicle</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <display_name>[LO]_SSR_BAP</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <display_name>[LO]_SDS_BAP</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <display_name>[LO]_DigitalKey</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <display_name>[LO]_Personalisation_2_BAP</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                        <values>
+                            <display_name>[LO]_Two_keys</display_name>
+                            <ti_value>MAS00105</ti_value>
+                            <display_value>[VN]_no</display_value>
+                        </values>
+                    </ecu_master>
+                    <ecu_master type="adaption_read">
+                        <time_stamp>2026-12-18T11:38:07</time_stamp>
+                        <display_name>007 Adaptation</display_name>
+                        <values>
+                            <ti_name>[VN]_Date_Day</ti_name>
+                            <display_name>[VN]_Date_Day</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>18</display_value>
+<ti_unit>UNIT0020</ti_unit>
+<display_unit>[UN]_d</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_dimming_characteristic_curve_adjustment_middle_display_main_field</ti_name>
+                            <display_name>[VO]_dimming_characteristic_curve_adjustment_middle_display_main_field</display_name>
+                            <values>
+<display_name>[LO]_X1</display_name>
+<display_value>0</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y1</display_name>
+<display_value>3</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X2</display_name>
+<display_value>A</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y2</display_name>
+<display_value>3</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X3</display_name>
+<display_value>64</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y3</display_name>
+<display_value>19</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X4</display_name>
+<display_value>96</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y4</display_name>
+<display_value>28</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X5</display_name>
+<display_value>DC</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y5</display_name>
+<display_value>46</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X6</display_name>
+<display_value>FD</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y6</display_name>
+<display_value>64</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_time_parameter_display</ti_name>
+                            <display_name>[VO]_time_parameter_display</display_name>
+                            <values>
+<display_name>[LO]_tDDWUP</display_name>
+<display_value>1.00</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_tDD15_on</display_name>
+<display_value>1.00</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_tDD15_off</display_name>
+<display_value>0.25</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_hmi_t_Dreiter_ms</display_name>
+<display_value>2.0</display_value>
+<ti_unit>UNIT0103</ti_unit>
+<display_unit>[UN]_s</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_hmi_t_dummyMenuTimeout_ms</display_name>
+<display_value>5</display_value>
+<ti_unit>UNIT0103</ti_unit>
+<display_unit>[UN]_s</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_hmi_t_UhrTimeout_ms</display_name>
+<display_value>10</display_value>
+<ti_unit>UNIT0103</ti_unit>
+<display_unit>[UN]_s</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_hmi_t_MenuTimeout_ms</display_name>
+<display_value>255</display_value>
+<ti_unit>UNIT0103</ti_unit>
+<display_unit>[UN]_s</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_hmi_t_TWSAnz_ms</display_name>
+<display_value>3</display_value>
+<ti_unit>UNIT0103</ti_unit>
+<display_unit>[UN]_s</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_hmi_t_NextWarning_ms</display_name>
+<display_value>6</display_value>
+<ti_unit>UNIT0103</ti_unit>
+<display_unit>[UN]_s</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_hmi_t_NextServiceAnz_ms</display_name>
+<display_value>5</display_value>
+<ti_unit>UNIT0103</ti_unit>
+<display_unit>[UN]_s</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_hmi_t_P1Pause_ms</display_name>
+<display_value>0</display_value>
+<ti_unit>UNIT0103</ti_unit>
+<display_unit>[UN]_s</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_hmi_t_P2Pause_ms</display_name>
+<display_value>0</display_value>
+<ti_unit>UNIT0103</ti_unit>
+<display_unit>[UN]_s</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_hmi_t_Quit_ms</display_name>
+<display_value>10</display_value>
+<ti_unit>UNIT0103</ti_unit>
+<display_unit>[UN]_s</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_hmi_t_FondGurt</display_name>
+<display_value>35</display_value>
+<ti_unit>UNIT0103</ti_unit>
+<display_unit>[UN]_s</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_hmi_t_USZ</display_name>
+<display_value>0.40</display_value>
+<ti_unit>UNIT0103</ti_unit>
+<display_unit>[UN]_s</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_hmi_t_FTuerAUF</display_name>
+<display_value>300</display_value>
+<ti_unit>UNIT0079</ti_unit>
+<display_unit>[UN]_ms</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_rollierblockgroesse</display_name>
+<display_value>3</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Mileage</ti_name>
+                            <display_name>[VN]_Mileage</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>115,128</display_value>
+<ti_unit>UNIT0053</ti_unit>
+<display_unit>[UN]_km</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_Picture_Upload_Download</ti_name>
+                            <display_name>[VO]_Picture_Upload_Download</display_name>
+                            <values>
+<display_name>[LO]_Picture_Upload_Download</display_name>
+<ti_value>MAS00112</ti_value>
+<display_value>[VN]_not_active</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_FIX_Mileage_since_last_mileage_based_service_event</ti_name>
+                            <display_name>[VN]_FIX_Mileage_since_last_mileage_based_service_event</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>77,200</display_value>
+<ti_unit>UNIT0053</ti_unit>
+<display_unit>[UN]_km</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_FIX_Maximum_distance_to_next_mileage_based_service_event</ti_name>
+                            <display_name>[VN]_FIX_Maximum_distance_to_next_mileage_based_service_event</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>32,200</display_value>
+<ti_unit>UNIT0053</ti_unit>
+<display_unit>[UN]_km</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Fuel_tank_sender_calibration_offset_values</ti_name>
+                            <display_name>[VN]_Fuel_tank_sender_calibration_offset_values</display_name>
+                            <values>
+<ti_name>MAS02376</ti_name>
+<display_name>Offset sensor 1</display_name>
+<display_value>-12.8</display_value>
+<ti_unit>UNIT0060</ti_unit>
+<display_unit>[UN]_l</display_unit>
+                            </values>
+                            <values>
+<ti_name>MAS02377</ti_name>
+<display_name>Offset sensor 2</display_name>
+<display_value>-12.8</display_value>
+<ti_unit>UNIT0060</ti_unit>
+<display_unit>[UN]_l</display_unit>
+                            </values>
+                            <values>
+<ti_name>MAS02378</ti_name>
+<display_name>Offset sensor 3</display_name>
+<display_value>12.7</display_value>
+<ti_unit>UNIT0060</ti_unit>
+<display_unit>[UN]_l</display_unit>
+                            </values>
+                            <values>
+<ti_name>MAS02379</ti_name>
+<display_name>Offset sensor 4</display_name>
+<display_value>12.7</display_value>
+<ti_unit>UNIT0060</ti_unit>
+<display_unit>[UN]_l</display_unit>
+                            </values>
+                            <values>
+<ti_name>IDE02689</ti_name>
+<display_name>Complete tank calibration</display_name>
+<display_value>-12.8</display_value>
+<ti_unit>UNIT0060</ti_unit>
+<display_unit>[UN]_l</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Service_early_warning_in_days</ti_name>
+                            <display_name>[VN]_Service_early_warning_in_days</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>30</display_value>
+<ti_unit>UNIT0020</ti_unit>
+<display_unit>[UN]_d</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_SID_Maximum_time_to_next_oil_service</ti_name>
+                            <display_name>[VN]_SID_Maximum_time_to_next_oil_service</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>365</display_value>
+<ti_unit>UNIT0020</ti_unit>
+<display_unit>[UN]_d</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Reference_clock_for_synchronisation</ti_name>
+                            <display_name>[VN]_Reference_clock_for_synchronisation</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<ti_value>MAS02614</ti_value>
+<display_value>[VN]_GPS_clock_activated</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Deactivate_belt_warning</ti_name>
+                            <display_name>[VN]_Deactivate_belt_warning</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<ti_value>MAS00105</ti_value>
+<display_value>[VN]_no</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Time_Hour</ti_name>
+                            <display_name>[VN]_Time_Hour</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>11</display_value>
+<ti_unit>UNIT0038</ti_unit>
+<display_unit>[UN]_h</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_ESI_Reset_ESI</ti_name>
+                            <display_name>[VN]_ESI_Reset_ESI</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<ti_value>MAS00656</ti_value>
+<display_value>[VN]_no_warning_active</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_dimming_characteristic_curve_adjustment_indicator_lights</ti_name>
+                            <display_name>[VO]_dimming_characteristic_curve_adjustment_indicator_lights</display_name>
+                            <values>
+<display_name>[LO]_X1</display_name>
+<display_value>0</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y1</display_name>
+<display_value>A</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X2</display_name>
+<display_value>A</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y2</display_name>
+<display_value>A</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X3</display_name>
+<display_value>64</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y3</display_name>
+<display_value>32</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X4</display_name>
+<display_value>96</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y4</display_name>
+<display_value>5F</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X5</display_name>
+<display_value>DC</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y5</display_name>
+<display_value>64</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X6</display_name>
+<display_value>FD</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y6</display_name>
+<display_value>64</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_FIX_Maximum_time_to_next_time_based_service_event</ti_name>
+                            <display_name>[VN]_FIX_Maximum_time_to_next_time_based_service_event</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>730</display_value>
+<ti_unit>UNIT0020</ti_unit>
+<display_unit>[UN]_d</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Day_counter</ti_name>
+                            <display_name>[VN]_Day_counter</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>2,069</display_value>
+<ti_unit>UNIT0020</ti_unit>
+<display_unit>[UN]_d</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_FIX_resetvalue_time_to_next_mileage_based_service_events</ti_name>
+                            <display_name>[VN]_FIX_resetvalue_time_to_next_mileage_based_service_events</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>365</display_value>
+<ti_unit>UNIT0020</ti_unit>
+<display_unit>[UN]_d</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_SID_Maximum_mileage_to_next_oil_service</ti_name>
+                            <display_name>[VN]_SID_Maximum_mileage_to_next_oil_service</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>16,100</display_value>
+<ti_unit>UNIT0053</ti_unit>
+<display_unit>[UN]_km</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Dash_panel_insert_user_set_units</ti_name>
+                            <display_name>[VN]_Dash_panel_insert_user_set_units</display_name>
+                            <values>
+<ti_name>MAS02201</ti_name>
+<display_name>Temperature</display_name>
+<ti_value>MAS03388</ti_value>
+<display_value>[VN]_celsius</display_value>
+                            </values>
+                            <values>
+<ti_name>IDE00301</ti_name>
+<display_name>Mileage</display_name>
+<ti_value>MAS03057</ti_value>
+<display_value>[VN]_kilometre</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS01456</ti_name>
+<display_name>Speed</display_name>
+<ti_value>MAS03059</ti_value>
+<display_value>[VN]_km/h</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS03034</ti_name>
+<display_name>Pressure</display_name>
+<ti_value>MAS03055</ti_value>
+<display_value>[VN]_PSI</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS03032</ti_name>
+<display_name>Volume</display_name>
+<ti_value>MAS03047</ti_value>
+<display_value>[VN]_litre</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS02957</ti_name>
+<display_name>Time</display_name>
+<ti_value>MAS03065</ti_value>
+<display_value>[VN]_12h_AM/PM</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS01230</ti_name>
+<display_name>Date</display_name>
+<ti_value>MAS03062</ti_value>
+<display_value>[VN]_mm/dd/yy</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS05638</ti_name>
+<display_name>Consumption gasoline / diesel - LPG (liquefied petroleum gas)</display_name>
+<ti_value>MAS03053</ti_value>
+<display_value>[VN]_consumption_km/l</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS13665</ti_name>
+<display_name>Trailer/support load ground</display_name>
+<ti_value>MAS13666</ti_value>
+<display_value>[VN]_kg</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS05637</ti_name>
+<display_name>Operating range consumption, CNG (compressed natural gas)</display_name>
+<ti_value>MAS04597</ti_value>
+<display_value>[VN]_kg_per_100km</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS05875</ti_name>
+<display_name>Average consumption, electric drive</display_name>
+<ti_value>MAS07935</ti_value>
+<display_value>[VN]_KWh_per_100km</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_ESI_Minimum_mileage_to_next_service</ti_name>
+                            <display_name>[VN]_ESI_Minimum_mileage_to_next_service</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>14,500</display_value>
+<ti_unit>UNIT0053</ti_unit>
+<display_unit>[UN]_km</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Activation of Development Messages</ti_name>
+                            <display_name>[VN]_Activation of Development Messages</display_name>
+                            <values>
+<display_name>[LO]_send_messages</display_name>
+<ti_value>MAS00112</ti_value>
+<display_value>[VN]_not_active</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Date_Year</ti_name>
+                            <display_name>[VN]_Date_Year</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>2,026</display_value>
+<ti_unit>UNIT0124</ti_unit>
+<display_unit>[UN]_a</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Date_Month</ti_name>
+                            <display_name>[VN]_Date_Month</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>12</display_value>
+<ti_unit>UNIT0126</ti_unit>
+<display_unit>[UN]_mon</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Speed_warning</ti_name>
+                            <display_name>[VN]_Speed_warning</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<ti_value>MAS00112</ti_value>
+<display_value>[VN]_not_active</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS01561</ti_name>
+<display_name>Unit</display_name>
+<ti_value>MAS03059</ti_value>
+<display_value>[VN]_km/h</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS01456</ti_name>
+<display_name>Speed</display_name>
+<display_value>0</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_FIX_resetvalue_distance_to_next_mileage_based_service_events</ti_name>
+                            <display_name>[VN]_FIX_resetvalue_distance_to_next_mileage_based_service_events</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>30,000</display_value>
+<ti_unit>UNIT0053</ti_unit>
+<display_unit>[UN]_km</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_dimming_characteristic_curve_adjustment_gauge</ti_name>
+                            <display_name>[VO]_dimming_characteristic_curve_adjustment_gauge</display_name>
+                            <values>
+<display_name>[LO]_X1</display_name>
+<display_value>0</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y1</display_name>
+<display_value>8</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X2</display_name>
+<display_value>A</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y2</display_name>
+<display_value>8</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X3</display_name>
+<display_value>64</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y3</display_name>
+<display_value>64</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X4</display_name>
+<display_value>96</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y4</display_name>
+<display_value>64</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X5</display_name>
+<display_value>DC</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y5</display_name>
+<display_value>64</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X6</display_name>
+<display_value>FD</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y6</display_name>
+<display_value>64</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Skinning</ti_name>
+                            <display_name>[VN]_Skinning</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<ti_value>MAS00097</ti_value>
+<display_value>[VN]_not available</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_outside_temperature</ti_name>
+                            <display_name>[VO]_outside_temperature</display_name>
+                            <values>
+<display_name>[LO]_p_time_constant_pt1</display_name>
+<display_value>40</display_value>
+<ti_unit>UNIT0103</ti_unit>
+<display_unit>[UN]_s</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_p_time_constant_slow_damping</display_name>
+<display_value>2.0</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_p_speed_threshold</display_name>
+<display_value>20</display_value>
+<ti_unit>UNIT0054</ti_unit>
+<display_unit>[UN]_km/h</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_p_tendency_threshold</display_name>
+<display_value>1.0</display_value>
+<ti_unit>UNIT0022</ti_unit>
+<display_unit>[UN]_°C</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_p_kmt_at_delta</display_name>
+<display_value>25</display_value>
+<ti_unit>UNIT0022</ti_unit>
+<display_unit>[UN]_°C</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_p_blocking_time_after_v_bigger_0</display_name>
+<display_value>15</display_value>
+<ti_unit>UNIT0103</ti_unit>
+<display_unit>[UN]_s</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_p_storage_time_engine_off</display_name>
+<display_value>180</display_value>
+<ti_unit>UNIT0082</ti_unit>
+<display_unit>[UN]_min</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_p_mileage_after_v_bigger_0</display_name>
+<display_value>5.0</display_value>
+<ti_unit>UNIT0053</ti_unit>
+<display_unit>[UN]_km</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_p_ice_warning_exit_temperature</display_name>
+<display_value>6</display_value>
+<ti_unit>UNIT0022</ti_unit>
+<display_unit>[UN]_°C</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_p_ice_warning_entry_temperature</display_name>
+<display_value>4</display_value>
+<ti_unit>UNIT0022</ti_unit>
+<display_unit>[UN]_°C</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_p_tendency_damping</display_name>
+<display_value>15</display_value>
+<ti_unit>UNIT0103</ti_unit>
+<display_unit>[UN]_s</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Driving_profile_for_distance_to_empty_calculation</ti_name>
+                            <display_name>[VN]_Driving_profile_for_distance_to_empty_calculation</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>9.8</display_value>
+<ti_unit>UNIT0063</ti_unit>
+<display_unit>[UN]_l/100 km</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_ESI_Time_since_last_service_event</ti_name>
+                            <display_name>[VN]_ESI_Time_since_last_service_event</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>189</display_value>
+<ti_unit>UNIT0020</ti_unit>
+<display_unit>[UN]_d</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_FIX_Time_since_last_time_based_service_event</ti_name>
+                            <display_name>[VN]_FIX_Time_since_last_time_based_service_event</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>1,199</display_value>
+<ti_unit>UNIT0020</ti_unit>
+<display_unit>[UN]_d</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_ESI_Maximum_mileage_to_next_service</ti_name>
+                            <display_name>[VN]_ESI_Maximum_mileage_to_next_service</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>14,500</display_value>
+<ti_unit>UNIT0053</ti_unit>
+<display_unit>[UN]_km</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_Service_Key_Clear_All_Counter</ti_name>
+                            <display_name>[VO]_Service_Key_Clear_All_Counter</display_name>
+                            <values>
+<display_name>[LO]_clear_all_counter</display_name>
+<ti_value>MAS00104</ti_value>
+<display_value>[VN]_yes</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_dimming_characteristic_curve_adjustment_clock_dial_day</ti_name>
+                            <display_name>[VO]_dimming_characteristic_curve_adjustment_clock_dial_day</display_name>
+                            <values>
+<display_name>[LO]_X1</display_name>
+<display_value>0</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y1</display_name>
+<display_value>0</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X2</display_name>
+<display_value>6E</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y2</display_name>
+<display_value>0</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X3</display_name>
+<display_value>82</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y3</display_name>
+<display_value>5</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X4</display_name>
+<display_value>96</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y4</display_name>
+<display_value>14</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X5</display_name>
+<display_value>AA</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y5</display_name>
+<display_value>50</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X6</display_name>
+<display_value>FD</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y6</display_name>
+<display_value>64</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_ESI_Maximum_time_to_next_service</ti_name>
+                            <display_name>[VN]_ESI_Maximum_time_to_next_service</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>730</display_value>
+<ti_unit>UNIT0020</ti_unit>
+<display_unit>[UN]_d</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_ESI_Oil_thermal_wear</ti_name>
+                            <display_name>[VN]_ESI_Oil_thermal_wear</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>31,900</display_value>
+<ti_unit>UNIT0053</ti_unit>
+<display_unit>[UN]_km</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_ESI_Mileage_since_last_service_event</ti_name>
+                            <display_name>[VN]_ESI_Mileage_since_last_service_event</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>14,243</display_value>
+<ti_unit>UNIT0053</ti_unit>
+<display_unit>[UN]_km</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Service_Key_Adjustment</ti_name>
+                            <display_name>[VN]_Service_Key_Adjustment</display_name>
+                            <values>
+<display_name>[LO]_p_write_delay_time</display_name>
+<display_value>40</display_value>
+<ti_unit>UNIT0103</ti_unit>
+<display_unit>[UN]_s</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_p_write_delay_speed</display_name>
+<display_value>20</display_value>
+<ti_unit>UNIT0054</ti_unit>
+<display_unit>[UN]_km/h</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_p_write_distance</display_name>
+<display_value>20</display_value>
+<ti_unit>UNIT0053</ti_unit>
+<display_unit>[UN]_km</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_p_forcewrite_qual_time</display_name>
+<display_value>10</display_value>
+<ti_unit>UNIT0103</ti_unit>
+<display_unit>[UN]_s</display_unit>
+                            </values>
+                            <values>
+<display_name>[LO]_p_main_switch_Keyless</display_name>
+<ti_value>MAS00062</ti_value>
+<display_value>[VN]_on</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_p_main_switch_Basic</display_name>
+<ti_value>MAS00062</ti_value>
+<display_value>[VN]_on</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_p_deactivate_SK_Function</display_name>
+<ti_value>MAS00062</ti_value>
+<display_value>[VN]_on</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_ESI_Minimum_time_to_next_service</ti_name>
+                            <display_name>[VN]_ESI_Minimum_time_to_next_service</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>365</display_value>
+<ti_unit>UNIT0020</ti_unit>
+<display_unit>[UN]_d</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_ESI_Soot_contamination</ti_name>
+                            <display_name>[VN]_ESI_Soot_contamination</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>0</display_value>
+<ti_unit>UNIT0053</ti_unit>
+<display_unit>[UN]_km</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Correction_factor_consumption_and_operating_range</ti_name>
+                            <display_name>[VN]_Correction_factor_consumption_and_operating_range</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>100</display_value>
+<ti_unit>UNIT0094</ti_unit>
+<display_unit>[UN]_%</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_Configuration of Development CAN-Messages</ti_name>
+                            <display_name>[VO]_Configuration of Development CAN-Messages</display_name>
+                            <values>
+<display_name>[LO]_Block 1</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 2</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 3</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 4</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 5</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 6</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 7</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 8</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 9</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 10</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 11</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 12</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 13</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 14</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 15</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 16</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 17</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 18</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 19</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 20</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 21</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 22</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 23</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 24</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 25</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 26</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 27</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 28</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 29</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 30</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 31</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 32</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 33</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 34</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 35</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 36</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 37</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 38</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Block 39</display_name>
+<display_value>[VO]_off</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Time_Minute</ti_name>
+                            <display_name>[VN]_Time_Minute</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>38</display_value>
+<ti_unit>UNIT0082</ti_unit>
+<display_unit>[UN]_min</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_dimming_characteristic_curve_adjustment_clock_dial_night</ti_name>
+                            <display_name>[VO]_dimming_characteristic_curve_adjustment_clock_dial_night</display_name>
+                            <values>
+<display_name>[LO]_X1</display_name>
+<display_value>0</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y1</display_name>
+<display_value>4</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X2</display_name>
+<display_value>A</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y2</display_name>
+<display_value>4</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X3</display_name>
+<display_value>64</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y3</display_name>
+<display_value>40</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X4</display_name>
+<display_value>96</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y4</display_name>
+<display_value>52</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X5</display_name>
+<display_value>DC</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y5</display_name>
+<display_value>5F</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X6</display_name>
+<display_value>FD</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y6</display_name>
+<display_value>64</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Language_option</ti_name>
+                            <display_name>[VN]_Language_option</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<ti_value>MAS00648</ti_value>
+<display_value>[VN]_english_us</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_ESI_Oil_quality</ti_name>
+                            <display_name>[VN]_ESI_Oil_quality</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<ti_value>MAS00895</ti_value>
+<display_value>[VN]_poor_oil_quality</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_dimming_characteristic_curve_adjustment_internal_phototransistor</ti_name>
+                            <display_name>[VO]_dimming_characteristic_curve_adjustment_internal_phototransistor</display_name>
+                            <values>
+<display_name>[LO]_X1</display_name>
+<display_value>0</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y1</display_name>
+<display_value>0</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X2</display_name>
+<display_value>32</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y2</display_name>
+<display_value>32</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X3</display_name>
+<display_value>64</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y3</display_name>
+<display_value>64</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X4</display_name>
+<display_value>C8</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y4</display_name>
+<display_value>C8</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X5</display_name>
+<display_value>1F4</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y5</display_name>
+<display_value>FD</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_dimming_characteristic_curve_adjustment_bargraph_main_colour</ti_name>
+                            <display_name>[VO]_dimming_characteristic_curve_adjustment_bargraph_main_colour</display_name>
+                            <values>
+<display_name>[LO]_X1</display_name>
+<display_value>0</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y1</display_name>
+<display_value>3</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X2</display_name>
+<display_value>A</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y2</display_name>
+<display_value>3</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X3</display_name>
+<display_value>64</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y3</display_name>
+<display_value>10</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X4</display_name>
+<display_value>96</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y4</display_name>
+<display_value>1E</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X5</display_name>
+<display_value>DC</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y5</display_name>
+<display_value>3C</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X6</display_name>
+<display_value>FD</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y6</display_name>
+<display_value>64</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Digital_Speedometer</ti_name>
+                            <display_name>[VN]_Digital_Speedometer</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<ti_value>MAS01569</ti_value>
+<display_value>[VN]_yes</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Laptimer</ti_name>
+                            <display_name>[VN]_Laptimer</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<ti_value>MAS01569</ti_value>
+<display_value>[VN]_yes</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_BAP_Debug_Mode_Release</ti_name>
+                            <display_name>[VO]_BAP_Debug_Mode_Release</display_name>
+                            <values>
+<display_name>[LO]_Release</display_name>
+<display_value>[VO]_not_released</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Interface_control_unit_for_vehicle_location_system</ti_name>
+                            <display_name>[VN]_Interface_control_unit_for_vehicle_location_system</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<ti_value>MAS00056</ti_value>
+<display_value>[VN]_not_installed</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Ignition_Active_Message</ti_name>
+                            <display_name>[VN]_Ignition_Active_Message</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<ti_value>MAS00218</ti_value>
+<display_value>[VN]_trigger_on_dc_door</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_dimming_characteristic_curve_adjustment_bargraph_annulus_ACC</ti_name>
+                            <display_name>[VO]_dimming_characteristic_curve_adjustment_bargraph_annulus_ACC</display_name>
+                            <values>
+<display_name>[LO]_X1</display_name>
+<display_value>0</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y1</display_name>
+<display_value>2</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X2</display_name>
+<display_value>A</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y2</display_name>
+<display_value>2</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X3</display_name>
+<display_value>64</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y3</display_name>
+<display_value>10</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X4</display_name>
+<display_value>96</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y4</display_name>
+<display_value>1E</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X5</display_name>
+<display_value>DC</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y5</display_name>
+<display_value>3C</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X6</display_name>
+<display_value>FD</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y6</display_name>
+<display_value>64</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_dimming_characteristic_curve_adjustment_bargraph_speed_setting_ACC</ti_name>
+                            <display_name>[VO]_dimming_characteristic_curve_adjustment_bargraph_speed_setting_ACC</display_name>
+                            <values>
+<display_name>[LO]_X1</display_name>
+<display_value>0</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y1</display_name>
+<display_value>2</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X2</display_name>
+<display_value>A</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y2</display_name>
+<display_value>2</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X3</display_name>
+<display_value>64</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y3</display_name>
+<display_value>10</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X4</display_name>
+<display_value>96</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y4</display_name>
+<display_value>1E</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X5</display_name>
+<display_value>DC</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y5</display_name>
+<display_value>3C</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_X6</display_name>
+<display_value>FD</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Y6</display_name>
+<display_value>64</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_defuel_threshold</ti_name>
+                            <display_name>[VO]_defuel_threshold</display_name>
+                            <values>
+<display_name>[LO]_defuel_threshold</display_name>
+<display_value>50</display_value>
+<ti_unit>UNIT0060</ti_unit>
+<display_unit>[UN]_l</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_init_fuel_algorithm</ti_name>
+                            <display_name>[VO]_init_fuel_algorithm</display_name>
+                            <values>
+<display_name>[LO]_initialisation</display_name>
+<ti_value>MAS00105</ti_value>
+<display_value>[VN]_no</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Roller_Test_Stand_Mode</ti_name>
+                            <display_name>[VN]_Roller_Test_Stand_Mode</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<ti_value>MAS00319</ti_value>
+<display_value>[VN]_not_activated</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_Gas_functionality</ti_name>
+                            <display_name>[VO]_Gas_functionality</display_name>
+                            <values>
+<display_name>[LO]_Gas_functionality</display_name>
+<ti_value>MAS00112</ti_value>
+<display_value>[VN]_not active</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_total_range_gas</ti_name>
+                            <display_name>[VO]_total_range_gas</display_name>
+                            <values>
+<display_name>[LO]_state</display_name>
+<ti_value>MAS00112</ti_value>
+<display_value>[VN]_not active</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_selection_consumption_factor</display_name>
+<display_value>[VO]_consumption_factor_CAN</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_consumption_profile</display_name>
+<display_value>[VO]_consumption_profile_calculation</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_consumption_factor</display_name>
+<display_value>0.000</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Display_zero_potential</ti_name>
+                            <display_name>[VN]_Display_zero_potential</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>2</display_value>
+<display_unit>[not defined]</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Cylinder_deactivation_display</ti_name>
+                            <display_name>[VN]_Cylinder_deactivation_display</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<ti_value>MAS01569</ti_value>
+<display_value>[VN]_display</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_Illumination_algorithm</ti_name>
+                            <display_name>[VO]_Illumination_algorithm</display_name>
+                            <values>
+<display_name>[LO]_Scale_switching_algorithm</display_name>
+<display_value>[VO]_lds</display_value>
+                            </values>
+                            <values>
+<display_name>[LO]_Pointer_illumination_algorithim</display_name>
+<display_value>[VO]_terminal_58xs_bus</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Service_early_warning_prediction</ti_name>
+                            <display_name>[VN]_Service_early_warning_prediction</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>0</display_value>
+<ti_unit>UNIT0020</ti_unit>
+<display_unit>[UN]_d</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_Statistic_phev_mileage</ti_name>
+                            <display_name>[VO]_Statistic_phev_mileage</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>5</display_value>
+<ti_unit>UNIT0053</ti_unit>
+<display_unit>[UN]_km</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_Leaving_warning_delay</ti_name>
+                            <display_name>[VO]_Leaving_warning_delay</display_name>
+                            <values>
+<display_name>[LO]_Leaving_warning_delay</display_name>
+<display_value>1.6</display_value>
+<ti_unit>UNIT0103</ti_unit>
+<display_unit>[UN]_s</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Display_colour_matching</ti_name>
+                            <display_name>[VN]_Display_colour_matching</display_name>
+                            <values>
+<ti_name>MAS01877</ti_name>
+<display_name>Red</display_name>
+<display_value>0</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS01878</ti_name>
+<display_name>Green</display_name>
+<display_value>0</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS01879</ti_name>
+<display_name>Blue</display_name>
+<display_value>0</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_Scale_switching_algorithm</ti_name>
+                            <display_name>[VO]_Scale_switching_algorithm</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>[VO]_auto_lowbeam_sidelight</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Display_longitudinal_coordinator</ti_name>
+                            <display_name>[VN]_Display_longitudinal_coordinator</display_name>
+                            <values>
+<ti_name>MAS03686</ti_name>
+<display_name>Automatic distance regulation</display_name>
+<ti_value>MAS00112</ti_value>
+<display_value>[VN]_not_active</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS05203</ti_name>
+<display_name>CCS</display_name>
+<ti_value>MAS00112</ti_value>
+<display_value>[VN]_not_active</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS10720</ti_name>
+<display_name>Speed limiter</display_name>
+<ti_value>MAS00112</ti_value>
+<display_value>[VN]_not_active</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Speed_warning_india</ti_name>
+                            <display_name>[VN]_Speed_warning_india</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<ti_value>MAS00105</ti_value>
+<display_value>[VN]_no</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_value>0</display_value>
+<ti_unit>UNIT0103</ti_unit>
+<display_unit>[UN]_s</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_Locking_display_content</ti_name>
+                            <display_name>[VN]_Locking_display_content</display_name>
+                            <values>
+<ti_name>MAS16698</ti_name>
+<display_name>Lock infotainment list</display_name>
+<ti_value>MAS00105</ti_value>
+<display_value>[VN]_no</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS16699</ti_name>
+<display_name>Lock function lists</display_name>
+<ti_value>MAS00105</ti_value>
+<display_value>[VN]_no</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS16700</ti_name>
+<display_name>Lock MFA displays</display_name>
+<ti_value>MAS00105</ti_value>
+<display_value>[VN]_no</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS16701</ti_name>
+<display_name>Dynamic image lock</display_name>
+<ti_value>MAS00105</ti_value>
+<display_value>[VN]_no</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS16702</ti_name>
+<display_name>Lock functional animation</display_name>
+<ti_value>MAS00105</ti_value>
+<display_value>[VN]_no</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS16703</ti_name>
+<display_name>Lock</display_name>
+<ti_value>MAS00105</ti_value>
+<display_value>[VN]_no</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS16704</ti_name>
+<display_name>Lock system status animation</display_name>
+<ti_value>MAS00105</ti_value>
+<display_value>[VN]_no</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS16705</ti_name>
+<display_name>Lock operating support animation</display_name>
+<ti_value>MAS00105</ti_value>
+<display_value>[VN]_no</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS16706</ti_name>
+<display_name>List time out</display_name>
+<display_value>0</display_value>
+<ti_unit>UNIT0103</ti_unit>
+<display_unit>[UN]_s</display_unit>
+                            </values>
+                            <values>
+<ti_name>MAS17250</ti_name>
+<display_name>Map locked</display_name>
+<ti_value>MAS00105</ti_value>
+<display_value>[VN]_no</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS17283</ti_name>
+<display_name>Vehicle model locked</display_name>
+<ti_value>MAS00105</ti_value>
+<display_value>[VN]_no</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS17251</ti_name>
+<display_name>Piloted driving locked</display_name>
+<ti_value>MAS00105</ti_value>
+<display_value>[VN]_no</display_value>
+                            </values>
+                            <values>
+<ti_name>MAS17284</ti_name>
+<display_name>Cover intensity locked</display_name>
+<display_value>32</display_value>
+<ti_unit>UNIT0094</ti_unit>
+<display_unit>[UN]_%</display_unit>
+                            </values>
+                            <values>
+<ti_name>MAS17285</ti_name>
+<display_name>Number of list entries blocked</display_name>
+<display_value>0</display_value>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_GFA-Key</ti_name>
+                            <display_name>[VN]_GFA-Key</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_unit>[not initialized]</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VN]_IKA-Key</ti_name>
+                            <display_name>[VN]_IKA-Key</display_name>
+                            <values>
+<ti_name>MAS00194</ti_name>
+<display_name>---</display_name>
+<display_unit>[not initialized]</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_Immobilizer - Download IMS</ti_name>
+                            <display_name>[VO]_Immobilizer - Download IMS</display_name>
+                            <values>
+<display_name>[LO]_Immobilizer_download_data</display_name>
+<display_unit>[not initialized]</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_Immobilizer - Download IMS2</ti_name>
+                            <display_name>[VO]_Immobilizer - Download IMS2</display_name>
+                            <values>
+<display_name>[LO]_Immobilizer_download_data</display_name>
+<display_unit>[not initialized]</display_unit>
+                            </values>
+                        </values>
+                        <values>
+                            <ti_name>[VO]_Immobilizer - Login</ti_name>
+                            <display_name>[VO]_Immobilizer - Login</display_name>
+                            <values>
+<display_name>[LO]_Immobilizer_login_data</display_name>
+<display_unit>[not initialized]</display_unit>
+                            </values>
+                        </values>
+                    </ecu_master>
+                </ecu>
+            </ecus>
+        </communications>
+    </vehicle>
+</protocol>
