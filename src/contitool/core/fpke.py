@@ -1464,12 +1464,17 @@ def fpke_support_info(
 
 
 def is_fpke_cflash(data: bytes) -> bool:
-    """True for a 2 MiB FPK_E RH850/D1L CodeFlash image."""
+    """True for a 2 MiB FPK_E RH850/D1L CodeFlash image (rejects V850E2 Kombi, MRR, and BCM flashes)."""
     if len(data) != FPKE_CFLASH_SIZE:
+        return False
+    # V850E2 Kombi/AID12 vector tables repeat `40 78` (`jr`) at +4..+15; RH850/D1L FPK_E leaves +4..+15 zeroed.
+    if data[4:16] == b"\x40\x78" * 6:
         return False
     if data[:4] == FPKE_CFLASH_CONTROL_PREFIX:
         return True
-    return b"EV_DashBoard" in data[:0x60000] or b"FPKE" in data[:0x60000]
+    if b"EV_DashBoardVDDMQBA0" in data[:0x60000] or b"FPKE" in data[:0x60000]:
+        return True
+    return b"\x08\x4d\xdd\xfe" in data[:0x10000]
 
 
 def eel_cs24(value: int) -> int:

@@ -532,3 +532,90 @@ def test_non_continental_odx_prefixes_rejected_by_both_kombi_and_fpke(odx: str) 
     ]
     assert is_kombi_ident(ident) is False
     assert is_fpke_ident(ident) is False
+
+
+def test_cflash_detection_separates_fpke_kombi_mrr_and_keeps_fpke_boot_rsa_visible(tmp_path: Path) -> None:
+    """2 MiB FPK_E Cflash.bin / MRR Cflash.bin / non-Kombi JSON reports must never be hijacked into KombiScreen (which hides 'boot' / RSA)."""
+    from PySide6.QtWidgets import QApplication
+
+    from contitool.core.fpke import detect_fpke_files, is_fpke_cflash
+    from contitool.core.kombi import detect_kombi_files, is_kombi_cflash
+    from contitool.gui.main_window import MainWindow
+    from test_fpke import build_synthetic_fpke_cflash, build_synthetic_fpke_dflash
+
+    # 1. Synthetic 2 MiB FPK_E RH850 CodeFlash (with real BOLO header) vs 2 MiB V850E2 Kombi CodeFlash vs 2 MiB MRR CodeFlash
+    fpke_cf = bytearray(build_synthetic_fpke_cflash(b"4094")) + bytearray(b"\xff" * (0x200000 - 0x040000))
+    fpke_cf[0:16] = bytes.fromhex("8007f010000000000000000000000000")
+    fpke_cf[0x1000:0x1014] = b"EV_DashBoardVDDMQBA0"
+
+    kombi_2m_cf = bytearray(b"\xff" * 0x200000)
+    kombi_2m_cf[0:16] = bytes.fromhex("8007e410407840784078407840784078")
+    kombi_2m_cf[0x1000:0x1014] = b"EV_DashBoardVDDMQBAB"
+
+    mrr_cf = bytearray(b"\xff" * 0x200000)
+    mrr_cf[0:16] = bytes.fromhex("015a015a00000050ffffffffffffffff")
+
+    assert is_fpke_cflash(bytes(fpke_cf)) is True
+    assert is_kombi_cflash(bytes(fpke_cf)) is False
+
+    assert is_fpke_cflash(bytes(kombi_2m_cf)) is False
+    assert is_kombi_cflash(bytes(kombi_2m_cf)) is True
+
+    assert is_fpke_cflash(bytes(mrr_cf)) is False
+    assert is_kombi_cflash(bytes(mrr_cf)) is False
+
+    # 2. Non-Kombi folders (FPK_E, MRR, ARS4B JSON, J533 JSON, random 3 MiB blob) must NOT match detect_kombi_files
+    fpke_dir = tmp_path / "fpke_full"
+    fpke_dir.mkdir()
+    (fpke_dir / "Dflash.bin").write_bytes(build_synthetic_fpke_dflash())
+    (fpke_dir / "Cflash.bin").write_bytes(bytes(fpke_cf))
+    assert detect_kombi_files([fpke_dir]) == {}
+    assert set(detect_fpke_files([fpke_dir])) == {"dflash", "cflash"}
+
+    mrr_dir = tmp_path / "mrr_dir"
+    mrr_dir.mkdir()
+    (mrr_dir / "Cflash.bin").write_bytes(bytes(mrr_cf))
+    assert detect_kombi_files([mrr_dir]) == {}
+
+    ars4b_dir = tmp_path / "ars4b_dir"
+    ars4b_dir.mkdir()
+    (ars4b_dir / "dflash_state.json").write_text('{"ecu_kind": "ars4b"}\n', encoding="utf-8")
+    assert detect_kombi_files([ars4b_dir]) == {}
+
+    random_dir = tmp_path / "random_3mb"
+    random_dir.mkdir()
+    (random_dir / "texture.rgb24").write_bytes(b"\x00" * 0x300000)
+    assert detect_kombi_files([random_dir]) == {}
+
+    kombi_dir = tmp_path / "kombi_2mb"
+    kombi_dir.mkdir()
+    (kombi_dir / "VW_Golf_7_5G1920795B_Flash.bin").write_bytes(bytes(kombi_2m_cf))
+    assert set(detect_kombi_files([kombi_dir])) == {"cflash"}
+    assert detect_fpke_files([kombi_dir]) == {}
+
+    # 3. MainWindow routes FPK_E folder with 2 MiB Cflash.bin to FpkeScreen with 'boot' visible,
+    #    and standalone 2 MiB V850E2 Kombi flash to KombiScreen.
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow()
+    try:
+        win.open_folder(str(fpke_dir))
+        app.processEvents()
+        assert win._active_screen == "fpke"
+        assert win.fpke_screen.is_open is True
+        assert win.fpke_screen._nav_items["boot"].isHidden() is False
+        assert win.fpke_screen.document.cflash_boot_info is not None
+        assert win.fpke_screen.document.cflash_boot_info["bolo_version"] == "4094"
+
+        # Standalone 2 MiB FPK_E Cflash.bin must also route to FpkeScreen directly on the 'boot' tab
+        win._load_paths([fpke_dir / "Cflash.bin"])
+        app.processEvents()
+        assert win._active_screen == "fpke"
+        assert win.fpke_screen._key == "boot"
+        assert win.fpke_screen._nav_items["boot"].isHidden() is False
+
+        win.open_folder(str(kombi_dir))
+        app.processEvents()
+        assert win._active_screen == "kombi"
+        assert win.kombi_screen.is_open is True
+    finally:
+        win.close()

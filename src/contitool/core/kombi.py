@@ -1450,9 +1450,27 @@ def is_kombi_dflash(data: bytes) -> bool:
     return False
 
 
+def is_kombi_cflash(data: bytes) -> bool:
+    """True for a 2 / 3 / 4 MiB Continental V850E2 Kombi / AID12 CodeFlash image (excludes RH850 FPK_E, MRR, and BCM)."""
+    if len(data) not in (0x200000, KOMBI_CFLASH_SIZE, 0x400000):
+        return False
+    from contitool.core.fpke import is_fpke_cflash
+
+    if is_fpke_cflash(data):
+        return False
+    has_v850_vectors = data[4:16] == b"\x40\x78" * 6 or (data[:2] == b"\x80\x07" and data[4:6] == b"\x80\x07")
+    if not has_v850_vectors:
+        return False
+    return b"EV_DashBoard" in data or b"VDD" in data[:0x60000]
+
+
 def detect_kombi_files(paths: list[Path]) -> dict[str, Path]:
     """Classify loose files or a directory's contents into `{'dflash', 'eel_logical', 'cflash', 'report'}` for Kombi."""
+    from contitool.core.fpke import is_fpke_cflash
+
     found: dict[str, Path] = {}
+    cflash_fallback: Path | None = None
+    report_cand: Path | None = None
     candidates: list[Path] = []
     for p in paths:
         if p.is_dir():
@@ -1461,8 +1479,9 @@ def detect_kombi_files(paths: list[Path]) -> dict[str, Path]:
             candidates.append(p)
     for p in candidates:
         low = p.name.lower()
-        if low.endswith(".json") and ("kombi" in low or "dflash" in low):
-            found.setdefault("report", p)
+        if low.endswith(".json"):
+            if "kombi" in low:
+                report_cand = report_cand or p
             continue
         try:
             sz = p.stat().st_size
@@ -1483,7 +1502,19 @@ def detect_kombi_files(paths: list[Path]) -> dict[str, Path]:
                 found.setdefault("eel_logical", p)
                 found.setdefault("dflash", p)
         elif sz in (0x200000, KOMBI_CFLASH_SIZE, 0x400000):
-            found.setdefault("cflash", p)
+            raw = p.read_bytes()
+            if is_kombi_cflash(raw):
+                found.setdefault("cflash", p)
+            elif (
+                cflash_fallback is None
+                and not is_fpke_cflash(raw)
+                and any(tok in low for tok in ("cflash", "pflash", "flash"))
+            ):
+                cflash_fallback = p
+    if cflash_fallback is not None and "cflash" not in found and ("dflash" in found or "eel_logical" in found):
+        found["cflash"] = cflash_fallback
+    if report_cand is not None and found:
+        found.setdefault("report", report_cand)
     return found
 
 
@@ -3039,6 +3070,7 @@ __all__ = [
     "fpke_s0_s1_from_dealer_key_sync",
     "fpke_verify_s0_s1",
     "get_kombi_sw_profile",
+    "is_kombi_cflash",
     "is_kombi_dflash",
     "is_kombi_ident",
     "is_mqb_immo_bin",

@@ -1,5 +1,20 @@
 # Changelog / История изменений
 
+## 2.3.0-rc46 — 2026-12-19
+
+> [!IMPORTANT]
+> **RC46** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC46** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC45
+
+- **Исправлена регрессия RC39, из-за которой папки и файлы `17 FPK_E` с `Cflash.bin` (2 МБ) открывались в экране `Kombi` без вкладки «Инженерный загрузчик» (RSA).** `detect_kombi_files()` раньше принимал любой 2/3/4 МБ файл как Kombi `cflash` и любой `*dflash*.json` как отчёт Kombi без проверки содержимого, перехватывая дампы `FPK_E` (`83A`, `5E0`, `5F0`, `6F0`), 2 МБ `Cflash.bin` радаров `13 MRR` и папки `13 ARS4B` с `dflash_state.json`. Добавлена строгая проверка `is_kombi_cflash()` и уточнён `is_fpke_cflash()` (исключены V850E2-прошивки `EV_DashBoardVDDMQBAB`), поправлен приоритет `MainWindow.open_folder()` / `_load_paths()`, а при открытии одиночного `Cflash.bin` от `FPK_E` сразу открывается вкладка **`Инженерный загрузчик`** (`boot` — замена FBL RSA-1024 ключа в DataFlash `0xFF20ED00`, подпись ODX и офлайн-патч BOLO `RSA-Free`).
+
+### 🇬🇧 Changes since RC45
+
+- **Fixed RC39 Regression Where `17 FPK_E` Dump Folders with 2 MiB `Cflash.bin` Opened in `KombiScreen` (Hiding the Engineering Bootloader / RSA Tab).** `detect_kombi_files()` previously matched any 2/3/4 MiB file as Kombi `cflash` and any `*dflash*.json` as a Kombi report without inspecting contents, hijacking `FPK_E` folders (`83A`, `5E0`, `5F0`, `6F0`), standalone 2 MiB `FPK_E` / `13 MRR` `Cflash.bin` dumps, and `13 ARS4B` folders containing `dflash_state.json`. Added strict `is_kombi_cflash()` validation, tightened `is_fpke_cflash()` to reject V850E2 `EV_DashBoardVDDMQBAB` flashes, fixed `MainWindow.open_folder()` / `_load_paths()` routing priority, and auto-selected the **Engineering bootloader** (`boot`) tab when opening a standalone `FPK_E` `Cflash.bin`.
+
 ## 2.3.0-rc45 — 2026-12-18
 
 > [!IMPORTANT]

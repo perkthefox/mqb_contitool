@@ -765,7 +765,12 @@ class MainWindow(QMainWindow):
         if chosen:
             folder_path = Path(chosen)
             kombi_files = detect_kombi_files([folder_path])
-            if kombi_files:
+            fpke_files = detect_fpke_files([folder_path])
+            prefer_fpke = bool(
+                any(k in fpke_files for k in ("dflash", "extra", "cflash"))
+                and not any(k in kombi_files for k in ("dflash", "eel_logical"))
+            )
+            if kombi_files and not prefer_fpke:
                 if self.ws.is_open and not self.bus_screen.has_scan:
                     self.ws.close()
                 self._active_screen = "kombi"
@@ -773,7 +778,6 @@ class MainWindow(QMainWindow):
                 self._refresh_header()
                 self._refresh_screen()
                 return
-            fpke_files = detect_fpke_files([folder_path])
             if fpke_files:
                 if self.ws.is_open and not self.bus_screen.has_scan:
                     self.ws.close()
@@ -872,7 +876,12 @@ class MainWindow(QMainWindow):
             return
         file_list = [p for p in paths if p.is_file()]
         kombi_files = detect_kombi_files(file_list)
-        if kombi_files:
+        fpke_files = detect_fpke_files(file_list)
+        prefer_fpke = bool(
+            any(k in fpke_files for k in ("dflash", "extra", "cflash"))
+            and not any(k in kombi_files for k in ("dflash", "eel_logical"))
+        )
+        if kombi_files and not prefer_fpke:
             if self.ws.is_open and not self.bus_screen.has_scan:
                 self.ws.close()
             self._active_screen = "kombi"
@@ -880,7 +889,6 @@ class MainWindow(QMainWindow):
             self._refresh_header()
             self._refresh_screen()
             return
-        fpke_files = detect_fpke_files(file_list)
         if fpke_files:
             if self.ws.is_open and not self.bus_screen.has_scan:
                 self.ws.close()

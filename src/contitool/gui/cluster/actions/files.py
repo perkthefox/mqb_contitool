@@ -171,6 +171,9 @@ def open_from_files(
     elif screen.document.extra_info is not None:
         screen._key = "extra"
         screen.select("extra")
+    elif screen.document.cflash_boot_info is not None:
+        screen._key = "boot"
+        screen.select("boot")
     else:
         screen._key = "read"
         screen.select("read")
