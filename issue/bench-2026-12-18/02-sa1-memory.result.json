@@ -1,0 +1,113 @@
+{
+  "started_utc": "2026-12-18T13:14:19.089847+00:00",
+  "operation": "bounded-sa1-memory-comparison",
+  "port": "/dev/cu.usbmodem3877384E30361",
+  "memory_probes": [
+    {
+      "stage": "10 03, no SA1",
+      "address": "0xFEDD0000",
+      "size": 1,
+      "request": "23 44 fe dd 00 00 00 00 00 01",
+      "status": "negative_response",
+      "response": "7f 23 7f",
+      "nrc": "0x7F",
+      "elapsed_ms": 1.83
+    },
+    {
+      "stage": "10 4F, before SA1",
+      "address": "0xFEDD0000",
+      "size": 1,
+      "request": "23 44 fe dd 00 00 00 00 00 01",
+      "status": "negative_response",
+      "response": "7f 23 33",
+      "nrc": "0x33",
+      "elapsed_ms": 1.63
+    },
+    {
+      "stage": "10 4F, after SA1",
+      "address": "0xFEDD0000",
+      "size": 1,
+      "request": "23 44 fe dd 00 00 00 00 00 01",
+      "status": "negative_response",
+      "response": "7f 23 33",
+      "nrc": "0x33",
+      "elapsed_ms": 1.96
+    },
+    {
+      "stage": "10 4F, after SA1",
+      "address": "0xFEDD0000",
+      "size": 20,
+      "request": "23 44 fe dd 00 00 00 00 00 14",
+      "status": "negative_response",
+      "response": "7f 23 33",
+      "nrc": "0x33",
+      "elapsed_ms": 2.29
+    },
+    {
+      "stage": "10 4F, after SA1",
+      "address": "0xFEDC0000",
+      "size": 1,
+      "request": "23 44 fe dc 00 00 00 00 00 01",
+      "status": "negative_response",
+      "response": "7f 23 33",
+      "nrc": "0x33",
+      "elapsed_ms": 1.71
+    },
+    {
+      "stage": "10 4F, after SA1",
+      "address": "0xFEDE0000",
+      "size": 1,
+      "request": "23 44 fe de 00 00 00 00 00 01",
+      "status": "negative_response",
+      "response": "7f 23 33",
+      "nrc": "0x33",
+      "elapsed_ms": 1.64
+    },
+    {
+      "stage": "10 4F, after SA1",
+      "address": "0xFEDD5530",
+      "size": 20,
+      "request": "23 44 fe dd 55 30 00 00 00 14",
+      "status": "negative_response",
+      "response": "7f 23 33",
+      "nrc": "0x33",
+      "elapsed_ms": 2.5
+    },
+    {
+      "stage": "10 4F, after SA1",
+      "address": "0x00010000",
+      "size": 1,
+      "request": "23 44 00 01 00 00 00 00 00 01",
+      "status": "negative_response",
+      "response": "7f 23 33",
+      "nrc": "0x33",
+      "elapsed_ms": 1.57
+    }
+  ],
+  "sessions": [
+    {
+      "request": "10 03",
+      "response": "50 03 00 32 00 c8"
+    },
+    {
+      "request": "10 4F",
+      "response": "50 4f 00 32 00 c8"
+    },
+    {
+      "request": "10 01",
+      "response": "50 01 00 32 00 c8"
+    }
+  ],
+  "part_number": "8V0920856",
+  "sw_version": "2700",
+  "sa1_delta": "0xB80B",
+  "sa1": {
+    "status": "accepted",
+    "response": "67 04"
+  },
+  "post_test_alive": "7e 00",
+  "status": "completed",
+  "tx_frames": 25,
+  "rx_frames": 45,
+  "finished_utc": "2026-12-18T13:14:21.327548+00:00"
+}

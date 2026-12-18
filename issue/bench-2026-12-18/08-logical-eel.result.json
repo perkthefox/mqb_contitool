@@ -1,0 +1,84 @@
+{
+  "started_utc": "2026-12-18T13:49:01.244326+00:00",
+  "operation": "bounded-logical-eel-record-read",
+  "records": [
+    {
+      "record_id": "0x0001",
+      "address": "0xEF000100",
+      "fallback_profile_length": 5,
+      "declared_length": 88,
+      "status": "record_readable",
+      "bytes_read": 88,
+      "data_sha256": "87ab127991b95e68fbdb269fbd6f7e0df016662055db62e99e627435447ec578",
+      "local_binary": "partial-eel-record-0001.bin"
+    },
+    {
+      "record_id": "0x0030",
+      "address": "0xEF003000",
+      "fallback_profile_length": 43,
+      "declared_length": 44,
+      "status": "record_readable",
+      "bytes_read": 44,
+      "data_sha256": "eb00354351e55bb6365302e710bcc76c01098fa4c27cce6b5d1eafcbd76dfe5b",
+      "local_binary": "partial-eel-record-0030.bin"
+    },
+    {
+      "record_id": "0x0060",
+      "address": "0xEF006000",
+      "fallback_profile_length": 16,
+      "declared_length": 16,
+      "status": "record_readable",
+      "bytes_read": 16,
+      "data_sha256": "9a54d6044f511c9bb7b009c19797519d4fdc7799e39d37ae44d81a50d21d261c",
+      "local_binary": "partial-eel-record-0060.bin"
+    },
+    {
+      "record_id": "0x0063",
+      "address": "0xEF006300",
+      "fallback_profile_length": 126,
+      "status": "negative_response",
+      "response": "7f 23 33"
+    },
+    {
+      "record_id": "0x0064",
+      "address": "0xEF006400",
+      "fallback_profile_length": 146,
+      "status": "negative_response",
+      "response": "7f 23 33"
+    },
+    {
+      "record_id": "0x0065",
+      "address": "0xEF006500",
+      "fallback_profile_length": 14,
+      "status": "negative_response",
+      "response": "7f 23 33"
+    },
+    {
+      "record_id": "0x0067",
+      "address": "0xEF006700",
+      "fallback_profile_length": 39,
+      "status": "negative_response",
+      "response": "7f 23 33"
+    },
+    {
+      "record_id": "0x0068",
+      "address": "0xEF006800",
+      "fallback_profile_length": 128,
+      "status": "negative_response",
+      "response": "7f 23 33"
+    }
+  ],
+  "complete_backup": false,
+  "part_number": "8V0920856",
+  "sw_version": "2700",
+  "sa1": {
+    "status": "accepted",
+    "response": "67 04"
+  },
+  "alive_response": "7e 00",
+  "default_session_response": "50 01 00 32 00 c8",
+  "status": "completed_partial_access_test",
+  "tx_frames": 34,
+  "rx_frames": 81,
+  "finished_utc": "2026-12-18T13:49:03.622462+00:00"
+}

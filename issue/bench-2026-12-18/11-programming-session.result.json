@@ -1,0 +1,99 @@
+{
+  "started_utc": "2026-12-18T14:01:30.056834+00:00",
+  "operation": "authorized-single-programming-session-test",
+  "queries": [
+    {
+      "name": "initial_extended_session",
+      "request": "10 03",
+      "status": "positive",
+      "response_length": 6,
+      "response_sha256": "bdb396e6d32f377826a50db9088c882d4877ce915c8e9867864bb54fc2bb861e",
+      "response": "50 03 00 32 00 c8"
+    },
+    {
+      "name": "initial_part_number",
+      "request": "22 f1 87",
+      "status": "positive",
+      "response_length": 14,
+      "response_sha256": "2957b7cf52bae6b11c20b45ac6e059a49cb9a1b5dbb3aee1099e5e45f830b58e"
+    },
+    {
+      "name": "initial_sw_version",
+      "request": "22 f1 89",
+      "status": "positive",
+      "response_length": 7,
+      "response_sha256": "ad94592f6e52bf030138eda4f9e07d1c0c49b7e08fec6dad92f8d0ae27386962"
+    },
+    {
+      "name": "programming_session",
+      "request": "10 02",
+      "status": "negative_response",
+      "response": "7f 10 22"
+    },
+    {
+      "name": "cleanup_default_session",
+      "request": "10 01",
+      "status": "positive",
+      "response_length": 6,
+      "response_sha256": "a12736c866fde34369845694a365d74d9ac420b882e853b5683a8430735debdb",
+      "response": "50 01 00 32 00 c8"
+    },
+    {
+      "name": "cleanup_extended_session",
+      "request": "10 03",
+      "status": "positive",
+      "response_length": 6,
+      "response_sha256": "bdb396e6d32f377826a50db9088c882d4877ce915c8e9867864bb54fc2bb861e",
+      "response": "50 03 00 32 00 c8"
+    },
+    {
+      "name": "cleanup_part_number",
+      "request": "22 f1 87",
+      "status": "positive",
+      "response_length": 14,
+      "response_sha256": "2957b7cf52bae6b11c20b45ac6e059a49cb9a1b5dbb3aee1099e5e45f830b58e"
+    },
+    {
+      "name": "cleanup_sw_version",
+      "request": "22 f1 89",
+      "status": "positive",
+      "response_length": 7,
+      "response_sha256": "ad94592f6e52bf030138eda4f9e07d1c0c49b7e08fec6dad92f8d0ae27386962"
+    },
+    {
+      "name": "cleanup_tester_present",
+      "request": "3e 00",
+      "status": "positive",
+      "response_length": 2,
+      "response_sha256": "da73abdb5c5eca1f53d241f53c2aec335b43f356584e1f66c1f38750221eb236",
+      "response": "7e 00"
+    },
+    {
+      "name": "final_default_session",
+      "request": "10 01",
+      "status": "positive",
+      "response_length": 6,
+      "response_sha256": "a12736c866fde34369845694a365d74d9ac420b882e853b5683a8430735debdb",
+      "response": "50 01 00 32 00 c8"
+    }
+  ],
+  "reads": [],
+  "sa2_key_attempts": 0,
+  "programming_session_attempts": 1,
+  "needs_user_power_cycle": false,
+  "memory_writes_sent": false,
+  "erase_download_transfer_sent": false,
+  "ecu_reset_sent": false,
+  "status": "stopped_on_nrc",
+  "part_number": "8V0920856",
+  "sw_version": "2700",
+  "stop_response": "7f 10 22",
+  "cleanup_identity": {
+    "part_number": "8V0920856",
+    "sw_version": "2700"
+  },
+  "cleanup_status": "original_identification_and_default_session_restored",
+  "tx_frames": 12,
+  "rx_frames": 85,
+  "finished_utc": "2026-12-18T14:01:33.055856+00:00"
+}

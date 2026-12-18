@@ -1,0 +1,24 @@
+{
+  "started_utc": "2026-12-18T13:53:13.906901+00:00",
+  "operation": "layout-information-and-seed-only-capability",
+  "queries": [
+    {
+      "name": "eel_layout_information",
+      "request": "22 fe 30",
+      "status": "negative_response",
+      "response": "7f 22 31"
+    },
+    {
+      "name": "sa2_seed_only",
+      "request": "27 11",
+      "status": "negative_response",
+      "response": "7f 27 12"
+    }
+  ],
+  "part_number": "8V0920856",
+  "sw_version": "2700",
+  "sa1": "accepted",
+  "default_session_response": "50 01 00 32 00 c8",
+  "status": "completed",
+  "finished_utc": "2026-12-18T13:53:16.131108+00:00"
+}

@@ -1,0 +1,602 @@
+{
+  "frf_name": "FL_8V0920856_2800___S.frf",
+  "frf_sha256": "9e7c48d6434068aec7220f1cf0ca0b1cfbeed95993d9dced5d556f9275bc5d03",
+  "odx_name": "FL_8V0920856_2800___S.odx",
+  "odx_sha256": "2b8fe32bea38bc277d6ae5f6f224c6c89a7e3cee1dc3c46c54a488b259a48137",
+  "zip_crc_passed": true,
+  "tag_counts": {
+    "ODX": 1,
+    "FLASH": 1,
+    "SHORT-NAME": 71,
+    "LONG-NAME": 71,
+    "ADMIN-DATA": 1,
+    "DOC-REVISIONS": 1,
+    "DOC-REVISION": 1,
+    "REVISION-LABEL": 1,
+    "STATE": 1,
+    "DATE": 1,
+    "TOOL": 1,
+    "ECU-MEMS": 1,
+    "ECU-MEM": 1,
+    "DESC": 1,
+    "p": 1,
+    "MEM": 1,
+    "SESSIONS": 1,
+    "SESSION": 1,
+    "EXPECTED-IDENTS": 1,
+    "EXPECTED-IDENT": 2,
+    "IDENT-VALUES": 2,
+    "IDENT-VALUE": 33,
+    "SECURITYS": 1,
+    "SECURITY": 15,
+    "SECURITY-METHOD": 15,
+    "FW-SIGNATURE": 15,
+    "FW-CHECKSUM": 13,
+    "VALIDITY-FOR": 13,
+    "DATABLOCK-REFS": 1,
+    "DATABLOCK-REF": 13,
+    "SDGS": 14,
+    "SDG": 16,
+    "SDG-CAPTION": 16,
+    "SD": 16,
+    "DATABLOCKS": 1,
+    "DATABLOCK": 13,
+    "FLASHDATA-REF": 13,
+    "SEGMENTS": 13,
+    "SEGMENT": 13,
+    "SOURCE-START-ADDRESS": 13,
+    "UNCOMPRESSED-SIZE": 13,
+    "COMPRESSED-SIZE": 9,
+    "OWN-IDENTS": 9,
+    "OWN-IDENT": 9,
+    "FLASHDATAS": 1,
+    "FLASHDATA": 13,
+    "DATAFORMAT": 13,
+    "ENCRYPT-COMPRESS-METHOD": 13,
+    "DATA": 13,
+    "ECU-MEM-CONNECTORS": 1,
+    "ECU-MEM-CONNECTOR": 1,
+    "SESSION-DESCS": 1,
+    "SESSION-DESC": 1,
+    "PARTNUMBER": 1,
+    "SESSION-SNREF": 1,
+    "DIAG-COMM-SNREF": 12,
+    "IDENT-DESCS": 1,
+    "IDENT-DESC": 11,
+    "IDENT-IF-SNREF": 11,
+    "OUT-PARAM-IF-SNREF": 11,
+    "ECU-MEM-REF": 1,
+    "LAYER-REFS": 1,
+    "LAYER-REF": 2
+  },
+  "selected_metadata": [
+    {
+      "tag": "SECURITYS",
+      "attributes": {},
+      "text": ""
+    },
+    {
+      "tag": "SECURITY",
+      "attributes": {},
+      "text": ""
+    },
+    {
+      "tag": "SECURITY-METHOD",
+      "attributes": {
+        "TYPE": "A_ASCIISTRING"
+      },
+      "text": "SA2"
+    },
+    {
+      "tag": "SECURITY",
+      "attributes": {},
+      "text": ""
+    },
+    {
+      "tag": "SECURITY-METHOD",
+      "attributes": {
+        "TYPE": "A_ASCIISTRING"
+      },
+      "text": "ALFID"
+    },
+    {
+      "tag": "SECURITY",
+      "attributes": {},
+      "text": ""
+    },
+    {
+      "tag": "SECURITY-METHOD",
+      "attributes": {
+        "TYPE": "A_ASCIISTRING"
+      },
+      "text": "SIG_S"
+    },
+    {
+      "tag": "SECURITY",
+      "attributes": {},
+      "text": ""
+    },
+    {
+      "tag": "SECURITY-METHOD",
+      "attributes": {
+        "TYPE": "A_ASCIISTRING"
+      },
+      "text": "SIG_S"
+    },
+    {
+      "tag": "SECURITY",
+      "attributes": {},
+      "text": ""
+    },
+    {
+      "tag": "SECURITY-METHOD",
+      "attributes": {
+        "TYPE": "A_ASCIISTRING"
+      },
+      "text": "SIG_S"
+    },
+    {
+      "tag": "SECURITY",
+      "attributes": {},
+      "text": ""
+    },
+    {
+      "tag": "SECURITY-METHOD",
+      "attributes": {
+        "TYPE": "A_ASCIISTRING"
+      },
+      "text": "SIG_S"
+    },
+    {
+      "tag": "SECURITY",
+      "attributes": {},
+      "text": ""
+    },
+    {
+      "tag": "SECURITY-METHOD",
+      "attributes": {
+        "TYPE": "A_ASCIISTRING"
+      },
+      "text": "SIG_S"
+    },
+    {
+      "tag": "SECURITY",
+      "attributes": {},
+      "text": ""
+    },
+    {
+      "tag": "SECURITY-METHOD",
+      "attributes": {
+        "TYPE": "A_ASCIISTRING"
+      },
+      "text": "SIG_S"
+    },
+    {
+      "tag": "SECURITY",
+      "attributes": {},
+      "text": ""
+    },
+    {
+      "tag": "SECURITY-METHOD",
+      "attributes": {
+        "TYPE": "A_ASCIISTRING"
+      },
+      "text": "SIG_S"
+    },
+    {
+      "tag": "SECURITY",
+      "attributes": {},
+      "text": ""
+    },
+    {
+      "tag": "SECURITY-METHOD",
+      "attributes": {
+        "TYPE": "A_ASCIISTRING"
+      },
+      "text": "SIG_S"
+    },
+    {
+      "tag": "SECURITY",
+      "attributes": {},
+      "text": ""
+    },
+    {
+      "tag": "SECURITY-METHOD",
+      "attributes": {
+        "TYPE": "A_ASCIISTRING"
+      },
+      "text": "SIG_S"
+    },
+    {
+      "tag": "SECURITY",
+      "attributes": {},
+      "text": ""
+    },
+    {
+      "tag": "SECURITY-METHOD",
+      "attributes": {
+        "TYPE": "A_ASCIISTRING"
+      },
+      "text": "SIG_S"
+    },
+    {
+      "tag": "SECURITY",
+      "attributes": {},
+      "text": ""
+    },
+    {
+      "tag": "SECURITY-METHOD",
+      "attributes": {
+        "TYPE": "A_ASCIISTRING"
+      },
+      "text": "SIG_S"
+    },
+    {
+      "tag": "SECURITY",
+      "attributes": {},
+      "text": ""
+    },
+    {
+      "tag": "SECURITY-METHOD",
+      "attributes": {
+        "TYPE": "A_ASCIISTRING"
+      },
+      "text": "SIG_S"
+    },
+    {
+      "tag": "SECURITY",
+      "attributes": {},
+      "text": ""
+    },
+    {
+      "tag": "SECURITY-METHOD",
+      "attributes": {
+        "TYPE": "A_ASCIISTRING"
+      },
+      "text": "SIG_S"
+    },
+    {
+      "tag": "SOURCE-START-ADDRESS",
+      "attributes": {},
+      "text": "F0"
+    },
+    {
+      "tag": "UNCOMPRESSED-SIZE",
+      "attributes": {},
+      "text": "16"
+    },
+    {
+      "tag": "SOURCE-START-ADDRESS",
+      "attributes": {},
+      "text": "F1"
+    },
+    {
+      "tag": "UNCOMPRESSED-SIZE",
+      "attributes": {},
+      "text": "16"
+    },
+    {
+      "tag": "SOURCE-START-ADDRESS",
+      "attributes": {},
+      "text": "00"
+    },
+    {
+      "tag": "COMPRESSED-SIZE",
+      "attributes": {},
+      "text": "148416"
+    },
+    {
+      "tag": "UNCOMPRESSED-SIZE",
+      "attributes": {},
+      "text": "229376"
+    },
+    {
+      "tag": "SOURCE-START-ADDRESS",
+      "attributes": {},
+      "text": "F0"
+    },
+    {
+      "tag": "UNCOMPRESSED-SIZE",
+      "attributes": {},
+      "text": "16"
+    },
+    {
+      "tag": "SOURCE-START-ADDRESS",
+      "attributes": {},
+      "text": "F1"
+    },
+    {
+      "tag": "UNCOMPRESSED-SIZE",
+      "attributes": {},
+      "text": "16"
+    },
+    {
+      "tag": "SOURCE-START-ADDRESS",
+      "attributes": {},
+      "text": "01"
+    },
+    {
+      "tag": "COMPRESSED-SIZE",
+      "attributes": {},
+      "text": "149120"
+    },
+    {
+      "tag": "UNCOMPRESSED-SIZE",
+      "attributes": {},
+      "text": "261632"
+    },
+    {
+      "tag": "SOURCE-START-ADDRESS",
+      "attributes": {},
+      "text": "02"
+    },
+    {
+      "tag": "COMPRESSED-SIZE",
+      "attributes": {},
+      "text": "4224"
+    },
+    {
+      "tag": "UNCOMPRESSED-SIZE",
+      "attributes": {},
+      "text": "16777216"
+    },
+    {
+      "tag": "SOURCE-START-ADDRESS",
+      "attributes": {},
+      "text": "03"
+    },
+    {
+      "tag": "COMPRESSED-SIZE",
+      "attributes": {},
+      "text": "1674560"
+    },
+    {
+      "tag": "UNCOMPRESSED-SIZE",
+      "attributes": {},
+      "text": "4620288"
+    },
+    {
+      "tag": "SOURCE-START-ADDRESS",
+      "attributes": {},
+      "text": "04"
+    },
+    {
+      "tag": "COMPRESSED-SIZE",
+      "attributes": {},
+      "text": "3024"
+    },
+    {
+      "tag": "UNCOMPRESSED-SIZE",
+      "attributes": {},
+      "text": "32768"
+    },
+    {
+      "tag": "SOURCE-START-ADDRESS",
+      "attributes": {},
+      "text": "05"
+    },
+    {
+      "tag": "COMPRESSED-SIZE",
+      "attributes": {},
+      "text": "80"
+    },
+    {
+      "tag": "UNCOMPRESSED-SIZE",
+      "attributes": {},
+      "text": "131072"
+    },
+    {
+      "tag": "SOURCE-START-ADDRESS",
+      "attributes": {},
+      "text": "06"
+    },
+    {
+      "tag": "COMPRESSED-SIZE",
+      "attributes": {},
+      "text": "111904"
+    },
+    {
+      "tag": "UNCOMPRESSED-SIZE",
+      "attributes": {},
+      "text": "2490368"
+    },
+    {
+      "tag": "SOURCE-START-ADDRESS",
+      "attributes": {},
+      "text": "07"
+    },
+    {
+      "tag": "COMPRESSED-SIZE",
+      "attributes": {},
+      "text": "3035984"
+    },
+    {
+      "tag": "UNCOMPRESSED-SIZE",
+      "attributes": {},
+      "text": "11272192"
+    },
+    {
+      "tag": "SOURCE-START-ADDRESS",
+      "attributes": {},
+      "text": "08"
+    },
+    {
+      "tag": "COMPRESSED-SIZE",
+      "attributes": {},
+      "text": "485440"
+    },
+    {
+      "tag": "UNCOMPRESSED-SIZE",
+      "attributes": {},
+      "text": "2621440"
+    },
+    {
+      "tag": "ENCRYPT-COMPRESS-METHOD",
+      "attributes": {
+        "TYPE": "A_BYTEFIELD"
+      },
+      "text": "00"
+    },
+    {
+      "tag": "ENCRYPT-COMPRESS-METHOD",
+      "attributes": {
+        "TYPE": "A_BYTEFIELD"
+      },
+      "text": "01"
+    },
+    {
+      "tag": "ENCRYPT-COMPRESS-METHOD",
+      "attributes": {
+        "TYPE": "A_BYTEFIELD"
+      },
+      "text": "11"
+    },
+    {
+      "tag": "ENCRYPT-COMPRESS-METHOD",
+      "attributes": {
+        "TYPE": "A_BYTEFIELD"
+      },
+      "text": "00"
+    },
+    {
+      "tag": "ENCRYPT-COMPRESS-METHOD",
+      "attributes": {
+        "TYPE": "A_BYTEFIELD"
+      },
+      "text": "01"
+    },
+    {
+      "tag": "ENCRYPT-COMPRESS-METHOD",
+      "attributes": {
+        "TYPE": "A_BYTEFIELD"
+      },
+      "text": "AA"
+    },
+    {
+      "tag": "ENCRYPT-COMPRESS-METHOD",
+      "attributes": {
+        "TYPE": "A_BYTEFIELD"
+      },
+      "text": "AA"
+    },
+    {
+      "tag": "ENCRYPT-COMPRESS-METHOD",
+      "attributes": {
+        "TYPE": "A_BYTEFIELD"
+      },
+      "text": "AA"
+    },
+    {
+      "tag": "ENCRYPT-COMPRESS-METHOD",
+      "attributes": {
+        "TYPE": "A_BYTEFIELD"
+      },
+      "text": "AA"
+    },
+    {
+      "tag": "ENCRYPT-COMPRESS-METHOD",
+      "attributes": {
+        "TYPE": "A_BYTEFIELD"
+      },
+      "text": "AA"
+    },
+    {
+      "tag": "ENCRYPT-COMPRESS-METHOD",
+      "attributes": {
+        "TYPE": "A_BYTEFIELD"
+      },
+      "text": "AA"
+    },
+    {
+      "tag": "ENCRYPT-COMPRESS-METHOD",
+      "attributes": {
+        "TYPE": "A_BYTEFIELD"
+      },
+      "text": "AA"
+    },
+    {
+      "tag": "ENCRYPT-COMPRESS-METHOD",
+      "attributes": {
+        "TYPE": "A_BYTEFIELD"
+      },
+      "text": "AA"
+    },
+    {
+      "tag": "OUT-PARAM-IF-SNREF",
+      "attributes": {
+        "SHORT-NAME": "Param_DataRecor"
+      },
+      "text": ""
+    },
+    {
+      "tag": "OUT-PARAM-IF-SNREF",
+      "attributes": {
+        "SHORT-NAME": "Param_DataRecor"
+      },
+      "text": ""
+    },
+    {
+      "tag": "OUT-PARAM-IF-SNREF",
+      "attributes": {
+        "SHORT-NAME": "Param_DataBlock0"
+      },
+      "text": ""
+    },
+    {
+      "tag": "OUT-PARAM-IF-SNREF",
+      "attributes": {
+        "SHORT-NAME": "Param_DataBlock1"
+      },
+      "text": ""
+    },
+    {
+      "tag": "OUT-PARAM-IF-SNREF",
+      "attributes": {
+        "SHORT-NAME": "Param_DataBlock2"
+      },
+      "text": ""
+    },
+    {
+      "tag": "OUT-PARAM-IF-SNREF",
+      "attributes": {
+        "SHORT-NAME": "Param_DataBlock3"
+      },
+      "text": ""
+    },
+    {
+      "tag": "OUT-PARAM-IF-SNREF",
+      "attributes": {
+        "SHORT-NAME": "Param_DataBlock4"
+      },
+      "text": ""
+    },
+    {
+      "tag": "OUT-PARAM-IF-SNREF",
+      "attributes": {
+        "SHORT-NAME": "Param_DataBlock5"
+      },
+      "text": ""
+    },
+    {
+      "tag": "OUT-PARAM-IF-SNREF",
+      "attributes": {
+        "SHORT-NAME": "Param_DataBlock6"
+      },
+      "text": ""
+    },
+    {
+      "tag": "OUT-PARAM-IF-SNREF",
+      "attributes": {
+        "SHORT-NAME": "Param_DataBlock7"
+      },
+      "text": ""
+    },
+    {
+      "tag": "OUT-PARAM-IF-SNREF",
+      "attributes": {
+        "SHORT-NAME": "Param_DataBlock8"
+      },
+      "text": ""
+    }
+  ]
+}

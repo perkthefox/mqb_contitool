@@ -1,0 +1,17 @@
+{
+  "started_utc": "2026-12-18T13:15:39.121408+00:00",
+  "operation": "fd11-status-only",
+  "responses": {
+    "10 60": "50 60 00 32 00 c8",
+    "2E FD 11 01": "6e fd 11 02",
+    "2E FD 11 0E": "6e fd 11 01 ea 5e",
+    "10 01": "50 01 00 32 00 c8"
+  },
+  "supplier_level": 2,
+  "timer_active": true,
+  "timer_ticks": 59998,
+  "status": "completed",
+  "tx_frames": 4,
+  "rx_frames": 6,
+  "finished_utc": "2026-12-18T13:15:41.290336+00:00"
+}

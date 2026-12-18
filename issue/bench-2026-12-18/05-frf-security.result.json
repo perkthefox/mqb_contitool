@@ -1,0 +1,427 @@
+{
+  "frf": "FL_8V0920856_2800___S.frf",
+  "security_records": [
+    [
+      {
+        "tag": "SECURITY-METHOD",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "SA2"
+      },
+      {
+        "tag": "FW-SIGNATURE",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "814A24680F814A0D9324162DB5828482D823834A0A8723DB2C739326FA2852499329EAA81B4A19681084318A29A74A0884A81A7B124A078287312A29A2824982931149BAE24C"
+      }
+    ],
+    [
+      {
+        "tag": "SECURITY-METHOD",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "ALFID"
+      },
+      {
+        "tag": "FW-SIGNATURE",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "0141"
+      }
+    ],
+    [
+      {
+        "tag": "SECURITY-METHOD",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "SIG_S"
+      },
+      {
+        "tag": "FW-SIGNATURE",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "490c445a407ef66918f5dd3821879cb86d64329fbd3793ae4a92588ded0cb6f6eb54fa4d4c275768f7adbf18dfdc808a51f6ded39a13dd835f922518c7d305e0959019f2d4f3070da1440adca89b52d1f147c33fbdffb2ec54eefbb1a8ca5dfe442cd8cc2a1c2d4a03d70afe2b14a22a78d21c1aa0967f8a5526f0784653a0ec"
+      },
+      {
+        "tag": "FW-CHECKSUM",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "2275A9DD"
+      },
+      {
+        "tag": "VALIDITY-FOR",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "DB_01ERASEPROGRROUTI"
+      }
+    ],
+    [
+      {
+        "tag": "SECURITY-METHOD",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "SIG_S"
+      },
+      {
+        "tag": "FW-SIGNATURE",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "5134d06d6fc7ac6a17475abef6ef6d5e37b85538b10bb951b7fc68ce1e5183ea2c3277bdf72c352e1331231ad18b81dc7d01bbe8c130331a7673046a424fcdf8a32f280d6283004d550420ce09492e70d2425aa428f6095342b47d4b52ea62de0dc8d2f2f2884bc5e3abdcf1e6c8b2f408090191570be4bb341824e865865f1c"
+      },
+      {
+        "tag": "FW-CHECKSUM",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "2275A9DD"
+      },
+      {
+        "tag": "VALIDITY-FOR",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "DB_02ERASEPROGRROUTI"
+      }
+    ],
+    [
+      {
+        "tag": "SECURITY-METHOD",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "SIG_S"
+      },
+      {
+        "tag": "FW-SIGNATURE",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "cae8c377b826a050aaeecbcf8577306f46fffc9d769774a5d341f2daadfdd910b7ce49d150311bcf3542cbc1348b987830ebf6dc9c20942ff7de9fbdeb43742672ff078befe58d6d8fe2b3a6e96f72360ad51abd2b6db19c271b8b324db0a96fae022789e9101e7d1ad3a6e1e6423af6deb14f01c06e92aeb4214aadfb63b881"
+      },
+      {
+        "tag": "FW-CHECKSUM",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "720F6D09"
+      },
+      {
+        "tag": "VALIDITY-FOR",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "DB_03FLASHDATA"
+      }
+    ],
+    [
+      {
+        "tag": "SECURITY-METHOD",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "SIG_S"
+      },
+      {
+        "tag": "FW-SIGNATURE",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "490c445a407ef66918f5dd3821879cb86d64329fbd3793ae4a92588ded0cb6f6eb54fa4d4c275768f7adbf18dfdc808a51f6ded39a13dd835f922518c7d305e0959019f2d4f3070da1440adca89b52d1f147c33fbdffb2ec54eefbb1a8ca5dfe442cd8cc2a1c2d4a03d70afe2b14a22a78d21c1aa0967f8a5526f0784653a0ec"
+      },
+      {
+        "tag": "FW-CHECKSUM",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "2275A9DD"
+      },
+      {
+        "tag": "VALIDITY-FOR",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "DB_04ERASEPROGRROUTI"
+      }
+    ],
+    [
+      {
+        "tag": "SECURITY-METHOD",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "SIG_S"
+      },
+      {
+        "tag": "FW-SIGNATURE",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "5134d06d6fc7ac6a17475abef6ef6d5e37b85538b10bb951b7fc68ce1e5183ea2c3277bdf72c352e1331231ad18b81dc7d01bbe8c130331a7673046a424fcdf8a32f280d6283004d550420ce09492e70d2425aa428f6095342b47d4b52ea62de0dc8d2f2f2884bc5e3abdcf1e6c8b2f408090191570be4bb341824e865865f1c"
+      },
+      {
+        "tag": "FW-CHECKSUM",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "2275A9DD"
+      },
+      {
+        "tag": "VALIDITY-FOR",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "DB_05ERASEPROGRROUTI"
+      }
+    ],
+    [
+      {
+        "tag": "SECURITY-METHOD",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "SIG_S"
+      },
+      {
+        "tag": "FW-SIGNATURE",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "5815924ca7d68e36932b71394ac98b61f2d22565de492affffb5d9369c53b04bb1d17111a8200d6de7a0384161e87bdfe2ac28f21fcf2d695b2e2df3ae833cc9be47c5ec4807eda220aff2d5050e63914c63e5cb1485bbc3d08c75162944e7612b1d60e0688a4225958ee59760fee5235ff6f4fa90fa73593457985eb8bf227c"
+      },
+      {
+        "tag": "FW-CHECKSUM",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "11F664AE"
+      },
+      {
+        "tag": "VALIDITY-FOR",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "DB_06FLASHDATA"
+      }
+    ],
+    [
+      {
+        "tag": "SECURITY-METHOD",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "SIG_S"
+      },
+      {
+        "tag": "FW-SIGNATURE",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "716fa45b0d05bb3833f8ce283895cb1587d08244f8080c18b462e483ceab273db4d006ce51e402a46ce5ece46b227303de359dc2f83cf115ee926eaf2cece0bc90cbeff343952d8abb2ab64d2425d67c800c9c2fa8a66d430b8214fd684a9b6db0f9e0da08939c4c3c6ca4fd1325149d6248f21fe0c51619aab4c8fd1a8179f3"
+      },
+      {
+        "tag": "FW-CHECKSUM",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "572B25E9"
+      },
+      {
+        "tag": "VALIDITY-FOR",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "DB_07FLASHDATA"
+      }
+    ],
+    [
+      {
+        "tag": "SECURITY-METHOD",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "SIG_S"
+      },
+      {
+        "tag": "FW-SIGNATURE",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "9ed921a7dfe8cef3c4749aeb257d161707149dd6612754f216dd0702432d6dfaa6575539a7932ce09ba9501f0a6b306259aa0e77dc90a966c477dfd71f978fa7adeb82a4c3960a6110ff308d5696f3d07911e2853c577fb2b2f384d549f3e2e69189f4fc8f096bc9828c20ea4078999245a69b7ac9e528c47a2b4812c05dc769"
+      },
+      {
+        "tag": "FW-CHECKSUM",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "18DD7929"
+      },
+      {
+        "tag": "VALIDITY-FOR",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "DB_08FLASHDATA"
+      }
+    ],
+    [
+      {
+        "tag": "SECURITY-METHOD",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "SIG_S"
+      },
+      {
+        "tag": "FW-SIGNATURE",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "8e532dbbdca279b1551264f6f4dbca0bd7918a5cb76d85589493ccdb41810d805cb2cc3df248a262c96b1831cbb585445c5b235ecda7d9f1b8a628488a03e1cb0cacfe419ab68668d7c70c09c2934ddca62905475f66ac596f122b0114b9ad9e527c092789ee5629e138cd8fbcb1eee2e1d862286a0a9c9ab251305d75f4d066"
+      },
+      {
+        "tag": "FW-CHECKSUM",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "6FA086A3"
+      },
+      {
+        "tag": "VALIDITY-FOR",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "DB_09FLASHDATA"
+      }
+    ],
+    [
+      {
+        "tag": "SECURITY-METHOD",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "SIG_S"
+      },
+      {
+        "tag": "FW-SIGNATURE",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "81415d50d768afa02b39ac8039a4ff02b7986f45a7ecadb711c6f051fa844bbe3107532d608c2cd81c3081396047e2bfae679f3ceb198dbf00136cd69347b716b6088a5bcab10c97ad3299c5f10a5e26ff74c4f74416e06a04a180dbdb58a5aecae0b2c1844e9cde2c8d172ee1b87afea73600c3187fa9550252df3eba5c428a"
+      },
+      {
+        "tag": "FW-CHECKSUM",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "CE6D3454"
+      },
+      {
+        "tag": "VALIDITY-FOR",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "DB_0AFLASHDATA"
+      }
+    ],
+    [
+      {
+        "tag": "SECURITY-METHOD",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "SIG_S"
+      },
+      {
+        "tag": "FW-SIGNATURE",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "5ddbbfe4d9361bf3be2db66b840d6005473b3724b3c699e9a453d1e7a312c3a076c6099859529a823f41e8fecf06337a0e7e80c3f2d19bb00af06ce2836cc3fe65041248d889f669fdde02e2c5d4b9051dd55c23b4e6bc1b71420a965b76b9359bf739669de386e19603025bc8aed5912b8a106bfbd87b7c841d9fbe3d173954"
+      },
+      {
+        "tag": "FW-CHECKSUM",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "06EED437"
+      },
+      {
+        "tag": "VALIDITY-FOR",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "DB_0BFLASHDATA"
+      }
+    ],
+    [
+      {
+        "tag": "SECURITY-METHOD",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "SIG_S"
+      },
+      {
+        "tag": "FW-SIGNATURE",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "95163b5c64c679f71a4b52f367991687bf14bd12f95edd09432a4751bf5b156dfb1667314cd2e15ddc2adc6c81cde5246a6c22329b3af08b56000072dd4275b0f41b4ba98857d74b38f467815c06b51b22a08e802ec5db32cfc1c69c3ddf8e69896d3a5baff60b6e33cbffd227a0e2049104c8b1a08f884335b0fa85db93908b"
+      },
+      {
+        "tag": "FW-CHECKSUM",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "BBFA9EF5"
+      },
+      {
+        "tag": "VALIDITY-FOR",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "DB_0CFLASHDATA"
+      }
+    ],
+    [
+      {
+        "tag": "SECURITY-METHOD",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "SIG_S"
+      },
+      {
+        "tag": "FW-SIGNATURE",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "c4878eac3cc55727164c1bf3e20dcda5b19518be4d1a0cf1cd42df3bf67ad50b89aca04f46c6bf511d536c9693e9ff46c5350e8b5af805f9eda9714d68e6a275e90211464f1b0ab6720e08c5d7f9a0a75e2639d0b74c5a645bf2b8b1bdb708a3a8a767194ac3d27cbc0b7b7cde18dcceea3f9f03c485bdaeac1643087b7ce034"
+      },
+      {
+        "tag": "FW-CHECKSUM",
+        "attributes": {
+          "TYPE": "A_BYTEFIELD"
+        },
+        "text": "B4D1D2CC"
+      },
+      {
+        "tag": "VALIDITY-FOR",
+        "attributes": {
+          "TYPE": "A_ASCIISTRING"
+        },
+        "text": "DB_0DFLASHDATA"
+      }
+    ]
+  ]
+}

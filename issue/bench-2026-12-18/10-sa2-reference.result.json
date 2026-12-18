@@ -1,0 +1,51 @@
+{
+  "started_utc": "2026-12-18T13:54:13.159731+00:00",
+  "operation": "offline-reference-sa2-validation",
+  "package_version": "0.0.1",
+  "frf_program_length": 70,
+  "frf_program_sha256": "3d5fe28669045483bcb8bd8040ff8897cfd8ddd36b6cf92531e899cfae5de773",
+  "vectors": [
+    {
+      "name": "published_readme_vector",
+      "seed": "0x1A1B1C1D",
+      "expected": "0x6A37F02E",
+      "actual": "0x6A37F02E",
+      "passed": true
+    },
+    {
+      "name": "subtract_borrow_takes_xor_branch",
+      "seed": "0x00000000",
+      "expected": "0xFFFFFFFE",
+      "actual": "0xFFFFFFFE",
+      "passed": true
+    },
+    {
+      "name": "subtract_without_borrow_skips_xor",
+      "seed": "0x00000002",
+      "expected": "0x00000001",
+      "actual": "0x00000001",
+      "passed": true
+    }
+  ],
+  "frf_synthetic_vectors": [
+    {
+      "seed": "0x00000000",
+      "synthetic_key": "0x35FAF9F1",
+      "exact_termination": true
+    },
+    {
+      "seed": "0x12345678",
+      "synthetic_key": "0x60345106",
+      "exact_termination": true
+    },
+    {
+      "seed": "0xFFFFFFFF",
+      "synthetic_key": "0x3D97B53B",
+      "exact_termination": true
+    }
+  ],
+  "live_seed_used": false,
+  "live_key_sent": false,
+  "status": "passed",
+  "finished_utc": "2026-12-18T13:54:13.176183+00:00"
+}

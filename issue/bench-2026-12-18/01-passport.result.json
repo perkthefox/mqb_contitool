@@ -1,0 +1,45 @@
+{
+  "started_utc": "2026-12-18T13:13:00.232348+00:00",
+  "port": "/dev/cu.usbmodem3877384E30361",
+  "interface": "slcan",
+  "bitrate": 500000,
+  "tx_id": "0x714",
+  "rx_id": "0x77E",
+  "operation": "passport-only",
+  "responses": {
+    "10 03": "50 03 00 32 00 c8",
+    "F187": {
+      "value": "8V0920856",
+      "response_hex": "62 f1 87 38 56 30 39 32 30 38 35 36 20 20"
+    },
+    "F191": {
+      "value": "8V0920856",
+      "response_hex": "62 f1 91 38 56 30 39 32 30 38 35 36 20 20"
+    },
+    "F189": {
+      "value": "2700",
+      "response_hex": "62 f1 89 32 37 30 30"
+    },
+    "F1A3": {
+      "value": "H21",
+      "response_hex": "62 f1 a3 48 32 31"
+    },
+    "F197": {
+      "value": "KOMBI",
+      "response_hex": "62 f1 97 4b 4f 4d 42 49 20 20 20 20 20 20 20 20"
+    },
+    "F19E": {
+      "value": "EV_DashBoardVDDMQBAB",
+      "response_hex": "62 f1 9e 45 56 5f 44 61 73 68 42 6f 61 72 64 56 44 44 4d 51 42 41 42 00"
+    },
+    "F1A2": {
+      "value": "009068",
+      "response_hex": "62 f1 a2 30 30 39 30 36 38"
+    },
+    "10 01": "50 01 00 32 00 c8"
+  },
+  "status": "passed",
+  "tx_frames": 14,
+  "rx_frames": 38,
+  "finished_utc": "2026-12-18T13:13:02.482227+00:00"
+}

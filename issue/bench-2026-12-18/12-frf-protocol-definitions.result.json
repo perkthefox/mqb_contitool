@@ -1,0 +1,16 @@
+{
+  "timestamp_utc": "2026-12-18T14:08:01.386833+00:00",
+  "operation": "frf-protocol-definition-boundary",
+  "frf_sha256": "9e7c48d6434068aec7220f1cf0ca0b1cfbeed95993d9dced5d556f9275bc5d03",
+  "odx_sha256": "2b8fe32bea38bc277d6ae5f6f224c6c89a7e3cee1dc3c46c54a488b259a48137",
+  "odx_member": "FL_8V0920856_2800___S.odx",
+  "diagnostic_definition_counts": {
+    "DIAG-SERVICE": 0,
+    "REQUEST": 0,
+    "POS-RESPONSE": 0,
+    "NEG-RESPONSE": 0,
+    "SINGLE-ECU-JOB": 0
+  },
+  "selected_metadata_matches": [],
+  "search_boundary": "XML diagnostic definition elements and short textual metadata only; encoded firmware payloads not interpreted"
+}

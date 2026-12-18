@@ -1,0 +1,22 @@
+{
+  "program_bytes": 70,
+  "program_sha256": "3d5fe28669045483bcb8bd8040ff8897cfd8ddd36b6cf92531e899cfae5de773",
+  "synthetic_tests": [
+    {
+      "synthetic_seed": "0x00000000",
+      "status": "unsupported_program",
+      "error": "ValueError: \u041d\u0435\u0434\u043e\u043f\u0443\u0441\u0442\u0438\u043c\u044b\u0439 \u043e\u043f\u043a\u043e\u0434 SA2 0x84 \u043f\u043e \u0441\u043c\u0435\u0449\u0435\u043d\u0438\u044e 0x29"
+    },
+    {
+      "synthetic_seed": "0x12345678",
+      "status": "unsupported_program",
+      "error": "ValueError: \u041d\u0435\u0434\u043e\u043f\u0443\u0441\u0442\u0438\u043c\u044b\u0439 \u043e\u043f\u043a\u043e\u0434 SA2 0x84 \u043f\u043e \u0441\u043c\u0435\u0449\u0435\u043d\u0438\u044e 0x29"
+    },
+    {
+      "synthetic_seed": "0xFFFFFFFF",
+      "status": "unsupported_program",
+      "error": "ValueError: \u041d\u0435\u0434\u043e\u043f\u0443\u0441\u0442\u0438\u043c\u044b\u0439 \u043e\u043f\u043a\u043e\u0434 SA2 0x84 \u043f\u043e \u0441\u043c\u0435\u0449\u0435\u043d\u0438\u044e 0xe"
+    }
+  ],
+  "no_ecu_key_sent": true
+}

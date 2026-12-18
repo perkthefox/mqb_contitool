@@ -1,0 +1,117 @@
+{
+  "started_utc": "2026-12-18T13:45:47.092899+00:00",
+  "operation": "alternate-read-formats-and-address-spaces",
+  "identification": {
+    "F180": {
+      "status": "negative_response",
+      "response": "7f 22 31"
+    },
+    "F181": {
+      "status": "negative_response",
+      "response": "7f 22 31"
+    },
+    "F182": {
+      "status": "positive_response",
+      "data_bytes": 27,
+      "response_hex": "62 f1 82 0d 2d 2d 2d 2d 2d 2d 2d 2d 2d 2d 2d 2d 2d 2d 2d 2d 2d 2d 2d 2d 2d 2d 2d 2d 2d 2d"
+    },
+    "F18A": {
+      "status": "negative_response",
+      "response": "7f 22 31"
+    },
+    "F192": {
+      "status": "positive_response",
+      "data_bytes": 21,
+      "response_hex": "62 f1 92 41 32 43 31 36 31 36 31 35 30 33 30 30 30 30 5f 47 30 35 30 36",
+      "ascii": "A2C161615030000_G0506"
+    },
+    "F193": {
+      "status": "negative_response",
+      "response": "7f 22 31"
+    }
+  },
+  "memory_probes": [
+    {
+      "address": "0xFEDD0000",
+      "size": 1,
+      "alfid": "0x14",
+      "request": "23 14 fe dd 00 00 01",
+      "purpose": "same RAM address / alternate ALFID",
+      "uds_request_bytes": 7,
+      "status": "negative_response",
+      "response": "7f 23 33"
+    },
+    {
+      "address": "0xFEDD0000",
+      "size": 1,
+      "alfid": "0x24",
+      "request": "23 24 fe dd 00 00 00 01",
+      "purpose": "same RAM address / alternate ALFID",
+      "uds_request_bytes": 8,
+      "status": "negative_response",
+      "response": "7f 23 33"
+    },
+    {
+      "address": "0xFEDD0000",
+      "size": 1,
+      "alfid": "0x44",
+      "request": "23 44 fe dd 00 00 00 00 00 01",
+      "purpose": "same RAM address / alternate ALFID",
+      "uds_request_bytes": 10,
+      "status": "negative_response",
+      "response": "7f 23 33"
+    },
+    {
+      "address": "0x02000000",
+      "size": 1,
+      "alfid": "0x44",
+      "request": "23 44 02 00 00 00 00 00 00 01",
+      "purpose": "V850E2 DataFlash base",
+      "uds_request_bytes": 10,
+      "status": "negative_response",
+      "response": "7f 23 33"
+    },
+    {
+      "address": "0xFF200000",
+      "size": 1,
+      "alfid": "0x44",
+      "request": "23 44 ff 20 00 00 00 00 00 01",
+      "purpose": "RH850 DataFlash base",
+      "uds_request_bytes": 10,
+      "status": "negative_response",
+      "response": "7f 23 33"
+    },
+    {
+      "address": "0x00000000",
+      "size": 1,
+      "alfid": "0x44",
+      "request": "23 44 00 00 00 00 00 00 00 01",
+      "purpose": "CodeFlash base",
+      "uds_request_bytes": 10,
+      "status": "negative_response",
+      "response": "7f 23 33"
+    },
+    {
+      "address": "0xEF000100",
+      "size": 1,
+      "alfid": "0x44",
+      "request": "23 44 ef 00 01 00 00 00 00 01",
+      "purpose": "logical EEL block-1 alias",
+      "uds_request_bytes": 10,
+      "status": "readable",
+      "data_sha256": "4b68ab3847feda7d6c62c1fbcbeebfa35eab7351ed5e78f4ddadea5df64b8015"
+    }
+  ],
+  "part_number": "8V0920856",
+  "sw_version": "2700",
+  "sa1": {
+    "status": "accepted",
+    "response": "67 04"
+  },
+  "alive_response": "7e 00",
+  "default_session_response": "50 01 00 32 00 c8",
+  "status": "completed",
+  "tx_frames": 30,
+  "rx_frames": 61,
+  "finished_utc": "2026-12-18T13:45:49.369190+00:00"
+}
