@@ -1,5 +1,28 @@
 # Changelog / История изменений
 
+## 2.3.0-rc45 — 2026-12-18
+
+> [!IMPORTANT]
+> **RC45** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC45** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC43 / RC44
+
+- **Исправлено ложное определение аналоговых приборок `*920700*` / `*920800*` / `*920900*` (например, Škoda Rapid `5JA920700A`, Fabia `6V0920700`, Polo `6C0920700` / `2G0920700`) как `FPK_E` вместо `17 Kombi VDD`.** В RC39 середины `920700` / `920800` / `920900` попали в общий список FPK_E без привязки к префиксам Audi (`82A920*` / `83A920*`), из-за чего базовые аналоговые V850E2-приборки VW / Škoda / SEAT начали маршрутизироваться в `FPK_E`. Теперь `920700` / `920800` / `920900` считаются FPK_E только для цифровых префиксов Audi `82A920*` / `83A920*` (и MQB-Evo `5H0920*` / `5WA920*` / `8Y0920*`), а базовые аналоговые `VDD`-приборки корректно открываются как `17 Kombi` на `EV_DashBoardVDDMQBAB`, `EV_DashBoardVDDMQBA0` и при пустом `F19E`.
+- **Исправлено переобучение родных ключей в `Mode 3` (`Job 6`) на V850E2 `17 Kombi` (#394, #395).** Подтверждено по прошивкам `SW 0310 / 0312 / 2210 / 2220 / 2318 / 4191`, что `Job 6` (выполняется при `Mode 3`) расшифровывает `Slot A / Slot B` в in-place входные буферы (`ram_slot_a_addr - 0x10`, `ram_slot_b_addr - 0x10`), тогда как `Job 7` (`Mode 5`) пишет в `ram_slot_a_addr` / `ram_slot_b_addr`. Теперь проверка `CRC-32(Slot A/B)` и fallback-восстановление `0x9911` проверяют обе пары буферов (с сохранением защиты от полузалоченных CS-only ключей без валидной 32-байтной синхры), а также сохраняют состояние открытого `Mode 3` в GUI при отклонении ключа №1.
+- **Защита от записи дефолтного Virgin IKA в поле «Новый IKA» `09 BCM` (#393).** При вводе заводского Virgin-ключа (`0102030405060708090a0b0c0d0e0f10` или `03020304...`) или проверочной AES-константы в `Новый IKA (DID 0x00BE)` операция блокируется с понятной подсказкой ещё до отправки `2E 00BE`, чтобы нельзя было записать мусорный IKA перед `GFA`; кнопка быстрого копирования «Текущий IKA» скрыта для Virgin BCM.
+- **Проверка концевика капота (`DID 0x1961`) перед входом в `SL 7` на `17 Kombi` и подсказка по таймауту `27 03` (PR #396, `magna413`).** При работе на автомобиле (через гейтвей) ContiTool опрашивает `22 1961` на `09 BCM` и предупреждает, если капот закрыт (включая подсказку открыть капот при таймауте на `27 03`); при прямом подключении на столе или в режиме `UDS-only` лишний опрос `BCM` пропускается.
+- **Включает все изменения RC44** (не публиковался из-за изоляции `QSettings` в Linux CI): принудительное постоянное логирование каждой сессии и сырых CAN-трейсов (`contitool_runs/_logs/<сессия>/`), пункт меню «Справка → Открыть папку логов сессии» и исправление записи аппаратного UDS в `can.jsonl`.
+
+### 🇬🇧 Changes since RC43 / RC44
+
+- **Fixed False `FPK_E` Classification of Base Analog `*920700*` / `*920800*` / `*920900*` Clusters (e.g. Škoda Rapid `5JA920700A`, Fabia `6V0920700`, Polo `6C0920700` / `2G0920700`).** RC39 mistakenly added `920700`, `920800`, and `920900` to the prefix-agnostic FPK_E middle-digit exclusion list intended for Audi A1/Q3 (`82A920*` / `83A920*`). Digital-only prefixes (`82A920`, `83A920`, `5H0920`, `5WA920`, `8Y0920`) are now checked explicitly, and base analog `920600` / `920700` / `920800` / `920900` `VDD` clusters route reliably to `17 Kombi` across `EV_DashBoardVDDMQBAB`, `EV_DashBoardVDDMQBA0`, and missing `F19E`.
+- **Fixed V850E2 `17 Kombi` `Mode 3` (`Job 6`) Own-Key Relearn Slot A/B Verification (#394, #395).** Verified against `SW 0310 / 0312 / 2210 / 2220 / 2318 / 4191` firmware that `Job 6` (`Mode 3`) decrypts `Slot A / Slot B` in place at `(ram_slot_a_addr - 0x10, ram_slot_b_addr - 0x10)`, whereas `Job 7` (`Mode 5`) writes `(ram_slot_a_addr, ram_slot_b_addr)`. Live `CRC-32(Slot A/B)` verification and the `0x9911` fallback now inspect both buffer pairs (while still rejecting CS-only keys lacking valid 32-byte sync) and preserve committed `Mode 3` dialog state if Key #1 is rejected.
+- **Guarded `09 BCM` `New IKA (DID 0x00BE)` Against Virgin IKA / AES Check Constant (#393).** Writing the factory Virgin placeholder (`01020304...` / `03020304...`) or AES check constant as a new target IKA is now blocked before sending `2E 00BE`, preventing partial writes where `IKA` succeeds and `GFA` rejects; the `Current IKA` quick-fill button is hidden on Virgin BCMs.
+- **Bonnet/Hood Contact Preflight (`DID 0x1961`) Before `17 Kombi` `SL 7` & `27 03` Timeout Hint (PR #396, `magna413`).** When accessing `17 Kombi` via the gateway in-car, ContiTool checks `09 BCM` `DID 0x1961` and warns if the bonnet is closed (plus appends a hood-open hint if `27 03` times out), while skipping the check on direct bench harnesses and `UDS-only` mode.
+- **Includes all RC44 changes** (RC44 was held back by a Linux CI `QSettings` test-isolation bug, now fixed): always-on per-session & raw CAN logging (`contitool_runs/_logs/<session>/`), **Help → Open session logs folder**, and hardware ISO-TP UDS logging in `can.jsonl`.
+
 ## 2.3.0-rc44 — 2026-12-18
 
 > [!IMPORTANT]

@@ -401,9 +401,43 @@ _FPKS_790_PART_NUMBERS: frozenset[str] = frozenset(
         "5GG920790A",
     }
 )
+# Digital-only prefixes (Audi A1 GB / Q3 F3 FPK_E use 920700/800/900; MQB-Evo uses 5H0/5WA/8Y0).
+# Never put 920700/920800/920900 in the prefix-agnostic _FPKE_ONLY_PART_MIDS set: on VW/Škoda/SEAT
+# (e.g. 5JA920700A, 6V0920700, 6C0920700, 2G0920700) those middle digits are base analog V850E2 Kombi clusters.
+_FPKE_ONLY_PART_PREFIXES: tuple[str, ...] = (
+    "82A920",
+    "83A920",
+    "5H0920",
+    "5WA920",
+    "8Y0920",
+)
 # RH850 10.25" FPK_E / 8" FPK Basic middle digits and FPK_E-only SW versions
 _FPKE_ONLY_PART_MIDS: frozenset[str] = frozenset(
-    {"920320", "920340", "920700", "920790", "920800", "920890", "920900"}
+    {"920320", "920340", "920790", "920890", "920990"}
+)
+# Analog V850E2 Kombi VDD middle digits (used for MQB-A0 / PQ26 analog clusters such as 5JA920700A / 2G0920740C
+# once digital-only prefixes 82A920/83A920/5H0920/5WA920/8Y0920 and FPK_E middles are excluded).
+_ANALOG_KOMBI_MIDS: frozenset[str] = frozenset(
+    {
+        "920600",
+        "920640",
+        "920650",
+        "920700",
+        "920740",
+        "920741",
+        "920750",
+        "920760",
+        "920800",
+        "920840",
+        "920841",
+        "920850",
+        "920860",
+        "920900",
+        "920940",
+        "920941",
+        "920950",
+        "920960",
+    }
 )
 _FPKE_ONLY_SW_VERSIONS: frozenset[str] = frozenset(
     {
@@ -752,13 +786,13 @@ def is_kombi_ident(ident: list[dict[str, str]] | dict[str, Any] | None) -> bool:
         return False
     if any(tok in meta_upper for tok in ("VISTEON", "BOSCH", "JCI", "JOHNSON", "MARELLI")):
         return False
-    if fazit.startswith(("BVX", "MM7", "MM9", "MM-", "WJ3", "JCI")) or sys_name.startswith("FBEN"):
+    if any(tok in odx for tok in ("EV_DASHBOARDJC", "EV_DASHBOARDMM", "EV_DASHBOARDVIST")):
         return False
-    if sw in _FPKE_ONLY_SW_VERSIONS:
+    if fazit.startswith(("BVX", "MM7", "MM9", "MM-", "WJ3", "JCI")) or sys_name.startswith("FBEN"):
         return False
 
     def _is_fpke_only_part(p: str) -> bool:
-        if p.startswith("83A920700"):
+        if p.startswith(_FPKE_ONLY_PART_PREFIXES):
             return True
         if len(p) < 9 or p[3:9] not in _FPKE_ONLY_PART_MIDS:
             return False
@@ -767,6 +801,10 @@ def is_kombi_ident(ident: list[dict[str, str]] | dict[str, Any] | None) -> bool:
         return True
 
     if any(_is_fpke_only_part(p) for p in (part, hardware) if p):
+        return False
+
+    is_analog_pn = bool(len(pn) >= 9 and pn[3:9] in _ANALOG_KOMBI_MIDS)
+    if sw in _FPKE_ONLY_SW_VERSIONS and not is_analog_pn:
         return False
 
     def _is_aid12_or_fpks_part(p: str) -> bool:
@@ -799,28 +837,10 @@ def is_kombi_ident(ident: list[dict[str, str]] | dict[str, Any] | None) -> bool:
     ):
         return True
     if "MQBA0" in odx:
-        return bool(
-            ("VDD" in odx or fazit.startswith(("VDD-", "VO3-")))
-            and len(pn) >= 9
-            and pn[3:9]
-            in (
-                "920640",
-                "920650",
-                "920740",
-                "920741",
-                "920750",
-                "920760",
-                "920840",
-                "920841",
-                "920850",
-                "920860",
-                "920940",
-                "920941",
-                "920950",
-                "920960",
-            )
-        )
+        return bool(("VDD" in odx or fazit.startswith(("VDD-", "VO3-"))) and is_analog_pn)
     if "VDDMQBAB" in odx or "DASHBOARDVDDMQBAB" in odx:
+        return True
+    if not odx and is_analog_pn:
         return True
     if len(pn) >= 9 and pn[3:6] == "920" and sw in KOMBI_VERIFIED_SW_VERSIONS:
         return True

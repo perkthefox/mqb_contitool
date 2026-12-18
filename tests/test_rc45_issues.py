@@ -456,3 +456,79 @@ def test_issue394_395_kombi_mode3_job6_inplace_slot_buffers_and_mode3_state_pres
     assert dlg._step_ready is True
     assert dlg._progress == sim2._coil_progress
     dlg.close()
+
+
+@pytest.mark.parametrize(
+    ("part_number", "sw_version", "odx", "expected_kind"),
+    [
+        # Base analog VW / Skoda / SEAT clusters using 920700 / 920800 / 920900 must route to 17 Kombi VDD (not FPK_E)
+        ("5JA920700A", "1420", "EV_DashBoardVDDMQBAB", "kombi"),
+        ("5JA920700A", "1420", "EV_DashBoardVDDMQBA0", "kombi"),
+        ("5JA920700A", "0640", "EV_DashBoardVDDMQBAB", "kombi"),
+        ("5JA920700A", "2318", "", "kombi"),
+        ("5JA920700B", "2318", "EV_DashBoardVDDMQBAB", "kombi"),
+        ("5JA920800C", "2210", "EV_DashBoardVDDMQBA0", "kombi"),
+        ("6V0920700B", "1422", "EV_DashBoardVDDMQBA0", "kombi"),
+        ("6C0920700", "0510", "EV_DashBoardVDDMQBAB", "kombi"),
+        ("2G0920700", "1360", "EV_DashBoardVDDMQBA0", "kombi"),
+        # Audi A1 (82A) / Q3 (83A) FPK_E and MQB-Evo prefixes stay on FPK_E
+        ("82A920700", "1701", "EV_DashBoardVDDMQBA0", "fpke"),
+        ("82A920800A", "1710", "EV_DashBoardVDDMQBA0", "fpke"),
+        ("82A920900", "1710", "EV_DashBoardVDDMQBA0", "fpke"),
+        ("83A920700", "1701", "EV_DashBoardVDDMQBA0", "fpke"),
+        ("83A920700E", "6181", "EV_DashBoardVDDMQBAU27", "fpke"),
+        ("83A920800B", "4192", "EV_DashBoardVDDMQBA0", "fpke"),
+        ("83A920900", "5400", "EV_DashBoardVDDMQBA0", "fpke"),
+        ("5H0920320", "6170", "EV_DashBoardVDDMQBA0", "fpke"),
+        ("5WA920790", "6170", "EV_DashBoardVDDMQBA0", "fpke"),
+        ("8Y0920700", "6170", "EV_DashBoardVDDMQBA0", "fpke"),
+    ],
+)
+def test_analog_920700_clusters_like_5ja920700a_route_to_kombi_not_fpke(
+    part_number: str,
+    sw_version: str,
+    odx: str,
+    expected_kind: str,
+) -> None:
+    """5JA920700A and other non-Audi *920700/800/900 analog Kombi clusters must not be misclassified as FPK_E."""
+    from contitool.can.ecus import ECU_SPEC_BY_KIND, _build_slave_ecu
+    from contitool.core.fpke import is_fpke_ident
+    from contitool.core.kombi import is_kombi_ident
+
+    ident = [
+        {"did": "F187", "value": part_number},
+        {"did": "F191", "value": part_number},
+        {"did": "F189", "value": sw_version},
+        {"did": "F197", "value": "KOMBI"},
+    ]
+    if odx:
+        ident.append({"did": "F19E", "value": odx})
+
+    assert is_kombi_ident(ident) is (expected_kind == "kombi")
+    assert is_fpke_ident(ident) is (expected_kind == "fpke")
+    ecu = _build_slave_ecu(
+        ECU_SPEC_BY_KIND["fpke"],
+        ident,
+        via_gateway=True,
+        gateway_bridge_capable=True,
+        interface="slcan",
+        bus_injected=True,
+        in_fbl=False,
+    )
+    assert ecu.kind == expected_kind
+
+
+@pytest.mark.parametrize("odx", ["EV_DashBoardMMMQBA0", "EV_DashBoardJCMQBAB", "EV_DashBoardVistMQBA0"])
+def test_non_continental_odx_prefixes_rejected_by_both_kombi_and_fpke(odx: str) -> None:
+    """Magneti Marelli / JCI / Visteon clusters are rejected by both is_kombi_ident and is_fpke_ident even without FAZIT."""
+    from contitool.core.fpke import is_fpke_ident
+    from contitool.core.kombi import is_kombi_ident
+
+    ident = [
+        {"did": "F187", "value": "5JA920700A"},
+        {"did": "F189", "value": "1420"},
+        {"did": "F197", "value": "KOMBI"},
+        {"did": "F19E", "value": odx},
+    ]
+    assert is_kombi_ident(ident) is False
+    assert is_fpke_ident(ident) is False
