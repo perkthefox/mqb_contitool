@@ -1450,8 +1450,10 @@ def test_spc560d_custom_shadow_seed10_auto_ram_recovery_over_can(tmp_path: Path)
     raw_custom = _make_spc560d_full_nvm_64k(seed10=custom_seed)
     bus = _FakeSpcElvBus(raw_custom, seed10=custom_seed)
 
-    # 1. Read without knowing custom_seed: unencrypted blocks pass (34/46), K_5 is auto-recovered from 0x40001A59 during UDS 11 02 boot window,
-    #    verified against live 22 02F9 MAC, and IDp is recovered read-only via WFS5 0x01B/0x01A when cluster_idac is supplied!
+    # 1. Read without knowing custom_seed: unencrypted blocks pass (34/46), Block 3 is recovered from
+    #    the 0x400019F1 staging slot during the UDS 11 02 boot window (honest DFLASH CRC stays 34/46 while
+    #    ram_captured_blocks=[3]), K_5 is verified against live 22 02F9 MAC, and IDp is recovered read-only
+    #    via WFS5 0x01B/0x01A when cluster_idac is supplied!
     out_read = can_elv_read_dflash_spc(
         "FAKE0",
         out_dir=tmp_path / "spc_ram_rec",
@@ -1462,6 +1464,8 @@ def test_spc560d_custom_shadow_seed10_auto_ram_recovery_over_can(tmp_path: Path)
     parsed = out_read["dflash_parsed"]
     assert parsed is not None
     assert parsed["crc_valid_count"] == 34 and parsed["all_crc_ok"] is False
+    assert parsed["ram_captured_blocks"] == [3]
+    assert parsed["ram_block_capture_diag"]["blocks_recovered"]["3"]["verified_data_id"] == 8
     assert parsed["block34"]["ram_recovered"] is True
     assert parsed["block34"]["slot_a_hex"] == "102132435465768798A9BACBDCEDFE0F"
     assert out_read["verify_02f9"]["verified"] is True and out_read["verify_02f9"]["match"] is True
@@ -2260,6 +2264,392 @@ def test_spc560d_sw0020_pre_reset_stale_b2_ff_tail_and_1ms_window_recovery(tmp_p
     assert vir_res["ok"] is True
     assert vir_res["post_status"]["mode"] == 0x01
     assert vir_res["virgin_k5_hex"] == true_k5_hex
+
+
+def test_spc560d_locked_encrypted_blocks_ram_staging_capture(tmp_path: Path) -> None:
+    """RAM staging-slot capture recovers AES-encrypted EEH blocks with an unknown Shadow Flash seed10.
+
+    The 42B address filter blocks the RAM mirrors of the encrypted blocks (0x400010F5..0x4000115E) but
+    not the three 0x68-byte staging slots where the NvM layer decrypts each record in place, so streaming
+    one slot offset per 11 02 reset and assembling per-offset candidates against each copy's own CRC-32
+    trailer recovers Blocks 2..4 without knowing seed10.
+    """
+    from contitool.can.elv import _spc_pending_encrypted_blocks, can_elv_read_dflash_spc
+
+    custom_seed = bytes.fromhex("5A6B7C8D9EAFB0C1D2E3")  # unit seed10 the tool cannot derive
+    raw_true = _make_spc560d_full_nvm_64k(
+        part_number="3Q0905861B",
+        hw_part_number="3Q0905861B",
+        hw_version="H05",
+        sw_version="0020",
+    )
+    parsed_true = elv_parse_dflash(raw_true, seed10=ELV_SPC_DEFAULT_SEED10)
+    pt_by_did = {
+        int(r["data_id"]): bytes.fromhex(str(r["data_hex"]))
+        for r in parsed_true["records"]
+        if r.get("present")
+    }
+    locked_dids = [5, 6, 7, 8, 9, 10, 11, 12, 13]  # Logical Blocks 2, 3, 4 (triple copy)
+    raw = elv_spc_update_dflash_records(
+        raw_true,
+        {did: pt_by_did[did] for did in locked_dids},
+        seed10=custom_seed,
+    )
+
+    parsed_locked = elv_parse_dflash(raw)
+    assert sorted(_spc_pending_encrypted_blocks(parsed_locked)) == [2, 3, 4]
+
+    def _slot_from(did: int) -> bytes:
+        rec_l = next(r for r in parsed_locked["records"] if r["data_id"] == did)
+        rec_t = next(r for r in parsed_true["records"] if r["data_id"] == did)
+        roff = int(str(rec_l["raw64k_offset_hex"]), 16)
+        vlen = int(rec_l["vlen"])
+        on_flash = raw[roff + 8 : roff + 8 + vlen]
+        pt = bytes.fromhex(str(rec_t["data_hex"]))
+        return (pt + on_flash[len(pt) :]).ljust(0x68, b"\xff")
+
+    stage_slots = [_slot_from(did) for did in (5, 8, 11)]  # copy 0 of Blocks 2, 3, 4
+    resting = _slot_from(46)  # Block 33 rests in the slots after EEH_ReadAll
+
+    class _LockedSpcBus(_FakeSpcElvBus):
+        def __init__(self) -> None:
+            # Consistent unit image for DID answers; the tool reads the locked Data Flash below.
+            super().__init__(raw_true, seed10=ELV_SPC_DEFAULT_SEED10)
+            self._inner.dflash = bytearray(raw)
+            self.stage_queue: list[bytes] = []
+            self.reset_count = 0
+            orig_uds = self._inner._handle_uds
+
+            def _locked_uds(req: bytes) -> None:
+                orig_uds(req)
+                if len(req) >= 2 and req[0] == 0x11 and req[1] == 0x02:
+                    self.reset_count += 1
+                    self.boot_window_reads_left = 0
+                    self.stage_queue = list(stage_slots)
+
+            self._inner._handle_uds = _locked_uds  # type: ignore[method-assign]
+
+        def _current_eeh_scratch_1a59(self) -> bytes:
+            if self.stage_queue:
+                return self.stage_queue.pop(0)
+            return resting
+
+    bus = _LockedSpcBus()
+    rd = can_elv_read_dflash_spc(
+        "FAKE0",
+        out_dir=tmp_path / "locked_read",
+        bus=bus,
+        reporter=NULL_REPORTER,
+    )
+    parsed = rd["dflash_parsed"]
+    assert parsed["all_crc_ok"] is False
+    assert parsed["encrypted_crc_ok"] is False
+    assert parsed["crc_valid_count"] == 37
+    assert parsed["ram_captured_blocks"] == [2, 3, 4]
+    assert parsed["ram_captured_count"] == 9
+    assert parsed["block34"]["ram_recovered"] is True
+    assert parsed["block34"]["crc_ok"] is False
+    assert parsed["block34"]["slot_a_hex"] == parsed_true["block34"]["slot_a_hex"]
+    assert parsed["block04"]["ram_recovered"] is True
+    assert parsed["block04"]["crc_ok"] is False
+    assert parsed["block04"]["idp_hex"] == parsed_true["block04"]["idp_hex"]
+    assert parsed["block04"]["idac_hex"] == parsed_true["block04"]["idac_hex"]
+    assert parsed["block02"]["ram_recovered"] is True
+    assert parsed["block02"]["crc_ok"] is False
+    assert parsed["block02"]["virgin_opens_left"] == parsed_true["block02"]["virgin_opens_left"]
+    assert rd["verify_02f9"]["verified"] is True
+    assert rd["verify_02f9"]["match"] is True
+    assert rd["verify_02f9"]["ram_recovered"] is True
+
+    diag = parsed["ram_block_capture_diag"]
+    assert sorted(diag["blocks_recovered"]) == ["2", "3", "4"]
+    assert diag["resets_tried"] <= 6
+    assert bus.reset_count == diag["resets_tried"]
+
+    rep_path = tmp_path / "locked_read" / "elv_spc_report.json"
+    rep = json.loads(rep_path.read_text(encoding="utf-8"))
+    assert sorted(rep["ram_block_capture_diag"]["blocks_recovered"]) == ["2", "3", "4"]
+    assert rep["ram_captured_blocks"] == [2, 3, 4]
+    assert len(rep["ram_captured_plaintext"]) == 9
+    assert rep["ram_recovery"]["k5_verified_02f9"] is True
+
+    # GUI reload from elv_spc_report.json re-verifies RAM-captured plaintexts against sibling 64 KiB .bin
+    # and preserves K_5, IDp, IDac, Block 2 counters, and the Shadow Flash callout!
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QLabel, QLineEdit
+    from contitool.gui.app import create_window
+
+    app, win = create_window()
+    try:
+        win._load_paths([rep_path])
+        app.processEvents()
+        assert win._active_screen == "elv"
+        scr = win.elv_screen
+        assert scr.current_k5_hex == parsed_true["block34"]["slot_a_hex"]
+        assert scr.current_idp_hex == parsed_true["block04"]["idp_hex"]
+        assert scr._dflash_parsed is not None
+        assert scr._dflash_parsed["block04"]["idac_hex"] == parsed_true["block04"]["idac_hex"]
+        assert scr._dflash_parsed["block02"]["virgin_opens_left"] == parsed_true["block02"]["virgin_opens_left"]
+        assert scr._dflash_parsed["all_crc_ok"] is False
+        page_w = scr.page_area.widget()
+        assert page_w is not None
+        texts = "\n".join(
+            [*(lbl.text() for lbl in page_w.findChildren(QLabel)), *(ed.text() for ed in page_w.findChildren(QLineEdit))]
+        )
+        assert parsed_true["block34"]["slot_a_hex"] in texts
+        assert parsed_true["block04"]["idp_hex"] in texts
+        assert parsed_true["block04"]["idac_hex"] in texts
+    finally:
+        win.close()
+        app.processEvents()
+
+
+def test_spc560d_3q_letter_suffixes_f191_base_hw_pn_and_v850_3q0905861a() -> None:
+    """Verify 3Q0905861/A (V850), 3Q0905861B/C/D/E/AA (SPC560D), F191=3Q0905861 non-conflict, and file_identity."""
+    from contitool.core.elv import elv_detect_profile
+
+    # 3Q0905861 and 3Q0905861A are Renesas V850 (confirmed from real SW 0032 firmware).
+    for pn_v850 in ("3Q0905861", "3Q0905861A", "3Q0 905 861 A"):
+        det = elv_spc_detect_variant({"part_number": pn_v850, "sw_version": "0032"})
+        assert det["variant"] == ELV_VARIANT_V850
+        assert det["confirmed"] is True
+        elv_spc_refuse_foreign_variant({"part_number": pn_v850}, action_ru="x", action_en="x")
+
+    # 3Q0905861B/C/D/E/AA and 2Q0905861B/C/D/E are ST SPC560D even when F19E is missing.
+    for pn_spc in ("3Q0905861B", "3Q0905861C", "3Q0905861D", "3Q0905861E", "3Q0905861AA", "2Q0905861D", "2Q0905861E"):
+        det = elv_spc_detect_variant({"part_number": pn_spc})
+        assert det["variant"] == ELV_VARIANT_SPC560D
+        assert det["confirmed"] is True
+        with pytest.raises(RuntimeError):
+            elv_spc_refuse_foreign_variant({"part_number": pn_spc}, action_ru="x", action_en="x")
+        prof = elv_detect_profile({"part_number": pn_spc, "sw_version": "0040"})
+        assert prof["variant"] == ELV_VARIANT_SPC560D
+        assert prof["verified"] is True
+
+    # Bare base hardware PN F191=3Q0905861 alongside suffixed F187=3Q0905861B/C/D/E (with or without F19E)
+    # must resolve cleanly to SPC560D instead of creating a false V850 conflict.
+    for ident in (
+        {"F187": "3Q0905861B", "F191": "3Q0905861", "F19E": ELV_SPC_ASAM_ODX},
+        {"F187": "3Q0905861D", "F191": "3Q0905861", "F19E": ELV_SPC_ASAM_ODX},
+        {"F187": "3Q0905861E", "F191": "3Q0905861"},
+    ):
+        det = elv_spc_detect_variant(ident)
+        assert det["variant"] == ELV_VARIANT_SPC560D
+        assert det["confirmed"] is True
+        assert not det.get("conflict")
+
+    # Genuine conflicts must still fail closed.
+    for conflict_ident in (
+        {"F187": "3Q0905861", "F19E": ELV_SPC_ASAM_ODX},
+        {"F187": "3Q0905861D", "F19E": ELV_V850_ASAM_ODX},
+    ):
+        det = elv_spc_detect_variant(conflict_ident)
+        assert det["variant"] is None
+        assert det.get("conflict")
+
+    # Offline _spc_file_identity supports 3Q0905861D/E when EV_ELVMarqMQBA0 is embedded.
+    for pn_file in ("3Q0905861D", "3Q0905861E"):
+        raw_pn = _make_spc560d_full_nvm_64k(
+            part_number=pn_file,
+            hw_part_number=pn_file,
+            hw_version="H09",
+            sw_version="0040",
+            block0_unencrypted=True,
+        )
+        an = elv_spc_analyze_dflash(raw_pn)
+        assert an["file_identity"] == {
+            "part_number": pn_file,
+            "hw_version": "H09",
+            "asam_odx": ELV_SPC_ASAM_ODX,
+        }
+
+
+def test_spc560d_ram_staging_collision_cipher_trailer_and_shifted_slot_auto_locator(tmp_path: Path) -> None:
+    """Verify dynamic shifted SRAM slot locator, real-dump Block 2/33 collision recovery, ciphertext/trailer filtering, and non-throttled live pacing."""
+    import time
+    from contitool.can.elv import can_elv_read_dflash_spc, can_elv_virginize
+
+    custom_seed = bytes.fromhex("778899AABBCCDDEEFF01")
+    shifted_slot0 = 0x4000_1B31
+    shifted_end = shifted_slot0 + 0x68 * 3  # Copy 0, Copy 1, Copy 2
+
+    raw_base = _make_spc560d_full_nvm_64k(
+        part_number="3Q0905861D",
+        hw_part_number="3Q0905861",
+        hw_version="H09",
+        sw_version="0040",
+    )
+    parsed_base = elv_parse_dflash(raw_base, seed10=ELV_SPC_DEFAULT_SEED10)
+    pt_by_did = {
+        int(r["data_id"]): bytes.fromhex(str(r["data_hex"]))
+        for r in parsed_base["records"]
+        if r.get("present")
+    }
+    # Force exact real-dump collision: Block 2 +0x00 == Block 33 +0x00 == 00000000000000FF (virgin_opens_left=255)
+    colliding_b2 = bytes.fromhex("00000000000000FF0000000000000000")
+    colliding_b33 = bytearray(pt_by_did[46])
+    colliding_b33[0:8] = colliding_b2[0:8]
+    raw_true = elv_spc_update_dflash_records(
+        raw_base,
+        {5: colliding_b2, 6: colliding_b2, 7: colliding_b2, 46: bytes(colliding_b33)},
+        seed10=ELV_SPC_DEFAULT_SEED10,
+    )
+    parsed_true = elv_parse_dflash(raw_true, seed10=ELV_SPC_DEFAULT_SEED10)
+    assert parsed_true["block02"]["virgin_opens_left"] == 255
+
+    locked_dids = [1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13]  # Blocks 0, 2, 3, 4 encrypted with unknown custom_seed
+    pt_true_by_did = {
+        int(r["data_id"]): bytes.fromhex(str(r["data_hex"]))
+        for r in parsed_true["records"]
+        if r.get("present")
+    }
+    raw_locked = elv_spc_update_dflash_records(
+        raw_true,
+        {did: pt_true_by_did[did] for did in locked_dids},
+        seed10=custom_seed,
+    )
+    parsed_locked = elv_parse_dflash(raw_locked)
+
+    def _slot_plain(did: int) -> bytes:
+        rec_l = next(r for r in parsed_locked["records"] if r["data_id"] == did)
+        roff = int(str(rec_l["raw64k_offset_hex"]), 16)
+        vlen = int(rec_l["vlen"])
+        on_flash = raw_locked[roff + 8 : roff + 8 + vlen]
+        pt = pt_true_by_did[did]
+        return (pt + on_flash[len(pt) :]).ljust(0x68, b"\xff")
+
+    def _slot_raw(did: int) -> bytes:
+        rec_l = next(r for r in parsed_locked["records"] if r["data_id"] == did)
+        roff = int(str(rec_l["raw64k_offset_hex"]), 16)
+        vlen = int(rec_l["vlen"])
+        return raw_locked[roff + 8 : roff + 8 + vlen].ljust(0x68, b"\xff")
+
+    b33_slot = _slot_raw(46)
+    b8_slot = _slot_raw(20)
+    b7_slot = _slot_raw(16)
+    b2_cipher = _slot_raw(5)
+    b2_plain = _slot_plain(5)
+    b3_cipher = _slot_raw(8)
+    b3_plain = _slot_plain(8)
+    b4_cipher = _slot_raw(11)
+    b4_plain = _slot_plain(11)
+
+    # Emulate real-hardware shifted SRAM (.bss at 0x40001B31), 56 ms FlexCAN silence, ciphertexts, and 1.6 ms windows.
+    class _ShiftedHwSpcBus:
+        def __init__(self) -> None:
+            self._spc = _FakeSpcElvBus(raw_locked, seed10=custom_seed)
+            self.reset_t0: float | None = None
+            self.in_boot_stream = False
+            self.post_wake_gaps: list[float] = []
+            self._last_live_tx_t: float | None = None
+            orig_uds = self._spc._inner._handle_uds
+
+            def _hook_uds(req: bytes) -> None:
+                orig_uds(req)
+                if len(req) >= 2 and req[0] == 0x11 and req[1] == 0x02:
+                    self.reset_t0 = time.perf_counter()
+                    self.in_boot_stream = True
+                    self._last_live_tx_t = None
+
+            self._spc._inner._handle_uds = _hook_uds  # type: ignore[method-assign]
+
+        def shutdown(self) -> None:
+            self._spc.shutdown()
+
+        def recv(self, timeout: float | None = None) -> object:
+            msg = self._spc.recv(timeout=0.0)
+            if msg is not None:
+                return msg
+            if timeout and timeout > 0:
+                time.sleep(min(timeout, 0.0004))
+            return None
+
+        def send(self, msg: object, timeout: float | None = None) -> None:
+            aid = getattr(msg, "arbitration_id")
+            data = bytes(getattr(msg, "data"))
+            if aid == ELV_DEV_MEM_TX_ID and len(data) == 8 and data[5:8] == b"42B":
+                addr = struct.unpack_from("<I", data, 0)[0]
+                length = data[4]
+                if 1 <= length <= 8 and 0x4000_1200 <= addr <= 0x4000_3000 - length:
+                    # Flat byte-addressable SRAM with shifted staging slots at shifted_slot0 (+0x68, +0xD0).
+                    cur_slot0 = b33_slot
+                    cur_slot1 = b8_slot
+                    if self.in_boot_stream and self.reset_t0 is not None and shifted_slot0 <= addr < shifted_end:
+                        now = time.perf_counter()
+                        dt = now - self.reset_t0
+                        if dt < 0.0055:
+                            cur_slot0, cur_slot1 = b33_slot, b8_slot
+                        elif dt < 0.0580:
+                            return  # SWT reset + bootloader CRC silence (~52 ms -> ~25 dropped probes!)
+                        else:
+                            if self._last_live_tx_t is not None and dt < 0.0740:
+                                self.post_wake_gaps.append(now - self._last_live_tx_t)
+                            self._last_live_tx_t = now
+                            if dt < 0.0600:
+                                cur_slot0 = b"\x00" * 0x68
+                            elif dt < 0.0620:
+                                cur_slot0 = b2_cipher
+                            elif dt < 0.0642:
+                                cur_slot0 = b2_plain
+                            elif dt < 0.0660:
+                                cur_slot0 = b3_cipher
+                            elif dt < 0.0682:
+                                cur_slot0 = b3_plain
+                            elif dt < 0.0700:
+                                cur_slot0 = b4_cipher
+                            elif dt < 0.0722:
+                                cur_slot0 = b4_plain
+                            elif dt < 0.0750:
+                                cur_slot0 = b7_slot
+                            else:
+                                cur_slot0 = b33_slot
+                    slots_3 = cur_slot0 + cur_slot1 + cur_slot1
+                    out_b = bytearray(length)
+                    for i in range(length):
+                        a = addr + i
+                        if shifted_slot0 <= a < shifted_end:
+                            out_b[i] = slots_3[a - shifted_slot0]
+                        else:
+                            out_b[i] = ((a * 37) + 11) & 0xFF
+                    self._spc._inner._enqueue(ELV_DEV_MEM_RX_ID, bytes(out_b).ljust(8, b"\x00"))
+                    return
+            self._spc.send(msg, timeout=timeout)
+
+    hw_bus = _ShiftedHwSpcBus()
+    rd = can_elv_read_dflash_spc(
+        "FAKE0",
+        out_dir=tmp_path / "shifted_3q0d",
+        bus=hw_bus,
+        reporter=NULL_REPORTER,
+    )
+    parsed = rd["dflash_parsed"]
+    assert parsed is not None
+    diag = parsed["ram_block_capture_diag"]
+    assert diag["discovered_scratch_addr_hex"] == f"0x{shifted_slot0:08X}"
+    assert diag["slot_addr_hex"] == f"0x{shifted_slot0:08X}"
+    assert sorted(diag["blocks_recovered"]) == ["2", "3", "4"]
+    assert parsed["block34"]["slot_a_hex"] == parsed_true["block34"]["slot_a_hex"]
+    assert parsed["block04"]["idp_hex"] == parsed_true["block04"]["idp_hex"]
+    assert parsed["block02"]["virgin_opens_left"] == 255
+    assert rd["verify_02f9"]["match"] is True
+    assert rd["verify_02f9"]["ram_recovered"] is True
+    # Confirm pacing stayed near ~0.9 ms (NOT stuck at 2.8 ms after 52 ms silence!)
+    assert hw_bus.post_wake_gaps
+    assert min(hw_bus.post_wake_gaps) < 0.0018
+
+    # Virginize also auto-locates shifted 0x40001B31 and succeeds without --seed10 or --current-k5!
+    vir = can_elv_virginize(
+        "FAKE0",
+        backup_dir=tmp_path / "shifted_vir",
+        bus=hw_bus,
+        reporter=NULL_REPORTER,
+    )
+    assert vir["ok"] is True
+    assert vir["post_status"]["mode"] == 0x01
+    assert vir["virgin_k5_hex"] == parsed_true["block34"]["slot_a_hex"]
+
 
 
 

@@ -1,5 +1,30 @@
 # Changelog / История изменений
 
+## 2.3.0-rc47 — 2026-12-19
+
+> [!IMPORTANT]
+> **RC47** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC47** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC46
+
+- **Чтение и восстановление зашифрованных блоков EEH (Блоки 2, 3, 4, 5) из staging-буферов RAM на ST SPC560D ELV (`3Q0905861B/C/D/E/...`, `2Q0905861B/C/D/E/...`) при неизвестном `seed10` Shadow Flash.** При чтении `64 КБ Data Flash` заблокированного блока ContiTool автоматически снимает открытые чанки в окне `EEH_ReadAll` после `UDS 11 02` и проверяет их по незашифрованным CRC-32 трейлерам и живой подписи `22 02F9`:
+  - Исправлен расчёт `active_inflight` после паузы загрузчика (стример держит шаг `~0.86 мс` вместо залипания на `2.8 мс`), добавлен ранний выход после завершения зашифрованных блоков и фильтрация сырых шифротекстов и незашифрованных CRC-трейлеров.
+  - Добавлен двухпроходный сборщик с защитой от коллизий с открытыми записями (в частности `Block 2 +0x00 == Block 33 +0x00 == 00000000000000FF` на заводских дампах) и пропуск `Block 0` (идентификация уже читается по UDS) для предотвращения переполнения перебора.
+  - Добавлен динамический автопоиск staging-буферов в SRAM SPC560D (`_locate_spc_eeh_ram_scratch` по `Block 33` / парному `Block 8`), чтобы захват из RAM работал и при сдвиге `.bss` в ревизиях `SW 0021 / 0040 / 3Q0905861D+`.
+  - Сохранена честная отчётность CRC по файлу `.bin` (предупреждение Shadow Flash остаётся видимым при неизвестном `seed10`), а восстановленные из RAM открытые блоки (`K_5`, `IDp`, `IDac`, счётчики Блока 2) сохраняются в `elv_spc_report.json` и повторно проверяются по CRC-32 при открытии отчёта в GUI.
+- **Расширена и уточнена идентификация ELV семейства `3Q0905861*` / `2Q0905861*`.** `3Q0905861A` добавлен в Renesas V850 (`EV_ELVMarquMQBB`, SW `0032`), все ревизии `3Q0905861B/C/D/E/...` и `2Q0905861B/C/D/E/...` автоматически определяются как ST SPC560D с блокировкой V850-чтения `0xFCFF8000` даже без `F19E`, исправлен ложный конфликт при базовом HW-номере `F191 = 3Q0905861` рядом с `F187 = 3Q0905861B/C/D/...` и обновлены переводы `ru / en / tr / zh`.
+
+### 🇬🇧 Changes since RC46
+
+- **RAM Staging-Slot Recovery for AES-Encrypted EEH Blocks (Blocks 2, 3, 4, 5) on ST SPC560D ELV (`3Q0905861B/C/D/E/...`, `2Q0905861B/C/D/E/...`) with Unknown Shadow Flash `seed10`.** During `64 KiB Data Flash` readout on locked SPC560D units, ContiTool captures per-offset plaintext candidates from the EEH staging buffers in the post-`UDS 11 02` boot window and verifies each recovered block against its stored CRC-32 trailer plus live `22 02F9` MAC:
+  - Fixed `active_inflight` pacing after the ~55 ms bootloader silence (maintaining `~0.86 ms` streaming instead of getting stuck at `2.8 ms`), added high-entropy post-encrypted early exit, and filtered raw on-flash ciphertexts and unencrypted record CRC trailers.
+  - Added two-pass collision-safe assembly so real-dump payload collisions (such as `Block 2 +0x00 == Block 33 +0x00 == 00000000000000FF`) still recover cleanly, and skipped `Block 0` (already read live via UDS) to avoid combinatorial overflow.
+  - Added dynamic SPC560D SRAM staging-slot auto-location (`_locate_spc_eeh_ram_scratch` via resting `Block 33` / twin `Block 8`) so RAM recovery continues to work if `.bss` shifts in `SW 0021 / 0040 / 3Q0905861D+`.
+  - Preserved honest on-flash DFLASH CRC status (keeping the Shadow Flash callout visible while `seed10` is unknown), persisted RAM-captured plaintexts in `elv_spc_report.json`, and re-verified them against the sibling `.bin` CRC-32 trailers on GUI reload without losing `K_5`, `IDp`, `IDac`, or Block 2 counters.
+- **Expanded `3Q0905861*` / `2Q0905861*` ELV Variant Identification.** Added `3Q0905861A` as Renesas V850 (`EV_ELVMarquMQBB`, SW `0032`), recognized all `3Q0905861B/C/D/E/...` and `2Q0905861B/C/D/E/...` suffixes as ST SPC560D (blocking V850 `0xFCFF8000` reads even without `F19E`), resolved false variant conflicts when `F191` carries base HW PN `3Q0905861` alongside a suffixed SPC560D `F187`, and completed `ru / en / tr / zh` translations.
+
 ## 2.3.0-rc46 — 2026-12-19
 
 > [!IMPORTANT]

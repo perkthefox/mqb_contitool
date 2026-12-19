@@ -322,6 +322,22 @@ def _is_wfs5_idp_confirmed(parsed: dict[str, Any] | None) -> bool:
     return True
 
 
+def _is_ram_b04_confirmed(parsed: dict[str, Any] | None) -> bool:
+    """Return True when Block 4 (`IDp` / `IDac`) was captured from RAM and verified against its CRC-32 trailer."""
+    if not isinstance(parsed, dict):
+        return False
+    b04 = parsed.get("block04")
+    return isinstance(b04, dict) and bool(b04.get("ram_recovered")) and len(str(b04.get("idp_hex") or "").strip()) == 4
+
+
+def _is_ram_b02_confirmed(parsed: dict[str, Any] | None) -> bool:
+    """Return True when Block 2 (lockouts / virgin opens) was captured from RAM and verified against its CRC-32 trailer."""
+    if not isinstance(parsed, dict):
+        return False
+    b02 = parsed.get("block02")
+    return isinstance(b02, dict) and bool(b02.get("ram_recovered"))
+
+
 def _is_parsed_block_crc_valid(
     parsed: dict[str, Any] | None,
     block_key: str,
@@ -369,6 +385,8 @@ def _sanitize_dflash_parsed(
     out = dict(parsed)
     ram_ok = _is_ram_k5_confirmed(out, verify_02f9)
     wfs5_idp_ok = _is_wfs5_idp_confirmed(out)
+    ram_b04_ok = _is_ram_b04_confirmed(out)
+    ram_b02_ok = _is_ram_b02_confirmed(out)
     is_spc_parsed = (
         out.get("variant") == ELV_VARIANT_SPC560D
         or str(out.get("format") or "").startswith("spc560d")
@@ -396,8 +414,9 @@ def _sanitize_dflash_parsed(
     if isinstance(out.get("block04"), dict) and not _is_parsed_block_crc_valid(out, "block04", b04_vaddrs):
         b04 = dict(out["block04"])
         b04["crc_ok"] = False
-        b04["last_r_hex"] = ""
-        if not wfs5_idp_ok:
+        if not ram_b04_ok:
+            b04["last_r_hex"] = ""
+        if not (wfs5_idp_ok or ram_b04_ok):
             b04["idp_hex"] = ""
             b04["idac_hex"] = ""
             b04["idac_state"] = None
@@ -408,9 +427,10 @@ def _sanitize_dflash_parsed(
     if isinstance(out.get("block02"), dict) and not _is_parsed_block_crc_valid(out, "block02", _ELV_BLOCK02_VADDRS):
         b02 = dict(out["block02"])
         b02["crc_ok"] = False
-        b02["lockout_timers_hex"] = ""
-        b02["error_counters_hex"] = ""
-        b02["virgin_opens_left"] = None
+        if not ram_b02_ok:
+            b02["lockout_timers_hex"] = ""
+            b02["error_counters_hex"] = ""
+            b02["virgin_opens_left"] = None
         out["block02"] = b02
 
     return out
@@ -720,10 +740,17 @@ class ElvScreen(UnitScreen):
         return _is_parsed_block_crc_valid(self._dflash_parsed, "block04", _ELV_BLOCK04_VADDRS)
 
     def _is_block04_idp_valid(self) -> bool:
-        return self._is_block04_valid() or _is_wfs5_idp_confirmed(self._dflash_parsed)
+        return (
+            self._is_block04_valid()
+            or _is_wfs5_idp_confirmed(self._dflash_parsed)
+            or _is_ram_b04_confirmed(self._dflash_parsed)
+        )
 
     def _is_block02_valid(self) -> bool:
-        return _is_parsed_block_crc_valid(self._dflash_parsed, "block02", _ELV_BLOCK02_VADDRS)
+        return (
+            _is_parsed_block_crc_valid(self._dflash_parsed, "block02", _ELV_BLOCK02_VADDRS)
+            or _is_ram_b02_confirmed(self._dflash_parsed)
+        )
 
     @property
     def current_k5_hex(self) -> str:
@@ -1182,6 +1209,21 @@ class ElvScreen(UnitScreen):
         sibling_seed10: bytes | None = None
         sibling_pflash_path: Path | None = None
         parent_dir = path.parent
+        rep_known_pt: dict[int, bytes] | None = None
+        raw_ram_pt = data.get("ram_captured_plaintext")
+        if isinstance(raw_ram_pt, dict):
+            parsed_pt: dict[int, bytes] = {}
+            for k_did, v_hex in raw_ram_pt.items():
+                try:
+                    did_i = int(k_did)
+                    pt_b = bytes.fromhex(str(v_hex))
+                except (ValueError, TypeError):
+                    continue
+                if pt_b:
+                    parsed_pt[did_i] = pt_b
+            if parsed_pt:
+                rep_known_pt = parsed_pt
+
         unmatched = False
         if parent_dir.is_dir():
             for fname in _SIBLING_DFLASH_NAMES:
@@ -1206,7 +1248,7 @@ class ElvScreen(UnitScreen):
                     if elv_is_spc_dflash_bytes(raw_bin, filename=cand.name) or (
                         data.get("variant") == ELV_VARIANT_SPC560D and len(raw_bin) == ELV_SPC_DFLASH_SIZE
                     ):
-                        raw_spc_an = elv_spc_analyze_dflash(raw_bin)
+                        raw_spc_an = elv_spc_analyze_dflash(raw_bin, known_plaintext=rep_known_pt)
                         identity = raw_spc_an.get("file_identity") or (raw_spc_an.get("dflash_parsed") or {}).get("identity")
                         if not _elv_report_matches(data, raw_bin, ELV_VARIANT_SPC560D, identity):
                             unmatched = True
@@ -1275,11 +1317,16 @@ class ElvScreen(UnitScreen):
                 "encrypted_crc_valid_count",
                 "encrypted_crc_total_count",
                 "encrypted_crc_ok",
+                "ram_captured_count",
+                "ram_captured_blocks",
+                "ram_captured_plaintext",
             ):
                 if opt_k in data:
                     report_parsed[opt_k] = data[opt_k]
             if isinstance(data.get("ram_recovery"), dict):
                 report_parsed["ram_recovery"] = dict(data["ram_recovery"])
+            if isinstance(data.get("ram_block_capture_diag"), dict):
+                report_parsed["ram_block_capture_diag"] = dict(data["ram_block_capture_diag"])
             if isinstance(data.get("wfs5_idp_recovery"), dict):
                 report_parsed["wfs5_idp_recovery"] = dict(data["wfs5_idp_recovery"])
 
@@ -1355,6 +1402,8 @@ class ElvScreen(UnitScreen):
                 sanitized_sibling["block04"] = sib_b04
                 if isinstance(report_parsed.get("wfs5_idp_recovery"), dict):
                     sanitized_sibling["wfs5_idp_recovery"] = dict(report_parsed["wfs5_idp_recovery"])
+            if report_parsed is not None and sha_ok and isinstance(report_parsed.get("ram_block_capture_diag"), dict):
+                sanitized_sibling["ram_block_capture_diag"] = dict(report_parsed["ram_block_capture_diag"])
             self._dflash_parsed = sanitized_sibling
         elif report_parsed is not None:
             self._spc_dflash_analysis = report_spc_analysis
@@ -1368,7 +1417,11 @@ class ElvScreen(UnitScreen):
         parsed_b04 = (self._dflash_parsed or {}).get("block04") or {}
         parsed_b31 = (self._dflash_parsed or {}).get("block31") or {}
         b34_crc_ok = _is_parsed_block_crc_valid(self._dflash_parsed, "block34", _ELV_BLOCK34_VADDRS) or _is_ram_k5_confirmed(self._dflash_parsed, verify_02f9_in)
-        b04_crc_ok = _is_parsed_block_crc_valid(self._dflash_parsed, "block04", _ELV_BLOCK04_VADDRS) or _is_wfs5_idp_confirmed(self._dflash_parsed)
+        b04_crc_ok = (
+            _is_parsed_block_crc_valid(self._dflash_parsed, "block04", _ELV_BLOCK04_VADDRS)
+            or _is_wfs5_idp_confirmed(self._dflash_parsed)
+            or _is_ram_b04_confirmed(self._dflash_parsed)
+        )
         b31_crc_ok = parsed_b31.get("crc_ok") is not False
 
         passport_in = dict(data.get("passport") or {}) if isinstance(data.get("passport"), dict) else {}
@@ -1826,6 +1879,12 @@ class ElvScreen(UnitScreen):
             and not self._is_block04_valid()
             and (_is_wfs5_idp_confirmed(self._dflash_parsed) or bool(self._recovered_idp_hex))
         )
+        idp_ram = bool(
+            idp_hex
+            and not self._is_block04_valid()
+            and not idp_wfs5
+            and _is_ram_b04_confirmed(self._dflash_parsed)
+        )
         idp_crc_err = bool(
             not idp_hex
             and self._dflash_parsed
@@ -1834,6 +1893,8 @@ class ElvScreen(UnitScreen):
         )
         if idp_hex and idp_wfs5:
             idp_txt, idp_tone = f"{idp_hex} (WFS5)", "ok"
+        elif idp_hex and idp_ram:
+            idp_txt, idp_tone = f"{idp_hex} (RAM)", "ok"
         elif idp_hex:
             idp_txt, idp_tone = idp_hex, "info"
         elif idp_crc_err:
@@ -1988,7 +2049,8 @@ class ElvScreen(UnitScreen):
         b34_ram_ok = _is_ram_k5_confirmed(parsed, self._verify_02f9)
         b04_crc_ok = self._is_block04_valid()
         b04_wfs5_ok = _is_wfs5_idp_confirmed(parsed)
-        b04_ok = b04_crc_ok or b04_wfs5_ok
+        b04_ram_ok = _is_ram_b04_confirmed(parsed)
+        b04_ok = b04_crc_ok or b04_wfs5_ok or b04_ram_ok
         b02_ok = self._is_block02_valid()
         b31_ok = b31.get("crc_ok") is not False
 
@@ -2158,7 +2220,10 @@ class ElvScreen(UnitScreen):
 
         # Actionable Callout when encrypted EEH blocks failed CRC-32 (non-standard PFLASH seed10)
         ram_rec_meta = (parsed or {}).get("ram_recovery") if isinstance(parsed, dict) else None
-        ram_is_1102 = isinstance(ram_rec_meta, dict) and ram_rec_meta.get("source") == "ram_boot_window_1102"
+        ram_is_1102 = isinstance(ram_rec_meta, dict) and ram_rec_meta.get("source") in (
+            "ram_boot_window_1102",
+            "ram_staging_capture",
+        )
         enc_crc_failed = bool(
             parsed
             and parsed.get("crc_total_count")
@@ -2190,7 +2255,7 @@ class ElvScreen(UnitScreen):
                     if ram_is_1102
                     else tr("ui.elv.ecu_ram")
                 )
-                if b04_wfs5_ok:
+                if b04_wfs5_ok or b04_ram_ok:
                     idp_tail = tr("ui.elv.partner_idp_elv_mac_was_also_recovered")
                 else:
                     idp_tail = tr("ui.elv.partner_idp_elv_mac_can_be_read")

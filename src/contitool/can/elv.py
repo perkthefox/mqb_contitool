@@ -1017,10 +1017,10 @@ def _verify_live_02f9(
 
 
 def _extract_block33_record_image(parsed: dict[str, Any] | None, *, spc: bool = False) -> bytes | None:
-    """Return `[payload][flags][BE CRC-32]` of the resting EEH scratch record (`0x03D9` on SPC560D, `0x0789` on V850)."""
+    """Return `[payload][flags][BE CRC-32]` of the resting EEH scratch record (`0x07F9` on SPC560D, `0x0789` on V850)."""
     if not isinstance(parsed, dict):
         return None
-    target_vaddr = 0x03D9 if spc else 0x0789
+    target_vaddr = 0x07F9 if spc else 0x0789
     for rec in parsed.get("records") or ():
         if rec.get("vaddr") == target_vaddr and rec.get("crc_ok") and rec.get("data_hex"):
             try:
@@ -1038,11 +1038,33 @@ def _extract_block33_record_image(parsed: dict[str, Any] | None, *, spc: bool = 
     return None
 
 
-def _extract_block33_bytes(parsed: dict[str, Any] | None, *, spc: bool = False) -> bytes | None:
-    """Return the unencrypted resting EEH scratch payload (`Block 8` `0x03D9` on SPC560D, `Block 33` `0x0789` on V850) if CRC-valid."""
+def _extract_spc_block8_record_image(parsed: dict[str, Any] | None) -> bytes | None:
+    """Return `[payload][flags][BE CRC-32]` of SPC560D Block 8 (`0x03D9` / `0x0391` / `0x0421`, resting in Copy 1 & Copy 2)."""
     if not isinstance(parsed, dict):
         return None
-    target_vaddr = 0x03D9 if spc else 0x0789
+    for target_vaddr in (0x03D9, 0x0391, 0x0421):
+        for rec in parsed.get("records") or ():
+            if rec.get("vaddr") == target_vaddr and rec.get("crc_ok") and rec.get("data_hex"):
+                try:
+                    raw = bytes.fromhex(str(rec["data_hex"]))
+                except ValueError:
+                    return None
+                if len(raw) < 64:
+                    return None
+                fl = rec.get("flags")
+                scrc = rec.get("stored_crc")
+                if fl is not None and scrc is not None:
+                    with contextlib.suppress(ValueError, TypeError, struct.error):
+                        return raw + bytes([int(fl) & 0xFF]) + struct.pack(">I", int(scrc) & 0xFFFF_FFFF)
+                return raw
+    return None
+
+
+def _extract_block33_bytes(parsed: dict[str, Any] | None, *, spc: bool = False) -> bytes | None:
+    """Return the unencrypted resting EEH scratch payload (`Block 33` `0x07F9` on SPC560D, `0x0789` on V850) if CRC-valid."""
+    if not isinstance(parsed, dict):
+        return None
+    target_vaddr = 0x07F9 if spc else 0x0789
     for rec in parsed.get("records") or ():
         if rec.get("vaddr") == target_vaddr and rec.get("crc_ok") and rec.get("data_hex"):
             try:
@@ -1052,6 +1074,136 @@ def _extract_block33_bytes(parsed: dict[str, Any] | None, *, spc: bool = False) 
             if len(raw) >= 48:
                 return raw
     return None
+
+
+def _buf_has_valid_spc_eeh_record(buf: bytes) -> bool:
+    """Return True if `buf` starts with a CRC-32-valid SPC560D EEH record (16/32/48/64 B payload + flags + BE CRC-32)."""
+    for plain_len in (64, 48, 32, 16):
+        if len(buf) < plain_len + 5:
+            continue
+        payload = buf[:plain_len]
+        flags = buf[plain_len]
+        if (flags & 0x01) != 0x01 or (flags & 0xF0) != 0:
+            continue
+        if payload == b"\x00" * plain_len or payload == b"\xff" * plain_len:
+            continue
+        stored_crc = struct.unpack_from(">I", buf, plain_len + 1)[0]
+        if stored_crc == elv_crc32(payload + bytes([flags])):
+            return True
+    return False
+
+
+def _locate_spc_eeh_ram_scratch(
+    link: ElvCanLink,
+    parsed: dict[str, Any] | None,
+    *,
+    reporter: OperationReporter = NULL_REPORTER,
+    default_slot0: int = ELV_SPC_RAM_BLOCK3_ADDRS[0],
+    stage1_bufs: dict[int, bytes] | None = None,
+) -> tuple[int, bool]:
+    """Verify default SPC560D EEH staging slot (`0x400019F1`) or dynamically locate it in SRAM across SW revisions.
+
+    Returns `(slot0_addr, shifted)` where `shifted` is True only when a non-default `.bss` location was
+    confirmed by matching resting Block 33 (`0x07F9` in Copy 0) or twin resting Block 8 (`0x03D9` in Copy 1 & 2).
+    """
+    b33_img = _extract_block33_record_image(parsed, spc=True)
+    b8_img = _extract_spc_block8_record_image(parsed)
+
+    def _read_72(base_addr: int) -> bytes | None:
+        buf = bytearray()
+        cached_56 = (stage1_bufs or {}).get(base_addr)
+        if cached_56 is not None and len(cached_56) >= 56:
+            buf.extend(cached_56[:56])
+            start_off = 56
+        else:
+            start_off = 0
+        for off in range(start_off, 72, 8):
+            try:
+                buf.extend(link.dev_read_memory(base_addr + off, 8, timeout=0.25, retries=2))
+            except (*TRANSPORT_ERRORS, ValueError):
+                return None
+        return bytes(buf)
+
+    buf0 = _read_72(default_slot0)
+    if buf0 is None:
+        return default_slot0, False
+    if (
+        (b33_img is not None and buf0[: len(b33_img)] == b33_img)
+        or (b8_img is not None and buf0[: len(b8_img)] == b8_img)
+        or _buf_has_valid_spc_eeh_record(buf0)
+    ):
+        return default_slot0, False
+
+    buf1 = _read_72(default_slot0 + 0x68)
+    if buf1 is not None and (
+        (b8_img is not None and buf1[: len(b8_img)] == b8_img)
+        or _buf_has_valid_spc_eeh_record(buf1)
+    ):
+        return default_slot0, False
+
+    if (b33_img is None or len(b33_img) < 69) and (b8_img is None or len(b8_img) < 69):
+        return default_slot0, False
+
+    in_mem = _is_in_memory_bus(link)
+    last_nm_t = time.monotonic()
+    # Stay strictly above the blocked encrypted EEH mirror (0x400010F5..0x4000115E).
+    windows = (
+        (0x4000_1600, 0x4000_2000),
+        (0x4000_1200, 0x4000_3000),
+    )
+    read_cache: dict[int, bytes] = {}
+    for win_lo, win_hi in windows:
+        buf = bytearray()
+        consec_fail = 0
+        for addr in range(win_lo, win_hi, 8):
+            reporter.check_cancelled()
+            if not in_mem and (time.monotonic() - last_nm_t) >= 2.0:
+                with contextlib.suppress(*TRANSPORT_ERRORS):
+                    link.send_raw_frame(ELV_NM_WAKE_ID, ELV_NM_WAKE_PAYLOAD)
+                last_nm_t = time.monotonic()
+            cached = read_cache.get(addr)
+            if cached is None:
+                try:
+                    cached = link.dev_read_memory(addr, 8, timeout=0.25, retries=1)
+                    consec_fail = 0
+                except (*TRANSPORT_ERRORS, ValueError):
+                    cached = b"\x00" * 8
+                    consec_fail += 1
+                    if consec_fail >= 6:
+                        break
+                read_cache[addr] = cached
+            buf.extend(cached)
+        raw_win = bytes(buf)
+
+        if b33_img is not None and len(b33_img) >= 69:
+            needle_off = 24
+            needle = b33_img[needle_off:]
+            search_pos = 0
+            while True:
+                hit = raw_win.find(needle, search_pos)
+                if hit < 0:
+                    break
+                prefix_pos = hit - needle_off
+                if prefix_pos >= 0 and raw_win[prefix_pos : prefix_pos + len(b33_img)] == b33_img:
+                    cand_base = win_lo + prefix_pos
+                    if 0x4000_1200 <= cand_base <= 0x4000_3D00:
+                        return cand_base, cand_base != default_slot0
+                search_pos = hit + 1
+
+        if b8_img is not None and len(b8_img) >= 69:
+            search_pos = 0
+            while True:
+                hit = raw_win.find(b8_img, search_pos)
+                if hit < 0:
+                    break
+                twin = hit + 0x68
+                if twin + len(b8_img) <= len(raw_win) and raw_win[twin : twin + len(b8_img)] == b8_img:
+                    cand_slot0 = win_lo + hit - 0x68
+                    if 0x4000_1200 <= cand_slot0 <= 0x4000_3D00:
+                        return cand_slot0, cand_slot0 != default_slot0
+                search_pos = hit + 1
+
+    return default_slot0, False
 
 
 def _locate_v850_eeh_ram_scratch(
@@ -1767,6 +1919,55 @@ def _try_recover_block34_from_ram(
             diag["source"] = "ram_eeh_scratch"
             return rec_info, chk, diag
 
+    if is_spc and diag["stage1_responded"]:
+        spc_slot0, spc_shifted = _locate_spc_eeh_ram_scratch(
+            link,
+            parsed,
+            reporter=reporter,
+            stage1_bufs=stage1_bufs,
+        )
+        if spc_shifted:
+            scratch_addrs = (spc_slot0, spc_slot0 + 0x68, spc_slot0 + 0xD0)
+            boot_chunk_addrs = (spc_slot0 + 0x10, spc_slot0 + 0x17, spc_slot0 + 0x1E)
+            diag["discovered_scratch_addr_hex"] = f"0x{spc_slot0:08X}"
+            for r_idx, r_base in enumerate(scratch_addrs):
+                r_buf = bytearray()
+                r_fail = False
+                for off in range(0, 56, 8):
+                    try:
+                        r_buf.extend(link.dev_read_memory(r_base + off, 8, timeout=0.25, retries=2))
+                    except (*TRANSPORT_ERRORS, ValueError):
+                        r_fail = True
+                        break
+                if r_fail or len(r_buf) != 56:
+                    continue
+                rb = bytes(r_buf)
+                stage1_bufs[r_base] = rb
+                if r_idx == 0:
+                    buf0_raw = rb
+                fl_r = rb[48]
+                if (fl_r & 0x0F) == 0x0B and struct.unpack_from(">I", rb, 49)[0] == elv_crc32(rb[:48] + bytes([fl_r])):
+                    k5_r = rb[17:33]
+                    chk_r = _verify_live_02f9(link, k5_r, passport, raw_dids)
+                    if chk_r.get("verified") is True and chk_r.get("match") is True:
+                        rec_r = {
+                            "source": "ram_eeh_scratch",
+                            "addr_hex": f"0x{r_base:08X}",
+                            "vin": _clean_ascii(rb[0:17]),
+                            "slot_a_hex": k5_r.hex().upper(),
+                            "power_class": rb[33],
+                            "power_class_hex": f"0x{rb[33]:02X}",
+                            "config": rb[34],
+                            "config_hex": f"0x{rb[34]:02X}",
+                            "brand": rb[35],
+                            "brand_hex": f"0x{rb[35]:02X}",
+                            "mode": rb[36],
+                            "k5_verified_02f9": True,
+                        }
+                        diag["recovered"] = True
+                        diag["source"] = "ram_eeh_scratch"
+                        return rec_r, chk_r, diag
+
     # ── Stage 2: UDS 11 02 (KeyOffOnReset) post-init EEH buffer read ──
     # After startup completes, V850 SW 0031/0032 overwrites Copy 0 (0xFFFFD4D5) with Block 33 (0x0789).
     # On non-0032 V850 revisions (e.g. SW 0031), confirm Copy 0 holds resting Block 33 or auto-locate it in .sbss.
@@ -1873,7 +2074,7 @@ def _try_recover_block34_from_ram(
         # SPC560D 2-chunk early-boot EEH_ReadAll capture (+0x11 = K_5[0:8], +0x19 = K_5[8:16])
         # paired with offline verification against unencrypted Block 3 (data_id 8..10) CRC-32 trailers.
         spc_stale_by_slot: dict[int, list[bytes | None]] = {}
-        for slot_addr in ELV_SPC_RAM_BLOCK3_ADDRS[:2]:
+        for slot_addr in scratch_addrs[:2]:
             s_buf = stage1_bufs.get(slot_addr)
             if s_buf is not None and len(s_buf) >= 33:
                 spc_stale_by_slot[slot_addr] = [s_buf[17:25], s_buf[25:33]]
@@ -1932,7 +2133,7 @@ def _try_recover_block34_from_ram(
         resets_used = 0
         no_progress_streak = 0
         active_slot_idx = 0
-        last_slot_base = ELV_SPC_RAM_BLOCK3_ADDRS[0]
+        last_slot_base = scratch_addrs[0]
 
         def _build_spc_rec_info(k5_val: bytes, cfg_val: int, addr_base: int) -> dict[str, Any]:
             pc_val = did_02ed[3] if len(did_02ed) >= 4 else 0
@@ -1971,7 +2172,7 @@ def _try_recover_block34_from_ram(
             if active_slot_idx == 0 and reset_idx > 12:
                 active_slot_idx = 1
                 no_progress_streak = 0
-            slot_base = ELV_SPC_RAM_BLOCK3_ADDRS[active_slot_idx]
+            slot_base = scratch_addrs[active_slot_idx]
             last_slot_base = slot_base
             chunk_addr = slot_base + (0x11 if target_idx == 0 else 0x19)
 
@@ -2507,6 +2708,621 @@ def _try_recover_block34_from_ram(
             break
 
     return None, None, diag
+
+
+# ── SPC560D EEH RAM staging capture for AES-encrypted blocks (unknown Shadow Flash seed10) ──
+# The 42B address filter (FUN_0001E3FE) blocks the EEH RAM mirrors of the encrypted logical blocks
+# (0x400010F5..0x4000115E) but not the three 0x68-byte staging slots, where the NvM layer decrypts
+# every record in place (FUN_00021C16 -> FUN_00021EB0 / FUN_00022084) before copying it to the mirror.
+# The decrypted record stays in the slot for one OS tick (~1.0 ms) between State 4 (FUN_0002236E) and
+# the next block's State 0 memset, so streaming 42B reads at a fixed slot offset after 11 02 yields the
+# plaintext of every logical block in EEH_ReadAll order.
+ELV_SPC_RAM_STAGING_SLOTS: tuple[int, ...] = ELV_SPC_RAM_BLOCK3_ADDRS
+ELV_SPC_RAM_STAGING_SLOT_SIZE: int = 0x68
+
+
+def _spc_pending_encrypted_blocks(
+    parsed: dict[str, Any],
+    *,
+    include_block0: bool = False,
+) -> dict[int, dict[str, Any]]:
+    """Group AES-encrypted, CRC-32-failing EEH records of a parsed 64 KiB dump by logical block.
+
+    Block 0 (96 B / 12 chunks, public UDS identity) is skipped by default because its fields are
+    already read via live UDS DIDs and 12 unknown chunks exceed the combinatorial assembly budget.
+    """
+    blocks: dict[int, dict[str, Any]] = {}
+    for rec in parsed.get("records") or ():
+        if not rec.get("present"):
+            continue
+        flags = int(rec.get("flags", 0)) & 0xFF
+        if (flags & 0x06) != 0x02 or rec.get("crc_ok"):
+            continue
+        vlen = int(rec.get("vlen") or 0)
+        plain_len = vlen - 8
+        if plain_len <= 0 or plain_len % 16 != 0 or vlen > ELV_SPC_RAM_STAGING_SLOT_SIZE:
+            continue
+        blk = int(rec.get("block_id", -1))
+        if not include_block0 and (blk == 0 or plain_len > 48):
+            continue
+        entry = blocks.setdefault(
+            blk,
+            {
+                "block_id": blk,
+                "vlen": vlen,
+                "plain_len": plain_len,
+                "offsets": list(range(0, plain_len, 8)),
+                "copies": {},
+            },
+        )
+        entry["copies"][int(rec["data_id"])] = {
+            "flags": flags,
+            "stored_crc": int(rec.get("stored_crc", 0)) & 0xFFFF_FFFF,
+        }
+    return blocks
+
+
+def _spc_assemble_block_plaintext(
+    target: dict[str, Any],
+    cands: dict[int, list[bytes]],
+    *,
+    known_chunks: dict[int, bytes] | None = None,
+    max_combos: int = 200_000,
+) -> tuple[bytes, int] | None:
+    """Assemble one block plaintext from per-offset RAM candidates, verified by a copy's CRC-32 trailer.
+
+    Returns (plaintext, data_id) of the copy whose stored CRC32(plaintext || flags) matched, or None
+    when no combination verifies within max_combos leaves.
+    """
+    plain_len = int(target["plain_len"])
+    offsets: list[int] = list(target["offsets"])
+    known = dict(known_chunks or {})
+    per_off: list[list[bytes]] = []
+    est_combos = 1
+    for off in offsets:
+        fixed = known.get(off)
+        if fixed is not None:
+            per_off.append([fixed[:8]])
+        else:
+            opts = [c[:8] for c in cands.get(off, ()) if len(c) >= 8]
+            if not opts:
+                return None
+            per_off.append(opts)
+            est_combos *= len(opts)
+            if est_combos > max_combos:
+                return None
+
+    buf = bytearray(plain_len)
+    for did, copy in sorted(target["copies"].items()):
+        tail = bytes([int(copy["flags"]) & 0xFF])
+        stored_crc = int(copy["stored_crc"])
+        combos = 0
+        overflow = False
+
+        def _walk(idx: int) -> bytes | None:
+            nonlocal combos, overflow
+            if overflow:
+                return None
+            if idx == len(offsets):
+                combos += 1
+                if combos > max_combos:
+                    overflow = True
+                    return None
+                return bytes(buf) if elv_crc32(bytes(buf) + tail) == stored_crc else None
+            off = offsets[idx]
+            for cand in per_off[idx]:
+                buf[off : off + 8] = cand
+                got = _walk(idx + 1)
+                if got is not None:
+                    return got
+            return None
+
+        found = _walk(0)
+        if found is not None:
+            return found, did
+        if overflow:
+            return None
+    return None
+
+
+def _try_recover_encrypted_eeh_from_ram(
+    link: ElvCanLink,
+    parsed: dict[str, Any],
+    *,
+    passport: dict[str, Any] | None = None,
+    raw_dids: dict[int, bytes] | None = None,
+    dflash_bytes: bytes | None = None,
+    reporter: OperationReporter = NULL_REPORTER,
+    allow_reset: bool = True,
+    max_resets: int = 12,
+) -> dict[str, Any]:
+    """Capture plaintext of AES-encrypted EEH blocks (2, 3, 4, 5) from SPC560D staging slots after 11 02.
+
+    The 42B address filter blocks the RAM mirrors of the encrypted blocks (0x400010F5..0x4000115E) but
+    not the three 0x68-byte staging slots where the NvM layer decrypts each record in place. One slot
+    offset is streamed per reset; raw on-flash ciphertexts and unencrypted record trailers are filtered
+    out, and per-offset candidates are assembled and verified against each copy's CRC-32 trailer.
+    """
+    diag: dict[str, Any] = {
+        "eligible": False,
+        "resets_tried": 0,
+        "reset_nrc": None,
+        "slot_addr_hex": f"0x{ELV_SPC_RAM_STAGING_SLOTS[0]:08X}",
+        "blocks_pending": [],
+        "blocks_recovered": {},
+        "offsets": [],
+        "candidate_counts": {},
+        "reason": None,
+    }
+    out: dict[str, Any] = {"plaintext_by_did": {}, "diag": diag}
+    if not allow_reset:
+        diag["reason"] = "reset_not_allowed"
+        return out
+    if bool(getattr(link, "_hw_uds", False)) or bool(getattr(link.bus, "uds_only", False)):
+        diag["reason"] = "uds_only"
+        return out
+
+    all_targets = _spc_pending_encrypted_blocks(parsed)
+    if not all_targets:
+        diag["reason"] = "nothing_pending"
+        return out
+
+    diag["eligible"] = True
+    diag["blocks_pending"] = sorted(all_targets)
+    targets = {blk: dict(t) for blk, t in all_targets.items()}
+    resolved: dict[int, tuple[bytes, int]] = {}
+
+    slot0, slot_shifted = _locate_spc_eeh_ram_scratch(link, parsed, reporter=reporter)
+    slot_addrs = (slot0, slot0 + 0x68, slot0 + 0xD0)
+    diag["slot_addr_hex"] = f"0x{slot0:08X}"
+    if slot_shifted:
+        diag["discovered_scratch_addr_hex"] = f"0x{slot0:08X}"
+
+    offsets_all = sorted({off for t in all_targets.values() for off in t["offsets"]})
+    diag["offsets"] = [f"0x{off:02X}" for off in offsets_all]
+
+    # Separate filters so raw AES ciphertexts and unencrypted record trailers ([flags][CRC32][FFFFFF])
+    # are strictly excluded, while unencrypted record payloads remain available for Pass 2 collision
+    # recovery (e.g. real-dump Block 2 +0x00 == Block 33 +0x00 == 00000000000000FF).
+    cipher_by_off: dict[int, set[bytes]] = {off: set() for off in offsets_all}
+    known_slot_by_off: dict[int, set[bytes]] = {off: set() for off in offsets_all}
+    known_payload_by_off: dict[int, set[bytes]] = {off: set() for off in offsets_all}
+    early_payload_by_off: dict[int, set[bytes]] = {off: set() for off in offsets_all}
+    post_enc_by_off: dict[int, set[bytes]] = {off: set() for off in offsets_all}
+
+    def _reg_cipher(raw_slot: bytes) -> None:
+        img = raw_slot[:ELV_SPC_RAM_STAGING_SLOT_SIZE].ljust(ELV_SPC_RAM_STAGING_SLOT_SIZE, b"\xff")
+        for off in offsets_all:
+            sl = img[off : off + 8]
+            if sl not in (b"\xff" * 8, b"\x00" * 8):
+                cipher_by_off[off].add(sl)
+
+    for rec in parsed.get("records") or ():
+        if not rec.get("present"):
+            continue
+        blk_id = int(rec.get("block_id", -1))
+        flags = int(rec.get("flags", 0)) & 0xFF
+        is_enc = (flags & 0x06) == 0x02
+        if is_enc and dflash_bytes and len(dflash_bytes) == ELV_SPC_DFLASH_SIZE and rec.get("raw64k_offset_hex"):
+            with contextlib.suppress(ValueError, TypeError):
+                roff = int(str(rec["raw64k_offset_hex"]), 16)
+                vlen = int(rec.get("vlen") or 0)
+                if 0 <= roff and roff + 8 + vlen <= len(dflash_bytes) and 8 <= vlen <= ELV_SPC_RAM_STAGING_SLOT_SIZE:
+                    _reg_cipher(dflash_bytes[roff + 8 : roff + 8 + vlen])
+        if rec.get("crc_ok") and not is_enc:
+            try:
+                pt = bytes.fromhex(str(rec.get("data_hex") or ""))
+            except ValueError:
+                continue
+            scrc = rec.get("stored_crc")
+            if scrc is not None:
+                with contextlib.suppress(ValueError, TypeError, struct.error):
+                    trailer = bytes([flags]) + struct.pack(">I", int(scrc) & 0xFFFF_FFFF) + b"\xff\xff\xff"
+                    full_img = (pt + trailer).ljust(ELV_SPC_RAM_STAGING_SLOT_SIZE, b"\xff")
+                    for off in offsets_all:
+                        sl = full_img[off : off + 8]
+                        if sl not in (b"\xff" * 8, b"\x00" * 8):
+                            known_slot_by_off[off].add(sl)
+                            if blk_id >= 7:
+                                post_enc_by_off[off].add(sl)
+            for off in offsets_all:
+                chunk = pt[off : off + 8]
+                if len(chunk) == 8 and chunk not in (b"\xff" * 8, b"\x00" * 8):
+                    known_slot_by_off[off].add(chunk)
+                    known_payload_by_off[off].add(chunk)
+                    if blk_id < 7:
+                        early_payload_by_off[off].add(chunk)
+                    else:
+                        post_enc_by_off[off].add(chunk)
+
+    # Also register historical on-flash encrypted ciphertexts from the 64 KiB C90FL_EEE ring.
+    if dflash_bytes and len(dflash_bytes) == ELV_SPC_DFLASH_SIZE:
+        for blk_base in range(0, ELV_SPC_DFLASH_SIZE, ELV_SPC_DFLASH_BLOCK_SIZE):
+            pos = blk_base + ELV_SPC_EEE_BLOCK_HEADER_SIZE
+            blk_end = blk_base + ELV_SPC_DFLASH_BLOCK_SIZE
+            while pos + 8 <= blk_end:
+                st, did, dsize = struct.unpack_from(">IHH", dflash_bytes, pos)
+                if st == 0xFFFF_FFFF and did == 0xFFFF and dsize == 0xFFFF:
+                    break
+                if not (1 <= did <= ELV_SPC_EEE_MAX_DATA_ID and 8 <= dsize <= 0x100):
+                    break
+                stride = elv_spc_eee_record_stride(dsize)
+                if pos + stride > blk_end:
+                    break
+                if 16 <= dsize <= ELV_SPC_RAM_STAGING_SLOT_SIZE:
+                    raw_slot = dflash_bytes[pos + 8 : pos + 8 + dsize]
+                    fl_off = dsize - 8
+                    if fl_off >= 0 and (raw_slot[fl_off] & 0x06) == 0x02:
+                        _reg_cipher(raw_slot)
+                pos += stride
+
+    for off in offsets_all:
+        post_enc_by_off[off] -= early_payload_by_off[off]
+        post_enc_by_off[off] -= cipher_by_off[off]
+        # Only high-entropy post-Block-5 slices (>= 3 distinct byte values) can confirm EEH_ReadAll
+        # passed Blocks 2..5; low-entropy slices like 00000000000000FF (Block 2 +0x00 == Block 33 +0x00)
+        # must never trigger an early exit before Block 3 / Block 4 load.
+        post_enc_by_off[off] = {sl for sl in post_enc_by_off[off] if len(set(sl)) >= 3}
+
+    # Live UDS hints for Block 3 (VIN @ 0..16, PC @ 33, brand @ 35, mode @ 36).
+    known_chunks: dict[int, dict[int, bytes]] = {}
+    vin = bytes((raw_dids or {}).get(0xF190, b""))[:17]
+    if len(vin) < 17 and passport and len(str(passport.get("vin") or "")) == 17:
+        vin = str(passport["vin"]).encode("ascii")
+    if len(vin) == 17 and 3 in all_targets:
+        known_chunks[3] = {0: vin[0:8], 8: vin[8:16]}
+    did_02ed = bytes((raw_dids or {}).get(0x02ED, b""))
+
+    # Resting slot content (last block of the previous EEH_ReadAll) per slot base.
+    stale_by_slot: dict[int, dict[int, set[bytes]]] = {}
+    for s_addr in slot_addrs[:2]:
+        s_map: dict[int, set[bytes]] = {off: set() for off in offsets_all}
+        for off in offsets_all:
+            with contextlib.suppress(*TRANSPORT_ERRORS, ValueError):
+                s_map[off].add(bytes(link.dev_read_memory(s_addr + off, 8, timeout=0.25, retries=2)))
+        stale_by_slot[s_addr] = s_map
+    stale_all_by_off: dict[int, set[bytes]] = {
+        off: set().union(*(s_map[off] for s_map in stale_by_slot.values())) for off in offsets_all
+    }
+
+    cands: dict[int, list[bytes]] = {off: [] for off in offsets_all}
+    seen_known_payload: dict[int, list[bytes]] = {off: [] for off in offsets_all}
+    extras_by_off: dict[int, list[bytes]] = {
+        off: [b"\xff" * 8, b"\x00" * 8, *sorted(stale_all_by_off[off])] for off in offsets_all
+    }
+
+    def _add_candidate(off: int, chunk: bytes, s_addr: int) -> bool:
+        if len(chunk) != 8 or chunk in (b"\xff" * 8, b"\x00" * 8):
+            return False
+        if chunk in cipher_by_off[off] or chunk in stale_by_slot[s_addr][off]:
+            return False
+        if chunk in known_slot_by_off[off]:
+            if chunk in known_payload_by_off[off] and chunk not in seen_known_payload[off]:
+                seen_known_payload[off].append(chunk)
+            return False
+        if chunk not in cands[off]:
+            cands[off].append(chunk)
+            return True
+        return False
+
+    def _merged_cands(*, include_known_payload: bool = False) -> dict[int, list[bytes]]:
+        merged: dict[int, list[bytes]] = {}
+        for off in offsets_all:
+            items = list(cands[off])
+            for extra in extras_by_off[off]:
+                if extra not in items:
+                    items.append(extra)
+            if include_known_payload:
+                for kp in seen_known_payload[off]:
+                    if kp not in items:
+                        items.append(kp)
+                for kp in sorted(known_payload_by_off[off]):
+                    if kp not in items:
+                        items.append(kp)
+            merged[off] = items
+        return merged
+
+    def _narrow_b3_cands(merged: dict[int, list[bytes]]) -> dict[int, list[bytes]]:
+        narrowed = dict(merged)
+        narrowed[0x28] = [b"\xff" * 8, b"\x00" * 8]
+        if len(vin) == 17:
+            v16 = vin[16]
+            f10 = [c for c in merged.get(0x10, ()) if len(c) == 8 and c[0] == v16]
+            if f10:
+                narrowed[0x10] = f10
+        if len(did_02ed) >= 4:
+            exp_mode, exp_brand, exp_pc = did_02ed[0], did_02ed[1], did_02ed[3]
+            f20 = [
+                c
+                for c in merged.get(0x20, ())
+                if len(c) == 8
+                and c[1] == exp_pc
+                and c[3] == exp_brand
+                and c[4] == exp_mode
+                and c[5:8] in (b"\x00\x00\x00", b"\xff\xff\xff")
+            ]
+            if f20:
+                narrowed[0x20] = f20
+        return narrowed
+
+    def _try_resolve() -> bool:
+        resolved_any = False
+        merged_p1 = _merged_cands(include_known_payload=False)
+        merged_p2: dict[int, list[bytes]] | None = None
+        for blk in sorted(targets):
+            target = targets[blk]
+            hint = known_chunks.get(blk)
+            got: tuple[bytes, int] | None = None
+            if blk == 3:
+                # Pass 1a: narrowed by live UDS VIN[16] + 02ED (PC/brand/mode) + padding at +0x28.
+                got = _spc_assemble_block_plaintext(target, _narrow_b3_cands(merged_p1), known_chunks=hint)
+                if got is None:
+                    got = _spc_assemble_block_plaintext(target, merged_p1, known_chunks=hint)
+                if got is None and hint:
+                    got = _spc_assemble_block_plaintext(target, merged_p1, max_combos=200_000)
+            else:
+                got = _spc_assemble_block_plaintext(target, merged_p1, known_chunks=hint)
+
+            # Pass 2: collision fallback including unencrypted record payloads (e.g. Block 2 +0x00 == Block 33 +0x00).
+            if got is None:
+                if merged_p2 is None:
+                    merged_p2 = _merged_cands(include_known_payload=True)
+                p2_src = _narrow_b3_cands(merged_p2) if blk == 3 else merged_p2
+                got = _spc_assemble_block_plaintext(target, p2_src, known_chunks=hint, max_combos=50_000)
+                if got is None and blk == 3:
+                    got = _spc_assemble_block_plaintext(target, merged_p2, known_chunks=hint, max_combos=50_000)
+
+            if got is None:
+                continue
+            pt, did = got
+            resolved[blk] = (pt, did)
+            diag["blocks_recovered"][str(blk)] = {
+                "data_ids": sorted(target["copies"]),
+                "verified_data_id": did,
+                "plain_len": int(target["plain_len"]),
+            }
+            del targets[blk]
+            resolved_any = True
+        return resolved_any
+
+    in_mem = _is_in_memory_bus(link)
+    priority_order = (0x10, 0x18, 0x20, 0x00, 0x08, 0x28)
+    poll_counts: dict[int, int] = {off: 0 for off in offsets_all}
+    active_slot_idx = 0
+    no_progress_streak = 0
+    zero_rx_streak = 0
+    unlock_b3_vin_offsets = False
+
+    def _needed_offsets() -> list[int]:
+        need: set[int] = set()
+        for blk, t in targets.items():
+            hint = known_chunks.get(blk) or {}
+            for off in t["offsets"]:
+                if blk == 3 and off == 0x28:
+                    # Block 3 +0x28 is always pure 0x00*8 or 0xFF*8 padding (already in extras_by_off).
+                    continue
+                if blk == 3 and off in hint and not unlock_b3_vin_offsets:
+                    continue
+                need.add(off)
+        return sorted(
+            need,
+            key=lambda o: (poll_counts.get(o, 0), priority_order.index(o) if o in priority_order else 99, o),
+        )
+
+    for reset_idx in range(1, max_resets + 1):
+        if not targets:
+            break
+        if 3 in targets and not unlock_b3_vin_offsets and all(poll_counts.get(o, 0) >= 2 for o in (0x10, 0x18, 0x20)):
+            unlock_b3_vin_offsets = True
+        needed = _needed_offsets()
+        if not needed:
+            break
+        off = needed[0]
+        poll_counts[off] = poll_counts.get(off, 0) + 1
+
+        if active_slot_idx == 0 and no_progress_streak >= 6:
+            active_slot_idx = 1
+            no_progress_streak = 0
+        slot = slot_addrs[active_slot_idx]
+        addr = slot + off
+
+        reporter.check_cancelled()
+        link._maybe_recycle_tx()
+        link.drain_rx(quick=True)
+
+        reset_ok = False
+        for attempt in range(2):
+            try:
+                link.request_uds(b"\x11\x02", 0x51, timeout=1.5)
+                reset_ok = True
+                break
+            except UdsNegativeResponse as exc:
+                if attempt == 0 and not in_mem and exc.nrc in (0x21, 0x22, 0x37):
+                    time.sleep(0.15)
+                    continue
+                diag["reset_nrc"] = f"0x{exc.nrc:02X}"
+                diag["reason"] = f"reset_nrc_0x{exc.nrc:02X}"
+                break
+            except (*TRANSPORT_ERRORS, UnexpectedUdsResponse) as exc:
+                diag["last_reset_error"] = str(exc)
+                if attempt == 0 and not in_mem:
+                    time.sleep(0.25)
+                    if not link.via_gateway:
+                        with contextlib.suppress(*TRANSPORT_ERRORS):
+                            link.send_elv_wake_burst(2)
+                    continue
+                break
+        if not reset_ok:
+            break
+
+        diag["resets_tried"] = reset_idx
+        reset_t0 = time.perf_counter()
+
+        if not in_mem:
+            init_guard_s = 0.0045 + ((reset_idx - 1) % 5) * 0.00017
+            guard_end = reset_t0 + init_guard_s
+            while time.perf_counter() < guard_end:
+                pass
+        link.drain_rx(quick=True)
+
+        req = elv_build_dev_mem_read_frame(addr, 8)
+        tx_sent = 0
+        rx_seen = 0
+        new_cands_in_reset = 0
+
+        with link.no_link_recycle():
+            if in_mem:
+                for _ in range(48):
+                    link.send_raw_frame(ELV_DEV_MEM_TX_ID, req)
+                    tx_sent += 1
+                    for _ in range(32):
+                        msg = link.bus.recv(timeout=0.0)
+                        if msg is None:
+                            break
+                        raw = bytes(msg.data)
+                        link.rx_frames += 1
+                        if getattr(msg, "arbitration_id", None) != ELV_DEV_MEM_RX_ID or len(raw) < 8:
+                            continue
+                        rx_seen += 1
+                        if _add_candidate(off, raw[:8], slot):
+                            new_cands_in_reset += 1
+                        break
+            else:
+                poll_deadline = reset_t0 + 0.350
+                last_tx_t = 0.0
+                last_rx_t = 0.0
+                active_tx_base = 0
+                active_rx_base = 0
+                was_live = False
+                saw_boot_activity = False
+                saw_post_enc = False
+                post_drain_until = 0.0
+                stale_set = stale_by_slot[slot][off]
+                post_set = post_enc_by_off[off]
+                pace_s = 0.00086 + ((reset_idx - 1) % 5) * 0.00004
+                with link.suspend_rx_trace():
+                    while time.perf_counter() < poll_deadline:
+                        now = time.perf_counter()
+                        if saw_post_enc and now >= post_drain_until:
+                            break
+                        flexcan_live = rx_seen > 0 and (now - last_rx_t) < 0.005
+                        if not flexcan_live:
+                            was_live = False
+                        if not saw_post_enc:
+                            if not flexcan_live:
+                                gap = 0.0018 if tx_sent < 3 else 0.0022
+                            else:
+                                active_inflight = (tx_sent - active_tx_base) - (rx_seen - active_rx_base)
+                                gap = pace_s if active_inflight < 4 else (0.0014 if active_inflight < 8 else 0.0028)
+                            if (now - last_tx_t) >= gap:
+                                try:
+                                    link.send_raw_frame(ELV_DEV_MEM_TX_ID, req)
+                                    tx_sent += 1
+                                    last_tx_t = time.perf_counter()
+                                except TRANSPORT_ERRORS:
+                                    time.sleep(0.001)
+
+                        drained_any = False
+                        while True:
+                            if time.perf_counter() >= poll_deadline:
+                                break
+                            msg = link.bus.recv(timeout=0.0)
+                            if msg is None:
+                                break
+                            drained_any = True
+                            raw = bytes(msg.data)
+                            link.rx_frames += 1
+                            if getattr(msg, "arbitration_id", None) != ELV_DEV_MEM_RX_ID or len(raw) < 8:
+                                continue
+                            got = raw[:8]
+                            rx_now = time.perf_counter()
+                            if not was_live:
+                                was_live = True
+                                active_tx_base = max(0, tx_sent - 1)
+                                active_rx_base = rx_seen
+                            rx_seen += 1
+                            last_rx_t = rx_now
+                            if got not in stale_set:
+                                saw_boot_activity = True
+                            if _add_candidate(off, got, slot):
+                                new_cands_in_reset += 1
+                            elif (
+                                not saw_post_enc
+                                and saw_boot_activity
+                                and (rx_now - reset_t0) >= 0.011
+                                and got in post_set
+                            ):
+                                saw_post_enc = True
+                                post_drain_until = min(poll_deadline, rx_now + 0.004)
+                        if not drained_any:
+                            spin_end = min(poll_deadline, time.perf_counter() + 0.00012)
+                            while time.perf_counter() < spin_end:
+                                pass
+
+                    if tx_sent > rx_seen:
+                        flush_deadline = time.perf_counter() + 0.0045
+                        while time.perf_counter() < flush_deadline:
+                            rem_f = flush_deadline - time.perf_counter()
+                            if rem_f <= 0.0:
+                                break
+                            msg_f = link.bus.recv(timeout=min(0.0008, rem_f))
+                            if msg_f is None:
+                                continue
+                            raw_f = bytes(msg_f.data)
+                            link.rx_frames += 1
+                            if getattr(msg_f, "arbitration_id", None) == ELV_DEV_MEM_RX_ID and len(raw_f) >= 8:
+                                rx_seen += 1
+                                if _add_candidate(off, raw_f[:8], slot):
+                                    new_cands_in_reset += 1
+
+        if rx_seen == 0:
+            zero_rx_streak += 1
+            if not in_mem and zero_rx_streak >= 2:
+                diag["reason"] = "no_dev_mem_reply"
+                break
+        else:
+            zero_rx_streak = 0
+
+        resolved_now = _try_resolve()
+        if resolved_now or new_cands_in_reset > 0:
+            no_progress_streak = 0
+        else:
+            no_progress_streak += 1
+
+        if not in_mem:
+            link._drain_dev_mem_quiet(quiet_window=0.015, max_wait=0.06)
+            rem_settle = 0.095 - (time.perf_counter() - reset_t0)
+            time.sleep(max(0.025, rem_settle))
+        link.drain_rx(quick=True)
+
+    # Final resolve attempt in case Pass 2 collisions resolve after loop exit.
+    if targets:
+        _try_resolve()
+
+    diag["candidate_counts"] = {f"0x{off:02X}": len(cands[off]) for off in offsets_all}
+    if resolved:
+        diag["reason"] = "recovered"
+    elif diag["reason"] is None:
+        diag["reason"] = "not_recovered"
+    for blk, (pt, _did) in resolved.items():
+        for did in all_targets[blk]["copies"]:
+            out["plaintext_by_did"][did] = pt
+    return out
+
+
+def _reparse_spc_with_known_plaintext(
+    dflash_bytes: bytes,
+    seed10: bytes | None,
+    known_plaintext: dict[int, bytes],
+    *,
+    previous: dict[str, Any],
+) -> dict[str, Any]:
+    """Re-parse a 64 KiB SPC560D dump with RAM-captured plaintexts verified against each record's CRC-32 trailer."""
+    fresh = elv_spc_parse_dflash(dflash_bytes, seed10=seed10, known_plaintext=known_plaintext)
+    for key in ("ram_recovery", "ram_recovery_diag", "ram_block_capture_diag", "wfs5_idp_recovery"):
+        if key in previous:
+            fresh[key] = previous[key]
+    return fresh
 
 
 def _dflash_integrity_error(parsed: dict[str, Any], *, action_ru: str, action_en: str) -> RuntimeError:
@@ -3349,6 +4165,70 @@ def can_elv_read_dflash_spc(
         elif parsed is None and analysis.get("note"):
             reporter.warning(str(analysis["note"]))
 
+        captured_b3 = False
+        capture_aborted = False
+        if (
+            parsed is not None
+            and allow_ram_reset_recovery
+            and _only_encrypted_eeh_failed(parsed)
+            and _spc_pending_encrypted_blocks(parsed)
+        ):
+            n_pending = len(_spc_pending_encrypted_blocks(parsed))
+            reporter.info(
+                tr("can.elv.spc560d_trying_ram_staging_capture_for_n_encrypted", n=n_pending)
+            )
+            capture = _try_recover_encrypted_eeh_from_ram(
+                link,
+                parsed,
+                passport=passport,
+                raw_dids=raw_dids,
+                dflash_bytes=dflash_bytes,
+                reporter=reporter,
+                allow_reset=allow_ram_reset_recovery,
+            )
+            parsed["ram_block_capture_diag"] = capture["diag"]
+            capture_aborted = bool(
+                capture["diag"].get("reset_nrc")
+                or capture["diag"].get("reason") in ("no_dev_mem_reply", "uds_only")
+            )
+            n_recovered = len(capture["diag"]["blocks_recovered"])
+            if capture["plaintext_by_did"]:
+                parsed = _reparse_spc_with_known_plaintext(
+                    dflash_bytes, eff_seed10, capture["plaintext_by_did"], previous=parsed
+                )
+                parsed["ram_block_capture_diag"] = capture["diag"]
+                captured_b3 = bool(parsed["block34"].get("ram_recovered"))
+                if captured_b3:
+                    b34_now = parsed["block34"]
+                    parsed["ram_recovery"] = {
+                        "source": "ram_boot_window_1102",
+                        "addr_hex": str(
+                            capture["diag"].get("slot_addr_hex")
+                            or f"0x{ELV_SPC_RAM_STAGING_SLOTS[0]:08X}"
+                        ),
+                        "vin": b34_now.get("vin", ""),
+                        "slot_a_hex": b34_now.get("slot_a_hex", ""),
+                        "power_class": b34_now.get("power_class"),
+                        "power_class_hex": b34_now.get("power_class_hex"),
+                        "config": b34_now.get("config"),
+                        "config_hex": b34_now.get("config_hex"),
+                        "brand": b34_now.get("brand"),
+                        "brand_hex": b34_now.get("brand_hex"),
+                        "mode": b34_now.get("mode"),
+                        "resets_used": capture["diag"]["resets_tried"],
+                        "k5_verified_02f9": False,
+                    }
+                reporter.info(
+                    tr(
+                        "can.elv.spc560d_ram_staging_capture_recovered_n_of_m_blocks",
+                        n=n_recovered,
+                        m=n_pending,
+                        resets=capture["diag"]["resets_tried"],
+                    )
+                )
+            else:
+                reporter.warning(tr("can.elv.spc560d_ram_staging_capture_recovered_nothing"))
+
         reporter.step(3, 3, tr("can.elv.saving_dump_report"))
         if parsed is not None:
             if parsed.get("seed10_detected"):
@@ -3373,9 +4253,13 @@ def can_elv_read_dflash_spc(
                     )
             b34 = parsed["block34"]
             slot_a_hex = str(b34.get("slot_a_hex") or "")
-            if b34.get("crc_ok") and len(slot_a_hex) == 32:
+            if (b34.get("crc_ok") or b34.get("ram_recovered")) and len(slot_a_hex) == 32:
                 if verify_02f9:
                     check_02f9 = _verify_live_02f9(link, bytes.fromhex(slot_a_hex), passport, raw_dids)
+                    if captured_b3:
+                        check_02f9["ram_recovered"] = True
+                        if isinstance(parsed.get("ram_recovery"), dict):
+                            parsed["ram_recovery"]["k5_verified_02f9"] = bool(check_02f9.get("match"))
                     if check_02f9.get("match"):
                         reporter.info(
                             tr(
@@ -3393,6 +4277,7 @@ def can_elv_read_dflash_spc(
                         )
                 if (
                     not parsed["block04"].get("crc_ok")
+                    and not parsed["block04"].get("ram_recovered")
                     and not link.via_gateway
                     and status.get("mode") == 2
                     and status.get("power_class") is not None
@@ -3417,7 +4302,7 @@ def can_elv_read_dflash_spc(
                 ram_rec: dict[str, Any] | None = None
                 chk: dict[str, Any] | None = None
                 ram_diag: dict[str, Any] | None = None
-                if _only_encrypted_eeh_failed(parsed):
+                if _only_encrypted_eeh_failed(parsed) and not capture_aborted:
                     ram_rec, chk, ram_diag = _try_recover_block34_from_ram(
                         link,
                         passport,
@@ -3461,6 +4346,7 @@ def can_elv_read_dflash_spc(
                     pc_wfs5 = status.get("power_class") if status.get("power_class") is not None else ram_rec.get("power_class")
                     if (
                         not parsed["block04"].get("crc_ok")
+                        and not parsed["block04"].get("ram_recovered")
                         and not link.via_gateway
                         and mode_wfs5 == 2
                         and pc_wfs5 is not None
@@ -3538,10 +4424,16 @@ def can_elv_read_dflash_spc(
             rep_obj["block32"] = parsed["block32"]
             rep_obj["block33"] = parsed["block33"]
             rep_obj["stored_dtcs"] = parsed["stored_dtcs"]
+            if parsed.get("ram_captured_count"):
+                rep_obj["ram_captured_count"] = parsed["ram_captured_count"]
+                rep_obj["ram_captured_blocks"] = parsed.get("ram_captured_blocks") or []
+                rep_obj["ram_captured_plaintext"] = parsed.get("ram_captured_plaintext") or {}
             if parsed.get("ram_recovery"):
                 rep_obj["ram_recovery"] = parsed["ram_recovery"]
             if parsed.get("ram_recovery_diag"):
                 rep_obj["ram_recovery_diag"] = parsed["ram_recovery_diag"]
+            if parsed.get("ram_block_capture_diag"):
+                rep_obj["ram_block_capture_diag"] = parsed["ram_block_capture_diag"]
             if parsed.get("wfs5_idp_recovery"):
                 rep_obj["wfs5_idp_recovery"] = parsed["wfs5_idp_recovery"]
         rep_path = target_dir / "elv_spc_report.json"

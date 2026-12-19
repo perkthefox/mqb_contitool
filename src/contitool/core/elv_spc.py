@@ -32,6 +32,7 @@ PowerPC e200z0h VLE):
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import hashlib
 from pathlib import Path
 import re
@@ -105,8 +106,15 @@ ELV_SPC_SYSTEM_NAME = ELV_SPC_ASAM_ODX
 ELV_SPC_PART_NUMBERS: tuple[str, ...] = ("3Q0905861B", "3Q0905861C", "2Q0905861B", "2Q0905861C")
 ELV_V850_ASAM_ODX = "EV_ELVMarquMQBB"
 ELV_V850_SYSTEM_NAME = ELV_V850_ASAM_ODX
-ELV_V850_PART_NUMBERS: tuple[str, ...] = ("3Q0905861",)
+ELV_V850_PART_NUMBERS: tuple[str, ...] = ("3Q0905861", "3Q0905861A")
 ELV_V850_SW_VERSIONS: tuple[str, ...] = ("0032",)
+_SPC_SUFFIXED_PN_RE = re.compile(r"^[23]Q0905861(?:[B-Z]|[A-Z]{2})$")
+_SPC_FILE_PN_RE = re.compile(r"^[23]Q0905861[B-H]$")
+
+
+def _is_spc_part_number(pn: str) -> bool:
+    """Return True for ST SPC560D ELV part numbers (`3Q0905861[B-Z]` / `2Q0905861[B-Z]` and 2-letter suffixes)."""
+    return pn in ELV_SPC_PART_NUMBERS or bool(_SPC_SUFFIXED_PN_RE.fullmatch(pn))
 
 # ────────────────────────────── Master 34-Block (46 data_id) EEH NvM Table ──────────────────────────────
 # Extracted from 0x000281A8..0x00028899 (identical across SW 0020, SW 0021, and SW 0040):
@@ -221,6 +229,8 @@ _ID_KEYS = (
     "F1A2",
 )
 
+_SW_PART_KEYS = ("part_number", "F187")
+_HW_PART_KEYS = ("hw_part_number", "F191")
 _PART_KEYS = ("part_number", "F187", "hw_part_number", "F191")
 _SW_KEYS = ("sw_version", "F189")
 _ASAM_KEYS = ("asam_odx", "F19E")
@@ -270,6 +280,8 @@ def elv_spc_detect_variant(
     asam_meta = " ".join(flat.get(k, "") for k in _ASAM_KEYS).strip()
     sys_meta = " ".join(flat.get(k, "") for k in _SYS_KEYS).strip()
     meta = " ".join(flat.get(k, "") for k in _META_KEYS).strip()
+    sw_parts = [flat.get(k, "") for k in _SW_PART_KEYS if flat.get(k)]
+    hw_parts = [flat.get(k, "") for k in _HW_PART_KEYS if flat.get(k)]
     parts = [flat.get(k, "") for k in _PART_KEYS if flat.get(k)]
     sws = [flat.get(k, "") for k in _SW_KEYS if flat.get(k)]
 
@@ -279,7 +291,7 @@ def elv_spc_detect_variant(
     elif _norm(ELV_SPC_ASAM_ODX) in sys_meta or _norm(ELV_SPC_ASAM_ODX) in meta:
         spc_evidence.append(f"ASAM/ODX {ELV_SPC_ASAM_ODX}")
     for pn in parts:
-        if pn in ELV_SPC_PART_NUMBERS and f"part number {pn}" not in spc_evidence:
+        if _is_spc_part_number(pn) and f"part number {pn}" not in spc_evidence:
             spc_evidence.append(f"part number {pn}")
 
     v850_evidence: list[str] = []
@@ -287,7 +299,15 @@ def elv_spc_detect_variant(
         v850_evidence.append(f"ASAM/ODX {ELV_V850_ASAM_ODX}")
     elif _norm(ELV_V850_ASAM_ODX) in sys_meta or _norm(ELV_V850_ASAM_ODX) in meta:
         v850_evidence.append(f"ASAM/ODX {ELV_V850_ASAM_ODX}")
-    for pn in parts:
+    for pn in sw_parts:
+        if pn in ELV_V850_PART_NUMBERS and f"part number {pn}" not in v850_evidence:
+            v850_evidence.append(f"part number {pn}")
+    for pn in hw_parts:
+        # Bare `3Q0905861` in F191 (HW part number) is a shared base hardware identifier that can appear
+        # alongside suffixed `3Q0905861B/C/D...` SW part numbers or `EV_ELVMarqMQBA0`: do not let it cause
+        # a false V850 conflict when SPC560D is already confirmed by ASAM/ODX or an SPC SW part number.
+        if pn == "3Q0905861" and spc_evidence:
+            continue
         if pn in ELV_V850_PART_NUMBERS and f"part number {pn}" not in v850_evidence:
             v850_evidence.append(f"part number {pn}")
     if v850_evidence:
@@ -388,7 +408,12 @@ def elv_spc_refuse_foreign_variant(
         )
     if detected["variant"] is None:
         conflict = detected.get("conflict") or []
-        mqb_a0_pns = [pn for pn in detected["part_numbers"] if pn.startswith("2Q0905861")]
+        mqb_a0_pns = [
+            pn
+            for pn in detected["part_numbers"]
+            if pn.startswith("2Q0905861")
+            or (pn.startswith("3Q0905861") and pn not in ELV_V850_PART_NUMBERS)
+        ]
         if conflict or mqb_a0_pns:
             if conflict:
                 detail = tr("core.elv_spc.conflicting_identifiers_items", items=", ".join(conflict))
@@ -1015,7 +1040,7 @@ def _spc_file_identity(buf: bytes) -> dict[str, str] | None:
     if len(labels) < 2 or len(set(labels)) != 1:
         return None
     pn, hw = (field.decode("ascii") for field in labels[0])
-    if pn not in ELV_SPC_PART_NUMBERS:
+    if pn not in ELV_SPC_PART_NUMBERS and not _SPC_FILE_PN_RE.fullmatch(pn):
         return None
     return {"part_number": pn, "hw_version": hw, "asam_odx": ELV_SPC_ASAM_ODX}
 
@@ -1068,11 +1093,20 @@ def elv_spc_parse_dflash(
     raw: bytes | bytearray | memoryview,
     *,
     seed10: bytes | str | None = None,
+    known_plaintext: Mapping[int, bytes] | None = None,
 ) -> dict[str, Any]:
-    """Decode and verify all 46 `C90FL_EEE` + Marquardt EEH NvM records of a 64 KiB SPC560D Data Flash dump."""
+    """Decode and verify all 46 `C90FL_EEE` + Marquardt EEH NvM records of a 64 KiB SPC560D Data Flash dump.
+
+    `known_plaintext` optionally supplies offline-verified record plaintexts by `data_id` (for example
+    captured from the unfiltered EEH staging buffers in RAM during the post-`11 02` boot window when the
+    Shadow Flash `seed10` is unknown). Such a payload replaces AES-128-ECB decryption and is still verified
+    against the record's own CRC-32 trailer, so an injected payload that does not match is reported as
+    `crc_ok=False` exactly like a wrong `seed10`.
+    """
     from contitool.core.elv import (
         _norm_hex_bytes,
         elv_bolt_state_label,
+        elv_crc32,
         elv_idac_state_label,
         elv_mode_label,
     )
@@ -1110,6 +1144,8 @@ def elv_spc_parse_dflash(
     records_out: list[dict[str, Any]] = []
     decrypted_by_did: dict[int, bytes] = {}
     crc_ok_by_did: dict[int, bool] = {}
+    ram_verified_by_did: dict[int, bytes] = {}
+    ram_captured_blocks_set: set[int] = set()
     crc_valid_count = 0
 
     for did, blk_id, copy_idx, va, fsize, _dfl, _roff, _rsize in ELV_SPC_NVM_RECORDS:
@@ -1131,6 +1167,20 @@ def elv_spc_parse_dflash(
             )
             continue
         dec, flags, scrc, ccrc, ok = elv_spc_decrypt_eeh_payload(va, rec["payload"], seed10=eff_seed10)
+        ram_injected = False
+        ram_ok = False
+        if not ok and known_plaintext is not None:
+            inj = known_plaintext.get(did)
+            if inj is not None and len(inj) == len(dec):
+                inj_b = bytes(inj)
+                ram_ccrc = elv_crc32(inj_b + bytes([flags]))
+                ram_ok = (scrc == ram_ccrc) if (flags & 0x01) else True
+                if ram_ok:
+                    dec = inj_b
+                    ccrc = ram_ccrc
+                    ram_injected = True
+                    ram_verified_by_did[did] = inj_b
+                    ram_captured_blocks_set.add(blk_id)
         if ok:
             crc_valid_count += 1
         decrypted_by_did[did] = dec
@@ -1165,6 +1215,8 @@ def elv_spc_parse_dflash(
                 "calc_crc": ccrc,
                 "crc_hex": f"0x{scrc:08X}",
                 "crc_ok": ok,
+                "ram_captured": ram_injected,
+                "ram_crc_ok": ram_ok,
                 "data_hex": dec.hex().upper(),
             }
         )
@@ -1177,20 +1229,25 @@ def elv_spc_parse_dflash(
             and copies[0] == copies[1] == copies[2]
         )
 
-    def _best_block(dids: tuple[int, ...]) -> bytes:
+    def _best_block_with_source(dids: tuple[int, ...]) -> tuple[bytes, bool, bool]:
         voted = _select_valid_spc_triple_copy(dids, active, eff_seed10)
-        return voted if voted is not None else b""
+        if voted is not None:
+            return voted, True, False
+        for did in dids:
+            if did in ram_verified_by_did:
+                return ram_verified_by_did[did], False, True
+        return b"", False, False
 
-    dec0 = _best_block(ELV_SPC_BLK0_IDENT_DIDS)
-    dec1 = _best_block((ELV_SPC_BLK1_SW_DID,))
-    dec2 = _best_block(ELV_SPC_BLK2_COUNTERS_DIDS)
-    dec3 = _best_block(ELV_SPC_BLK3_IMMO_DIDS)
-    dec4 = _best_block(ELV_SPC_BLK4_PARTNER_DIDS)
-    dec7 = _best_block(ELV_SPC_BLK7_SERIAL_DIDS)
-    dec8 = _best_block(ELV_SPC_BLK8_CODING_DIDS)
-    dec31 = _best_block((ELV_SPC_BLK31_BOLT_DID,))
-    dec32 = _best_block((ELV_SPC_BLK32_RESET_DID,))
-    dec33 = _best_block((ELV_SPC_BLK33_SAFETY_DID,))
+    dec0, dec0_crc_ok, _dec0_ram = _best_block_with_source(ELV_SPC_BLK0_IDENT_DIDS)
+    dec1, _dec1_crc_ok, _dec1_ram = _best_block_with_source((ELV_SPC_BLK1_SW_DID,))
+    dec2, dec2_crc_ok, dec2_ram = _best_block_with_source(ELV_SPC_BLK2_COUNTERS_DIDS)
+    dec3, dec3_crc_ok, dec3_ram = _best_block_with_source(ELV_SPC_BLK3_IMMO_DIDS)
+    dec4, dec4_crc_ok, dec4_ram = _best_block_with_source(ELV_SPC_BLK4_PARTNER_DIDS)
+    dec7, _dec7_crc_ok, _dec7_ram = _best_block_with_source(ELV_SPC_BLK7_SERIAL_DIDS)
+    dec8, _dec8_crc_ok, _dec8_ram = _best_block_with_source(ELV_SPC_BLK8_CODING_DIDS)
+    dec31, dec31_crc_ok, _dec31_ram = _best_block_with_source((ELV_SPC_BLK31_BOLT_DID,))
+    dec32, dec32_crc_ok, _dec32_ram = _best_block_with_source((ELV_SPC_BLK32_RESET_DID,))
+    dec33, _dec33_crc_ok, _dec33_ram = _best_block_with_source((ELV_SPC_BLK33_SAFETY_DID,))
     block33_info = elv_spc_decode_block33(
         dec33,
         crc_ok=bool(crc_ok_by_did.get(ELV_SPC_BLK33_SAFETY_DID, False)),
@@ -1317,6 +1374,11 @@ def elv_spc_parse_dflash(
         "encrypted_crc_valid_count": enc_valid_count,
         "encrypted_crc_total_count": enc_total_count,
         "encrypted_crc_ok": (enc_valid_count == enc_total_count) if enc_total_count > 0 else (crc_valid_count > 0),
+        "ram_captured_count": len(ram_verified_by_did),
+        "ram_captured_blocks": sorted(ram_captured_blocks_set),
+        "ram_captured_plaintext": {
+            str(did): pt.hex().upper() for did, pt in sorted(ram_verified_by_did.items())
+        },
         "triple_copy_checks": triple_checks,
         "triple_copy_ok": all(triple_checks.values()),
         "identity": {
@@ -1334,10 +1396,11 @@ def elv_spc_parse_dflash(
             "dataset_pn": dataset_pn,
             "reprog_flag": reprog_flag_byte,
             "app_valid_byte": app_valid_byte,
-            "block00_crc_ok": bool(dec0),
+            "block00_crc_ok": dec0_crc_ok,
         },
         "block34": {
-            "crc_ok": bool(dec3),
+            "crc_ok": dec3_crc_ok,
+            **({"ram_recovered": True} if dec3_ram else {}),
             "vin": vin,
             "slot_a_hex": slot_a_bytes.hex().upper(),
             "power_class": power_class,
@@ -1351,7 +1414,8 @@ def elv_spc_parse_dflash(
             "mode_label": elv_mode_label(mode),
         },
         "block04": {
-            "crc_ok": bool(dec4),
+            "crc_ok": dec4_crc_ok,
+            **({"ram_recovered": True} if dec4_ram else {}),
             "idp_hex": idp_bytes.hex().upper(),
             "idac_hex": idac_bytes.hex().upper(),
             "idac_state": idac_state,
@@ -1360,20 +1424,21 @@ def elv_spc_parse_dflash(
             "last_r_hex": last_r_bytes.hex().upper(),
         },
         "block02": {
-            "crc_ok": bool(dec2),
+            "crc_ok": dec2_crc_ok,
+            **({"ram_recovered": True} if dec2_ram else {}),
             "lockout_timers_hex": lockout_timers_hex,
             "error_counters_hex": error_counters_hex,
             "virgin_opens_left": virgin_opens_left,
         },
         "block31": {
-            "crc_ok": bool(dec31),
+            "crc_ok": dec31_crc_ok,
             "bolt_state": bolt_state,
             "bolt_state_hex": f"0x{bolt_state:02X}" if bolt_state is not None else None,
             "bolt_state_label": elv_bolt_state_label(bolt_state),
             "lock_cycles": lock_cycles,
         },
         "block32": {
-            "crc_ok": bool(dec32),
+            "crc_ok": dec32_crc_ok,
             "reset_counter": reset_counter,
             "dem_fault_mask_hex": dem_fault_mask_hex,
         },
@@ -1387,10 +1452,11 @@ def elv_spc_try_parse_dflash(
     raw: bytes | bytearray | memoryview,
     *,
     seed10: bytes | str | None = None,
+    known_plaintext: Mapping[int, bytes] | None = None,
 ) -> dict[str, Any] | None:
     """Best-effort NvM parser: returns decoded `_dflash_parsed` dict or `None` if `raw` lacks EEH NvM records."""
     try:
-        return elv_spc_parse_dflash(raw, seed10=seed10)
+        return elv_spc_parse_dflash(raw, seed10=seed10, known_plaintext=known_plaintext)
     except ValueError:
         return None
 
@@ -1399,6 +1465,7 @@ def elv_spc_analyze_dflash(
     raw: bytes | bytearray | memoryview,
     *,
     seed10: bytes | str | None = None,
+    known_plaintext: Mapping[int, bytes] | None = None,
 ) -> dict[str, Any]:
     """Describe a 64 KiB SPC560D ELV Data Flash dump block by block and decode EEH NvM records when present."""
     buf = bytes(raw)
@@ -1464,7 +1531,7 @@ def elv_spc_analyze_dflash(
 
     nvm_parsed: dict[str, Any] | None = None
     if eee_detected:
-        nvm_parsed = elv_spc_try_parse_dflash(buf, seed10=seed10)
+        nvm_parsed = elv_spc_try_parse_dflash(buf, seed10=seed10, known_plaintext=known_plaintext)
 
     out: dict[str, Any] = {
         "format": "spc560d_raw64k",
