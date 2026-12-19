@@ -838,19 +838,40 @@ class SessionLog:
             batch.append(("dropped", time.time(), time.monotonic() - self.started_mono, dropped))
         if not batch:
             return 0
-        lines = "".join(self._safe_format_item(it) for it in batch)
+        formatted = [self._safe_format_item(it) for it in batch]
+        lines = "".join(formatted)
         nbytes = len(lines.encode("utf-8", errors="replace"))
         try:
-            if (
-                self._can_bytes
-                and self._can_bytes + nbytes > CAN_ROTATE_BYTES
-                and time.monotonic() >= self._can_rotate_backoff_until
-            ):
-                self._rotate_can_file()
-            fh = self._open_can_file()
-            fh.write(lines)
-            fh.flush()
-            self._can_bytes += nbytes
+            if self._can_bytes + nbytes <= CAN_ROTATE_BYTES or time.monotonic() < self._can_rotate_backoff_until:
+                fh = self._open_can_file()
+                fh.write(lines)
+                fh.flush()
+                self._can_bytes += nbytes
+            else:
+                buf: list[str] = []
+                buf_bytes = 0
+                for line in formatted:
+                    line_bytes = len(line.encode("utf-8", errors="replace"))
+                    if (
+                        (self._can_bytes + buf_bytes) > 0
+                        and self._can_bytes + buf_bytes + line_bytes > CAN_ROTATE_BYTES
+                        and time.monotonic() >= self._can_rotate_backoff_until
+                    ):
+                        if buf:
+                            fh = self._open_can_file()
+                            fh.write("".join(buf))
+                            fh.flush()
+                            self._can_bytes += buf_bytes
+                            buf.clear()
+                            buf_bytes = 0
+                        self._rotate_can_file()
+                    buf.append(line)
+                    buf_bytes += line_bytes
+                if buf:
+                    fh = self._open_can_file()
+                    fh.write("".join(buf))
+                    fh.flush()
+                    self._can_bytes += buf_bytes
         except OSError:
             pass
         return len(batch)

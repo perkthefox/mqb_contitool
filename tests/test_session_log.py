@@ -347,6 +347,37 @@ def test_rotation_windows_lock_resilience_write_line_safety_and_live_process_pru
     assert not (sess_dir / "can_trace.3.jsonl").exists()
     assert (sess_dir / "session.1.log").is_file()
 
+
+def test_single_batch_burst_rotates_on_line_boundaries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Even if all queued frames arrive in a single batch while `_can_bytes == 0`, rotation must trigger cleanly."""
+    monkeypatch.setattr(session_log, "CAN_ROTATE_BYTES", 512)
+    monkeypatch.setattr(session_log, "CAN_MAX_SEGMENTS", 3)
+
+    with session_log.session_scope(mode="cli", command="burst", base_root=tmp_path) as sess:
+        assert sess is not None
+        # Enqueue an entire burst atomically while holding `_can_lock` so the writer drains it in one batch.
+        with sess._can_lock:
+            for i in range(40):
+                sess._can_q.append(
+                    ("frame", time.time(), 0.001 * i, "tx", "slcan", 0x710, False, bytes([i & 0xFF] * 8), None)
+                )
+            sess._can_flushed.clear()
+        sess.flush()
+        assert (sess.session_dir / "can_trace.jsonl").is_file()
+        assert (sess.session_dir / "can_trace.1.jsonl").is_file()
+        assert (sess.session_dir / "can_trace.2.jsonl").is_file()
+        assert not (sess.session_dir / "can_trace.3.jsonl").exists()
+        assert (sess.session_dir / "can_trace.jsonl").stat().st_size <= 512
+        assert (sess.session_dir / "can_trace.1.jsonl").stat().st_size <= 512
+
+
+def test_live_process_pruning_preserves_active_session_dir(tmp_path: Path) -> None:
+    with session_log.session_scope(mode="cli", command="prune", base_root=tmp_path) as sess:
+        assert sess is not None
+        sess_dir = sess.session_dir
+
     # Create 5 completed old sessions + 1 active session belonging to our live PID
     logs_dir = session_log.logs_root(tmp_path)
     base_t = time.time() - 1000
