@@ -65,7 +65,7 @@ def test_issue_118_bcm_via_gateway_wake_uses_send_frame_and_recovers() -> None:
                 self.gw_wake_frames.append(msg)
                 self.woken = True
                 return
-            if msg.arbitration_id in (0x17F00010, 0x3C0):
+            if msg.arbitration_id in (0x1B000010, 0x17F00010, 0x3C0):
                 self.komfort_wake_ids.append(msg.arbitration_id)
                 return
             if msg.arbitration_id == BCM_UDS_TX_ID and not self.woken:
@@ -83,6 +83,7 @@ def test_issue_118_bcm_via_gateway_wake_uses_send_frame_and_recovers() -> None:
     assert wake_msg.arbitration_id == 0x710
     assert wake_msg.is_extended_id is False
     assert bytes(wake_msg.data) == b"\x02\x10\x03\xaa\xaa\xaa\xaa\xaa"
+    assert 0x1B000010 in bus.komfort_wake_ids
     assert 0x17F00010 in bus.komfort_wake_ids
     assert 0x3C0 in bus.komfort_wake_ids
 
@@ -1473,6 +1474,173 @@ def test_virgin_bcm_5q0937084aa_0112_read_keys_handles_wfs_8001_nrc35_cleanly(tm
     assert w_res["gfa_written"] is True
     assert vbus.ika == target_ika
     assert vbus.gfa == target_gfa
+
+
+# ────────────────────────────── #399 / #387 / #379 / #380 / #382: BCM ReadySleep (NMH >= 2) Dcm deadlock ──────────────────────────────
+
+
+def test_issue_399_bcm_read_all_never_deadlocks_dcm_in_readysleep_and_write_keys_recovers(tmp_path: Path) -> None:
+    """#399/#387/#379/#380/#382: MPC5607B BCM firmware gates FUN_000C24B6() on Vector NMH < 2 (FUN_000BC35A).
+
+    When KL15 is OFF on a bench (NMH ReadySleep == 2), polling async DIDs 0x02E0 / 0x02F9 leaves Dcm
+    permanently stuck in E_PENDING (7F xx 78), breaking NvM, DTCs, and every subsequent operation.
+    Verify:
+      1. Passive `can_bcm_read_all` / `can_bcm_status` never sends `22 02E0` or `22 02F9` and completes cleanly.
+      2. `can_bcm_write_keys` on Virgin BCM with KL15 OFF (both direct Komfort CAN via `0x3C0` and
+         `via_gateway=True` via `22 1992`) sends a pre-write `11 01` HardReset to enter active NMH (`0`)
+         and writes both `2E 00BE` + `2E 00BD` without deadlocking Dcm.
+      3. `_request_bcm_cp_challenge` sends `0x1B000010` on direct Komfort CAN timeout and raises a clear
+         bilingual KL15 / Vector NMH error if `22 02F9` remains stuck.
+    """
+    from contitool.can.bcm import BCM_KOMFORT_WAKE_FRAMES, BCM_STATUS_DIDS
+    from contitool.core.bcm import BCM_CONTINENTAL_VIRGIN_IKA
+
+    assert 0x02E0 not in BCM_STATUS_DIDS
+    assert 0x02F9 not in BCM_STATUS_DIDS
+    assert any(arb_id == 0x1B000010 for arb_id, _ in BCM_KOMFORT_WAKE_FRAMES)
+
+    class ReadySleepDeadlockBcmBus(FakeBcmBus):
+        """Models real MPC5607B BCM firmware: Dcm deadlocks on 22 02E0 / 22 02F9 while nmh_state >= 2."""
+
+        def __init__(self, *, kl15_on: bool = False, emit_3c0: bool = False) -> None:
+            super().__init__(
+                profile_id="dd_0273",
+                ika=BCM_CONTINENTAL_VIRGIN_IKA,
+                gfa=b"\xff" * 16,
+                freq_code=0x03,
+            )
+            self.ika_virgin = True
+            self.kl15_on = kl15_on
+            self.emit_3c0 = emit_3c0
+            self.nmh_state = 1 if kl15_on else 2  # 2 = ReadySleep (FUN_0007562E >= 2)
+            self.dcm_deadlocked = False
+            self.uds_history: list[bytes] = []
+            self.hard_resets_before_write = 0
+            self._saw_write = False
+            self.wake_ids: list[int] = []
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            if msg.arbitration_id in (0x1B000010, 0x17F00010, 0x3C0):
+                self.wake_ids.append(msg.arbitration_id)
+                if msg.arbitration_id == 0x1B000010 and self.nmh_state >= 3:
+                    # Vector NMH wakes PrepareBusSleep(3) / BusSleep(4) -> RepeatMessage(0)
+                    self.nmh_state = 0
+                    self.dcm_deadlocked = False
+                return
+            super().send(msg, timeout=timeout)
+
+        def _handle_uds(self, pdu: bytes) -> None:
+            self.uds_history.append(bytes(pdu))
+            if self.dcm_deadlocked:
+                # Real Dcm_MainFunction emits 7F <sid> 78 every 4990 ms and queues/ignores all requests!
+                self._enqueue_isotp(BCM_UDS_RX_ID, bytes([0x7F, pdu[0], 0x78]))
+                return
+            if pdu == b"\x22\x19\x92":
+                self._enqueue_isotp(
+                    BCM_UDS_RX_ID,
+                    b"\x62\x19\x92" + bytes([0x01 if self.kl15_on else 0x00]) + bytes(15),
+                )
+                return
+            if pdu in (b"\x22\x02\xe0", b"\x22\x02\xf9") and self.nmh_state >= 2:
+                self.dcm_deadlocked = True
+                self._enqueue_isotp(BCM_UDS_RX_ID, b"\x7f\x22\x78")
+                return
+            if pdu == b"\x11\x01":
+                if not self._saw_write:
+                    self.hard_resets_before_write += 1
+                # UDS 11 01 boots BCM into RepeatMessage (state 0 < 2) for 4.0 s!
+                self.nmh_state = 0
+                super()._handle_uds(pdu)
+                return
+            if pdu[:3] in (b"\x2e\x00\xbe", b"\x2e\x00\xbd"):
+                self._saw_write = True
+            super()._handle_uds(pdu)
+            # After passport 0x0600 on direct Komfort CAN, queue BCM's periodic 0x3C0 Klemmen_Status_01 frame
+            if self.emit_3c0 and pdu == b"\x22\x06\x00":
+                kl_byte = 0x03 if self.kl15_on else 0x00
+                self.rx_queue.append(
+                    can.Message(arbitration_id=0x3C0, data=bytes([0x66, 0x00, kl_byte, 0x00]), is_extended_id=False)
+                )
+
+    # 1. Passive `can_bcm_read_all` in ReadySleep (KL15 OFF) completes cleanly and never deadlocks Dcm
+    bus_read = ReadySleepDeadlockBcmBus(kl15_on=False, emit_3c0=True)
+    res_read = can_bcm_read_all("fake", interface="slcan", bus=bus_read, out_root=tmp_path)
+    assert bus_read.dcm_deadlocked is False
+    assert b"\x22\x02\xe0" not in bus_read.uds_history
+    assert b"\x22\x02\xf9" not in bus_read.uds_history
+    assert res_read["passport"]["part_number"]
+    assert res_read["status"]["ika_virgin"] is True
+    assert not res_read.get("dtc_error")
+    assert isinstance(res_read.get("dtcs"), list)
+
+    # 2. Direct Komfort CAN: Virgin BCM in ReadySleep (0x3C0 KL15=0) triggers 1 pre-write 11 01 and writes IKA + GFA!
+    target_ika = bytes.fromhex("aabbccddeeff00112233445566778899")
+    target_gfa = bytes.fromhex("c156cc32d507de22fa23e0b667ab9336")
+    w_direct = can_bcm_write_keys(
+        "fake",
+        current_ika=BCM_CONTINENTAL_VIRGIN_IKA,
+        new_ika=target_ika,
+        new_gfa=target_gfa,
+        interface="slcan",
+        bus=bus_read,
+        out_root=tmp_path,
+    )
+    assert w_direct["ika_written"] is True
+    assert w_direct["gfa_written"] is True
+    assert bus_read.hard_resets_before_write == 1
+    assert bus_read.dcm_deadlocked is False
+    assert bus_read.ika == target_ika
+    assert bus_read.gfa == target_gfa
+
+    # 3. Via J533 Gateway: Virgin BCM with KL15 OFF (22 1992 bit 0 == 0) triggers 1 pre-write 11 01 and succeeds!
+    bus_gw = ReadySleepDeadlockBcmBus(kl15_on=False, emit_3c0=False)
+    w_gw = can_bcm_write_keys(
+        "fake",
+        current_ika=BCM_CONTINENTAL_VIRGIN_IKA,
+        new_ika=target_ika,
+        new_gfa=target_gfa,
+        interface="slcan",
+        via_gateway=True,
+        bus=bus_gw,
+        out_root=tmp_path,
+    )
+    assert w_gw["ika_written"] is True
+    assert w_gw["gfa_written"] is True
+    assert bus_gw.hard_resets_before_write == 1
+    assert bus_gw.dcm_deadlocked is False
+
+    # 4. With KL15 ON, ZERO pre-write 11 01 reset is sent (no unnecessary disruption on normal bench/car)
+    bus_kl15 = ReadySleepDeadlockBcmBus(kl15_on=True, emit_3c0=True)
+    w_kl15 = can_bcm_write_keys(
+        "fake",
+        current_ika=BCM_CONTINENTAL_VIRGIN_IKA,
+        new_ika=target_ika,
+        new_gfa=target_gfa,
+        interface="slcan",
+        bus=bus_kl15,
+        out_root=tmp_path,
+    )
+    assert w_kl15["ika_written"] is True
+    assert bus_kl15.hard_resets_before_write == 0
+
+    # 5. `_request_bcm_cp_challenge` wakes PrepareBusSleep(3) via 0x1B000010 on timeout, and raises clear KL15 error if still stuck
+    bus_sleep = ReadySleepDeadlockBcmBus(kl15_on=False)
+    bus_sleep.nmh_state = 3  # PrepareBusSleep -> first 22 02F9 hangs until 0x1B000010 wakes NMH -> state 0
+    with BcmCanLink("fake", interface="slcan", bus=bus_sleep) as link:
+        ch = _request_bcm_cp_challenge(link, timeout=0.05)
+    assert ch.startswith(b"\x62\x02\xf9")
+    assert 0x1B000010 in bus_sleep.wake_ids
+
+    for lang, token in (("en", "KL15"), ("ru", "KL15")):
+        set_lang(lang)
+        bus_stuck = ReadySleepDeadlockBcmBus(kl15_on=False)
+        bus_stuck.nmh_state = 2  # stays trapped in ReadySleep even after 0x1B000010
+        with BcmCanLink("fake", interface="slcan", bus=bus_stuck) as link:
+            with pytest.raises(RuntimeError) as exc_info:
+                _request_bcm_cp_challenge(link, timeout=0.05)
+        assert token in str(exc_info.value)
+        assert "02F9" in str(exc_info.value)
+
 
 
 

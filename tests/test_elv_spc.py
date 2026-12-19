@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import struct
+import time
 
 import pytest
 
@@ -687,6 +688,10 @@ def test_gui_restore_dialog_and_open_folder_handle_spc560d_safely(tmp_path: Path
         assert win.elv_screen._dflash_parsed is None
         assert win.elv_screen.part_number == "3Q0905861C"
     finally:
+        end_wait = time.monotonic() + 3.0
+        while win.runner.is_busy and time.monotonic() < end_wait:
+            app.processEvents()
+            time.sleep(0.01)
         win.close()
         app.processEvents()
 
@@ -780,6 +785,10 @@ def test_gui_bench_connect_routes_spc560d_and_falls_back_to_status(
         assert win.elv_screen.is_open
         assert win.elv_screen.part_number == "2Q0905861B"
     finally:
+        end_wait = time.monotonic() + 3.0
+        while win.runner.is_busy and time.monotonic() < end_wait:
+            app.processEvents()
+            time.sleep(0.01)
         win.close()
         app.processEvents()
 
@@ -980,6 +989,10 @@ def test_elv_detect_profile_and_elv_screen_spc560d_ux() -> None:
         assert win.elv_screen.btn_read_df.isEnabled() is True
         assert win.elv_screen.btn_read_df_spc.isEnabled() is True
     finally:
+        end_wait = time.monotonic() + 3.0
+        while win.runner.is_busy and time.monotonic() < end_wait:
+            app.processEvents()
+            time.sleep(0.01)
         win.close()
         app.processEvents()
         set_lang("ru")
@@ -1440,6 +1453,10 @@ def test_spc560d_cli_and_gui_keys_display_and_offline_patch(
         assert sync_dlg.ed_elv_cs.text() == "102132435465768798A9BACBDCEDFE0F"
         sync_dlg.close()
     finally:
+        end_wait = time.monotonic() + 3.0
+        while win.runner.is_busy and time.monotonic() < end_wait:
+            app.processEvents()
+            time.sleep(0.01)
         win.close()
         app.processEvents()
 
@@ -1650,6 +1667,10 @@ def test_spc560d_b2000_block33_decode_offline_repair_can_10_4f_cli_and_gui(
         assert win.elv_screen._dflash_parsed["block33"]["b2000_latched"] is False
         assert win.elv_screen.current_k5_hex == "102132435465768798A9BACBDCEDFE0F"
     finally:
+        end_wait = time.monotonic() + 3.0
+        while win.runner.is_busy and time.monotonic() < end_wait:
+            app.processEvents()
+            time.sleep(0.01)
         win.close()
         app.processEvents()
 
@@ -1800,6 +1821,10 @@ def test_spc560d_3q0905861b_file_identity_16k_shadow_flash_and_sealed_ram_diagno
         app.processEvents()
         assert win.elv_screen.current_k5_hex == "102132435465768798A9BACBDCEDFE0F"
     finally:
+        end_wait = time.monotonic() + 3.0
+        while win.runner.is_busy and time.monotonic() < end_wait:
+            app.processEvents()
+            time.sleep(0.01)
         win.close()
         app.processEvents()
 
@@ -1910,10 +1935,12 @@ def test_spc560d_sw0020_3q0905861b_early_boot_ram_k5_recovery_and_virginize(tmp_
     assert vir_seq["ok"] is True
     assert vir_seq["post_status"]["mode"] == 0x01
     assert vir_seq["virgin_k5_hex"] == true_k5_hex
-    assert seq_bus.reset_count == 2
+    # Full aligned Block 3 RAM staging capture runs first (3 aligned resets: offsets 0x10/0x18/0x20 -> 24 B + CRC-32)
+    assert seq_bus.reset_count == 3
     bkp_rep = json.loads((tmp_path / "sw0020_seq_bkp" / "elv_spc_backup_report.json").read_text(encoding="utf-8"))
-    assert bkp_rep["ram_recovery_diag"]["crc_trailer_verified"] is True
-    assert bkp_rep["ram_recovery_diag"]["verify_02f9_mismatch"] is False
+    assert bkp_rep["ram_captured_blocks"] == [3]
+    assert bkp_rep["ram_block_capture_diag"]["blocks_recovered"]["3"]["verified_data_id"] == 8
+    assert bkp_rep["ram_recovery"]["source"] == "ram_boot_window_1102"
 
     # 2. Wall-clock streaming test (`0xFF * 11` Block 3 padding, composition wrapper without `rx_queue`
     #    so `_is_in_memory_bus` is False): Block 3 plaintext is ONLY present 13..18.5 ms after `11 02`
@@ -2402,6 +2429,10 @@ def test_spc560d_locked_encrypted_blocks_ram_staging_capture(tmp_path: Path) -> 
         assert parsed_true["block04"]["idp_hex"] in texts
         assert parsed_true["block04"]["idac_hex"] in texts
     finally:
+        end_wait = time.monotonic() + 3.0
+        while win.runner.is_busy and time.monotonic() < end_wait:
+            app.processEvents()
+            time.sleep(0.01)
         win.close()
         app.processEvents()
 
@@ -2649,6 +2680,243 @@ def test_spc560d_ram_staging_collision_cipher_trailer_and_shifted_slot_auto_loca
     assert vir["ok"] is True
     assert vir["post_status"]["mode"] == 0x01
     assert vir["virgin_k5_hex"] == parsed_true["block34"]["slot_a_hex"]
+
+
+def test_spc560d_3q0b_36_46_virginize_and_idp_via_ram_staging_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`3Q0905861B` (36/46 CRCs, Block 0+2+3+4 encrypted with custom seed10) virginizes & reads IDp via RAM staging capture."""
+    import contitool.can.elv as can_elv_mod
+    from contitool.can.elv import can_elv_read_idp, can_elv_virginize
+
+    custom_seed = bytes.fromhex("718293A4B5C6D7E8F90A")
+    raw_true = _make_spc560d_full_nvm_64k(
+        part_number="3Q0905861B",
+        hw_part_number="3Q0905861B",
+        hw_version="H05",
+        sw_version="0021",
+        block0_unencrypted=False,
+    )
+    parsed_true = elv_parse_dflash(raw_true, seed10=ELV_SPC_DEFAULT_SEED10)
+    pt_by_did = {
+        int(r["data_id"]): bytes.fromhex(str(r["data_hex"]))
+        for r in parsed_true["records"]
+        if r.get("present")
+    }
+    # Encrypt all 10 AES records (Block 0 = 1 copy, Blocks 2/3/4 = 3 copies each -> 36/46 valid CRCs)
+    locked_dids = [1, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    raw_locked = elv_spc_update_dflash_records(
+        raw_true,
+        {did: pt_by_did[did] for did in locked_dids},
+        seed10=custom_seed,
+    )
+    parsed_locked = elv_parse_dflash(raw_locked)
+    assert parsed_locked["crc_valid_count"] == 36
+    assert parsed_locked["crc_total_count"] == 46
+
+    def _slot_from(did: int) -> bytes:
+        rec_l = next(r for r in parsed_locked["records"] if r["data_id"] == did)
+        rec_t = next(r for r in parsed_true["records"] if r["data_id"] == did)
+        roff = int(str(rec_l["raw64k_offset_hex"]), 16)
+        vlen = int(rec_l["vlen"])
+        on_flash = raw_locked[roff + 8 : roff + 8 + vlen]
+        pt = bytes.fromhex(str(rec_t["data_hex"]))
+        return (pt + on_flash[len(pt) :]).ljust(0x68, b"\xff")
+
+    stage_slots = [_slot_from(did) for did in (5, 8, 11)]
+    resting = _slot_from(46)
+
+    class _StagingOnlySpcBus(_FakeSpcElvBus):
+        def __init__(self) -> None:
+            super().__init__(raw_locked, seed10=custom_seed)
+            self.stage_queue: list[bytes] = []
+            orig_uds = self._inner._handle_uds
+
+            def _hook_uds(req: bytes) -> None:
+                orig_uds(req)
+                if len(req) >= 2 and req[0] == 0x11 and req[1] == 0x02:
+                    self.boot_window_reads_left = 0
+                    self.stage_queue = list(stage_slots)
+
+            self._inner._handle_uds = _hook_uds  # type: ignore[method-assign]
+
+        def _current_eeh_scratch_1a59(self) -> bytes:
+            if self.stage_queue:
+                return self.stage_queue.pop(0)
+            return resting
+
+    # Force legacy _try_recover_block34_from_ram to fail so only RAM staging-slot capture can succeed.
+    monkeypatch.setattr(
+        can_elv_mod,
+        "_try_recover_block34_from_ram",
+        lambda *_a, **_k: (None, None, {"eligible": True, "recovered": False}),
+    )
+
+    bus_idp = _StagingOnlySpcBus()
+    res_idp = can_elv_read_idp("FAKE0", bus=bus_idp, reporter=NULL_REPORTER)
+    assert res_idp["ok"] is True
+    assert res_idp["source"] == "ram_staging_capture"
+    assert res_idp["idp_hex"] == parsed_true["block04"]["idp_hex"]
+    assert res_idp["mutated"] is False
+
+    bus_vir = _StagingOnlySpcBus()
+    bkp_dir = tmp_path / "vir_3q0b"
+    res_vir = can_elv_virginize("FAKE0", backup_dir=bkp_dir, bus=bus_vir, reporter=NULL_REPORTER)
+    assert res_vir["ok"] is True
+    assert res_vir["post_status"]["mode"] == 0x01
+    assert res_vir["virgin_k5_hex"] == parsed_true["block34"]["slot_a_hex"]
+    rep = json.loads((bkp_dir / "elv_spc_backup_report.json").read_text(encoding="utf-8"))
+    assert rep["ram_block_capture_diag"]["blocks_recovered"].get("3") is not None
+    assert rep["ram_captured_blocks"] == [3]
+
+
+def test_spc560d_gui_virginize_reuses_ram_recovered_k5_and_preserves_drafts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GUI ElvScreen preserves RAM-recovered K_5 across tabs and passes it to virginize/adapt/reset_idac even when _ed_cur_k5 is blank."""
+    import os
+    import time
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    import contitool.gui.screens.elv as elv_mod
+    from contitool.can.elv import can_elv_read_dflash_spc
+    from contitool.gui.app import create_window
+
+    custom_seed = bytes.fromhex("5A6B7C8D9EAFB0C1D2E3")
+    raw_true = _make_spc560d_full_nvm_64k(
+        part_number="3Q0905861B",
+        hw_part_number="3Q0905861B",
+        hw_version="H05",
+        sw_version="0021",
+        block0_unencrypted=False,
+    )
+    parsed_true = elv_parse_dflash(raw_true, seed10=ELV_SPC_DEFAULT_SEED10)
+    true_k5 = parsed_true["block34"]["slot_a_hex"]
+    pt_by_did = {
+        int(r["data_id"]): bytes.fromhex(str(r["data_hex"]))
+        for r in parsed_true["records"]
+        if r.get("present")
+    }
+    raw_locked = elv_spc_update_dflash_records(
+        raw_true,
+        {did: pt_by_did[did] for did in (1, 5, 6, 7, 8, 9, 10, 11, 12, 13)},
+        seed10=custom_seed,
+    )
+    parsed_locked = elv_parse_dflash(raw_locked)
+
+    def _slot_from(did: int) -> bytes:
+        rec_l = next(r for r in parsed_locked["records"] if r["data_id"] == did)
+        rec_t = next(r for r in parsed_true["records"] if r["data_id"] == did)
+        roff = int(str(rec_l["raw64k_offset_hex"]), 16)
+        vlen = int(rec_l["vlen"])
+        on_flash = raw_locked[roff + 8 : roff + 8 + vlen]
+        pt = bytes.fromhex(str(rec_t["data_hex"]))
+        return (pt + on_flash[len(pt) :]).ljust(0x68, b"\xff")
+
+    stage_slots = [_slot_from(did) for did in (5, 8, 11)]
+    resting = _slot_from(46)
+
+    class _Bus(_FakeSpcElvBus):
+        def __init__(self) -> None:
+            super().__init__(raw_locked, seed10=custom_seed)
+            self.stage_queue: list[bytes] = []
+            orig_uds = self._inner._handle_uds
+
+            def _hook(req: bytes) -> None:
+                orig_uds(req)
+                if len(req) >= 2 and req[0] == 0x11 and req[1] == 0x02:
+                    self.boot_window_reads_left = 0
+                    self.stage_queue = list(stage_slots)
+
+            self._inner._handle_uds = _hook  # type: ignore[method-assign]
+
+        def _current_eeh_scratch_1a59(self) -> bytes:
+            return self.stage_queue.pop(0) if self.stage_queue else resting
+
+    rd = can_elv_read_dflash_spc("FAKE0", out_dir=tmp_path / "rd", bus=_Bus(), reporter=NULL_REPORTER)
+    assert rd["dflash_parsed"]["block34"]["slot_a_hex"] == true_k5
+    assert rd["verify_02f9"]["match"] is True
+
+    app, win = create_window()
+    try:
+        scr = win.elv_screen
+        # Open status-only first and navigate to "adapt" tab so _ed_cur_k5 is mounted and empty.
+        scr.open_from_read_result({"passport": rd["passport"], "status": rd["status"]})
+        scr.select("adapt")
+        app.processEvents()
+        assert scr._ed_cur_k5 is not None and scr._ed_cur_k5.text() == ""
+
+        # Completing a DFLASH read while on the "adapt" tab must populate _draft_cur_k5 and _ed_cur_k5.
+        scr.open_from_read_result(rd)
+        app.processEvents()
+        assert scr.current_k5_hex == true_k5
+        assert scr._draft_cur_k5 == true_k5
+        assert scr._ed_cur_k5 is not None and scr._ed_cur_k5.text() == true_k5
+
+        # Even if user clears _ed_cur_k5 ("Auto"), action_can_virginize & action_can_reset_idac reuse current_k5_hex!
+        scr._ed_cur_k5.setText("")
+        app.processEvents()
+        assert scr._draft_cur_k5 == ""
+
+        seen_vir_k5: list[str | None] = []
+        seen_idac_k5: list[str | None] = []
+        new_vir_k5 = "AB" * 16
+        scr._create_session_dir = lambda *_a, **_k: tmp_path  # type: ignore[method-assign]
+        monkeypatch.setattr(elv_mod, "ensure_ready", lambda *_a: True)
+        monkeypatch.setattr(elv_mod, "run_dialog", lambda *_a: True)
+
+        def _fake_reset_idac(_port: str, **kw: object) -> dict[str, object]:
+            seen_idac_k5.append(kw.get("current_k5"))  # type: ignore[arg-type]
+            return {"ok": True, "post_status": {"mode": 2, "idac_locked": False}}
+
+        def _fake_vir(_port: str, **kw: object) -> dict[str, object]:
+            seen_vir_k5.append(kw.get("current_k5"))  # type: ignore[arg-type]
+            return {"ok": True, "virgin_k5_hex": new_vir_k5, "post_status": {"mode": 1}}
+
+        monkeypatch.setattr(elv_mod, "can_elv_reset_idac", _fake_reset_idac)
+        monkeypatch.setattr(elv_mod, "can_elv_virginize", _fake_vir)
+
+        scr.action_can_reset_idac()
+        deadline = time.monotonic() + 5.0
+        while win.runner.is_busy and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        assert seen_idac_k5 == [true_k5]
+
+        # Test _apply_cluster_material_to_form on "adapt" tab does not get wiped by _sync_drafts()
+        scr._cluster_material = {
+            "vin": "TMBJJ7NE0J0123456",
+            "power_class": 0x6F,
+            "slot_a_hex": "CD" * 16,
+            "slot_a_crc_ok": True,
+        }
+        scr._apply_cluster_material_to_form()
+        app.processEvents()
+        assert scr._ed_vin is not None and scr._ed_vin.text() == "TMBJJ7NE0J0123456"
+        assert scr._ed_new_k5 is not None and scr._ed_new_k5.text() == "CD" * 16
+        # And _parse_adapt_form still falls back to current_k5_hex when _ed_cur_k5 is blank!
+        assert scr._ed_cur_k5 is not None and scr._ed_cur_k5.text() == true_k5
+        scr._ed_cur_k5.setText("")
+        app.processEvents()
+        parsed_form = scr._parse_adapt_form(require_idac_check=False)
+        assert parsed_form[5] == true_k5
+
+        scr.action_can_virginize()
+        deadline = time.monotonic() + 5.0
+        while win.runner.is_busy and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        assert seen_vir_k5 == [true_k5]
+        # Post-virginize _draft_cur_k5 and _ed_cur_k5 must reflect virgin_k5_hex (not wiped back to "")!
+        assert scr._draft_cur_k5 == new_vir_k5
+        assert scr._ed_cur_k5 is not None and scr._ed_cur_k5.text() == new_vir_k5
+    finally:
+        end_wait = time.monotonic() + 3.0
+        while win.runner.is_busy and time.monotonic() < end_wait:
+            app.processEvents()
+            time.sleep(0.01)
+        win.close()
+
 
 
 

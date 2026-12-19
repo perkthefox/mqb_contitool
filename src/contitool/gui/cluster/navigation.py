@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 
 FPKE_GROUPS = (
-    ("analysis", ("secrets", "cp", "keys", "transfer")),
+    ("analysis", ("secrets", "cp", "keys", "transfer", "dataset")),
     ("can", ("read", "can_ctrl", "boot", "extra")),
 )
 
@@ -40,6 +40,7 @@ def nav_title(key: str) -> str:
         "cp": tr("common.component_protection"),
         "keys": tr("ui.cluster.navigation.keys_odometer"),
         "transfer": tr("ui.cluster.navigation.donor_transfer"),
+        "dataset": tr("ui.cluster.navigation.vehicle_tank_dataset"),
         "read": tr("ui.cluster.navigation.memory_read"),
         "can_ctrl": tr("common.can_control"),
         "boot": tr("common.engineering_bootloader"),
@@ -246,11 +247,34 @@ def update_navigation(screen: FpkeScreen, *, active_link: Any) -> None:
             tr("ui.cluster.navigation.donor") if screen.transfer.donor_passport is not None else "",
             "info" if screen.transfer.donor_passport is not None else "muted",
         )
+        if "dataset" in screen.nav_rows and not screen._is_kombi_mode():
+            ds_pill_txt, ds_pill_tone = "—", "muted"
+            df_cur = screen.document.working_dflash_bytes
+            if df_cur is not None:
+                with contextlib.suppress(Exception):
+                    from contitool.core.fpke_dataset import analyze_fpke_dataset
+
+                    ds_info = analyze_fpke_dataset(df_cur, screen.document.cflash_bytes)
+                    if ds_info.get("supported"):
+                        act_k = ds_info.get("active_tank_slot")
+                        act_slot = next(
+                            (s for s in (ds_info.get("slots") or []) if s.get("slot") == act_k),
+                            None,
+                        )
+                        if act_slot and act_slot.get("populated"):
+                            ds_pill_txt = f"{act_slot['max_volume_l']:.0f} L"
+                            ds_pill_tone = "ok" if ds_info.get("car_id_valid") else "warn"
+                        elif ds_info.get("carline_row") is not None:
+                            ds_pill_txt = f"0x{ds_info['carline_row']:02X}"
+                            ds_pill_tone = "ok" if ds_info.get("car_id_valid") else "warn"
+            set_pill(screen.nav_rows["dataset"].pill, ds_pill_txt, ds_pill_tone)
     else:
         set_pill(screen.nav_rows["secrets"].pill, "—", "muted")
         set_pill(screen.nav_rows["cp"].pill, "—", "muted")
         set_pill(screen.nav_rows["keys"].pill, "—", "muted")
         set_pill(screen.nav_rows["transfer"].pill, "", "muted")
+        if "dataset" in screen.nav_rows:
+            set_pill(screen.nav_rows["dataset"].pill, "—", "muted")
 
     has_fd11 = bool(
         screen.document.dflash_info

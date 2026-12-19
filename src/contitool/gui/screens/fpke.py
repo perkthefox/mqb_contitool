@@ -54,6 +54,7 @@ from contitool.gui.cluster.navigation import (
 )
 from contitool.gui.cluster.navigation import nav_title as _fpke_nav_title
 from contitool.gui.cluster.pages.boot import build_boot_page
+from contitool.gui.cluster.pages.dataset import build_dataset_page
 from contitool.gui.cluster.pages.extra import build_extra_page
 from contitool.gui.cluster.pages.identity import build_identity_page
 from contitool.gui.cluster.pages.memory import add_write_section, build_read_page
@@ -620,6 +621,8 @@ class FpkeScreen(UnitScreen):
             build_keys_page(self, lay)
         elif self._key == "transfer":
             build_transfer_page(self, lay)
+        elif self._key == "dataset":
+            build_dataset_page(self, lay)
         elif self._key == "extra":
             self._build_extra_page(lay)
         elif self._key == "boot":

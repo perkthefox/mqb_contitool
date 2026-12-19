@@ -1656,6 +1656,75 @@ def cmd_fpke(args: argparse.Namespace) -> int:
         )
         return 0
 
+    if action == "dataset-inspect":
+        if not args.dflash:
+            raise ValueError(tr("cli.main.fpke_dataset_requires_dflash"))
+        from contitool.core.fpke_dataset import (
+            analyze_fpke_dataset,
+            format_fpke_dataset_report,
+            list_fpke_dataset_presets,
+        )
+
+        in_df = clean_user_path(args.dflash).read_bytes()
+        cf_opt = clean_user_path(args.cflash).read_bytes() if args.cflash else None
+        ds_info = analyze_fpke_dataset(in_df, cf_opt)
+        if getattr(args, "json_out", False):
+            import json
+
+            # Convert non-JSON-serializable tuples cleanly via json.dumps
+            serializable = {
+                k: v for k, v in ds_info.items() if k not in ("layout", "rom_table")
+            }
+            serializable["presets"] = list_fpke_dataset_presets()
+            print(json.dumps(serializable, ensure_ascii=False, indent=2))
+        else:
+            print(format_fpke_dataset_report(ds_info))
+        return 0
+
+    if action == "dataset-edit":
+        if not args.dflash or not args.output:
+            raise ValueError(tr("cli.main.fpke_dataset_edit_requires_dflash_output"))
+        from contitool.core.fpke_dataset import (
+            apply_fpke_dataset_edits,
+            load_fpke_dataset_preset,
+            load_fpke_dataset_source,
+        )
+
+        in_df = clean_user_path(args.dflash).read_bytes()
+        cf_opt = clean_user_path(args.cflash).read_bytes() if args.cflash else None
+        donor_bundle = None
+        if getattr(args, "dataset_preset", None):
+            donor_bundle = load_fpke_dataset_preset(str(args.dataset_preset))
+        elif getattr(args, "dataset_donor", None):
+            donor_bundle = load_fpke_dataset_source(clean_user_path(args.dataset_donor), cflash=cf_opt)
+
+        out_df, rep_ds = apply_fpke_dataset_edits(
+            in_df,
+            cflash=cf_opt,
+            carline_row=getattr(args, "carline", None),
+            body_col=getattr(args, "body_col", None),
+            active_tank_slot=getattr(args, "tank_slot", None),
+            donor=donor_bundle,
+            import_family=not getattr(args, "no_import_family", False),
+            import_tanks=not getattr(args, "no_import_tanks", False),
+            import_extra_params=bool(getattr(args, "import_extra", False)),
+            auto_fix_coding=True,
+        )
+        out_p = clean_user_path(args.output)
+        atomic_write(out_p, out_df)
+        eel_str = ", ".join(f"0x{eid:02X}" for eid in rep_ds["changed_eel_ids"]) or "none"
+        print(
+            tr(
+                "cli.main.fpke_dataset_saved",
+                out_p=out_p,
+                carline=rep_ds["after"].get("carline_label", "—"),
+                body=rep_ds["after"].get("body_label", "—"),
+                slot=rep_ds["after"].get("active_tank_slot"),
+                eel_ids=eel_str,
+            )
+        )
+        return 0
+
     via_gw = bool(getattr(args, "via_gateway", False))
     allowed_ifaces = (*FPKE_NATIVE_INTERFACES, "dpdu")
     if args.interface not in allowed_ifaces:
@@ -3884,6 +3953,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "compare-immo",
             "plan-transfer",
             "calc-sync",
+            "dataset-inspect",
+            "dataset-edit",
         ),
         help=tr("cli.main.action_check_inspect_read_write_dflash_export"),
     )
@@ -3931,6 +4002,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=tr("cli.main.allow_unverified_installed_d_pdu_driver_version"),
     )
+    p_fpke.add_argument("--dataset-preset", help=tr("cli.main.fpke_dataset_preset_help"))
+    p_fpke.add_argument("--dataset-donor", help=tr("cli.main.fpke_dataset_donor_help"))
+    p_fpke.add_argument("--carline", type=lambda x: int(x, 0), help=tr("cli.main.fpke_dataset_carline_help"))
+    p_fpke.add_argument("--body-col", type=lambda x: int(x, 0), help=tr("cli.main.fpke_dataset_body_col_help"))
+    p_fpke.add_argument("--tank-slot", type=int, help=tr("cli.main.fpke_dataset_tank_slot_help"))
+    p_fpke.add_argument("--no-import-family", action="store_true", help=tr("cli.main.fpke_dataset_no_import_family_help"))
+    p_fpke.add_argument("--no-import-tanks", action="store_true", help=tr("cli.main.fpke_dataset_no_import_tanks_help"))
+    p_fpke.add_argument("--import-extra", action="store_true", help=tr("cli.main.fpke_dataset_import_extra_help"))
     _add_sync_calc_args(p_fpke)
     p_fpke.set_defaults(func=cmd_fpke)
 

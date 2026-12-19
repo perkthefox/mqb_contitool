@@ -29,6 +29,7 @@ _NAV_SYMBOLS = {
     "eng": "wave",
     "swap": "grid",
     "zdc": "tune",
+    "dataset": "tune",
     "dtc": "alert",
     "boot": "chip",
     "hw": "gateway",

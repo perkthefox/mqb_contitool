@@ -4645,7 +4645,60 @@ def summarize_fpke_dflash_changes(
         )
         short_tags.append("B2000 / DTC")
 
-    covered_ids = {0x68, 0x69, 0x66, 0x67, 0x60, 0x35, 0x6B, 0x6D, 0x30, *range(0x46, 0x5F)}
+    dataset_covered_ids: set[int] = set()
+    with contextlib.suppress(Exception):
+        from contitool.core.fpke_dataset import (
+            FPKE_DATASET_EXTRA_EEL_IDS,
+            analyze_fpke_dataset,
+        )
+
+        ds1 = analyze_fpke_dataset(norm_before, cflash)
+        ds2 = analyze_fpke_dataset(norm_after, cflash)
+        if ds1.get("supported") and ds2.get("supported"):
+            if 0x3B in updates or ds1.get("carline_row") != ds2.get("carline_row"):
+                dataset_covered_ids.add(0x3B)
+                lines.append(
+                    tr(
+                        "core.fpke_dataset.summary_carline_changed",
+                        before=ds1.get("carline_label", "—"),
+                        after=ds2.get("carline_label", "—"),
+                    )
+                )
+                short_tags.append(tr("core.fpke_dataset.tag_carline"))
+            if ds1.get("body_col") != ds2.get("body_col") or ds1.get("active_tank_slot") != ds2.get("active_tank_slot"):
+                lines.append(
+                    tr(
+                        "core.fpke_dataset.summary_body_slot_changed",
+                        body_after=ds2.get("body_label", "—"),
+                        slot_after=ds2.get("active_tank_slot"),
+                    )
+                )
+            tank_pairs = ds2["layout"]["tank_pairs"]
+            changed_slots: list[str] = []
+            for k, (e_id, o_id) in enumerate(tank_pairs):
+                if e_id in updates or o_id in updates:
+                    dataset_covered_ids.add(e_id)
+                    dataset_covered_ids.add(o_id)
+                    changed_slots.append(str(k))
+            if changed_slots:
+                lines.append(
+                    tr("core.fpke_dataset.summary_tanks_changed", slots=", ".join(changed_slots))
+                )
+                short_tags.append(
+                    tr("core.fpke_dataset.tag_tanks", slots=",".join(changed_slots[:4]))
+                )
+            changed_extra = [eid for eid in FPKE_DATASET_EXTRA_EEL_IDS if eid in updates]
+            if changed_extra:
+                dataset_covered_ids.update(changed_extra)
+                lines.append(
+                    tr(
+                        "core.fpke_dataset.summary_extra_changed",
+                        records=", ".join(f"0x{eid:02X}" for eid in changed_extra),
+                    )
+                )
+                short_tags.append(tr("core.fpke_dataset.tag_dataset_params"))
+
+    covered_ids = {0x68, 0x69, 0x66, 0x67, 0x60, 0x35, 0x6B, 0x6D, 0x30, *range(0x46, 0x5F), *dataset_covered_ids}
     extra_ids = [f"0x{i:02X}" for i in sorted(updates) if i not in covered_ids]
     if extra_ids or not lines:
         if extra_ids:

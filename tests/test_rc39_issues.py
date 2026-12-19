@@ -651,7 +651,7 @@ def test_bcm_virgin_ika_cryptographic_personalization_00be_then_00bd(tmp_path: P
     assert res_fallback["ika_written"] is True
     assert res_fallback["gfa_written"] is True
     assert res_fallback["used_current_ika_hex"] == BCM_CONTINENTAL_VIRGIN_IKA.hex()
-    assert bus_0112.challenges_requested == 4  # 1st 00BE (7F 2E 31) + 2nd 00BE (6E 00 BE) + 3rd 00BD (6E 00 BD) + status_after 02F9
+    assert bus_0112.challenges_requested == 3  # 1st 00BE (7F 2E 31) + 2nd 00BE (6E 00 BE) + 3rd 00BD (6E 00 BD); status_after skips async 02F9 (#399)
     assert bus_0112.active_ika == target_ika
     assert bus_0112.active_gfa == target_gfa
     assert bus_0112.is_virgin is False

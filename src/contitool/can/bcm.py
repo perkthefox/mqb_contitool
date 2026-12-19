@@ -83,11 +83,14 @@ BCM_BRIDGE_RX_FILTER: tuple[tuple[int, bool], ...] = (
 )
 
 BCM_STATUS_DIDS: tuple[int, ...] = (
-    0x03DE,  # Component Protection mismatch counter (2 B)
-    0x0440,  # Component Protection virgin IKA status (byte 6 bit 0)
-    0x043F,  # Component Protection sub-function 0x81/0x82 flags (1 B)
-    0x02E0,  # WFS / KS active random challenge (4 B)
-    0x02F9,  # KS ODIS key challenge (5 B: 0x81 || RND[4])
+    0x03DE,  # Component Protection mismatch counter (2 B, synchronous)
+    0x0440,  # Component Protection virgin IKA status (byte 6 bit 0, synchronous)
+    0x043F,  # Component Protection sub-function 0x81/0x82 flags (1 B, synchronous)
+    # NOTE: Async KS/CP challenge DIDs 0x02E0 (FUN_000C2B32) and 0x02F9 (FUN_000C0732) are
+    # intentionally omitted from passive status reads: MPC5607B BCM firmware gates FUN_000C24B6()
+    # on Vector NMH state < 2 (FUN_000BC35A), so polling 0x02E0/0x02F9 while KL15 is OFF
+    # (NMH ReadySleep) leaves Dcm permanently stuck in E_PENDING / NRC 0x78 (#379/#380/#382/#387/#399).
+    # Fresh 22 02F9 challenges are requested only right before 2E 00BE / 2E 00BD key writes.
     0x0A65,  # RF receiver configuration (7 B: byte 0 = freq code 0x01/0x02/0x04)
     0x1983,  # FFB remote key status (4 B: learned count, active slot, button bits, sync)
     0x24A6,  # Extended FFB receiver diagnostics (6 B)
@@ -106,7 +109,8 @@ BCM_PASSPORT_DIDS: tuple[tuple[str, int], ...] = (
 )
 
 BCM_KOMFORT_WAKE_FRAMES: tuple[tuple[int, bytes], ...] = (
-    (0x17F00010, b"\x10\x00\x07\x00\x01\x00\x00\x00"),  # MQB Komfort CAN NM wake
+    (0x1B000010, b"\x10\x40\x00\x00\x00\x00\x00\x00"),  # MQB Vector NMH wake (BCM FlexCAN_0 MB 55/56: 0x1B000000..FF)
+    (0x17F00010, b"\x10\x00\x07\x00\x01\x00\x00\x00"),  # MQB Komfort CAN KN_GW wake
     (0x3C0, b"\x00\x00\x03\x00"),  # Klemmen_Status_01 (ZAS_Kl_15 = 1)
 )
 
@@ -494,7 +498,7 @@ class BcmCanLink(J533CanLink):
         self.tx_frames += 1
 
     def send_komfort_wake_burst(self, *, repeat: int = 1) -> None:
-        """Broadcast Komfort CAN NM (`0x17F00010`) and KL15 (`0x3C0`) frames to wake BCM on direct Komfort CAN."""
+        """Broadcast Vector NMH (`0x1B000010`), KN_GW (`0x17F00010`), and KL15 (`0x3C0`) frames to wake BCM on Komfort CAN."""
         if self._hw_uds or self._should_use_hw_uds():
             return
         in_mem = _is_in_memory_bus(self)
@@ -2368,24 +2372,109 @@ def _verify_bcm_reachable_on_bridge(link: BcmCanLink, gateway_channel: int) -> N
     )
 
 
+def _ensure_bcm_ks_nmh_active_before_write(
+    link: BcmCanLink,
+    *,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> bool:
+    """Ensure BCM Vector NMH is in an active state (`< 2`) BEFORE the first `22 02F9` key-write challenge.
+
+    In MPC5607B BCM firmware (`FUN_000BC35A`), the KS/CP crypto engine (`FUN_000C24B6`) only runs when
+    `FUN_0007562E() < 2` (`RepeatMessage = 0` or `NormalOperation = 1`). On a bench with KL15 OFF (or
+    behind J533 gateway with KL15 OFF), BCM can stay trapped in `ReadySleep (2)` where `22 02F9` locks
+    `Dcm` into `E_PENDING / NRC 0x78` indefinitely (#379/#380/#382/#387/#399). Calling `UDS 11 01`
+    BEFORE any `2E 00BE` write cleanly boots BCM into its 4.0 s `RepeatMessage (0)` window (`NMH < 2`).
+    Returns True if a pre-write `11 01` reset was performed.
+    """
+    fake_bus = _is_in_memory_bus(link)
+    needs_reset = False
+
+    if not link.via_gateway and not link._hw_uds and not link._should_use_hw_uds():
+        # Direct Komfort CAN: BCM broadcasts 0x3C0 (Klemmen_Status_01) every 100 ms (byte 2 bit 1 = ZAS_Kl_15).
+        # If KL15 is OFF, BCM is either already in ReadySleep (NMH == 2) or near the end of its 4 s
+        # RepeatMessage window, so a pre-write 11 01 guarantees a full fresh 4 s active NMH window.
+        saw_3c0 = False
+        kl15_on = False
+        deadline = time.monotonic() + (0.0 if fake_bus else 0.25)
+        while True:
+            rem = max(0.0, deadline - time.monotonic())
+            try:
+                msg = link.bus.recv(timeout=0.0 if fake_bus else min(0.05, rem))
+            except Exception:
+                break
+            if msg is None:
+                if fake_bus or time.monotonic() >= deadline:
+                    break
+                continue
+            aid = int(getattr(msg, "arbitration_id", 0))
+            data = bytes(getattr(msg, "data", b"") or b"")
+            if aid == 0x3C0 and len(data) >= 3:
+                saw_3c0 = True
+                kl15_on = (data[2] & 0x02) != 0
+                break
+            if not fake_bus and time.monotonic() >= deadline:
+                break
+        if saw_3c0:
+            needs_reset = not kl15_on
+        else:
+            # Fallback when 0x3C0 was not observed within the short sniff window: check DID 0x1992.
+            with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+                resp_1992 = link.request_uds(b"\x22\x19\x92", 0x62, timeout=1.0)
+                if len(resp_1992) >= 4 and (resp_1992[3] & 0x01) == 0:
+                    needs_reset = True
+    else:
+        # Via J533 gateway or hardware ISO-TP: raw 0x1B00000E / 0x3C0 are not visible, so check
+        # synchronous standard VAG Terminal status DID 0x1992 (byte 0 bit 0 = KL15 / DAT_4000113d).
+        with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+            resp_1992 = link.request_uds(b"\x22\x19\x92", 0x62, timeout=1.0)
+            if len(resp_1992) >= 4 and (resp_1992[3] & 0x01) == 0:
+                needs_reset = True
+
+    if not needs_reset:
+        return False
+
+    reporter.info(tr("can.bcm.waking_bcm_nmh_via_reset_before_ks"))
+    reset_ok = _hard_reset_and_wait_bcm(link)
+    if reset_ok:
+        _enter_bcm_diagnostic_session(link, 0x03, timeout=1.5)
+    return reset_ok
+
+
 def _request_bcm_cp_challenge(
     link: BcmCanLink,
     *,
     timeout: float = 3.0,
     max_attempts: int = 5,
 ) -> bytes:
-    """Request KS key-write challenge `22 02 F9`, safely retrying transient `NRC 0x21`/`0x22` without hard-reset."""
+    """Request KS key-write challenge `22 02 F9`, safely retrying transient `NRC 0x21`/`0x22` and wake timeouts without hard-reset."""
     fake_bus = _is_in_memory_bus(link)
     delay = 0.01 if fake_bus else 0.35
     attempts = max(1, int(max_attempts))
-    last_exc: UdsNegativeResponse | None = None
+    last_nrc_exc: UdsNegativeResponse | None = None
+    timeout_retries = 0
     for attempt in range(attempts):
         try:
             return link.request_uds(b"\x22\x02\xf9", 0x62, timeout=timeout)
+        except TimeoutError as exc:
+            # On direct Komfort CAN, one Vector NMH 0x1B000010 wake burst can wake a BCM in
+            # PrepareBusSleep/BusSleep into RepeatMessage (0) so FUN_000C24B6() finishes 22 02F9.
+            if (
+                timeout_retries == 0
+                and attempt + 1 < attempts
+                and not link.via_gateway
+                and not link._hw_uds
+                and not link._should_use_hw_uds()
+            ):
+                timeout_retries += 1
+                link.send_komfort_wake_burst(repeat=2)
+                if not fake_bus:
+                    time.sleep(0.15)
+                continue
+            raise RuntimeError(tr("can.bcm.ks_challenge_02f9_timeout_kl15_nmh")) from exc
         except UdsNegativeResponse as exc:
             if exc.nrc not in (0x21, 0x22):
                 raise
-            last_exc = exc
+            last_nrc_exc = exc
             if attempt + 1 >= attempts:
                 break
             time.sleep(delay)
@@ -2397,12 +2486,12 @@ def _request_bcm_cp_challenge(
                 _enter_bcm_diagnostic_session(link, 0x03, timeout=1.2)
             elif not link.via_gateway and not link._hw_uds:
                 link.send_komfort_wake_burst()
-    assert last_exc is not None
-    if last_exc.nrc == 0x21:
+    assert last_nrc_exc is not None
+    if last_nrc_exc.nrc == 0x21:
         raise RuntimeError(
             tr("can.bcm.09_bcm_rejected_ks_challenge_request_22", attempts=attempts)
-        ) from last_exc
-    raise last_exc
+        ) from last_nrc_exc
+    raise last_nrc_exc
 
 
 def can_bcm_read_gfa(
@@ -2660,6 +2749,10 @@ def can_bcm_write_keys(
         gfa_written = False
         challenge_ika_hex = ""
         challenge_gfa_hex = ""
+
+        # Before any key mutation (2E 00BE / 00BD), ensure BCM Vector NMH is active (< 2) so 22 02F9
+        # does not deadlock Dcm in E_PENDING / NRC 0x78 on a bench with KL15 OFF (#379/#380/#382/#387/#399).
+        _ensure_bcm_ks_nmh_active_before_write(link, reporter=reporter)
 
         if new_ika_bytes is not None:
             step_idx += 1

@@ -1,5 +1,36 @@
 # Changelog / История изменений
 
+## 2.3.0-rc48 — 2026-12-19
+
+> [!IMPORTANT]
+> **RC48** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC48** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC47
+
+- **09 BCM (`5Q0937085CC`, `5Q0937085BS` и др. MPC5607B) — устранено зависание UDS (`Dcm` `NRC 0x78`) на столе при выключенном KL15 (#399, #387, #379, #380, #382):**
+  - В прошивке BCM задача криптостека KS/CP (`FUN_000C24B6`) выполняется только при активном состоянии Vector NMH (`< 2`). Из пассивного опроса `BCM_STATUS_DIDS` (`Reading 09 BCM data`) убраны асинхронные `0x02E0` и `0x02F9`, которые при `NMH == ReadySleep` намертво блокировали `Dcm` в `ResponsePending` и ломали чтение DTC, NvM и последующую запись ключей CP.
+  - В `BCM_KOMFORT_WAKE_FRAMES` добавлен реальный MQB-кадр Vector NMH `0x1B000010` (фильтры `MB 55/56` `0x1B000000..FF`).
+  - Перед записью ключей CP (`can_bcm_write_keys`) добавлена предварительная проверка состояния `KL15` (по `0x3C0` на прямом Komfort CAN или синхронному `22 1992` через J533): при выключенном `KL15` выполняется один штатный `UDS 11 01 HardReset` до первой записи `2E 00BE / 00BD`, открывая свежее 4-секундное активное окно `RepeatMessage`. При таймауте `22 02F9` выдаётся понятная диагностика на всех языках (`ru / en / tr / zh`).
+- **2B ELV ST SPC560D (`3Q0905861B/C/D/E/...`, `36/46 CRC`) — исправлен сброс в Virgin (`2E 02E2`) и адаптация при неизвестном `seed10` Shadow Flash:**
+  - В `_backup_and_resolve_current_k5()` для `can_elv_virginize()`, `can_elv_adapt()` и `can_elv_read_idp()` подключён приоритетный захват staging-слотов RAM (`_try_recover_encrypted_eeh_from_ram`) с прицельным чтением Блока 3 (`K_5`) и проверкой CRC-32 / `22 02F9`.
+  - В GUI экрана ELV операции «Сброс ELV в Virgin (2E 02E2)», «Адаптация» и «Сброс IDac» теперь автоматически подхватывают уже восстановленный и подтверждённый `K_5`, а обновление экрана больше не перезатирает программно заполненные поля черновика.
+- **17 FPK_E — редактор семейства автомобиля и калибровки топливного бака (Partition 2 Dataset):**
+  - Добавлена вкладка **«Модель и бак»** на экране приборной панели FPK_E (и CLI-команды `fpke dataset-inspect` / редактирования): смена семейства авто (`EEL 0x3B`), кузова / 3D-анимации и активного слота (`EEL 0x30`, `EEL 0x3A`), встроенные заводские пресеты (например `Superb 3VD920790 → Octavia 5E0920790A`), импорт из донорских `DFlash.bin` / `Data_2.bin` / `.odx` (с поддержкой AES-128-CBC) и редактор калибровки датчиков/шкалы бака (`Ом ↔ литры`, 8 делений, резерв) с автоматическим пересчётом `CRC-16` без перепрошивки всей приборки и без затрагивания иммо, пробега и `EEL 0x44`.
+
+### 🇬🇧 Changes since RC47
+
+- **09 BCM (`5Q0937085CC`, `5Q0937085BS`, and other MPC5607B units) — fixed UDS `Dcm` deadlock (`NRC 0x78`) on bench with KL15 OFF (#399, #387, #379, #380, #382):**
+  - On MPC5607B BCM firmware (`FUN_000BC35A`), the KS/CP crypto engine (`FUN_000C24B6`) only runs while Vector NMH is active (`< 2`). Removed asynchronous `0x02E0` and `0x02F9` from passive `BCM_STATUS_DIDS` (`Reading 09 BCM data`) so bench reads with KL15 OFF no longer wedge `Dcm` in `E_PENDING / NRC 0x78` and break DTCs, NvM slots, and subsequent CP key writes.
+  - Added the real MQB Vector NMH wakeup frame `0x1B000010` (`MB 55/56` `0x1B000000..FF`) to `BCM_KOMFORT_WAKE_FRAMES`.
+  - Added a pre-write KL15/NMH check in `can_bcm_write_keys()` (via live `0x3C0` on direct Komfort CAN or synchronous `22 1992` via J533 gateway): when KL15 is OFF, ContiTool performs a single clean `UDS 11 01 HardReset` before `2E 00BE / 00BD` to open a fresh 4-second `RepeatMessage` window, and surfaces a clear localized KL15/NMH diagnostic if `22 02F9` still times out.
+- **2B ELV ST SPC560D (`3Q0905861B/C/D/E/...`, `36/46 CRC`) — fixed Virginize (`2E 02E2`) and adaptation with unknown Shadow Flash `seed10`:**
+  - Wired targeted RAM staging-slot capture (`_try_recover_encrypted_eeh_from_ram`, Block 3 / `K_5` with CRC-32 & live `22 02F9` verification) as the primary path inside `_backup_and_resolve_current_k5()` for `can_elv_virginize()`, `can_elv_adapt()`, and `can_elv_read_idp()`.
+  - Fixed the ELV GUI screen so Virginize, Adaptation, and IDac reset automatically reuse an already-verified RAM-recovered `K_5`, and prevented `_refresh_all()` from clobbering programmatically populated draft fields.
+- **17 FPK_E — Vehicle Family & Fuel Tank Calibration Editor (Partition 2 Dataset):**
+  - Added the **Vehicle & tank** tab on the FPK_E cluster screen (plus CLI `fpke dataset-inspect` / editing commands) to switch vehicle family (`EEL 0x3B`), body derivative / 3D car animation and active tank slot (`EEL 0x30`, `EEL 0x3A`), apply built-in factory presets (e.g. `Superb 3VD920790 → Octavia 5E0920790A`), import from donor `DFlash.bin` / `Data_2.bin` / `.odx` (with AES-128-CBC decryption), and edit sensor/gauge tank calibration curves (`Ω ↔ L`, 8-bar thresholds, reserve) with automatic `CRC-16` recalculation — avoiding multi-hour full cluster reflashes while leaving immobilizer, odometer, and `EEL 0x44` untouched.
+
 ## 2.3.0-rc47 — 2026-12-19
 
 > [!IMPORTANT]

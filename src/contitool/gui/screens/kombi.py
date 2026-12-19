@@ -71,9 +71,10 @@ class KombiScreen(FpkeScreen):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(conn, runner, parent)
-        # Hide the RH850-only Engineering Bootloader ('boot') nav item on V850E2 Kombi
-        if "boot" in self._nav_items:
-            self._nav_items["boot"].setHidden(True)
+        # Hide RH850 FPK_E-only nav items ('boot', 'dataset') on V850E2 Kombi
+        for hidden_key in ("boot", "dataset"):
+            if hidden_key in self._nav_items:
+                self._nav_items[hidden_key].setHidden(True)
 
     def _is_kombi_mode(self) -> bool:
         return True

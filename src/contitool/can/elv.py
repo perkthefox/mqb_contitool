@@ -2835,6 +2835,7 @@ def _try_recover_encrypted_eeh_from_ram(
     reporter: OperationReporter = NULL_REPORTER,
     allow_reset: bool = True,
     max_resets: int = 12,
+    target_blocks: Sequence[int] | set[int] | None = None,
 ) -> dict[str, Any]:
     """Capture plaintext of AES-encrypted EEH blocks (2, 3, 4, 5) from SPC560D staging slots after 11 02.
 
@@ -2863,6 +2864,9 @@ def _try_recover_encrypted_eeh_from_ram(
         return out
 
     all_targets = _spc_pending_encrypted_blocks(parsed)
+    if target_blocks is not None:
+        wanted = {int(b) for b in target_blocks}
+        all_targets = {blk: t for blk, t in all_targets.items() if blk in wanted}
     if not all_targets:
         diag["reason"] = "nothing_pending"
         return out
@@ -3312,7 +3316,7 @@ def _try_recover_encrypted_eeh_from_ram(
 
 def _reparse_spc_with_known_plaintext(
     dflash_bytes: bytes,
-    seed10: bytes | None,
+    seed10: bytes | str | None,
     known_plaintext: dict[int, bytes],
     *,
     previous: dict[str, Any],
@@ -4529,17 +4533,19 @@ def can_elv_read_idp(
                 raw_dids=raw_dids,
                 reporter=reporter,
                 seed10=seed10,
+                need_idp=True,
             )
             if pre_parsed is not None:
                 bolt_state = pre_parsed["block31"].get("bolt_state")
-                if pre_parsed["block04"].get("crc_ok") and pre_parsed["block04"].get("idp_hex"):
+                b04_pre = pre_parsed["block04"]
+                if (b04_pre.get("crc_ok") or b04_pre.get("ram_recovered")) and b04_pre.get("idp_hex"):
                     return {
                         "ok": True,
                         "verified": True,
-                        "source": "dflash_block04",
-                        "idp_hex": pre_parsed["block04"]["idp_hex"],
-                        "idac_hex": pre_parsed["block04"].get("idac_hex", ""),
-                        "idac_state": pre_parsed["block04"].get("idac_state"),
+                        "source": "dflash_block04" if b04_pre.get("crc_ok") else "ram_staging_capture",
+                        "idp_hex": b04_pre["idp_hex"],
+                        "idac_hex": b04_pre.get("idac_hex", ""),
+                        "idac_state": b04_pre.get("idac_state"),
                         "mutated": False,
                         "reset_idac_before": False,
                         "idac_restored_unlearned": False,
@@ -4592,6 +4598,7 @@ def _backup_and_resolve_current_k5(
     raw_dids: dict[int, bytes],
     reporter: OperationReporter,
     seed10: bytes | str | None = None,
+    need_idp: bool = False,
 ) -> tuple[bytes, dict[str, Any] | None, dict[str, str]]:
     """Resolve current `K_5` (reading DFLASH + optional SW 0032 RAM recovery if omitted) and save a pre-write backup."""
     saved_files: dict[str, str] = {}
@@ -4627,21 +4634,75 @@ def _backup_and_resolve_current_k5(
                     and not parsed["block34"].get("crc_ok")
                     and _only_encrypted_eeh_failed(parsed)
                 ):
-                    ram_rec, _chk, ram_diag = _try_recover_block34_from_ram(
-                        link,
-                        passport,
-                        raw_dids,
-                        parsed=parsed,
-                        dflash_bytes=spc_bytes,
-                        reporter=reporter,
-                        allow_reset=True,
-                    )
-                    parsed["ram_recovery_diag"] = ram_diag
-                    if ram_rec is not None:
-                        _apply_ram_recovery_to_parsed(parsed, ram_rec)
+                    capture_aborted = False
+                    cap_blocks = (3, 4) if need_idp else (3,)
+                    pending_cap = [b for b in _spc_pending_encrypted_blocks(parsed) if b in cap_blocks]
+                    if pending_cap:
                         reporter.info(
-                            tr("can.elv.current_k_5_recovered_ecu_ram_source", source=ram_rec["source"])
+                            tr("can.elv.spc560d_trying_ram_staging_capture_for_n_encrypted", n=len(pending_cap))
                         )
+                        capture = _try_recover_encrypted_eeh_from_ram(
+                            link,
+                            parsed,
+                            passport=passport,
+                            raw_dids=raw_dids,
+                            dflash_bytes=spc_bytes,
+                            reporter=reporter,
+                            allow_reset=True,
+                            target_blocks=cap_blocks,
+                        )
+                        parsed["ram_block_capture_diag"] = capture["diag"]
+                        capture_aborted = bool(
+                            capture["diag"].get("reset_nrc")
+                            or capture["diag"].get("reason") in ("no_dev_mem_reply", "uds_only")
+                        )
+                        if capture["plaintext_by_did"]:
+                            parsed = _reparse_spc_with_known_plaintext(
+                                spc_bytes, seed10, capture["plaintext_by_did"], previous=parsed
+                            )
+                            parsed["ram_block_capture_diag"] = capture["diag"]
+                            if parsed["block34"].get("ram_recovered"):
+                                b34_now = parsed["block34"]
+                                parsed["ram_recovery"] = {
+                                    "source": "ram_boot_window_1102",
+                                    "addr_hex": str(
+                                        capture["diag"].get("slot_addr_hex")
+                                        or f"0x{ELV_SPC_RAM_STAGING_SLOTS[0]:08X}"
+                                    ),
+                                    "vin": b34_now.get("vin", ""),
+                                    "slot_a_hex": b34_now.get("slot_a_hex", ""),
+                                    "power_class": b34_now.get("power_class"),
+                                    "power_class_hex": b34_now.get("power_class_hex"),
+                                    "config": b34_now.get("config"),
+                                    "config_hex": b34_now.get("config_hex"),
+                                    "brand": b34_now.get("brand"),
+                                    "brand_hex": b34_now.get("brand_hex"),
+                                    "mode": b34_now.get("mode"),
+                                    "resets_used": capture["diag"]["resets_tried"],
+                                    "k5_verified_02f9": False,
+                                }
+                                reporter.info(
+                                    tr(
+                                        "can.elv.current_k_5_recovered_ecu_ram_source",
+                                        source="ram_staging_capture",
+                                    )
+                                )
+                    if not parsed["block34"].get("ram_recovered") and not capture_aborted:
+                        ram_rec, _chk, ram_diag = _try_recover_block34_from_ram(
+                            link,
+                            passport,
+                            raw_dids,
+                            parsed=parsed,
+                            dflash_bytes=spc_bytes,
+                            reporter=reporter,
+                            allow_reset=True,
+                        )
+                        parsed["ram_recovery_diag"] = ram_diag
+                        if ram_rec is not None:
+                            _apply_ram_recovery_to_parsed(parsed, ram_rec)
+                            reporter.info(
+                                tr("can.elv.current_k_5_recovered_ecu_ram_source", source=ram_rec["source"])
+                            )
                 spc_an = {k: v for k, v in raw_spc_an.items() if k not in ("dflash_parsed", "records")}
                 if backup_dir is not None:
                     bdir = Path(backup_dir)
@@ -4670,10 +4731,16 @@ def _backup_and_resolve_current_k5(
                         bkp_spc["block02"] = parsed["block02"]
                         bkp_spc["block31"] = parsed["block31"]
                         bkp_spc["block33"] = parsed["block33"]
+                        if parsed.get("ram_captured_count"):
+                            bkp_spc["ram_captured_count"] = parsed["ram_captured_count"]
+                            bkp_spc["ram_captured_blocks"] = parsed.get("ram_captured_blocks") or []
+                            bkp_spc["ram_captured_plaintext"] = parsed.get("ram_captured_plaintext") or {}
                         if parsed.get("ram_recovery"):
                             bkp_spc["ram_recovery"] = parsed["ram_recovery"]
                         if parsed.get("ram_recovery_diag"):
                             bkp_spc["ram_recovery_diag"] = parsed["ram_recovery_diag"]
+                        if parsed.get("ram_block_capture_diag"):
+                            bkp_spc["ram_block_capture_diag"] = parsed["ram_block_capture_diag"]
                     rep_p.write_text(
                         json.dumps(bkp_spc, indent=2, ensure_ascii=False),
                         encoding="utf-8",
@@ -4835,6 +4902,9 @@ def _backup_and_resolve_current_k5(
         raise RuntimeError(
             tr("can.elv.could_not_verify_current_k_5_via", reason=reason)
         )
+
+    if isinstance((parsed or {}).get("ram_recovery"), dict):
+        parsed["ram_recovery"]["k5_verified_02f9"] = True  # type: ignore[index]
 
     return cur_k5, parsed, saved_files
 
