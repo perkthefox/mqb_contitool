@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
 from PySide6.QtGui import QImage  # noqa: E402
-from PySide6.QtWidgets import QApplication, QComboBox, QPushButton  # noqa: E402
+from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QPushButton  # noqa: E402
 
 from contitool.cli.main import main as cli_main  # noqa: E402
 from contitool.core.fpke import (  # noqa: E402
@@ -142,9 +142,9 @@ def _make_eel_3a(*, size: int = 84, tank_mask: int = 0xFF) -> bytes:
     return bytes(rec)
 
 
-def _make_eel_3b(carline_row: int = 6) -> bytes:
-    rec = bytearray(b"\xff" * FPKE_EEL_3B_SIZE)
-    struct.pack_into("<H", rec, 0, FPKE_EEL_3B_SIZE)
+def _make_eel_3b(carline_row: int = 6, *, size: int = FPKE_EEL_3B_SIZE) -> bytes:
+    rec = bytearray(b"\xff" * size)
+    struct.pack_into("<H", rec, 0, size)
     rec[FPKE_EEL_3B_CARLINE_OFF] = carline_row
     return bytes(rec)
 
@@ -155,8 +155,13 @@ def _build_synthetic_dataset_dflash(
     carline_row: int = 6,
     body_col: int = 4,
     tank_slot: int = 0,
+    byte18: int = 0,
     tank_mask: int = 0x07,
     bad_30_crc: bool = False,
+    part_number: bytes | None = None,
+    vehicle_platform: bytes | None = None,
+    eel3b_size: int | None = None,
+    include_slot29_and_31: bool = False,
 ) -> bytes:
     """Build a valid 64 KiB FPK_E DataFlash with complete EEL pool including dataset + protected immo/0x44 records."""
     df = bytearray(b"\xff" * FPKE_DFLASH_SIZE)
@@ -170,13 +175,17 @@ def _build_synthetic_dataset_dflash(
             struct.pack_into("<5I", df, base, 0xFFFFFFFF, EEL_MARK, 0xFFFFFFFF, 0xFFFFFFFF, eel_cs24(1))
 
     ids_map = dict(EEL_1703_IDS if generation == "8slot" else EEL_83A_IDS)
+    if eel3b_size is not None:
+        ids_map[0x3B] = eel3b_size
+    if include_slot29_and_31 and generation == "32slot":
+        ids_map[0xEB] = 201  # real Audi 83A Slot #31 odd record length
     lay = {"vb": 0x800, "n_vb": 28, "base": 0x0000, "threshold": 8, "ids": ids_map}
 
     updates: dict[int, bytes] = {}
     # Protected records that must NEVER change
     r44 = bytearray(b"\xff" * ids_map[0x44])
     struct.pack_into("<H", r44, 0, len(r44))
-    r44[10:14] = b"1711"
+    r44[10:14] = b"1711" if generation == "8slot" else b"6170"
     updates[0x44] = bytes(r44)
 
     r68 = bytearray(b"\xaa" * ids_map[0x68])
@@ -185,8 +194,15 @@ def _build_synthetic_dataset_dflash(
 
     r63 = bytearray(b"\x55" * ids_map[0x63])
     struct.pack_into("<H", r63, 0, len(r63))
-    r63[2:17] = b"5E0920790A 1711"
+    pn_bytes = part_number if part_number is not None else (b"5E0920790A 1711" if generation == "8slot" else b"83A920700E 6170")
+    r63[2 : 2 + len(pn_bytes)] = pn_bytes
     updates[0x63] = bytes(r63)
+
+    if vehicle_platform is not None and 0x02 in ids_map:
+        r02 = bytearray(b"\xff" * ids_map[0x02])
+        struct.pack_into("<H", r02, 0, len(r02))
+        r02[2 : 2 + len(vehicle_platform)] = vehicle_platform
+        updates[0x02] = bytes(r02)
 
     # Extra dataset records
     for eid in (0x20, 0x22, 0x3C, 0x3D):
@@ -194,11 +210,11 @@ def _build_synthetic_dataset_dflash(
         struct.pack_into("<H", b, 0, len(b))
         updates[eid] = bytes(b)
 
-    updates[0x30] = _make_eel_30(body_col=body_col, tank_slot=tank_slot, bad_crc=bad_30_crc)
+    updates[0x30] = _make_eel_30(body_col=body_col, tank_slot=tank_slot, byte18=byte18, bad_crc=bad_30_crc)
     updates[0x3A] = _make_eel_3a(size=ids_map[0x3A], tank_mask=tank_mask)
-    updates[0x3B] = _make_eel_3b(carline_row=carline_row)
+    updates[0x3B] = _make_eel_3b(carline_row=carline_row, size=ids_map[0x3B])
 
-    # 8 tank pairs
+    # 8 primary tank pairs (plus extended pairs on 32-slot when requested)
     base_eid = 0x0E if generation == "8slot" else 0x0F
     if generation == "32slot":
         r0e = bytearray(b"\xff" * ids_map[0x0E])
@@ -214,6 +230,13 @@ def _build_synthetic_dataset_dflash(
             od = struct.pack("<H", FPKE_TANK_ODD_SIZE) + b"\x00" * (FPKE_TANK_ODD_SIZE - 2)
         updates[base_eid + 2 * k] = ev
         updates[base_eid + 2 * k + 1] = od
+    if include_slot29_and_31 and generation == "32slot":
+        for extra_k in range(24):
+            e_id = 0xBC + 2 * extra_k
+            o_id = 0xBD + 2 * extra_k
+            o_len = ids_map[o_id]
+            updates[e_id] = struct.pack("<H", FPKE_TANK_EVEN_SIZE) + b"\x00" * (FPKE_TANK_EVEN_SIZE - 2)
+            updates[o_id] = struct.pack("<H", o_len) + b"\x00" * (o_len - 2)
 
     return eel_append_records(bytes(df), updates, layout=lay)
 
@@ -223,20 +246,27 @@ def _build_synthetic_cflash(generation: str = "8slot") -> bytes:
     cf = bytearray(b"\xff" * 0x200000)
     marker = "CONTINENTAL\x00".encode("utf-16-le")
     pos = 0x190000
+    tbl_off = pos + len(marker)
     if generation == "8slot":
         pat_e = struct.pack("<8H", *[((0x0E + 2 * k) << 8) | 2 for k in range(8)])
         pat_o = struct.pack("<8H", *[((0x0F + 2 * k) << 8) | 2 for k in range(8)])
         cf[pos - 32 : pos - 16] = pat_e
         cf[pos - 16 : pos] = pat_o
         rt = bytes.fromhex(ROM_TABLE_8SLOT_HEX)
+        # Embed real 1703-style RH850 code sequence (`cmp 15, r1; mulhi 14, r1, r1; mov tbl_off, r14`)
+        code_off = 0xD0000
+        cf[code_off : code_off + 12] = struct.pack("<HHHHI", 0x0A6F, 0x0EE1, 14, 0x062E, tbl_off)
     else:
-        pat_e = struct.pack("<8H", *[((0x0F + 2 * k) << 8) | 2 for k in range(8)])
-        pat_o = struct.pack("<8H", *[((0x10 + 2 * k) << 8) | 2 for k in range(8)])
-        cf[pos - 128 : pos - 112] = pat_e
-        cf[pos - 64 : pos - 48] = pat_o
+        even_ids = [0x0F + 2 * k for k in range(8)] + [0xBC + 2 * k for k in range(24)]
+        odd_ids = [0x10 + 2 * k for k in range(8)] + [0xBD + 2 * k for k in range(24)]
+        cf[pos - 128 : pos - 64] = struct.pack("<32H", *[(e << 8) | 2 for e in even_ids])
+        cf[pos - 64 : pos] = struct.pack("<32H", *[(o << 8) | 2 for o in odd_ids])
         rt = bytes.fromhex(ROM_TABLE_32SLOT_HEX)
+        # Embed real 83A-style RH850 code sequence (`addi -29, r1, r0; shl 4, r1; mov tbl_off, r13`)
+        code_off = 0xD0000
+        cf[code_off : code_off + 12] = struct.pack("<HHHHI", 0x0601, 0x10000 - 29, 0x0AC4, 0x062D, tbl_off)
     cf[pos : pos + len(marker)] = marker
-    cf[pos + len(marker) : pos + len(marker) + len(rt)] = rt
+    cf[tbl_off : tbl_off + len(rt)] = rt
     return bytes(cf)
 
 
@@ -505,18 +535,96 @@ def test_donor_import_from_data2_odx_and_cross_generation_dflash(tmp_path: Path)
 # ────────────────────────────── CLI Tests ──────────────────────────────
 
 
+def test_cflash_gate_brand_filtering_32slot_byte18_and_q2_tiguan() -> None:
+    # 1) Audi Q3 83A (32-slot, Byte 18 = 0x1D -> empty Slot #29, Byte 2 = 0x0A -> Q3 Sportback + fallback slot 2)
+    df_q3 = _build_synthetic_dataset_dflash(
+        generation="32slot",
+        carline_row=0x0D,
+        body_col=1,
+        tank_slot=2,
+        byte18=0x1D,
+        part_number=b"83A920700E 6170",
+        vehicle_platform=b"AU326",
+        include_slot29_and_31=True,
+    )
+    cf_q3 = _build_synthetic_cflash("32slot")
+
+    # Without CFlash: family editing is blocked, ROM car_id is None (not fabricated), active slot #29 detected from Byte 18
+    info_nocf = analyze_fpke_dataset(df_q3, None)
+    assert info_nocf["supported"] is True
+    assert info_nocf["has_cflash"] is False
+    assert info_nocf["family_edit_supported"] is False
+    assert info_nocf["car_id"] is None
+    assert info_nocf["car_id_valid"] is None
+    assert info_nocf["cluster_brand"] == "audi"
+    assert info_nocf["active_tank_slot"] == 29
+    assert info_nocf["active_tank_slot_source"] == "byte18"
+    assert info_nocf["active_tank_slot_empty"] is True
+    assert len(info_nocf["layout"]["tank_pairs"]) == 32  # including Slot #31 (201 B odd record)
+    with pytest.raises(ValueError):
+        apply_fpke_dataset_edits(df_q3, cflash=None, carline_row=0x02, body_col=0)
+
+    # Switching active tank slot #29 -> #1 WITHOUT CFlash succeeds and clears Byte 18 bits 4..0
+    df_q3_slot1, rep_s1 = apply_fpke_dataset_edits(df_q3, cflash=None, active_tank_slot=1)
+    assert rep_s1["changed"] is True
+    assert rep_s1["after"]["active_tank_slot"] == 1
+    assert rep_s1["after"]["active_tank_slot_source"] == "byte2"
+    assert rep_s1["after"]["active_tank_slot_empty"] is False
+    assert rep_s1["after"]["coding_byte18"] == 0x00
+    assert rep_s1["after"]["layout"]["eel_30_crc_valid"] is True
+
+    # With CFlash: ROM table is verified dynamically (29x16), Octavia (row 6) is NOT offered & blocked by brand guard
+    info_cf = analyze_fpke_dataset(df_q3, cf_q3)
+    assert info_cf["has_cflash"] is True
+    assert info_cf["rom_table_verified"] is True
+    assert info_cf["rom_table"]["dims_inferred"] is True
+    assert info_cf["car_id"] == 0x9C
+    assert info_cf["car_id_valid"] is True
+    compat_ids = [c["row"] for c in info_cf["compatible_carlines"]]
+    assert 0x0D in compat_ids
+    assert 0x06 not in compat_ids  # Škoda Octavia must NEVER be offered by default on Audi Q3
+    assert list_fpke_dataset_presets(brand="audi", generation="32slot") == []
+    with pytest.raises(ValueError):
+        apply_fpke_dataset_edits(df_q3, cflash=cf_q3, carline_row=0x06, body_col=0)
+    # Explicit expert override allows cross-brand if user consciously insists
+    _df_forced, rep_forced = apply_fpke_dataset_edits(
+        df_q3, cflash=cf_q3, carline_row=0x06, body_col=0, allow_cross_brand=True
+    )
+    assert rep_forced["after"]["carline_row"] == 0x06
+
+    # 2) VW Tiguan / Audi Q2 layout (EEL 0x3B = 152 B, carline = 16 > 14): recognized cleanly without false invalid car_id
+    df_tig = _build_synthetic_dataset_dflash(
+        generation="8slot",
+        carline_row=0x10,
+        body_col=0,
+        tank_slot=1,
+        part_number=b"5NA920740C 2500",
+        vehicle_platform=b"VW326",
+        eel3b_size=152,
+    )
+    info_tig = analyze_fpke_dataset(df_tig, None)
+    assert info_tig["supported"] is True
+    assert info_tig["cluster_brand"] == "vw"
+    assert info_tig["carline_row"] == 0x10
+    assert info_tig["car_id"] is None  # not falsely marked invalid against a 15-row Škoda fallback table!
+
+
 def test_cli_fpke_dataset_inspect_and_edit(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
     set_lang("en")
     df_in = tmp_path / "Dflash.bin"
+    cf_in = tmp_path / "Cflash.bin"
     df_out = tmp_path / "Dflash_oct.bin"
     df_in.write_bytes(_build_synthetic_dataset_dflash(carline_row=4, body_col=0, tank_slot=1))
+    cf_in.write_bytes(_build_synthetic_cflash("8slot"))
 
-    assert cli_main(["fpke", "dataset-inspect", "--dflash", str(df_in), "--json"]) == 0
+    assert cli_main(["fpke", "dataset-inspect", "--dflash", str(df_in), "--cflash", str(cf_in), "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["supported"] is True
+    assert payload["has_cflash"] is True
     assert payload["carline_row"] == 4
     assert len(payload["presets"]) == 5
 
+    # Family edit without --cflash fails cleanly unless --allow-without-cflash is passed
     assert (
         cli_main(
             [
@@ -532,12 +640,36 @@ def test_cli_fpke_dataset_inspect_and_edit(tmp_path: Path, capsys: pytest.Captur
                 "1",
                 "--tank-slot",
                 "0",
+            ]
+        )
+        == 1
+    )
+    capsys.readouterr()
+
+    # With --cflash, family + preset + extra params edit succeeds cleanly
+    assert (
+        cli_main(
+            [
+                "fpke",
+                "dataset-edit",
+                "--dflash",
+                str(df_in),
+                "--cflash",
+                str(cf_in),
+                "-o",
+                str(df_out),
+                "--dataset-preset",
+                "skoda_octavia_5e0",
+                "--body-col",
+                "1",
+                "--tank-slot",
+                "0",
                 "--import-extra",
             ]
         )
         == 0
     )
-    out_info = analyze_fpke_dataset(df_out.read_bytes())
+    out_info = analyze_fpke_dataset(df_out.read_bytes(), cf_in.read_bytes())
     assert out_info["carline_row"] == 6
     assert out_info["body_col"] == 1
     assert out_info["active_tank_slot"] == 0
@@ -560,23 +692,40 @@ def test_gui_fpke_dataset_page_and_tank_dialog(tmp_path: Path) -> None:
     set_lang("ru")
 
     df_path = tmp_path / "Dflash.bin"
+    cf_path = tmp_path / "Cflash.bin"
     df_bytes = _build_synthetic_dataset_dflash(carline_row=4, body_col=0, tank_slot=1)
+    cf_bytes = _build_synthetic_cflash("8slot")
     df_path.write_bytes(df_bytes)
+    cf_path.write_bytes(cf_bytes)
 
     conn = CanConnection()
     runner = OperationRunner()
     screen = FpkeScreen(conn, runner)
     try:
+        # 1) Open WITHOUT CFlash first: carline/body combos must be disabled, active tank slot enabled
         screen.open_from_files({"dflash": df_path}, folder=tmp_path)
         assert "dataset" in screen._nav_items
         assert not screen._nav_items["dataset"].isHidden()
+        screen.select("dataset")
+        screen.refresh()
+        page_nocf = screen.page_area.widget()
+        assert page_nocf is not None
+        cmb_car_nocf = page_nocf.findChild(QComboBox, "FpkeCarlineCombo")
+        cmb_slot_nocf = page_nocf.findChild(QComboBox, "FpkeActiveSlotCombo")
+        assert cmb_car_nocf is not None and cmb_car_nocf.isEnabled() is False
+        assert cmb_slot_nocf is not None and cmb_slot_nocf.isEnabled() is True
 
+        # 2) Open WITH CFlash: carline unlocked (Škoda-filtered only!), Škoda presets apply cleanly
+        screen.open_from_files({"dflash": df_path, "cflash": cf_path}, folder=tmp_path)
         screen.select("dataset")
         screen.refresh()
         page = screen.page_area.widget()
         assert page is not None
+        cmb_car = page.findChild(QComboBox, "FpkeCarlineCombo")
+        assert cmb_car is not None and cmb_car.isEnabled() is True
+        assert cmb_car.findData(0x06) != -1  # Škoda Octavia
+        assert cmb_car.findData(0x0D) == -1  # Audi Q3 hidden by brand filter!
 
-        # Find preset dropdown, pick Octavia 5E0, click Apply factory preset
         combos = page.findChildren(QComboBox)
         preset_cmb = next(c for c in combos if c.findData("skoda_octavia_5e0") != -1)
         preset_cmb.setCurrentIndex(preset_cmb.findData("skoda_octavia_5e0"))
@@ -587,9 +736,41 @@ def test_gui_fpke_dataset_page_and_tank_dialog(tmp_path: Path) -> None:
 
         assert screen.is_dflash_modified is True
         assert screen.document.working_dflash_bytes is not None
-        after_info = analyze_fpke_dataset(screen.document.working_dflash_bytes)
+        after_info = analyze_fpke_dataset(screen.document.working_dflash_bytes, cf_bytes)
         assert after_info["carline_row"] == 6
         assert after_info["matched_preset_id"] == "skoda_octavia_5e0"
+
+        # 3) Audi Q3 32-slot with CFlash & Byte 18 = 0x1D: hides Škoda presets & Octavia until expert box checked
+        q3_dir = tmp_path / "q3"
+        q3_dir.mkdir()
+        q3_df = q3_dir / "Dflash.bin"
+        q3_cf = q3_dir / "Cflash.bin"
+        q3_df.write_bytes(
+            _build_synthetic_dataset_dflash(
+                generation="32slot",
+                carline_row=0x0D,
+                body_col=1,
+                tank_slot=2,
+                byte18=0x1D,
+                part_number=b"83A920700E 6170",
+                vehicle_platform=b"AU326",
+                include_slot29_and_31=True,
+            )
+        )
+        q3_cf.write_bytes(_build_synthetic_cflash("32slot"))
+        screen.open_from_files({"dflash": q3_df, "cflash": q3_cf}, folder=q3_dir)
+        screen.select("dataset")
+        screen.refresh()
+        page_q3 = screen.page_area.widget()
+        assert page_q3 is not None
+        q3_car = page_q3.findChild(QComboBox, "FpkeCarlineCombo")
+        q3_show_all = page_q3.findChild(QCheckBox, "FpkeShowAllCarlinesCheck")
+        assert q3_car is not None and q3_car.findData(0x0D) != -1
+        assert q3_car.findData(0x06) == -1  # Octavia hidden on Audi Q3!
+        assert not any(c.findData("skoda_octavia_5e0") != -1 for c in page_q3.findChildren(QComboBox))
+        assert q3_show_all is not None and q3_show_all.isChecked() is False
+        q3_show_all.setChecked(True)
+        assert q3_car.findData(0x06) != -1  # Visible only after expert opt-in
 
         # Exercise FpkeFuelTankDialog + live QPainter plot rendering + proportional rescale
         dlg = FpkeFuelTankDialog(screen, after_info, initial_slot=0)

@@ -139,6 +139,10 @@ def run_region_read(screen: FpkeScreen, mode: str, *, use_stream: bool = False) 
             return
         out_folder = Path(str(res.get("session_dir", sdir)))
         detected = detect_fpke_files([out_folder])
+        if mode == "cflash" and "cflash" in detected and screen.document.working_dflash_bytes is not None:
+            screen.document.files.update(detected)
+            screen.load_cflash_from_file(detected["cflash"])
+            return
         merged = dict(screen.document.files)
         merged.update(detected)
         eff_via_gw = bool(res.get("via_gateway", via_gw))

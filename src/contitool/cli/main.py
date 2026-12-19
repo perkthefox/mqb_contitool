@@ -1709,6 +1709,8 @@ def cmd_fpke(args: argparse.Namespace) -> int:
             import_tanks=not getattr(args, "no_import_tanks", False),
             import_extra_params=bool(getattr(args, "import_extra", False)),
             auto_fix_coding=True,
+            allow_without_cflash=bool(getattr(args, "allow_without_cflash", False)),
+            allow_cross_brand=bool(getattr(args, "allow_cross_brand", False)),
         )
         out_p = clean_user_path(args.output)
         atomic_write(out_p, out_df)
@@ -4010,6 +4012,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_fpke.add_argument("--no-import-family", action="store_true", help=tr("cli.main.fpke_dataset_no_import_family_help"))
     p_fpke.add_argument("--no-import-tanks", action="store_true", help=tr("cli.main.fpke_dataset_no_import_tanks_help"))
     p_fpke.add_argument("--import-extra", action="store_true", help=tr("cli.main.fpke_dataset_import_extra_help"))
+    p_fpke.add_argument(
+        "--allow-without-cflash",
+        action="store_true",
+        help=tr("cli.main.fpke_dataset_allow_without_cflash_help"),
+    )
+    p_fpke.add_argument(
+        "--allow-cross-brand",
+        action="store_true",
+        help=tr("cli.main.fpke_dataset_allow_cross_brand_help"),
+    )
     _add_sync_calc_args(p_fpke)
     p_fpke.set_defaults(func=cmd_fpke)
 

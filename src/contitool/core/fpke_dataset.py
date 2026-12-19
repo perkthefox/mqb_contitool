@@ -46,6 +46,7 @@ from contitool.core.fpke import (
     FPKE_STOCK_FBL_AES_KEY,
     _aes128_decrypt_block,
     _aes128_expand_key,
+    analyze_fpke_dflash,
     eel_append_records,
     eel_read_record_any,
     fpke_crc16_ccitt,
@@ -77,6 +78,7 @@ FPKE_FBL_AES_KEY: bytes = FPKE_STOCK_FBL_AES_KEY
 
 FPKE_TANK_EVEN_SIZE = 248
 FPKE_TANK_ODD_SIZE = 200
+FPKE_TANK_ODD_MAX_SIZE = 201  # Slot #31 (EEL 0xEB) on 32-slot clusters (e.g. Audi 83A) carries 1 extra trailing byte
 FPKE_TANK_VOLUME_ZERO_OFFSET = 128
 
 FPKE_EEL_30_SIZE = 44
@@ -86,6 +88,7 @@ FPKE_EEL_30_CRC_OFF = 41
 
 FPKE_EEL_3A_TANK_MASK_OFF = 0x2D
 FPKE_EEL_3B_SIZE = 156
+FPKE_EEL_3B_VALID_SIZES: tuple[int, ...] = (152, 156)
 FPKE_EEL_3B_CARLINE_OFF = 0x35
 
 _CONTINENTAL_UTF16 = "CONTINENTAL\x00".encode("utf-16-le")
@@ -96,14 +99,44 @@ _SWDL_SUB_DATA = 0x09
 _SWDL_SUB_END = 0xFF
 _SWDL_SUB_MAGIC = 0xF11EF11E
 
-# Verified model names for carline rows and derivative car_ids.
+# Verified model names and VAG brand ownership for carline rows (`EEL 0x3B +0x35`) and derivative car_ids.
 _CARLINE_NAMES: dict[int, str] = {
+    0x02: "Audi Q2 (81A)",
     0x03: "SEAT Leon (5F0)",
     0x04: "Škoda Superb (3V0 / 3VD)",
     0x06: "Škoda Octavia (5E0)",
     0x07: "Škoda Kodiaq / Karoq (565 / 56G)",
     0x0D: "Audi Q3 (83A)",
+    0x10: "VW Tiguan (5NA)",
 }
+
+_CARLINE_BRANDS: dict[int, str] = {
+    0x02: "audi",
+    0x03: "seat",
+    0x04: "skoda",
+    0x06: "skoda",
+    0x07: "skoda",
+    0x0D: "audi",
+    0x10: "vw",
+    0x19: "skoda",
+    0x1A: "skoda",
+    0x1B: "skoda",
+    0x1C: "skoda",
+}
+
+_BRAND_LABELS: dict[str, str] = {
+    "audi": "Audi",
+    "skoda": "Škoda",
+    "vw": "Volkswagen",
+    "seat": "SEAT / CUPRA",
+}
+
+_BRAND_PART_PREFIXES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("audi", ("83A", "81A", "8V0", "8S0", "82A", "8Y0", "8W0", "4M0", "4K0", "4N0")),
+    ("skoda", ("5E0", "5E3", "3V0", "3VD", "565", "56G", "566", "6V0", "657", "5L0", "57A", "NW0")),
+    ("vw", ("5G0", "5G1", "3G0", "3G1", "5NA", "5NN", "5NB", "2G0", "2GA", "2GD", "5Q0", "5H0", "17A", "3CN", "5TA", "517", "3Q0")),
+    ("seat", ("5F0", "5FA", "575", "6F0", "KH0", "5FJ", "5FF", "KJ7")),
+)
 
 _DERIVATIVE_NAMES: dict[int, str] = {
     0x28: "Octavia Liftback",
@@ -126,6 +159,7 @@ _DERIVATIVE_NAMES: dict[int, str] = {
 _PRESET_META: dict[str, dict[str, Any]] = {
     "skoda_octavia_5e0": {
         "title": "Škoda Octavia (5E0920790A · EU)",
+        "brand": "skoda",
         "part_number": "5E0920790A",
         "region": "EU",
         "default_body_col": 0,
@@ -138,6 +172,7 @@ _PRESET_META: dict[str, dict[str, Any]] = {
     },
     "skoda_superb_eu_3v0": {
         "title": "Škoda Superb (3V0920790A · EU)",
+        "brand": "skoda",
         "part_number": "3V0920790A",
         "region": "EU",
         "default_body_col": 0,
@@ -150,6 +185,7 @@ _PRESET_META: dict[str, dict[str, Any]] = {
     },
     "skoda_superb_cn_3vd": {
         "title": "Škoda Superb (3VD920790 · CN)",
+        "brand": "skoda",
         "part_number": "3VD920790",
         "region": "CN",
         "default_body_col": 0,
@@ -162,6 +198,7 @@ _PRESET_META: dict[str, dict[str, Any]] = {
     },
     "skoda_kodiaq_eu_565": {
         "title": "Škoda Kodiaq / Karoq (565920790A · EU)",
+        "brand": "skoda",
         "part_number": "565920790A",
         "region": "EU",
         "default_body_col": 0,
@@ -177,6 +214,7 @@ _PRESET_META: dict[str, dict[str, Any]] = {
     },
     "skoda_kodiaq_cn_56g": {
         "title": "Škoda Kodiaq / Karoq (56G920790 · CN)",
+        "brand": "skoda",
         "part_number": "56G920790",
         "region": "CN",
         "default_body_col": 0,
@@ -238,6 +276,51 @@ def _fallback_rom_table(generation: str) -> dict[str, Any]:
     }
 
 
+def _infer_rom_table_dims_from_cflash(cflash: bytes, table_off: int) -> tuple[int, int] | None:
+    """Recover exact `(rows, cols)` of the car-derivative ROM table from RH850 code references in `cflash`."""
+    pat = struct.pack("<I", table_off)
+    pos = 0
+    candidates: list[tuple[int, int]] = []
+    while True:
+        h = cflash.find(pat, pos)
+        if h == -1:
+            break
+        pos = h + 2
+        if h < 28:
+            continue
+        op_mov = struct.unpack_from("<H", cflash, h - 2)[0]
+        if (op_mov & 0xFFE0) != 0x0620:  # RH850 48-bit `mov imm32, reg`
+            continue
+        cols: int | None = None
+        last_hw = struct.unpack_from("<H", cflash, h - 4)[0]
+        if (last_hw & 0xFFE0) == 0x0AC0:  # `shl imm5, r1` -> cols = 1 << imm5
+            cols = 1 << (last_hw & 0x1F)
+        elif h >= 6:
+            prev_hw0, prev_hw1 = struct.unpack_from("<HH", cflash, h - 6)
+            if (prev_hw0 & 0x07E0) == 0x06E0 and 1 <= prev_hw1 <= 16:  # `mulhi imm16, r1, r1`
+                cols = prev_hw1
+        rows: int | None = None
+        for off in range(h - 24, h - 4, 2):
+            hw = struct.unpack_from("<H", cflash, off)[0]
+            if (hw & 0xFFF0) == 0x0A60:  # `cmp imm5, r1` (1..15)
+                val = hw & 0x1F
+                if 1 <= val <= 15:
+                    rows = val
+            elif hw == 0x0601 and off + 4 <= h - 2:  # `addi -rows, r1, r0`
+                imm = struct.unpack_from("<H", cflash, off + 2)[0]
+                if 0xFF80 <= imm <= 0xFFFF:
+                    rows = 0x10000 - imm
+        if rows and cols and 1 <= rows <= 64 and 1 <= cols <= 16:
+            candidates.append((rows, cols))
+    if not candidates:
+        return None
+    # Prefer a pair confirmed by multiple call sites (validator + dispatcher).
+    for cand in candidates:
+        if candidates.count(cand) >= 2:
+            return cand
+    return candidates[0]
+
+
 def extract_fpke_rom_derivative_table(cflash: bytes | None) -> dict[str, Any] | None:
     """Dynamically locate the car-derivative ROM table and FEE tank-slot table inside an FPK_E CFlash image."""
     if not cflash or len(cflash) < 0x100000:
@@ -254,32 +337,126 @@ def extract_fpke_rom_derivative_table(cflash: bytes | None) -> dict[str, Any] | 
             return None
         pos = idx + 2
         table_off = idx + len(_CONTINENTAL_UTF16)
+        inferred = _infer_rom_table_dims_from_cflash(cflash, table_off)
         # Check 8-slot layout: 16B even + 16B odd right before "CONTINENTAL\0"
         if idx >= 32 and cflash[idx - 32 : idx - 16] == pat_8_even and cflash[idx - 16 : idx] == pat_8_odd:
-            rows, cols = ROM_TABLE_8SLOT_ROWS, ROM_TABLE_8SLOT_COLS
+            rows, cols = inferred if inferred is not None else (ROM_TABLE_8SLOT_ROWS, ROM_TABLE_8SLOT_COLS)
             if table_off + rows * cols <= len(cflash):
                 raw = cflash[table_off : table_off + rows * cols]
+                even_ids = [v >> 8 for v in struct.unpack_from("<8H", cflash, idx - 32)]
+                odd_ids = [v >> 8 for v in struct.unpack_from("<8H", cflash, idx - 16)]
                 return {
                     "source": "cflash",
                     "generation": "8slot",
                     "rows": rows,
                     "cols": cols,
+                    "dims_inferred": inferred is not None,
                     "table": _unpack_rom_table(raw, rows, cols),
+                    "tank_pairs": tuple(zip(even_ids, odd_ids)),
                     "offset": table_off,
                 }
         # Check 32-slot layout: 64B even + 64B odd right before "CONTINENTAL\0"
         if idx >= 128 and cflash[idx - 128 : idx - 112] == pat_32_even and cflash[idx - 64 : idx - 48] == pat_32_odd:
-            rows, cols = ROM_TABLE_32SLOT_ROWS, ROM_TABLE_32SLOT_COLS
+            rows, cols = inferred if inferred is not None else (ROM_TABLE_32SLOT_ROWS, ROM_TABLE_32SLOT_COLS)
             if table_off + rows * cols <= len(cflash):
                 raw = cflash[table_off : table_off + rows * cols]
+                even_ids = [v >> 8 for v in struct.unpack_from("<32H", cflash, idx - 128)]
+                odd_ids = [v >> 8 for v in struct.unpack_from("<32H", cflash, idx - 64)]
                 return {
                     "source": "cflash",
                     "generation": "32slot",
                     "rows": rows,
                     "cols": cols,
+                    "dims_inferred": inferred is not None,
                     "table": _unpack_rom_table(raw, rows, cols),
+                    "tank_pairs": tuple(zip(even_ids, odd_ids)),
                     "offset": table_off,
                 }
+
+
+def brand_label(brand: str | None) -> str:
+    if not brand:
+        return "—"
+    return _BRAND_LABELS.get(brand, brand.upper())
+
+
+def detect_fpke_cluster_brand(
+    dflash: bytes,
+    cflash: bytes | None = None,
+    *,
+    carline_row: int | None = None,
+) -> dict[str, Any]:
+    """Identify the VAG brand (`audi`, `skoda`, `vw`, `seat`, or `None`) of an FPK_E cluster from DFlash metadata."""
+    part_number = ""
+    vehicle_platform = ""
+    sw_version = ""
+    with contextlib.suppress(Exception):
+        meta = (analyze_fpke_dflash(dflash, cflash) or {}).get("metadata") or {}
+        part_number = str(meta.get("part_number") or "").strip().upper()
+        vehicle_platform = str(meta.get("vehicle_platform") or "").strip().upper()
+        sw_version = str(meta.get("sw_version_eel") or "").strip()
+
+    brand: str | None = None
+    if vehicle_platform.startswith("AU"):
+        brand = "audi"
+    elif vehicle_platform.startswith("SK"):
+        brand = "skoda"
+    elif vehicle_platform.startswith("VW"):
+        brand = "vw"
+    elif vehicle_platform.startswith("SE"):
+        brand = "seat"
+
+    if brand is None and part_number:
+        for b_key, prefixes in _BRAND_PART_PREFIXES:
+            if any(part_number.startswith(pref) for pref in prefixes):
+                brand = b_key
+                break
+
+    if brand is None and carline_row is not None:
+        brand = _CARLINE_BRANDS.get(int(carline_row))
+
+    return {
+        "brand": brand,
+        "brand_label": brand_label(brand),
+        "part_number": part_number,
+        "vehicle_platform": vehicle_platform,
+        "sw_version": sw_version,
+    }
+
+
+def compatible_carline_rows(
+    rom_table: dict[str, Any] | None,
+    cluster_brand: str | None,
+    current_row: int | None = None,
+    *,
+    include_all: bool = False,
+) -> list[dict[str, Any]]:
+    """Return selectable carline rows from `rom_table`, filtered by `cluster_brand` unless `include_all=True`."""
+    if not rom_table:
+        return []
+    tbl = rom_table.get("table") or ()
+    out: list[dict[str, Any]] = []
+    for r_idx in range(len(tbl)):
+        has_valid = any(v != 0xFF for v in tbl[r_idx])
+        if not has_valid and r_idx != current_row:
+            continue
+        row_brand = _CARLINE_BRANDS.get(r_idx)
+        is_compat = (
+            r_idx == current_row
+            or cluster_brand is None
+            or (row_brand is not None and row_brand == cluster_brand)
+        )
+        if not include_all and not is_compat:
+            continue
+        out.append(
+            {
+                "row": r_idx,
+                "label": carline_label(r_idx),
+                "brand": row_brand,
+                "compatible": is_compat,
+            }
+        )
+    return out
 
 
 def carline_label(row: int) -> str:
@@ -356,6 +533,10 @@ def _recompute_eel_3a_crc(rec3a: bytearray) -> None:
     struct.pack_into(">H", rec3a, len(rec3a) - 2, crc)
 
 
+def _is_valid_odd_tank_size(size: int | None) -> bool:
+    return size is not None and FPKE_TANK_ODD_SIZE <= size <= FPKE_TANK_ODD_MAX_SIZE
+
+
 def detect_fpke_dataset_layout(dflash: bytes, cflash: bytes | None = None) -> dict[str, Any]:
     """Strictly verify whether `dflash` has a confirmed FPK_E Partition 2 fuel-tank & vehicle-family layout."""
     reasons: list[str] = []
@@ -364,6 +545,9 @@ def detect_fpke_dataset_layout(dflash: bytes, cflash: bytes | None = None) -> di
             "supported": False,
             "tank_supported": False,
             "family_supported": False,
+            "family_edit_supported": False,
+            "has_cflash": False,
+            "rom_table_verified": False,
             "generation": None,
             "tank_pairs": (),
             "rom_table": None,
@@ -378,26 +562,43 @@ def detect_fpke_dataset_layout(dflash: bytes, cflash: bytes | None = None) -> di
 
     # Detect 8-slot (0x0E..0x1D) vs 32-slot (0x0F..0x1E [+ 0xBC..0xEB]) fuel tank table layout.
     is_8slot = all(
-        ids.get(0x0E + 2 * k) == FPKE_TANK_EVEN_SIZE and ids.get(0x0F + 2 * k) == FPKE_TANK_ODD_SIZE
+        ids.get(0x0E + 2 * k) == FPKE_TANK_EVEN_SIZE and _is_valid_odd_tank_size(ids.get(0x0F + 2 * k))
         for k in range(8)
     )
     is_32slot = (not is_8slot) and all(
-        ids.get(0x0F + 2 * k) == FPKE_TANK_EVEN_SIZE and ids.get(0x10 + 2 * k) == FPKE_TANK_ODD_SIZE
+        ids.get(0x0F + 2 * k) == FPKE_TANK_EVEN_SIZE and _is_valid_odd_tank_size(ids.get(0x10 + 2 * k))
         for k in range(8)
     )
 
     generation: str | None = None
-    tank_pairs: list[tuple[int, int]] = []
     if is_8slot:
         generation = "8slot"
-        tank_pairs = [(0x0E + 2 * k, 0x0F + 2 * k) for k in range(8)]
     elif is_32slot:
         generation = "32slot"
+
+    # Extract real ROM table & FEE tank-slot pairs directly from CFlash when available.
+    cflash_rom = extract_fpke_rom_derivative_table(cflash)
+    rom_table: dict[str, Any] | None = None
+    if cflash_rom is not None and (generation is None or cflash_rom["generation"] == generation):
+        rom_table = cflash_rom
+        if generation is None:
+            generation = str(cflash_rom["generation"])
+
+    tank_pairs: list[tuple[int, int]] = []
+    if rom_table is not None and rom_table.get("tank_pairs"):
+        for e_id, o_id in rom_table["tank_pairs"]:
+            if ids.get(e_id) == FPKE_TANK_EVEN_SIZE and _is_valid_odd_tank_size(ids.get(o_id)):
+                tank_pairs.append((e_id, o_id))
+            else:
+                break
+    elif generation == "8slot":
+        tank_pairs = [(0x0E + 2 * k, 0x0F + 2 * k) for k in range(8)]
+    elif generation == "32slot":
         tank_pairs = [(0x0F + 2 * k, 0x10 + 2 * k) for k in range(8)]
         for extra_k in range(24):
             e_id = 0xBC + 2 * extra_k
             o_id = 0xBD + 2 * extra_k
-            if ids.get(e_id) == FPKE_TANK_EVEN_SIZE and ids.get(o_id) == FPKE_TANK_ODD_SIZE:
+            if ids.get(e_id) == FPKE_TANK_EVEN_SIZE and _is_valid_odd_tank_size(ids.get(o_id)):
                 tank_pairs.append((e_id, o_id))
             else:
                 break
@@ -409,12 +610,14 @@ def detect_fpke_dataset_layout(dflash: bytes, cflash: bytes | None = None) -> di
     if not tank_supported:
         reasons.append(tr("core.fpke_dataset.reason_tank_layout_unverified"))
 
-    # Verify EEL 0x3B (vehicle family) and EEL 0x30 (Long Coding + CRC-16).
+    # Verify EEL 0x3B (vehicle family: 152 B on Q2/Tiguan, 156 B on 1703/1711/83A) and EEL 0x30 (Long Coding + CRC-16).
     rec3b = _read_rec_opt(lay, dflash, 0x3B)
     rec30 = _read_rec_opt(lay, dflash, 0x30)
     rec3a = _read_rec_opt(lay, dflash, 0x3A)
 
-    eel_3b_ok = rec3b is not None and len(rec3b) == FPKE_EEL_3B_SIZE
+    eel_3b_ok = rec3b is not None and (
+        len(rec3b) in FPKE_EEL_3B_VALID_SIZES or (150 <= len(rec3b) <= 164)
+    )
     eel_30_ok = rec30 is not None and len(rec30) == FPKE_EEL_30_SIZE
     eel_30_crc_ok = bool(eel_30_ok and rec30 is not None and _verify_eel_30_crc(rec30))
     eel_3a_size = len(rec3a) if rec3a is not None else None
@@ -427,18 +630,17 @@ def detect_fpke_dataset_layout(dflash: bytes, cflash: bytes | None = None) -> di
     elif not eel_30_crc_ok:
         reasons.append(tr("core.fpke_dataset.reason_eel30_bad_crc"))
 
-    rom_table = extract_fpke_rom_derivative_table(cflash)
-    if rom_table is None and generation is not None:
-        rom_table = _fallback_rom_table(generation)
-    elif rom_table is not None and generation is not None and rom_table["generation"] != generation:
-        # CFlash doesn't match DFlash generation — ignore mismatched CFlash table.
-        rom_table = _fallback_rom_table(generation)
-
-    family_supported = bool(eel_3b_ok and eel_30_ok and eel_30_crc_ok and rom_table is not None)
+    rom_table_verified = rom_table is not None and rom_table.get("source") == "cflash"
+    has_cflash = bool(cflash is not None and len(cflash) >= 0x100000 and rom_table_verified)
+    family_supported = bool(eel_3b_ok and eel_30_ok and eel_30_crc_ok)
+    family_edit_supported = bool(family_supported and rom_table_verified)
     return {
         "supported": tank_supported or family_supported,
         "tank_supported": tank_supported,
         "family_supported": family_supported,
+        "family_edit_supported": family_edit_supported,
+        "has_cflash": has_cflash,
+        "rom_table_verified": rom_table_verified,
         "generation": generation,
         "tank_pairs": tuple(tank_pairs),
         "rom_table": rom_table,
@@ -457,11 +659,11 @@ def parse_fpke_tank_slot(
     even_eel_id: int | None = None,
     odd_eel_id: int | None = None,
 ) -> dict[str, Any]:
-    """Decode one verified FPK_E fuel tank calibration pair `(even 248 B, odd 200 B)`."""
+    """Decode one verified FPK_E fuel tank calibration pair `(even 248 B, odd 200..201 B)`."""
     if len(even_rec) != FPKE_TANK_EVEN_SIZE:
         raise ValueError(f"Even tank record must be {FPKE_TANK_EVEN_SIZE} B, got {len(even_rec)} B")
-    if len(odd_rec) != FPKE_TANK_ODD_SIZE:
-        raise ValueError(f"Odd tank record must be {FPKE_TANK_ODD_SIZE} B, got {len(odd_rec)} B")
+    if not _is_valid_odd_tank_size(len(odd_rec)):
+        raise ValueError(f"Odd tank record must be {FPKE_TANK_ODD_SIZE}..{FPKE_TANK_ODD_MAX_SIZE} B, got {len(odd_rec)} B")
 
     ep = even_rec[2:]  # 246 B payload
     op = odd_rec[2:]  # 198 B (196 B active payload + 2 B tail)
@@ -528,13 +730,13 @@ def encode_fpke_tank_slot(
     """
     if len(even_rec) != FPKE_TANK_EVEN_SIZE:
         raise ValueError(f"Even tank record must be {FPKE_TANK_EVEN_SIZE} B, got {len(even_rec)} B")
-    if len(odd_rec) != FPKE_TANK_ODD_SIZE:
-        raise ValueError(f"Odd tank record must be {FPKE_TANK_ODD_SIZE} B, got {len(odd_rec)} B")
+    if not _is_valid_odd_tank_size(len(odd_rec)):
+        raise ValueError(f"Odd tank record must be {FPKE_TANK_ODD_SIZE}..{FPKE_TANK_ODD_MAX_SIZE} B, got {len(odd_rec)} B")
 
     eb = bytearray(even_rec)
     ob = bytearray(odd_rec)
-    struct.pack_into("<H", eb, 0, FPKE_TANK_EVEN_SIZE)
-    struct.pack_into("<H", ob, 0, FPKE_TANK_ODD_SIZE)
+    struct.pack_into("<H", eb, 0, len(even_rec))
+    struct.pack_into("<H", ob, 0, len(odd_rec))
 
     sensors = slot_data.get("sensors")
     if sensors is not None:
@@ -679,7 +881,7 @@ def _match_factory_preset(
 
 
 def analyze_fpke_dataset(dflash: bytes, cflash: bytes | None = None) -> dict[str, Any]:
-    """Analyze vehicle family, Long Coding Byte 2, and all fuel tank calibration slots in an FPK_E DataFlash."""
+    """Analyze vehicle family, Long Coding Byte 2/18, and all fuel tank calibration slots in an FPK_E DataFlash."""
     layout = detect_fpke_dataset_layout(dflash, cflash)
     if not layout["supported"]:
         return {
@@ -692,15 +894,18 @@ def analyze_fpke_dataset(dflash: bytes, cflash: bytes | None = None) -> dict[str
     lay = fpke_eel_layout(cflash, dflash)
     gen = layout["generation"]
     rom_table = layout["rom_table"]
+    rom_table_verified = bool(layout.get("rom_table_verified"))
     tank_pairs = layout["tank_pairs"]
 
     carline_row: int | None = None
     body_col: int | None = None
     car_id: int | None = None
-    car_id_valid = False
+    car_id_valid: bool | None = None
     coding_hex = ""
     coding_byte2: int | None = None
+    coding_byte18: int | None = None
     active_tank_slot: int | None = None
+    active_tank_slot_source: str = "byte2"
     allowed_tank_slot_mask: int | None = None
 
     if layout["family_supported"]:
@@ -711,12 +916,19 @@ def analyze_fpke_dataset(dflash: bytes, cflash: bytes | None = None) -> dict[str
         coding = rec30[FPKE_EEL_30_CODING_OFF : FPKE_EEL_30_CODING_OFF + FPKE_EEL_30_CODING_LEN]
         coding_hex = coding.hex().upper()
         coding_byte2 = int(coding[2])
+        coding_byte18 = int(coding[18])
         body_col = (coding_byte2 & 0x7F) >> 3
         if gen == "32slot":
-            ext_slot = int(coding[18]) & 0x1F
-            active_tank_slot = ext_slot if ext_slot != 0 else (coding_byte2 & 0x07)
+            ext_slot = coding_byte18 & 0x1F
+            if ext_slot != 0:
+                active_tank_slot = ext_slot
+                active_tank_slot_source = "byte18"
+            else:
+                active_tank_slot = coding_byte2 & 0x07
+                active_tank_slot_source = "byte2"
         else:
             active_tank_slot = coding_byte2 & 0x07
+            active_tank_slot_source = "byte2"
         if rom_table is not None:
             tbl = rom_table["table"]
             if 0 <= carline_row < len(tbl) and 0 <= body_col < len(tbl[carline_row]):
@@ -726,11 +938,16 @@ def analyze_fpke_dataset(dflash: bytes, cflash: bytes | None = None) -> dict[str
                 car_id = 0xFF
                 car_id_valid = False
 
+    brand_info = detect_fpke_cluster_brand(dflash, cflash, carline_row=carline_row)
+    cluster_brand = brand_info["brand"]
+
     rec3a = _read_rec_opt(lay, dflash, 0x3A)
-    if gen == "8slot" and rec3a is not None and len(rec3a) == 84:
+    if gen == "8slot" and rec3a is not None and len(rec3a) == 84 and _verify_eel_3a_crc(rec3a):
         allowed_tank_slot_mask = int(rec3a[FPKE_EEL_3A_TANK_MASK_OFF])
 
     slots: list[dict[str, Any]] = []
+    populated_slot_indices: list[int] = []
+    active_tank_slot_empty = False
     if layout["tank_supported"]:
         for k, (e_id, o_id) in enumerate(tank_pairs):
             er = _read_rec_opt(lay, dflash, e_id)
@@ -739,6 +956,10 @@ def analyze_fpke_dataset(dflash: bytes, cflash: bytes | None = None) -> dict[str
                 continue
             # Always include primary slots 0..7; include extended slots 8..31 only if populated or active.
             parsed = parse_fpke_tank_slot(er, or_, slot_index=k, even_eel_id=e_id, odd_eel_id=o_id)
+            if parsed["populated"]:
+                populated_slot_indices.append(k)
+            if k == active_tank_slot and not parsed["populated"]:
+                active_tank_slot_empty = True
             if k < 8 or parsed["populated"] or k == active_tank_slot:
                 parsed["is_active"] = k == active_tank_slot
                 parsed["is_allowed"] = (
@@ -748,28 +969,53 @@ def analyze_fpke_dataset(dflash: bytes, cflash: bytes | None = None) -> dict[str
                 )
                 slots.append(parsed)
 
-    matched_preset = _match_factory_preset(lay, dflash, carline_row, gen)
+    matched_preset = (
+        _match_factory_preset(lay, dflash, carline_row, gen)
+        if cluster_brand in (None, "skoda")
+        else None
+    )
+
+    if body_col is None:
+        body_lbl = "—"
+    elif car_id is not None:
+        body_lbl = derivative_label(body_col, car_id)
+    else:
+        body_lbl = tr("core.fpke_dataset.derivative_unverified", col=body_col)
 
     return {
         "supported": True,
         "layout": layout,
         "reasons": list(layout["reasons"]),
         "generation": gen,
+        "has_cflash": bool(layout.get("has_cflash")),
+        "rom_table_verified": rom_table_verified,
+        "family_edit_supported": bool(layout.get("family_edit_supported")),
+        "cluster_brand": cluster_brand,
+        "cluster_brand_label": brand_info["brand_label"],
+        "part_number": brand_info["part_number"],
+        "vehicle_platform": brand_info["vehicle_platform"],
+        "sw_version": brand_info["sw_version"],
         "carline_row": carline_row,
         "carline_label": carline_label(carline_row) if carline_row is not None else "—",
         "body_col": body_col,
-        "body_label": (
-            derivative_label(body_col, car_id if car_id is not None else 0xFF)
-            if body_col is not None
-            else "—"
-        ),
+        "body_label": body_lbl,
         "car_id": car_id,
         "car_id_valid": car_id_valid,
         "coding_hex": coding_hex,
         "coding_byte2": coding_byte2,
+        "coding_byte18": coding_byte18,
         "active_tank_slot": active_tank_slot,
+        "active_tank_slot_source": active_tank_slot_source,
+        "active_tank_slot_empty": active_tank_slot_empty,
+        "populated_slot_indices": populated_slot_indices,
         "allowed_tank_slot_mask": allowed_tank_slot_mask,
         "rom_table": rom_table,
+        "compatible_carlines": compatible_carline_rows(
+            rom_table, cluster_brand, carline_row, include_all=False
+        ),
+        "all_carlines": compatible_carline_rows(
+            rom_table, cluster_brand, carline_row, include_all=True
+        ),
         "valid_columns": (
             valid_columns_for_carline(rom_table, carline_row)
             if (rom_table is not None and carline_row is not None)
@@ -780,22 +1026,33 @@ def analyze_fpke_dataset(dflash: bytes, cflash: bytes | None = None) -> dict[str
     }
 
 
-def list_fpke_dataset_presets() -> list[dict[str, Any]]:
-    """Return metadata for all built-in factory FPK_E dataset presets."""
+def list_fpke_dataset_presets(
+    *,
+    brand: str | None = None,
+    generation: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return metadata for built-in factory FPK_E dataset presets, optionally filtered by brand/generation."""
     raw = load_factory_presets_raw()
     out: list[dict[str, Any]] = []
     for pid, meta in _PRESET_META.items():
         if pid not in raw:
             continue
         pdata = raw[pid]
+        p_gen = str(pdata.get("generation", "8slot"))
+        p_brand = str(meta.get("brand") or _CARLINE_BRANDS.get(int(pdata["carline_row"])) or "")
+        if brand is not None and p_brand != brand:
+            continue
+        if generation is not None and p_gen != generation:
+            continue
         row = int(pdata["carline_row"])
         out.append(
             {
                 "id": pid,
                 "title": meta["title"],
+                "brand": p_brand,
                 "part_number": meta["part_number"],
                 "region": meta["region"],
-                "generation": pdata.get("generation", "8slot"),
+                "generation": p_gen,
                 "carline_row": row,
                 "carline_label": carline_label(row),
                 "default_body_col": meta["default_body_col"],
@@ -1279,11 +1536,15 @@ def apply_fpke_dataset_edits(
     import_tanks: bool = True,
     import_extra_params: bool = False,
     auto_fix_coding: bool = True,
+    allow_without_cflash: bool = False,
+    allow_cross_brand: bool = False,
 ) -> tuple[bytes, dict[str, Any]]:
-    """Apply verified vehicle family, Long Coding Byte 2, fuel tank calibration, or donor dataset edits.
+    """Apply verified vehicle family, Long Coding Byte 2/18, fuel tank calibration, or donor dataset edits.
 
     Returns `(updated_dflash_bytes, change_report)`.
     Guarantees that `FPKE_DATASET_FORBIDDEN_EEL_IDS` (immo/CP/odometer/`0x44`) are never modified.
+    Changing `carline_row` or `body_col` requires a matching `cflash` (unless `allow_without_cflash=True`)
+    and matches the cluster's VAG brand (unless `allow_cross_brand=True`).
     """
     before = analyze_fpke_dataset(dflash, cflash)
     if not before["supported"]:
@@ -1292,7 +1553,9 @@ def apply_fpke_dataset_edits(
     layout = before["layout"]
     gen = layout["generation"]
     rom_table = layout["rom_table"]
+    rom_table_verified = bool(layout.get("rom_table_verified"))
     tank_pairs = layout["tank_pairs"]
+    cluster_brand = before.get("cluster_brand")
     lay = fpke_eel_layout(cflash, dflash)
 
     # Working record cache: start from current DFlash records and mutate cleanly.
@@ -1324,9 +1587,17 @@ def apply_fpke_dataset_edits(
             for k, (e_id, o_id) in enumerate(tank_pairs):
                 if k in t_recs:
                     d_even, d_odd = t_recs[k]
-                    if len(d_even) == FPKE_TANK_EVEN_SIZE and len(d_odd) == FPKE_TANK_ODD_SIZE:
+                    if len(d_even) == FPKE_TANK_EVEN_SIZE and _is_valid_odd_tank_size(len(d_odd)):
+                        target_odd = get_rec(o_id)
+                        t_odd_len = len(target_odd)
+                        if len(d_odd) == t_odd_len:
+                            odd_out = struct.pack("<H", t_odd_len) + d_odd[2:]
+                        elif len(d_odd) < t_odd_len:
+                            odd_out = struct.pack("<H", t_odd_len) + d_odd[2:] + target_odd[len(d_odd) :]
+                        else:
+                            odd_out = struct.pack("<H", t_odd_len) + d_odd[2:t_odd_len]
                         set_rec(e_id, struct.pack("<H", FPKE_TANK_EVEN_SIZE) + d_even[2:])
-                        set_rec(o_id, struct.pack("<H", FPKE_TANK_ODD_SIZE) + d_odd[2:])
+                        set_rec(o_id, odd_out)
                         imported_slots.append(k)
                 elif k in t_sbs:
                     e_list, o_list = t_sbs[k]
@@ -1371,13 +1642,13 @@ def apply_fpke_dataset_edits(
                     if len(src_r) != len(target_rec):
                         continue
                     patched = bytearray(src_r)
-                    if eid == 0x3A:
+                    if eid == 0x3A and len(patched) in (84, 90):
                         _recompute_eel_3a_crc(patched)
                     set_rec(eid, bytes(patched))
                     copied_extra.append(f"0x{eid:02X}")
                 elif eid in e_sbs:
                     patched = bytearray(_patch_record_subblocks(target_rec, e_sbs[eid]))
-                    if eid == 0x3A:
+                    if eid == 0x3A and len(patched) in (84, 90):
                         _recompute_eel_3a_crc(patched)
                     set_rec(eid, bytes(patched))
                     copied_extra.append(f"0x{eid:02X}")
@@ -1398,49 +1669,74 @@ def apply_fpke_dataset_edits(
             set_rec(e_id, new_e)
             set_rec(o_id, new_o)
 
-    # 3) Apply vehicle family (carline row) & Long Coding Byte 2 (body derivative + active tank slot).
+    # 3) Apply vehicle family (carline row) & Long Coding Byte 2/18 (body derivative + active tank slot).
     effective_carline = carline_row if carline_row is not None else donor_carline
     want_family_or_coding = (
         effective_carline is not None or body_col is not None or active_tank_slot is not None
     )
     if want_family_or_coding:
-        if not layout["family_supported"] or rom_table is None:
+        if not layout["family_supported"]:
             raise ValueError(tr("core.fpke_dataset.reason_family_unsupported"))
-        tbl = rom_table["table"]
-        max_row = len(tbl) - 1
-        max_col = len(tbl[0]) - 1
 
-        final_row = int(effective_carline) if effective_carline is not None else int(before["carline_row"])
-        if not (0 <= final_row <= max_row):
-            raise ValueError(tr("core.fpke_dataset.invalid_carline_row", row=final_row, max_row=max_row))
+        before_row = int(before["carline_row"])
+        before_col = int(before["body_col"])
+        final_row = int(effective_carline) if effective_carline is not None else before_row
+        final_col = int(body_col) if body_col is not None else before_col
+        changing_family = (final_row != before_row) or (final_col != before_col)
 
-        final_col = int(body_col) if body_col is not None else int(before["body_col"])
-        if not (0 <= final_col <= max_col):
-            raise ValueError(tr("core.fpke_dataset.invalid_body_col", col=final_col, max_col=max_col))
+        if changing_family:
+            eff_rom = rom_table
+            if not rom_table_verified:
+                if not allow_without_cflash:
+                    raise ValueError(tr("core.fpke_dataset.cflash_required_for_family_edit"))
+                if eff_rom is None and gen is not None:
+                    eff_rom = _fallback_rom_table(gen)
+            if eff_rom is None:
+                raise ValueError(tr("core.fpke_dataset.cflash_required_for_family_edit"))
 
-        if tbl[final_row][final_col] == 0xFF:
-            if body_col is None and auto_fix_coding:
-                valid_cols = [c for c, v in enumerate(tbl[final_row]) if v != 0xFF]
-                if not valid_cols:
-                    raise ValueError(tr("core.fpke_dataset.no_valid_derivatives_for_row", row=final_row))
-                pref = donor.get("default_body_col") if donor else None
-                final_col = int(pref) if (pref is not None and int(pref) in valid_cols) else valid_cols[0]
-                notes.append(
-                    tr(
-                        "core.fpke_dataset.note_auto_adjusted_body_col",
-                        old_col=before["body_col"],
-                        new_col=final_col,
-                        car_id=f"0x{tbl[final_row][final_col]:02X}",
+            # Enforce VAG brand safety unless explicitly overridden by an expert caller.
+            if cluster_brand is not None and final_row != before_row and not allow_cross_brand:
+                target_brand = _CARLINE_BRANDS.get(final_row)
+                if target_brand != cluster_brand:
+                    raise ValueError(
+                        tr(
+                            "core.fpke_dataset.cross_brand_carline_blocked",
+                            target=carline_label(final_row),
+                            brand=before.get("cluster_brand_label") or cluster_brand,
+                        )
                     )
-                )
-            else:
-                raise ValueError(
-                    tr(
-                        "core.fpke_dataset.invalid_carline_derivative_combo",
-                        row=final_row,
-                        col=final_col,
+
+            tbl = eff_rom["table"]
+            max_row = len(tbl) - 1
+            max_col = len(tbl[0]) - 1
+            if not (0 <= final_row <= max_row):
+                raise ValueError(tr("core.fpke_dataset.invalid_carline_row", row=final_row, max_row=max_row))
+            if not (0 <= final_col <= max_col):
+                raise ValueError(tr("core.fpke_dataset.invalid_body_col", col=final_col, max_col=max_col))
+
+            if tbl[final_row][final_col] == 0xFF:
+                if body_col is None and auto_fix_coding:
+                    valid_cols = [c for c, v in enumerate(tbl[final_row]) if v != 0xFF]
+                    if not valid_cols:
+                        raise ValueError(tr("core.fpke_dataset.no_valid_derivatives_for_row", row=final_row))
+                    pref = donor.get("default_body_col") if donor else None
+                    final_col = int(pref) if (pref is not None and int(pref) in valid_cols) else valid_cols[0]
+                    notes.append(
+                        tr(
+                            "core.fpke_dataset.note_auto_adjusted_body_col",
+                            old_col=before_col,
+                            new_col=final_col,
+                            car_id=f"0x{tbl[final_row][final_col]:02X}",
+                        )
                     )
-                )
+                else:
+                    raise ValueError(
+                        tr(
+                            "core.fpke_dataset.invalid_carline_derivative_combo",
+                            row=final_row,
+                            col=final_col,
+                        )
+                    )
 
         max_slot = len(tank_pairs) - 1 if tank_pairs else 7
         final_slot = int(active_tank_slot) if active_tank_slot is not None else int(before["active_tank_slot"])
@@ -1480,10 +1776,10 @@ def apply_fpke_dataset_edits(
                 _recompute_eel_30_crc(rec30)
                 set_rec(0x30, bytes(rec30))
 
-        # Ensure EEL 0x3A[0x2D] tank-slot bitmask allows final_slot on 8-slot FPK_E (and recalculate CRC-16).
+        # Ensure EEL 0x3A[0x2D] tank-slot bitmask allows final_slot on verified 8-slot FPK_E (and recalculate CRC-16).
         if gen == "8slot" and 0x3A in lay["ids"]:
             rec3a_cur = get_rec(0x3A)
-            if len(rec3a_cur) == 84:
+            if len(rec3a_cur) == 84 and _verify_eel_3a_crc(rec3a_cur):
                 cur_mask = rec3a_cur[FPKE_EEL_3A_TANK_MASK_OFF]
                 if (cur_mask & (1 << final_slot)) == 0:
                     rec3a_buf = bytearray(rec3a_cur)
@@ -1533,13 +1829,19 @@ def format_fpke_dataset_report(info: dict[str, Any]) -> str:
         reasons = info.get("reasons") or []
         return tr("core.fpke_dataset.report_unsupported", reasons="; ".join(reasons) or "—")
 
+    gen = info.get("generation") or "—"
+    slot_detail = f"Coding Byte 2 = 0x{info.get('coding_byte2', 0):02X}"
+    if gen == "32slot" and info.get("coding_byte18") is not None:
+        slot_detail += f", Byte 18 = 0x{info.get('coding_byte18', 0):02X}"
     lines = [
-        tr("core.fpke_dataset.report_header", gen=info.get("generation") or "—"),
+        tr("core.fpke_dataset.report_header", gen=gen),
         f"  {tr('core.fpke_dataset.label_carline')}: {info.get('carline_label', '—')}",
         f"  {tr('core.fpke_dataset.label_body')}: {info.get('body_label', '—')}",
-        f"  {tr('core.fpke_dataset.label_active_slot')}: #{info.get('active_tank_slot')} "
-        f"(Coding Byte 2 = 0x{info.get('coding_byte2', 0):02X})",
+        f"  {tr('core.fpke_dataset.label_active_slot')}: #{info.get('active_tank_slot')} ({slot_detail})",
     ]
+    if info.get("cluster_brand_label") and info.get("cluster_brand_label") != "—":
+        pn = f" ({info['part_number']})" if info.get("part_number") else ""
+        lines.append(f"  Brand: {info['cluster_brand_label']}{pn}")
     if info.get("matched_preset_id"):
         lines.append(f"  {tr('core.fpke_dataset.label_preset')}: {info['matched_preset_id']}")
     lines.append("")

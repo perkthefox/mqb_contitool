@@ -30,7 +30,7 @@ from contitool.core.fpke_dataset import (
 from contitool.gui.cluster.fields import compact_section, empty_dflash_callout
 from contitool.gui.dialogs.fpke_dataset import FpkeFuelTankDialog
 from contitool.gui.theme import mono_font, set_tone
-from contitool.gui.widgets.page import Callout, Section, button, hint, run_dialog, status_readout
+from contitool.gui.widgets.page import Callout, Section, button, hint, status_readout, run_dialog
 from contitool.i18n import tr
 
 if TYPE_CHECKING:
@@ -66,36 +66,80 @@ def build_dataset_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
 
     layout = info["layout"]
     rom_table = info["rom_table"]
+    rom_verified = bool(info.get("rom_table_verified") and rom_table is not None)
     gen = info.get("generation") or "8slot"
+    cluster_brand = info.get("cluster_brand")
+    cluster_brand_label = info.get("cluster_brand_label") or "—"
+    part_num = info.get("part_number") or ""
     busy = screen.runner.is_busy
-
-    # Safety info callout (immo / CP / odometer / EEL 0x44 preserved)
-    note_box = Callout("info")
-    rom_src_txt = (
-        tr("ui.fpke_dataset.rom_source_cflash")
-        if (rom_table and rom_table.get("source") == "cflash")
-        else tr("ui.fpke_dataset.rom_source_profile")
+    can_read_cflash = (
+        screen.document.source == "can"
+        and screen._memory_blocker() is None
+        and not screen._support_info().get("non_continental")
     )
-    note_box.label.setText(
-        tr("ui.fpke_dataset.safety_callout", gen=gen, rom_source=rom_src_txt)
-    )
-    lay.addWidget(note_box)
 
-    # ── Section 1: Vehicle Family & Body Derivative ──────────────────────────
-    if layout.get("family_supported") and rom_table is not None:
+    # ── Top Banner: CFlash ROM-table verification & safety invariant ─────────
+    if rom_verified and rom_table is not None:
+        note_box = Callout("info")
+        brand_part = f"{cluster_brand_label} ({part_num})" if part_num else cluster_brand_label
+        rom_src_txt = tr(
+            "ui.fpke_dataset.rom_source_cflash_dims",
+            rows=rom_table["rows"],
+            cols=rom_table["cols"],
+            offset=f"0x{rom_table['offset']:X}",
+        )
+        note_box.label.setText(
+            tr(
+                "ui.fpke_dataset.safety_callout_verified",
+                gen=gen,
+                brand=brand_part,
+                rom_source=rom_src_txt,
+            )
+        )
+        lay.addWidget(note_box)
+    else:
+        warn_cf = Callout("warn")
+        warn_cf.label.setText(tr("ui.fpke_dataset.cflash_required_callout", gen=gen))
+        lay.addWidget(warn_cf)
+
+        cf_act_row = QHBoxLayout()
+        cf_act_row.setSpacing(8)
+        if screen.document.source == "can":
+            btn_read_cf = button(
+                tr("ui.fpke_dataset.btn_read_cflash_can"),
+                "PrimaryBtn",
+                slot=lambda: screen._run_region_read("cflash", use_stream=screen.options.stream),
+            )
+            btn_read_cf.setEnabled(not busy and can_read_cflash)
+            cf_act_row.addWidget(btn_read_cf)
+        btn_load_cf = button(
+            tr("ui.fpke_dataset.btn_load_cflash_file"),
+            "GhostBtn" if screen.document.source == "can" else "PrimaryBtn",
+            slot=lambda: screen.load_cflash_from_file(),
+        )
+        btn_load_cf.setEnabled(not busy)
+        cf_act_row.addWidget(btn_load_cf)
+        cf_act_row.addStretch(1)
+        lay.addLayout(cf_act_row)
+
+    # ── Section 1: Vehicle Family, Body Derivative & Active Tank Slot ────────
+    if layout.get("family_supported"):
         sec_fam = compact_section(Section())
         sec_fam.set_text(
             tr("ui.fpke_dataset.sec_family_title"),
             tr("ui.fpke_dataset.sec_family_desc"),
         )
-        cid = info.get("car_id")
-        cid_ok = bool(info.get("car_id_valid"))
-        cid_txt = (
-            tr("ui.fpke_dataset.car_id_valid", car_id=f"0x{cid:02X}")
-            if (cid is not None and cid_ok)
-            else tr("ui.fpke_dataset.car_id_invalid")
-        )
-        lbl_cid = status_readout(cid_txt, "ok" if cid_ok else "err")
+        if rom_verified:
+            cid = info.get("car_id")
+            cid_ok = bool(info.get("car_id_valid"))
+            cid_txt = (
+                tr("ui.fpke_dataset.car_id_valid", car_id=f"0x{cid:02X}")
+                if (cid is not None and cid_ok)
+                else tr("ui.fpke_dataset.car_id_invalid")
+            )
+            lbl_cid = status_readout(cid_txt, "ok" if cid_ok else "err")
+        else:
+            lbl_cid = status_readout(tr("ui.fpke_dataset.badge_cflash_needed"), "warn")
         sec_fam.head.addWidget(lbl_cid, 0, Qt.AlignmentFlag.AlignVCenter)
 
         form_frame = QFrame()
@@ -105,18 +149,17 @@ def build_dataset_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(8)
 
-        cmb_carline = QComboBox()
-        tbl = rom_table["table"]
         cur_row = info.get("carline_row")
-        for r_idx in range(len(tbl)):
-            if any(v != 0xFF for v in tbl[r_idx]) or r_idx == cur_row:
-                cmb_carline.addItem(carline_label(r_idx), r_idx)
-        idx_row = cmb_carline.findData(cur_row)
-        if idx_row != -1:
-            cmb_carline.setCurrentIndex(idx_row)
+        compat_rows = list(info.get("compatible_carlines") or [])
+        all_rows = list(info.get("all_carlines") or [])
+        compat_row_ids = {int(item["row"]) for item in compat_rows}
 
+        cmb_carline = QComboBox()
+        cmb_carline.setObjectName("FpkeCarlineCombo")
         cmb_body = QComboBox()
+        cmb_body.setObjectName("FpkeBodyCombo")
         cmb_active_slot = QComboBox()
+        cmb_active_slot.setObjectName("FpkeActiveSlotCombo")
         for s in info.get("slots") or []:
             cmb_active_slot.addItem(_slot_brief(s), int(s["slot"]))
         idx_slot = cmb_active_slot.findData(info.get("active_tank_slot"))
@@ -126,18 +169,50 @@ def build_dataset_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         def _populate_bodies(row_val: int, preferred_col: int | None = None) -> None:
             cmb_body.blockSignals(True)
             cmb_body.clear()
-            valid = valid_columns_for_carline(rom_table, row_val)
-            for item in valid:
-                cmb_body.addItem(item["label"], int(item["col"]))
-            target_col = preferred_col if preferred_col is not None else info.get("body_col")
-            pos = cmb_body.findData(target_col)
-            if pos != -1:
-                cmb_body.setCurrentIndex(pos)
-            elif cmb_body.count() > 0:
-                cmb_body.setCurrentIndex(0)
+            if rom_verified and rom_table is not None:
+                valid = valid_columns_for_carline(rom_table, row_val)
+                for item in valid:
+                    cmb_body.addItem(item["label"], int(item["col"]))
+                target_col = preferred_col if preferred_col is not None else info.get("body_col")
+                pos = cmb_body.findData(target_col)
+                if pos != -1:
+                    cmb_body.setCurrentIndex(pos)
+                elif cmb_body.count() > 0:
+                    cmb_body.setCurrentIndex(0)
+            else:
+                cmb_body.addItem(str(info.get("body_label") or "—"), info.get("body_col"))
             cmb_body.blockSignals(False)
 
-        _populate_bodies(int(cur_row) if cur_row is not None else 0, info.get("body_col"))
+        def _populate_carlines(show_all: bool) -> None:
+            prev_row = cmb_carline.currentData() if cmb_carline.count() > 0 else cur_row
+            cmb_carline.blockSignals(True)
+            cmb_carline.clear()
+            if rom_verified:
+                src = all_rows if show_all else compat_rows
+                for item in src:
+                    r_val = int(item["row"])
+                    lbl = str(item["label"])
+                    if show_all and not item.get("compatible"):
+                        lbl = f"⚠ {lbl}"
+                    cmb_carline.addItem(lbl, r_val)
+                pos = cmb_carline.findData(prev_row)
+                if pos == -1:
+                    pos = cmb_carline.findData(cur_row)
+                if pos != -1:
+                    cmb_carline.setCurrentIndex(pos)
+                elif cmb_carline.count() > 0:
+                    cmb_carline.setCurrentIndex(0)
+            else:
+                cmb_carline.addItem(str(info.get("carline_label") or "—"), cur_row)
+            cmb_carline.blockSignals(False)
+            sel = cmb_carline.currentData()
+            _populate_bodies(int(sel) if sel is not None else int(cur_row or 0), info.get("body_col"))
+
+        _populate_carlines(show_all=False)
+        cmb_carline.setEnabled(rom_verified and not busy)
+        cmb_body.setEnabled(rom_verified and not busy)
+        cmb_active_slot.setEnabled(not busy)
+
         cmb_carline.currentIndexChanged.connect(
             lambda _i: _populate_bodies(int(cmb_carline.currentData() or 0), cmb_body.currentData())
         )
@@ -147,16 +222,25 @@ def build_dataset_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
             l.setObjectName("FieldKey")
             return l
 
+        slot_lbl_key = (
+            "ui.fpke_dataset.label_active_slot_32slot"
+            if gen == "32slot"
+            else "ui.fpke_dataset.label_active_slot"
+        )
         grid.addWidget(_key_lbl(tr("ui.fpke_dataset.label_carline")), 0, 0)
         grid.addWidget(cmb_carline, 0, 1)
         grid.addWidget(_key_lbl(tr("ui.fpke_dataset.label_body")), 1, 0)
         grid.addWidget(cmb_body, 1, 1)
-        grid.addWidget(_key_lbl(tr("ui.fpke_dataset.label_active_slot")), 2, 0)
+        grid.addWidget(_key_lbl(tr(slot_lbl_key)), 2, 0)
         grid.addWidget(cmb_active_slot, 2, 1)
 
-        lbl_coding_val = QLabel(
-            f"Byte 2: 0x{info.get('coding_byte2', 0):02X}   ·   {info.get('coding_hex', '—')}"
-        )
+        b2 = int(info.get("coding_byte2") or 0)
+        b18 = info.get("coding_byte18")
+        if gen == "32slot" and b18 is not None:
+            coding_disp = f"Byte 2: 0x{b2:02X}   ·   Byte 18: 0x{int(b18):02X}   ·   {info.get('coding_hex', '—')}"
+        else:
+            coding_disp = f"Byte 2: 0x{b2:02X}   ·   {info.get('coding_hex', '—')}"
+        lbl_coding_val = QLabel(coding_disp)
         lbl_coding_val.setFont(mono_font(11))
         set_tone(lbl_coding_val, "muted")
         lbl_coding_val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -165,21 +249,85 @@ def build_dataset_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         grid.setColumnStretch(1, 1)
         sec_fam.body.addWidget(form_frame)
 
+        chk_show_all: QCheckBox | None = None
+        if rom_verified and len(all_rows) > len(compat_rows):
+            chk_show_all = QCheckBox(
+                tr("ui.fpke_dataset.chk_show_all_carlines", brand=cluster_brand_label)
+            )
+            chk_show_all.setObjectName("FpkeShowAllCarlinesCheck")
+            chk_show_all.setChecked(False)
+            chk_show_all.setEnabled(not busy)
+            chk_show_all.toggled.connect(lambda checked: _populate_carlines(bool(checked)))
+            sec_fam.body.addWidget(chk_show_all)
+
+        if info.get("active_tank_slot_empty"):
+            pop_list = ", ".join(f"#{k}" for k in (info.get("populated_slot_indices") or [])) or "—"
+            warn_slot = Callout("warn")
+            if gen == "32slot" and info.get("active_tank_slot_source") == "byte18" and b18 is not None:
+                warn_slot.label.setText(
+                    tr(
+                        "ui.fpke_dataset.warn_active_slot_empty_byte18",
+                        slot=info.get("active_tank_slot"),
+                        byte18=f"0x{int(b18):02X}",
+                        populated=pop_list,
+                        b2_slot=b2 & 0x07,
+                    )
+                )
+            else:
+                warn_slot.label.setText(
+                    tr(
+                        "ui.fpke_dataset.warn_active_slot_empty",
+                        slot=info.get("active_tank_slot"),
+                        populated=pop_list,
+                    )
+                )
+            sec_fam.body.addWidget(warn_slot)
+
         def _apply_family_coding() -> None:
             df_now, cf_now = screen._own_dflash_and_cflash()
             if df_now is None:
                 return
-            sel_row = cmb_carline.currentData()
-            sel_col = cmb_body.currentData()
             sel_slot = cmb_active_slot.currentData()
+            if rom_verified:
+                sel_row = cmb_carline.currentData()
+                sel_col = cmb_body.currentData()
+                expert_all = bool(chk_show_all is not None and chk_show_all.isChecked())
+                is_cross = (
+                    sel_row is not None
+                    and int(sel_row) != cur_row
+                    and int(sel_row) not in compat_row_ids
+                )
+                if is_cross:
+                    ans = QMessageBox.warning(
+                        screen,
+                        tr("ui.fpke_dataset.confirm_cross_brand_title"),
+                        tr(
+                            "ui.fpke_dataset.confirm_cross_brand_body",
+                            target=carline_label(int(sel_row)),
+                            brand=cluster_brand_label,
+                        ),
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No,
+                    )
+                    if ans != QMessageBox.StandardButton.Yes:
+                        return
+                req_row = int(sel_row) if sel_row is not None else None
+                req_col = int(sel_col) if sel_col is not None else None
+                allow_cross = expert_all
+            else:
+                req_row = None
+                req_col = None
+                allow_cross = False
+
             try:
                 new_df, rep = apply_fpke_dataset_edits(
                     df_now,
                     cflash=cf_now,
-                    carline_row=int(sel_row) if sel_row is not None else None,
-                    body_col=int(sel_col) if sel_col is not None else None,
+                    carline_row=req_row,
+                    body_col=req_col,
                     active_tank_slot=int(sel_slot) if sel_slot is not None else None,
                     auto_fix_coding=False,
+                    allow_cross_brand=allow_cross,
                 )
             except Exception as exc:
                 QMessageBox.warning(screen, tr("ui.fpke_dataset.error_title"), str(exc))
@@ -197,7 +345,12 @@ def build_dataset_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
                 ),
             )
 
-        btn_apply_fam = button(tr("ui.fpke_dataset.btn_apply_family"), "PrimaryBtn", slot=_apply_family_coding)
+        btn_apply_text = (
+            tr("ui.fpke_dataset.btn_apply_family")
+            if rom_verified
+            else tr("ui.fpke_dataset.btn_apply_tank_slot")
+        )
+        btn_apply_fam = button(btn_apply_text, "PrimaryBtn", slot=_apply_family_coding)
         btn_apply_fam.setEnabled(not busy)
         sec_fam.add_footer(btn_apply_fam)
         lay.addWidget(sec_fam)
@@ -216,28 +369,40 @@ def build_dataset_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
             Qt.AlignmentFlag.AlignVCenter,
         )
 
-    presets = list_fpke_dataset_presets()
-    preset_row = QHBoxLayout()
-    preset_row.setSpacing(10)
-    lbl_pr = QLabel(tr("ui.fpke_dataset.label_factory_preset"))
-    lbl_pr.setObjectName("FieldKey")
-    cmb_preset = QComboBox()
-    for p in presets:
-        cmb_preset.addItem(p["title"], p["id"])
-    if matched_pid:
-        m_idx = cmb_preset.findData(matched_pid)
-        if m_idx != -1:
-            cmb_preset.setCurrentIndex(m_idx)
-    cmb_preset.setEnabled(gen == "8slot" and not busy)
-    preset_row.addWidget(lbl_pr)
-    preset_row.addWidget(cmb_preset, 1)
-    sec_preset.body.addLayout(preset_row)
-
-    if gen != "8slot":
-        sec_preset.body.addWidget(hint(tr("ui.fpke_dataset.presets_8slot_only_hint")))
+    presets = list_fpke_dataset_presets(brand=cluster_brand, generation=gen)
+    cmb_preset: QComboBox | None = None
+    if presets:
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(10)
+        lbl_pr = QLabel(tr("ui.fpke_dataset.label_factory_preset"))
+        lbl_pr.setObjectName("FieldKey")
+        cmb_preset = QComboBox()
+        for p in presets:
+            cmb_preset.addItem(p["title"], p["id"])
+        if matched_pid:
+            m_idx = cmb_preset.findData(matched_pid)
+            if m_idx != -1:
+                cmb_preset.setCurrentIndex(m_idx)
+        cmb_preset.setEnabled(not busy)
+        preset_row.addWidget(lbl_pr)
+        preset_row.addWidget(cmb_preset, 1)
+        sec_preset.body.addLayout(preset_row)
+    else:
+        sec_preset.body.addWidget(
+            hint(
+                tr(
+                    "ui.fpke_dataset.no_presets_for_platform_hint",
+                    brand=cluster_brand_label,
+                    gen=gen,
+                )
+            )
+        )
 
     chk_imp_family = QCheckBox(tr("ui.fpke_dataset.chk_import_family"))
-    chk_imp_family.setChecked(True)
+    chk_imp_family.setChecked(rom_verified)
+    chk_imp_family.setEnabled(rom_verified and not busy)
+    if not rom_verified:
+        chk_imp_family.setToolTip(tr("core.fpke_dataset.cflash_required_for_family_edit"))
     chk_imp_tanks = QCheckBox(tr("ui.fpke_dataset.chk_import_tanks"))
     chk_imp_tanks.setChecked(True)
     chk_imp_extra = QCheckBox(tr("ui.fpke_dataset.chk_import_extra"))
@@ -250,7 +415,7 @@ def build_dataset_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         df_now, cf_now = screen._own_dflash_and_cflash()
         if df_now is None:
             return
-        want_fam = chk_imp_family.isChecked()
+        want_fam = chk_imp_family.isChecked() and rom_verified
         want_tanks = chk_imp_tanks.isChecked()
         want_extra = chk_imp_extra.isChecked() and (donor.get("generation") == gen)
         if not (want_fam or want_tanks or want_extra):
@@ -288,6 +453,8 @@ def build_dataset_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         )
 
     def _apply_selected_preset() -> None:
+        if cmb_preset is None:
+            return
         pid = cmb_preset.currentData()
         if not pid:
             return
@@ -314,7 +481,6 @@ def build_dataset_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         except Exception as exc:
             QMessageBox.warning(screen, tr("ui.fpke_dataset.error_title"), str(exc))
             return
-        # Show clear confirmation summary before patching
         row_v = donor.get("carline_row")
         row_txt = carline_label(row_v) if row_v is not None else "—"
         slot_cnt = len(donor.get("tank_records") or donor.get("tank_subblocks") or {})
@@ -338,11 +504,19 @@ def build_dataset_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
             return
         _apply_donor_bundle(donor)
 
-    btn_apply_preset = button(tr("ui.fpke_dataset.btn_apply_preset"), "PrimaryBtn", slot=_apply_selected_preset)
-    btn_apply_preset.setEnabled(gen == "8slot" and not busy)
-    btn_import_donor = button(tr("ui.fpke_dataset.btn_import_donor_file"), slot=_import_from_file)
+    footer_btns = []
+    if presets:
+        btn_apply_preset = button(tr("ui.fpke_dataset.btn_apply_preset"), "PrimaryBtn", slot=_apply_selected_preset)
+        btn_apply_preset.setEnabled(not busy)
+        footer_btns.append(btn_apply_preset)
+    btn_import_donor = button(
+        tr("ui.fpke_dataset.btn_import_donor_file"),
+        "" if presets else "PrimaryBtn",
+        slot=_import_from_file,
+    )
     btn_import_donor.setEnabled(not busy)
-    sec_preset.add_footer(btn_apply_preset, btn_import_donor)
+    footer_btns.append(btn_import_donor)
+    sec_preset.add_footer(*footer_btns)
     lay.addWidget(sec_preset)
 
     # ── Section 3: Fuel Tank Calibration Slots ───────────────────────────────
@@ -414,7 +588,7 @@ def build_dataset_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
             )
             slot_lbl.setFont(mono_font(11, bold=bool(s.get("is_active"))))
             if s.get("is_active"):
-                set_tone(slot_lbl, "ok")
+                set_tone(slot_lbl, "ok" if s.get("populated") else "warn")
 
             eel_lbl = QLabel(f"0x{s['even_eel_id']:02X} / 0x{s['odd_eel_id']:02X}")
             eel_lbl.setFont(mono_font(11))
