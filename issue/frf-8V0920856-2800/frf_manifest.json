@@ -1,0 +1,372 @@
+{
+  "source_frf": {
+    "file": "issue/FL_8V0920856_2800___S.frf",
+    "bytes": 6400993,
+    "sha256": "9e7c48d6434068aec7220f1cf0ca0b1cfbeed95993d9dced5d556f9275bc5d03",
+    "rea_byte_entropy_evidence_id": "ev_3394c4745e875baa372ed2690091d0595f951cd41080c497a0f42b47dd39036a",
+    "rea_byte_entropy_parent_id": "ev_3193be457f4df7a6718ea92c9b424b8240eac428a4ff0ac2cdb8c2f0e37c4535",
+    "rea_db08_entropy_evidence_id": "ev_9a2d74a7238346c48596ce26de529d21e5e0b03fe3706bf55b6df4f54f3d8fa9",
+    "rea_db08_entropy_parent_id": "ev_7405b01f2075e79caf11ae241c60cace75f85cad5bb5c65af08914f2ecc6e7b6"
+  },
+  "decrypted_odx": {
+    "file": "issue/frf-8V0920856-2800/FL_8V0920856_2800___S.odx",
+    "bytes": 11269116,
+    "sha256": "2b8fe32bea38bc277d6ae5f6f224c6c89a7e3cee1dc3c46c54a488b259a48137",
+    "zip_crc_verified": true,
+    "diag_service_count": 0,
+    "referenced_layers": [
+      "EV_DashBoardVDDMQBAB_009",
+      "BV_DashBoardUDS_007013"
+    ]
+  },
+  "expected_idents": {
+    "F187_part_number": [
+      "8V0920856"
+    ],
+    "F189_allowed_sw_versions": [
+      "2800",
+      "2700",
+      "2603",
+      "2602",
+      "2601",
+      "2510",
+      "2501",
+      "2500",
+      "2400",
+      "2300",
+      "X160",
+      "X150"
+    ]
+  },
+  "security": {
+    "alfid": "0141",
+    "sa2_program_file": "sa2_program.bin",
+    "sa2_program_bytes": 70,
+    "sa2_program_sha256": "3d5fe28669045483bcb8bd8040ff8897cfd8ddd36b6cf92531e899cfae5de773",
+    "sa2_program_hex": "814a24680f814a0d9324162db5828482d823834a0a8723db2c739326fa2852499329eaa81b4a19681084318a29a74a0884a81a7b124a078287312a29a2824982931149bae24c",
+    "sa2_missing_opcode_in_contitool": "0x84 (32-bit unsigned SUB immediate, carry=borrow)",
+    "rsa_modulus_match": "FPKE_STOCK_FBL_RSA_MODULUS_BE (13/13 datablocks verified, e=3, SHA-1)",
+    "inner_flashdata_encryption": "AES-128-CBC (constant IV per block) with unknown BOLO 6113/6120 .FBL_AESKEY",
+    "tested_keys_rejected": [
+      "FPKE_STOCK_FBL_AES_KEY (07002e21b483331f9d6e498ac36f2ca8) + reversed",
+      "V850E2_FBL_AES_KEY (0300ad2d7e2197d52e7fa68b213815d3) + reversed",
+      "KOMBI_VIRGIN_ROM_SL6_KEY (b106695ffcf970c572d542a2a195e567)",
+      "KOMBI_VIRGIN_ROM_SL7_KEY (b95b9691441d52a7bc9d8aa24789c208)",
+      "00*16 and FF*16"
+    ]
+  },
+  "datablocks": [
+    {
+      "datablock": "DB_01ERASEPROGRROUTI",
+      "type": "ERASE_PROGRAMMING_ROUTINE",
+      "logical_block_hex": "F0",
+      "encrypt_compress_method": "00",
+      "is_plaintext_extracted": true,
+      "extracted_file": "blocks/DB_01ERASEPROGRROUTI_blkF0_method00.bin",
+      "payload_bytes": 16,
+      "uncompressed_bytes": 16,
+      "compressed_bytes_declared": null,
+      "own_block_version_sw2800": null,
+      "payload_sha256": "be45cb2605bf36bebde684841a28f0fd43c69850a3dce5fedba69928ee3a8991",
+      "shannon_entropy": 4.0,
+      "fw_checksum_decompressed_hex": "2275A9DD",
+      "plaintext_inv_crc32_matches": true,
+      "rsa1024_fpke_stock_modulus_verified": true,
+      "identical_prefix_with_856A_bytes": 16,
+      "size_in_856A_bytes": 16,
+      "pit_mapping": {
+        "region": "Dummy Erase/Programming Routine Token F0 (16 B plaintext 00..0F; no RAM flash driver)",
+        "pit_hdr": "0x00000000",
+        "sw2700_ver": "ffffffff"
+      }
+    },
+    {
+      "datablock": "DB_02ERASEPROGRROUTI",
+      "type": "ERASE_PROGRAMMING_ROUTINE",
+      "logical_block_hex": "F1",
+      "encrypt_compress_method": "01",
+      "is_plaintext_extracted": true,
+      "extracted_file": "blocks/DB_02ERASEPROGRROUTI_blkF1_method01.bin",
+      "payload_bytes": 16,
+      "uncompressed_bytes": 16,
+      "compressed_bytes_declared": null,
+      "own_block_version_sw2800": null,
+      "payload_sha256": "be45cb2605bf36bebde684841a28f0fd43c69850a3dce5fedba69928ee3a8991",
+      "shannon_entropy": 4.0,
+      "fw_checksum_decompressed_hex": "2275A9DD",
+      "plaintext_inv_crc32_matches": true,
+      "rsa1024_fpke_stock_modulus_verified": true,
+      "identical_prefix_with_856A_bytes": 16,
+      "size_in_856A_bytes": 16,
+      "pit_mapping": {
+        "region": "Dummy Erase/Programming Routine Token F1 (16 B plaintext 00..0F; no RAM flash driver)",
+        "pit_hdr": "0x00000000",
+        "sw2700_ver": "ffffffff"
+      }
+    },
+    {
+      "datablock": "DB_03FLASHDATA",
+      "type": "FLASH_DATA",
+      "logical_block_hex": "00",
+      "encrypt_compress_method": "11",
+      "is_plaintext_extracted": false,
+      "extracted_file": "blocks/DB_03FLASHDATA_blk00_method11.enc",
+      "payload_bytes": 148416,
+      "uncompressed_bytes": 229376,
+      "compressed_bytes_declared": 148416,
+      "own_block_version_sw2800": "6120",
+      "payload_sha256": "763829933875d3b8318359e8dfb051c16909cb0bfc4c3039e16246a233c3df56",
+      "shannon_entropy": 7.9986,
+      "fw_checksum_decompressed_hex": "720F6D09",
+      "plaintext_inv_crc32_matches": null,
+      "rsa1024_fpke_stock_modulus_verified": true,
+      "identical_prefix_with_856A_bytes": 117632,
+      "size_in_856A_bytes": 148416,
+      "pit_mapping": {
+        "region": "Internal CodeFlash BOLO (0x00000000..0x0002FFFF, 192 KiB) + Extended User Area (0x01000000..0x01007FFF, 32 KiB)",
+        "pit_hdr": "0x0002F700",
+        "sw2700_ver": "6113"
+      }
+    },
+    {
+      "datablock": "DB_04ERASEPROGRROUTI",
+      "type": "ERASE_PROGRAMMING_ROUTINE",
+      "logical_block_hex": "F0",
+      "encrypt_compress_method": "00",
+      "is_plaintext_extracted": true,
+      "extracted_file": "blocks/DB_04ERASEPROGRROUTI_blkF0_method00.bin",
+      "payload_bytes": 16,
+      "uncompressed_bytes": 16,
+      "compressed_bytes_declared": null,
+      "own_block_version_sw2800": null,
+      "payload_sha256": "be45cb2605bf36bebde684841a28f0fd43c69850a3dce5fedba69928ee3a8991",
+      "shannon_entropy": 4.0,
+      "fw_checksum_decompressed_hex": "2275A9DD",
+      "plaintext_inv_crc32_matches": true,
+      "rsa1024_fpke_stock_modulus_verified": true,
+      "identical_prefix_with_856A_bytes": 16,
+      "size_in_856A_bytes": 16,
+      "pit_mapping": {
+        "region": "Dummy Erase/Programming Routine Token F0 (16 B plaintext 00..0F; no RAM flash driver)",
+        "pit_hdr": "0x00000000",
+        "sw2700_ver": "ffffffff"
+      }
+    },
+    {
+      "datablock": "DB_05ERASEPROGRROUTI",
+      "type": "ERASE_PROGRAMMING_ROUTINE",
+      "logical_block_hex": "F1",
+      "encrypt_compress_method": "01",
+      "is_plaintext_extracted": true,
+      "extracted_file": "blocks/DB_05ERASEPROGRROUTI_blkF1_method01.bin",
+      "payload_bytes": 16,
+      "uncompressed_bytes": 16,
+      "compressed_bytes_declared": null,
+      "own_block_version_sw2800": null,
+      "payload_sha256": "be45cb2605bf36bebde684841a28f0fd43c69850a3dce5fedba69928ee3a8991",
+      "shannon_entropy": 4.0,
+      "fw_checksum_decompressed_hex": "2275A9DD",
+      "plaintext_inv_crc32_matches": true,
+      "rsa1024_fpke_stock_modulus_verified": true,
+      "identical_prefix_with_856A_bytes": 16,
+      "size_in_856A_bytes": 16,
+      "pit_mapping": {
+        "region": "Dummy Erase/Programming Routine Token F1 (16 B plaintext 00..0F; no RAM flash driver)",
+        "pit_hdr": "0x00000000",
+        "sw2700_ver": "ffffffff"
+      }
+    },
+    {
+      "datablock": "DB_06FLASHDATA",
+      "type": "FLASH_DATA",
+      "logical_block_hex": "01",
+      "encrypt_compress_method": "AA",
+      "is_plaintext_extracted": false,
+      "extracted_file": "blocks/DB_06FLASHDATA_blk01_methodAA.enc",
+      "payload_bytes": 149120,
+      "uncompressed_bytes": 261632,
+      "compressed_bytes_declared": 149120,
+      "own_block_version_sw2800": "0014",
+      "payload_sha256": "05c3c325d42ffc97cb23e935e7367d4b3270d98e31490ee27748060ba2ca207a",
+      "shannon_entropy": 7.9988,
+      "fw_checksum_decompressed_hex": "11F664AE",
+      "plaintext_inv_crc32_matches": null,
+      "rsa1024_fpke_stock_modulus_verified": true,
+      "identical_prefix_with_856A_bytes": 0,
+      "size_in_856A_bytes": 149120,
+      "pit_mapping": {
+        "region": "Internal CodeFlash Partition 01 (0x00030000..0x0006FDFF, 261,632 B; holds EEL ID-L table @ 0x00031510)",
+        "pit_hdr": "0x00031960",
+        "sw2700_ver": "OLDL"
+      }
+    },
+    {
+      "datablock": "DB_07FLASHDATA",
+      "type": "FLASH_DATA",
+      "logical_block_hex": "02",
+      "encrypt_compress_method": "AA",
+      "is_plaintext_extracted": false,
+      "extracted_file": "blocks/DB_07FLASHDATA_blk02_methodAA.enc",
+      "payload_bytes": 4224,
+      "uncompressed_bytes": 16777216,
+      "compressed_bytes_declared": 4224,
+      "own_block_version_sw2800": "0012",
+      "payload_sha256": "74f6890d13671292959fa63d9f0a3ba0569c0b1c3aef41e6c378fcfcefa29d0d",
+      "shannon_entropy": 7.9529,
+      "fw_checksum_decompressed_hex": "572B25E9",
+      "plaintext_inv_crc32_matches": null,
+      "rsa1024_fpke_stock_modulus_verified": true,
+      "identical_prefix_with_856A_bytes": 0,
+      "size_in_856A_bytes": 4224,
+      "pit_mapping": {
+        "region": "Virtual Dataset / EEL Partition (0xEF00440A, 16 MiB logical ceiling)",
+        "pit_hdr": "0xEF00440A",
+        "sw2700_ver": "0000"
+      }
+    },
+    {
+      "datablock": "DB_08FLASHDATA",
+      "type": "FLASH_DATA",
+      "logical_block_hex": "03",
+      "encrypt_compress_method": "AA",
+      "is_plaintext_extracted": false,
+      "extracted_file": "blocks/DB_08FLASHDATA_blk03_methodAA.enc",
+      "payload_bytes": 1674560,
+      "uncompressed_bytes": 4620288,
+      "compressed_bytes_declared": 1674560,
+      "own_block_version_sw2800": "0013",
+      "payload_sha256": "15314526126c89a6ed265c46789f522317cd874d83cc622b6e7fcaa56a1fd4d3",
+      "shannon_entropy": 7.9999,
+      "fw_checksum_decompressed_hex": "18DD7929",
+      "plaintext_inv_crc32_matches": null,
+      "rsa1024_fpke_stock_modulus_verified": true,
+      "identical_prefix_with_856A_bytes": 1674496,
+      "size_in_856A_bytes": 1674560,
+      "pit_mapping": {
+        "region": "Internal CodeFlash Main RH850 Application (0x00070000..0x004D7FFF, 4,620,288 B)",
+        "pit_hdr": "0x003D7FD0",
+        "sw2700_ver": "OLDL"
+      }
+    },
+    {
+      "datablock": "DB_09FLASHDATA",
+      "type": "FLASH_DATA",
+      "logical_block_hex": "04",
+      "encrypt_compress_method": "AA",
+      "is_plaintext_extracted": false,
+      "extracted_file": "blocks/DB_09FLASHDATA_blk04_methodAA.enc",
+      "payload_bytes": 3024,
+      "uncompressed_bytes": 32768,
+      "compressed_bytes_declared": 3024,
+      "own_block_version_sw2800": "0011",
+      "payload_sha256": "e8e60cc3c618f2555985b34c60fa261a3d685994067419e667fc54f10d3857f2",
+      "shannon_entropy": 7.9476,
+      "fw_checksum_decompressed_hex": "6FA086A3",
+      "plaintext_inv_crc32_matches": null,
+      "rsa1024_fpke_stock_modulus_verified": true,
+      "identical_prefix_with_856A_bytes": 0,
+      "size_in_856A_bytes": 3040,
+      "pit_mapping": {
+        "region": "Internal CodeFlash Partition 04 (0x004D8000..0x004DFFFF, 32 KiB)",
+        "pit_hdr": "0x004D8000",
+        "sw2700_ver": "OLDL"
+      }
+    },
+    {
+      "datablock": "DB_0AFLASHDATA",
+      "type": "FLASH_DATA",
+      "logical_block_hex": "05",
+      "encrypt_compress_method": "AA",
+      "is_plaintext_extracted": false,
+      "extracted_file": "blocks/DB_0AFLASHDATA_blk05_methodAA.enc",
+      "payload_bytes": 80,
+      "uncompressed_bytes": 131072,
+      "compressed_bytes_declared": 80,
+      "own_block_version_sw2800": "0011",
+      "payload_sha256": "2dc05ceba8210851f77d490bc4cae24a78a806387ddecdbb814110fa4e19e6f6",
+      "shannon_entropy": 6.0969,
+      "fw_checksum_decompressed_hex": "CE6D3454",
+      "plaintext_inv_crc32_matches": null,
+      "rsa1024_fpke_stock_modulus_verified": true,
+      "identical_prefix_with_856A_bytes": 16,
+      "size_in_856A_bytes": 80,
+      "pit_mapping": {
+        "region": "Internal CodeFlash Partition 05 (0x004E0000..0x004FFFFF, 128 KiB; ceiling of 5 MiB R7F701407 CodeFlash)",
+        "pit_hdr": "0x004E0000",
+        "sw2700_ver": "OLDL"
+      }
+    },
+    {
+      "datablock": "DB_0BFLASHDATA",
+      "type": "FLASH_DATA",
+      "logical_block_hex": "06",
+      "encrypt_compress_method": "AA",
+      "is_plaintext_extracted": false,
+      "extracted_file": "blocks/DB_0BFLASHDATA_blk06_methodAA.enc",
+      "payload_bytes": 111904,
+      "uncompressed_bytes": 2490368,
+      "compressed_bytes_declared": 111904,
+      "own_block_version_sw2800": "0011",
+      "payload_sha256": "a3a77c834827291845ef655938c7c90476f22c5a4f378389ebd8cb174121449c",
+      "shannon_entropy": 7.9983,
+      "fw_checksum_decompressed_hex": "06EED437",
+      "plaintext_inv_crc32_matches": null,
+      "rsa1024_fpke_stock_modulus_verified": true,
+      "identical_prefix_with_856A_bytes": 0,
+      "size_in_856A_bytes": 10705648,
+      "pit_mapping": {
+        "region": "External Graphics Flash Partition 06 (0xA0000000..0xA025FFFF, 2,432 KiB on 856 / 22,528 KiB on 856A)",
+        "pit_hdr": "0xA0000000",
+        "sw2700_ver": "OLDL"
+      }
+    },
+    {
+      "datablock": "DB_0CFLASHDATA",
+      "type": "FLASH_DATA",
+      "logical_block_hex": "07",
+      "encrypt_compress_method": "AA",
+      "is_plaintext_extracted": false,
+      "extracted_file": "blocks/DB_0CFLASHDATA_blk07_methodAA.enc",
+      "payload_bytes": 3035984,
+      "uncompressed_bytes": 11272192,
+      "compressed_bytes_declared": 3035984,
+      "own_block_version_sw2800": "0011",
+      "payload_sha256": "fcf7435f32fab055daeec35fbf895a3196dfd08a9e31fd1d884becb0fc782a43",
+      "shannon_entropy": 7.9999,
+      "fw_checksum_decompressed_hex": "BBFA9EF5",
+      "plaintext_inv_crc32_matches": null,
+      "rsa1024_fpke_stock_modulus_verified": true,
+      "identical_prefix_with_856A_bytes": 0,
+      "size_in_856A_bytes": 3230560,
+      "pit_mapping": {
+        "region": "External Graphics Flash Partition 07 (0xA0260000..0xA0D1FFFF, 11,008 KiB on 856)",
+        "pit_hdr": "0xA0260000",
+        "sw2700_ver": "OLDL"
+      }
+    },
+    {
+      "datablock": "DB_0DFLASHDATA",
+      "type": "FLASH_DATA",
+      "logical_block_hex": "08",
+      "encrypt_compress_method": "AA",
+      "is_plaintext_extracted": false,
+      "extracted_file": "blocks/DB_0DFLASHDATA_blk08_methodAA.enc",
+      "payload_bytes": 485440,
+      "uncompressed_bytes": 2621440,
+      "compressed_bytes_declared": 485440,
+      "own_block_version_sw2800": "0011",
+      "payload_sha256": "110b670b7bb59a780ecd8d41ee443c79bbe5160040416ad38af1be866e24426f",
+      "shannon_entropy": 7.9996,
+      "fw_checksum_decompressed_hex": "B4D1D2CC",
+      "plaintext_inv_crc32_matches": null,
+      "rsa1024_fpke_stock_modulus_verified": true,
+      "identical_prefix_with_856A_bytes": 0,
+      "size_in_856A_bytes": 572544,
+      "pit_mapping": {
+        "region": "External Graphics Flash Partition 08 (0xA0D20000..0xA0F9FFFF, 2,560 KiB on 856)",
+        "pit_hdr": "0xA0D20000",
+        "sw2700_ver": "OLDL"
+      }
+    }
+  ]
+}

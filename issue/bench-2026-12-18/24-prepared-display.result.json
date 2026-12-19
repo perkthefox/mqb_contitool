@@ -1,0 +1,208 @@
+{
+  "operation": "user-authorized-F198-and-display-channel-handshake",
+  "started_utc": "2026-12-18T20:24:29.854988+00:00",
+  "target": {
+    "F187": "8V0920856",
+    "F189": "2700"
+  },
+  "events": [
+    {
+      "phase": "identity",
+      "request": "10 03",
+      "status": "accepted",
+      "response_length": 6,
+      "response": "50 03 00 32 00 C8",
+      "elapsed_s": 0.108236
+    },
+    {
+      "phase": "identity",
+      "request": "22 F1 87",
+      "status": "accepted",
+      "response_length": 14,
+      "response": "62 F1 87 38 56 30 39 32 30 38 35 36 20 20",
+      "elapsed_s": 0.025543
+    },
+    {
+      "phase": "identity",
+      "request": "22 F1 89",
+      "status": "accepted",
+      "response_length": 7,
+      "response": "62 F1 89 32 37 30 30",
+      "elapsed_s": 0.017301
+    },
+    {
+      "phase": "prepared-display-1003-sa1",
+      "request": "10 03",
+      "status": "accepted",
+      "response_length": 6,
+      "response": "50 03 00 32 00 C8",
+      "elapsed_s": 0.005739
+    },
+    {
+      "phase": "prepared-display-1003-sa1",
+      "request": "27 03",
+      "status": "accepted",
+      "response_length": 6,
+      "elapsed_s": 0.00164
+    },
+    {
+      "phase": "prepared-display-1003-sa1",
+      "request": "27 04 [redacted]",
+      "status": "accepted",
+      "response_length": 2,
+      "elapsed_s": 0.017532
+    },
+    {
+      "phase": "prepared-display-1003-sa1",
+      "request": "2E F1 98 01 02 03 04 05 06",
+      "status": "accepted",
+      "response_length": 3,
+      "response": "6E F1 98",
+      "elapsed_s": 0.001802
+    },
+    {
+      "phase": "display-channel-1003-sa1",
+      "request": "22 05 14",
+      "status": "accepted",
+      "response_length": 4,
+      "response": "62 05 14 00",
+      "elapsed_s": 0.000917
+    },
+    {
+      "phase": "display-channel-1003-sa1",
+      "request": "2E 05 14 01",
+      "status": "accepted",
+      "response_length": 3,
+      "response": "6E 05 14",
+      "elapsed_s": 0.067195
+    },
+    {
+      "phase": "display-channel-1003-sa1",
+      "request": "22 05 14",
+      "status": "accepted",
+      "response_length": 4,
+      "response": "62 05 14 01",
+      "elapsed_s": 0.000812
+    },
+    {
+      "phase": "display-channel-1003-sa1",
+      "request": "2E 05 14 00",
+      "status": "accepted",
+      "response_length": 3,
+      "response": "6E 05 14",
+      "elapsed_s": 0.069924
+    },
+    {
+      "phase": "display-channel-1003-sa1",
+      "request": "22 05 14",
+      "status": "accepted",
+      "response_length": 4,
+      "response": "62 05 14 00",
+      "elapsed_s": 0.003829
+    },
+    {
+      "phase": "post-handshake-native-read-control",
+      "request": "10 60",
+      "status": "accepted",
+      "response_length": 6,
+      "response": "50 60 00 32 00 C8",
+      "elapsed_s": 0.001224
+    },
+    {
+      "phase": "post-handshake-native-read-control",
+      "request": "23 14 00 00 00 00 10",
+      "status": "rejected",
+      "response": "7F 23 33",
+      "nrc": "0x33",
+      "elapsed_s": 0.000917
+    },
+    {
+      "phase": "post-handshake-native-read-control",
+      "request": "23 14 FF 20 00 00 10",
+      "status": "rejected",
+      "response": "7F 23 33",
+      "nrc": "0x33",
+      "elapsed_s": 0.00094
+    },
+    {
+      "phase": "post-handshake-native-read-control",
+      "request": "23 14 EF 00 63 00 10",
+      "status": "rejected",
+      "response": "7F 23 33",
+      "nrc": "0x33",
+      "elapsed_s": 0.000869
+    },
+    {
+      "phase": "cleanup",
+      "request": "10 01",
+      "status": "accepted",
+      "response_length": 6,
+      "response": "50 01 00 32 00 C8",
+      "elapsed_s": 0.001119
+    },
+    {
+      "phase": "cleanup",
+      "request": "10 03",
+      "status": "accepted",
+      "response_length": 6,
+      "response": "50 03 00 32 00 C8",
+      "elapsed_s": 0.001641
+    },
+    {
+      "phase": "cleanup",
+      "request": "22 F1 87",
+      "status": "accepted",
+      "response_length": 14,
+      "response": "62 F1 87 38 56 30 39 32 30 38 35 36 20 20",
+      "elapsed_s": 0.020038
+    },
+    {
+      "phase": "cleanup",
+      "request": "22 F1 89",
+      "status": "accepted",
+      "response_length": 7,
+      "response": "62 F1 89 32 37 30 30",
+      "elapsed_s": 0.018824
+    },
+    {
+      "phase": "cleanup",
+      "request": "3E 00",
+      "status": "accepted",
+      "response_length": 2,
+      "response": "7E 00",
+      "elapsed_s": 0.00082
+    },
+    {
+      "phase": "cleanup",
+      "request": "10 01",
+      "status": "accepted",
+      "response_length": 6,
+      "response": "50 01 00 32 00 C8",
+      "elapsed_s": 0.000965
+    }
+  ],
+  "display_channel": {
+    "initial_selector": "00",
+    "fingerprint_F198_written": true,
+    "arm_response": "14 ED FF FF FF FF FF FF",
+    "status": "not_ready",
+    "block_stream_frames_sent": 0,
+    "close_frame_sent": true,
+    "selector_restored": true
+  },
+  "f198": {
+    "user_authorized": true,
+    "original_value_readable": false,
+    "restore_performed": false,
+    "may_persist": true,
+    "write_response": "6E F1 98"
+  },
+  "memory_samples": [],
+  "cleanup": {
+    "default_session_response": "50 01 00 32 00 C8",
+    "link_closed": true,
+    "keepalive_running": false
+  },
+  "complete_backup": false,
+  "finished_utc": "2026-12-18T20:24:32.981838+00:00"
+}

@@ -1,0 +1,259 @@
+{
+  "operation": "bounded-display-channel-and-standard-upload-probes",
+  "started_utc": "2026-12-18T20:14:15.156673+00:00",
+  "port": "/dev/cu.usbmodem3877384E30361",
+  "target": {
+    "F187": "8V0920856",
+    "F189": "2700"
+  },
+  "complete_backup": false,
+  "display_channel": {
+    "initial_selector": "00",
+    "fingerprint_F198_written": false,
+    "status": "selector_rejected"
+  },
+  "upload_samples": [],
+  "events": [
+    {
+      "phase": "identity",
+      "request": "10 03",
+      "status": "accepted",
+      "response_length": 6,
+      "response": "50 03 00 32 00 C8",
+      "elapsed_s": 0.106971
+    },
+    {
+      "phase": "identity",
+      "request": "22 F1 87",
+      "status": "accepted",
+      "response_length": 14,
+      "response": "62 F1 87 38 56 30 39 32 30 38 35 36 20 20",
+      "elapsed_s": 0.026909
+    },
+    {
+      "phase": "identity",
+      "request": "22 F1 89",
+      "status": "accepted",
+      "response_length": 7,
+      "response": "62 F1 89 32 37 30 30",
+      "elapsed_s": 0.017018
+    },
+    {
+      "phase": "display-channel-1003-sa1",
+      "request": "10 03",
+      "status": "accepted",
+      "response_length": 6,
+      "response": "50 03 00 32 00 C8",
+      "elapsed_s": 0.003049
+    },
+    {
+      "phase": "display-channel-1003-sa1",
+      "request": "27 03",
+      "status": "accepted",
+      "response_length": 6,
+      "elapsed_s": 0.000964
+    },
+    {
+      "phase": "display-channel-1003-sa1",
+      "request": "27 04 [redacted]",
+      "status": "accepted",
+      "response_length": 2,
+      "elapsed_s": 0.014764
+    },
+    {
+      "phase": "display-channel-1003-sa1",
+      "request": "22 05 14",
+      "status": "accepted",
+      "response_length": 4,
+      "response": "62 05 14 00",
+      "elapsed_s": 0.001003
+    },
+    {
+      "phase": "display-channel-1003-sa1",
+      "request": "2E 05 14 01",
+      "status": "rejected",
+      "response": "7F 2E 24",
+      "nrc": "0x24",
+      "elapsed_s": 0.000954
+    },
+    {
+      "phase": "memory-104f-sa1",
+      "request": "10 4F",
+      "status": "accepted",
+      "response_length": 6,
+      "response": "50 4F 00 32 00 C8",
+      "elapsed_s": 0.000996
+    },
+    {
+      "phase": "memory-104f-sa1",
+      "request": "27 03",
+      "status": "accepted",
+      "response_length": 6,
+      "elapsed_s": 0.000934
+    },
+    {
+      "phase": "memory-104f-sa1",
+      "request": "27 04 [redacted]",
+      "status": "accepted",
+      "response_length": 2,
+      "elapsed_s": 0.016223
+    },
+    {
+      "phase": "memory-104f-sa1",
+      "request": "23 14 00 00 00 00 02",
+      "status": "rejected",
+      "response": "7F 23 33",
+      "nrc": "0x33",
+      "elapsed_s": 0.000864
+    },
+    {
+      "phase": "memory-104f-sa1",
+      "request": "23 14 FF 20 00 00 02",
+      "status": "rejected",
+      "response": "7F 23 33",
+      "nrc": "0x33",
+      "elapsed_s": 0.00085
+    },
+    {
+      "phase": "memory-104f-sa1",
+      "request": "23 14 EF 00 01 00 02",
+      "status": "accepted",
+      "response_length": 3,
+      "data_length": 2,
+      "data_sha256": "a6083775b471cc24c0a1fd922bf996fcffad2259b6796da72a38837b4a530027",
+      "elapsed_s": 0.01815
+    },
+    {
+      "phase": "memory-104f-sa1",
+      "request": "23 14 EF 00 63 00 02",
+      "status": "rejected",
+      "response": "7F 23 33",
+      "nrc": "0x33",
+      "elapsed_s": 0.000867
+    },
+    {
+      "phase": "upload-104f-sa1",
+      "request": "35 00 44 00 00 00 00 00 00 00 10",
+      "status": "rejected",
+      "response": "7F 35 11",
+      "nrc": "0x11",
+      "elapsed_s": 0.001719
+    },
+    {
+      "phase": "memory-1060-sa1",
+      "request": "10 60",
+      "status": "accepted",
+      "response_length": 6,
+      "response": "50 60 00 32 00 C8",
+      "elapsed_s": 0.00101
+    },
+    {
+      "phase": "memory-1060-sa1",
+      "request": "27 03",
+      "status": "accepted",
+      "response_length": 6,
+      "elapsed_s": 0.000964
+    },
+    {
+      "phase": "memory-1060-sa1",
+      "request": "27 04 [redacted]",
+      "status": "accepted",
+      "response_length": 2,
+      "elapsed_s": 0.015484
+    },
+    {
+      "phase": "memory-1060-sa1",
+      "request": "23 14 00 00 00 00 02",
+      "status": "rejected",
+      "response": "7F 23 33",
+      "nrc": "0x33",
+      "elapsed_s": 0.000855
+    },
+    {
+      "phase": "memory-1060-sa1",
+      "request": "23 14 FF 20 00 00 02",
+      "status": "rejected",
+      "response": "7F 23 33",
+      "nrc": "0x33",
+      "elapsed_s": 0.000902
+    },
+    {
+      "phase": "memory-1060-sa1",
+      "request": "23 14 EF 00 01 00 02",
+      "status": "rejected",
+      "response": "7F 23 33",
+      "nrc": "0x33",
+      "elapsed_s": 0.000967
+    },
+    {
+      "phase": "memory-1060-sa1",
+      "request": "23 14 EF 00 63 00 02",
+      "status": "rejected",
+      "response": "7F 23 33",
+      "nrc": "0x33",
+      "elapsed_s": 0.001958
+    },
+    {
+      "phase": "upload-1060-sa1",
+      "request": "35 00 44 00 00 00 00 00 00 00 10",
+      "status": "rejected",
+      "response": "7F 35 11",
+      "nrc": "0x11",
+      "elapsed_s": 0.001955
+    },
+    {
+      "phase": "cleanup",
+      "request": "10 01",
+      "status": "accepted",
+      "response_length": 6,
+      "response": "50 01 00 32 00 C8",
+      "elapsed_s": 0.001182
+    },
+    {
+      "phase": "cleanup",
+      "request": "10 03",
+      "status": "accepted",
+      "response_length": 6,
+      "response": "50 03 00 32 00 C8",
+      "elapsed_s": 0.001193
+    },
+    {
+      "phase": "cleanup",
+      "request": "22 F1 87",
+      "status": "accepted",
+      "response_length": 14,
+      "response": "62 F1 87 38 56 30 39 32 30 38 35 36 20 20",
+      "elapsed_s": 0.021778
+    },
+    {
+      "phase": "cleanup",
+      "request": "22 F1 89",
+      "status": "accepted",
+      "response_length": 7,
+      "response": "62 F1 89 32 37 30 30",
+      "elapsed_s": 0.019267
+    },
+    {
+      "phase": "cleanup",
+      "request": "3E 00",
+      "status": "accepted",
+      "response_length": 2,
+      "response": "7E 00",
+      "elapsed_s": 0.000812
+    },
+    {
+      "phase": "cleanup",
+      "request": "10 01",
+      "status": "accepted",
+      "response_length": 6,
+      "response": "50 01 00 32 00 C8",
+      "elapsed_s": 0.001042
+    }
+  ],
+  "cleanup": {
+    "default_session_response": "50 01 00 32 00 C8",
+    "link_closed": true,
+    "keepalive_running": false
+  },
+  "finished_utc": "2026-12-18T20:14:17.984163+00:00"
+}

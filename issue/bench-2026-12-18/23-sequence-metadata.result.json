@@ -1,0 +1,198 @@
+{
+  "operation": "readonly-sequence-prerequisite-metadata",
+  "started_utc": "2026-12-18T20:15:54.520142+00:00",
+  "target": {
+    "F187": "8V0920856",
+    "F189": "2700"
+  },
+  "events": [
+    {
+      "phase": "identity",
+      "request": "10 03",
+      "status": "accepted",
+      "response_length": 6,
+      "response": "50 03 00 32 00 C8",
+      "elapsed_s": 0.106376
+    },
+    {
+      "phase": "identity",
+      "request": "22 F1 87",
+      "status": "accepted",
+      "response_length": 14,
+      "response": "62 F1 87 38 56 30 39 32 30 38 35 36 20 20",
+      "elapsed_s": 0.027158
+    },
+    {
+      "phase": "identity",
+      "request": "22 F1 89",
+      "status": "accepted",
+      "response_length": 7,
+      "response": "62 F1 89 32 37 30 30",
+      "elapsed_s": 0.017359
+    },
+    {
+      "phase": "sequence-1003-sa1",
+      "request": "10 03",
+      "status": "accepted",
+      "response_length": 6,
+      "response": "50 03 00 32 00 C8",
+      "elapsed_s": 0.001982
+    },
+    {
+      "phase": "sequence-1003-sa1",
+      "request": "27 03",
+      "status": "accepted",
+      "response_length": 6,
+      "elapsed_s": 0.00101
+    },
+    {
+      "phase": "sequence-1003-sa1",
+      "request": "27 04 [redacted]",
+      "status": "accepted",
+      "response_length": 2,
+      "elapsed_s": 0.012773
+    },
+    {
+      "phase": "sequence-1003-sa1",
+      "request": "22 F1 98",
+      "status": "rejected",
+      "response": "7F 22 31",
+      "nrc": "0x31",
+      "elapsed_s": 0.000915
+    },
+    {
+      "phase": "sequence-1003-sa1",
+      "request": "22 05 14",
+      "status": "accepted",
+      "response_length": 4,
+      "response": "62 05 14 00",
+      "elapsed_s": 0.000856
+    },
+    {
+      "phase": "sequence-1003-sa1",
+      "request": "22 FE 2F",
+      "status": "rejected",
+      "response": "7F 22 31",
+      "nrc": "0x31",
+      "elapsed_s": 0.000855
+    },
+    {
+      "phase": "sequence-1003-sa1",
+      "request": "22 FE 30",
+      "status": "rejected",
+      "response": "7F 22 31",
+      "nrc": "0x31",
+      "elapsed_s": 0.000805
+    },
+    {
+      "phase": "sequence-1060-sa1",
+      "request": "10 60",
+      "status": "accepted",
+      "response_length": 6,
+      "response": "50 60 00 32 00 C8",
+      "elapsed_s": 0.00095
+    },
+    {
+      "phase": "sequence-1060-sa1",
+      "request": "27 03",
+      "status": "accepted",
+      "response_length": 6,
+      "elapsed_s": 0.000941
+    },
+    {
+      "phase": "sequence-1060-sa1",
+      "request": "27 04 [redacted]",
+      "status": "accepted",
+      "response_length": 2,
+      "elapsed_s": 0.014783
+    },
+    {
+      "phase": "sequence-1060-sa1",
+      "request": "22 F1 98",
+      "status": "rejected",
+      "response": "7F 22 31",
+      "nrc": "0x31",
+      "elapsed_s": 0.000838
+    },
+    {
+      "phase": "sequence-1060-sa1",
+      "request": "22 05 14",
+      "status": "accepted",
+      "response_length": 4,
+      "response": "62 05 14 00",
+      "elapsed_s": 0.001035
+    },
+    {
+      "phase": "sequence-1060-sa1",
+      "request": "22 FE 2F",
+      "status": "accepted",
+      "response_length": 19,
+      "response": "62 FE 2F 00 00 4D E4 00 00 02 E0 43 58 01 07 07 00 00 00",
+      "elapsed_s": 0.002151
+    },
+    {
+      "phase": "sequence-1060-sa1",
+      "request": "22 FE 30",
+      "status": "accepted",
+      "response_length": 21,
+      "response": "62 FE 30 00 03 15 10 00 B4 00 00 00 20 00 08 FE DA 0E 70 00 10",
+      "elapsed_s": 0.002124
+    },
+    {
+      "phase": "cleanup",
+      "request": "10 01",
+      "status": "accepted",
+      "response_length": 6,
+      "response": "50 01 00 32 00 C8",
+      "elapsed_s": 0.001099
+    },
+    {
+      "phase": "cleanup",
+      "request": "10 03",
+      "status": "accepted",
+      "response_length": 6,
+      "response": "50 03 00 32 00 C8",
+      "elapsed_s": 0.001025
+    },
+    {
+      "phase": "cleanup",
+      "request": "22 F1 87",
+      "status": "accepted",
+      "response_length": 14,
+      "response": "62 F1 87 38 56 30 39 32 30 38 35 36 20 20",
+      "elapsed_s": 0.022358
+    },
+    {
+      "phase": "cleanup",
+      "request": "22 F1 89",
+      "status": "accepted",
+      "response_length": 7,
+      "response": "62 F1 89 32 37 30 30",
+      "elapsed_s": 0.018986
+    },
+    {
+      "phase": "cleanup",
+      "request": "3E 00",
+      "status": "accepted",
+      "response_length": 2,
+      "response": "7E 00",
+      "elapsed_s": 0.000865
+    },
+    {
+      "phase": "cleanup",
+      "request": "10 01",
+      "status": "accepted",
+      "response_length": 6,
+      "response": "50 01 00 32 00 C8",
+      "elapsed_s": 0.001268
+    }
+  ],
+  "f198": [],
+  "cleanup": {
+    "default_session_response": "50 01 00 32 00 C8",
+    "link_closed": true,
+    "keepalive_running": false
+  },
+  "complete_backup": false,
+  "finished_utc": "2026-12-18T20:15:57.302748+00:00"
+}
