@@ -1,5 +1,36 @@
 # Changelog / История изменений
 
+## 2.3.0-rc50 — 2026-12-21
+
+> [!IMPORTANT]
+> **RC50** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC50** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC49
+
+- **17 FPK_E (`5NA920790D`, `565920790A` SW `1691` и др.) — устранена ошибка `42555359` (`FACI BUSY`) в конце записи `DataFlash`:**
+  - После записи блоков в `DataFlash` убран лишний третий полночиповый аппаратный `FACI Blank-Check` всех `64 КБ` перед перезагрузкой `SWRESA`: очистка контрольного чтения `dflash_readback` от шума плавающего затвора теперь выполняется мгновенно по уже снятой аппаратной маске `live_mask` и свежим маскам верифицированных `128`-байтных страниц `rb_mask`, исключая конфликт с фоновым `R_EEL_Handler` до перезапуска панели.
+  - Лимит ожидания освобождения контроллера `FACI` (`FENTRYR != 0` / `BUSY`) при фоновом обслуживании пула `R_EEL_Handler` увеличен с `8` до `48` попыток.
+- **17 FPK_E — восстановление и вход в `Level 8` при пустых live-идентификаторах (`F187 / F189`) и ответе `7F 27 7F`:**
+  - Между повторными попытками отправки потока и при получении `7F 27 7F` / `7F 27 22` на `UDS 27 03` (после `11 01 ECUReset` или после проверки сессии `10 60`) добавлен автоматический возврат сессии `10 01 → пауза → 10 03 → повтор 27 03` с ожиданием завершения холодного старта из `BOLO`, а пауза перед перебором резервных профилей после `11 01` увеличена с `0.3 с` до `>= 3.5 с`.
+  - Для `slcan` / `canhacker` добавлена третья попытка отправки потока на родном профиле с мягким интервалом `(0.50, 0.75, 1.05 мс)` до сброса блока.
+  - Операции «Чтение памяти» и «Чтение области» при пустых `22 F187 / F189` на живой приборке сохраняют профиль ПО из открытого дампа/вкладки вместо сброса на дефолтный `83a`.
+- **17 FPK_E (`SW 1691`) — официальный статус поддержки:**
+  - Прошивка `SW 1691` (`5NA920790D`, `5NA920790`, `565920790A`, `565920790`) добавлена в список официально проверенных `FPK_E` без ложного предупреждения о непроверенном доступе `Level 8`.
+
+### 🇬🇧 Changes since RC49
+
+- **17 FPK_E (`5NA920790D`, `565920790A` SW `1691`, etc.) — fixed `42555359` (`FACI BUSY`) failure at the end of `DataFlash` writes:**
+  - Eliminated the redundant third full-chip `64 KB` hardware `FACI Blank-Check` pass after writing `DataFlash` blocks before `SWRESA` reset: floating-gate noise in `dflash_readback` is now cleaned immediately from the pre-write hardware `live_mask` combined with the freshly verified `128`-byte page masks (`rb_mask`), avoiding `R_EEL_Handler` `FENTRYR` contention while RAM pointers await `SWRESA`.
+  - Increased transient `FACI BUSY` (`FENTRYR != 0`) retry tolerance during background `R_EEL_Handler` pool maintenance from `8` to `48` attempts.
+- **17 FPK_E — `Level 8` recovery when live `F187 / F189` DIDs are blank or `27 03` returns `7F 27 7F`:**
+  - Added automatic `10 01 → pause → 10 03 → retry 27 03` UDS session recovery on `7F 27 7F` / `7F 27 22` and between stream retries (handling cold-boot transitions out of `BOLO` after `11 01 ECUReset` and transitions out of `10 60`), and increased post-`11 01` profile-fallback wakeup from `0.3 s` to `>= 3.5 s`.
+  - Added a third relaxed pacing retry `(0.50, 0.75, 1.05 ms)` on `slcan` / `canhacker` before resetting the cluster.
+  - Full-memory and single-region reads now retain the SW profile inferred from the open dump/tab when live `22 F187 / F189` DIDs return blank instead of falling back to `83a`.
+- **17 FPK_E (`SW 1691`) — official verified status:**
+  - Added `SW 1691` (`5NA920790D`, `5NA920790`, `565920790A`, `565920790`) to `FPKE_VERIFIED_SW_VERSIONS` / `FPKE_VERIFIED_PART_NUMBERS`.
+
 ## 2.3.0-rc49 — 2026-12-21
 
 > [!IMPORTANT]
@@ -12,7 +43,9 @@
 - **17 FPK_E (`17A920890 SW 0640`, `17A920790 SW 0620`) — исправлены сбои чтения `Extra Area`, `Blank-Check`, `UFlash` и `BFlash` (#407, #409):**
   - На приборках VW `17A` с профилем `0620 / 0640` фоновая задача прошивки циклически обновляет массив статуса в `.bss` по адресам `0xFEDF3A00..0xFEDF3A21`, куда попадало начало временного буфера вспомогательных процедур чтения. Рабочее окно буферов профиля `"0640"` перенесено в свободную область ОЗУ `0xFEDF3B00..0xFEDF3E20`, а `SW 0620` и `17A920890` / `17A920890A` добавлены в список официально проверенных `FPK_E`.
 - **Адаптеры `CANable candleLight` (`gs_usb`) на Windows — устранена ошибка `No backend available` (#406):**
-  - В Windows-зависимости и standalone-сборку PyInstaller включена библиотека `libusb-1.0.dll`, а перед сканированием и открытием `gs_usb` автоматически инициализируется бэкенд `usb.backend.libusb1`.
+  - В Windows-зависимости и standalone-сборку PyInstaller включена библиотека `libusb-1.0.dll`, перед сканированием и открытием `gs_usb` автоматически инициализируется бэкенд `usb.backend.libusb1`, а автопоиск `gs_usb` дополнительно поддерживает фоллбэк на автоопределяемый бэкенд PyUSB (`WinUSB` / `python-can 4.7.0`).
+- **17 FPK_E / 17 Kombi — синхронизация маски обучения партнёров `EEL 0x0066[0x10]` при активации `2B ELV`:**
+  - При прописывании `IDp` защёлки `ELV` (и других партнёров WFS5) в дампе приборки (`FPK_E`, `Kombi SW 0310 / 4270`, `Kombi SW 2220`) автоматически сбрасывается соответствующий бит в `EEL 0x0066[0x10]` (`learning_partners_mask`), чтобы прошивка приборки не сбрасывала флаг `id_ok` при ответе `0x01A` от уже адаптированной защёлки; при очистке `IDp` в `FFFF` бит выставляется обратно в `1` для автообучения virgin-блока.
 - **2B ELV ST SPC560D (`3Q0905861B` и др.) — сохранение подобранного `K_5` перед `Virginize` и улучшение захвата из RAM по `slcan` (#402):**
   - Ключ `ELV CS` (`K_5`), подобранный через `UDS 22 02F9` в WFS5-калькуляторе синхры или при `Read IDp`, теперь автоматически передаётся и кэшируется в экран `2B ELV` (`Current K_5`) — как до открытия блока со скана шины, так и между повторными чтениями дампа того же блока; в плашку индивидуального `seed10` на экране ELV добавлена прямая кнопка **«Подобрать K_5 по CAN (22 02F9)»**.
   - В `_verify_live_02f9()` добавлено повторное чтение свежих `02ED / 02EE / 02E0 / 02F9` после серии ресетов `11 02` (если байт статуса слейвов `02EE` изменился при перезапуске), а для `slcan` увеличен бюджет выборок RAM-захвата с чередованием обоих staging-слотов и пропуском лишних ресетов по известному `VIN`.
@@ -30,7 +63,9 @@
 - **17 FPK_E (`17A920890 SW 0640`, `17A920790 SW 0620`) — fixed `Extra Area`, hardware `Blank-Check`, `UFlash`, and `BFlash` reads (#407, #409):**
   - On VW `17A` clusters using profile `0620 / 0640`, a periodic firmware task updates a `.bss` status array at `0xFEDF3A00..0xFEDF3A21`, overlapping the start of the temporary helper workspace. Relocated profile `"0640"` workspace buffers into clean unused RAM (`0xFEDF3B00..0xFEDF3E20`) and added `SW 0620` and `17A920890` / `17A920890A` to the officially verified `FPK_E` list.
 - **`CANable candleLight` (`gs_usb`) on Windows — fixed `No backend available` (#406):**
-  - Bundled `libusb-1.0.dll` in Windows dependencies and standalone PyInstaller archives, and automatically primed `usb.backend.libusb1` before scanning or opening `gs_usb` interfaces.
+  - Bundled `libusb-1.0.dll` in Windows dependencies and standalone PyInstaller archives, automatically primed `usb.backend.libusb1` before scanning or opening `gs_usb` interfaces, and added PyUSB `usb.core.find` discovery fallback for `WinUSB` / `python-can 4.7.0`.
+- **17 FPK_E / 17 Kombi — `EEL 0x0066[0x10]` (`learning_partners_mask`) synchronization when activating `2B ELV`:**
+  - Writing a non-blank partner `IDp` (such as `2B ELV`, bit `0x20`) on `FPK_E` and `Kombi` (`SW 0310 / 4270` and `SW 2220`) now clears the corresponding bit in `EEL 0x0066[0x10]` so cluster firmware does not clear `id_ok` on `0x01A` responses from an already-adapted ELV, while clearing `IDp` to `FFFF` re-enables the bit for virgin slave auto-learning.
 - **2B ELV ST SPC560D (`3Q0905861B`, etc.) — preserved recovered `K_5` for `Virginize` and tuned `slcan` RAM staging capture (#402):**
   - `ELV CS` (`K_5`) recovered via `UDS 22 02F9` in the WFS5 Sync Calculator or during `Read IDp` now automatically propagates to and persists in `ElvScreen` (`Current K_5`) both before opening the unit from a bus scan and across subsequent DataFlash reads of the same unit; added a direct **Recover K_5 over CAN (22 02F9)** button to the custom-`seed10` callout on `ElvScreen`.
   - `_verify_live_02f9()` now refreshes cached `02ED / 02EE / 02E0 / 02F9` DIDs after `11 02` resets when slave status changes on reboot, and `slcan` RAM capture now uses a larger reset budget, alternates staging slots, and avoids spending early resets on already-known `VIN` bytes.
