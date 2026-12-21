@@ -2030,9 +2030,8 @@ def apply_kombi_dflash_edits(
         )
     ) or clear_lockouts:
         r68 = _base_record(0x68)
-        is_2220_pre = (
-            lay["ids"].get(0x0066, 22) <= 17
-            or (len(r68) >= 0x80 and bytes(r68[0x4D:0x80]) == b"\xff" * 51)
+        is_2220_pre = lay["ids"].get(0x0066, 22) <= 17 or (
+            len(r68) >= 0x80 and r68[0x41] != 0xFF and bytes(r68[0x4D:0x80]) == b"\xff" * 51 and lay["ids"].get(0x0066, 22) < 22
         )
         if status_hex is not None:
             st_b = _parse_exact_hex(status_hex, 5, "Status")
@@ -2105,10 +2104,7 @@ def apply_kombi_dflash_edits(
                     tr("common.powerclass_must_be_range_0x00_0xff")
                 )
             r68[0x40] = pc_val
-        is_2220 = (
-            lay["ids"].get(0x0066, 22) <= 17
-            or (len(r68) >= 0x80 and bytes(r68[0x4D:0x80]) == b"\xff" * 51)
-        )
+        is_2220 = lay["ids"].get(0x0066, 22) <= 17
         if partners_mask is not None:
             if is_2220:
                 cur_kessy = 0x00 if r68[0x41] == 0xFF else (r68[0x41] & 0xC0)
@@ -2153,10 +2149,7 @@ def apply_kombi_dflash_edits(
                     edited_partner_codes.add(norm_code)
         if need_r66_mask_sync:
             r68_for_66 = updates.get(0x68) or _base_record(0x68)
-            is_2220_for_66 = (
-                lay["ids"].get(0x0066, 22) <= 17
-                or (len(r68_for_66) >= 0x80 and bytes(r68_for_66[0x4D:0x80]) == b"\xff" * 51)
-            )
+            is_2220_for_66 = lay["ids"].get(0x0066, 22) <= 17 or len(r66) <= 17
             raw_pm_68 = 0 if r68_for_66[0x41] == 0xFF else int(r68_for_66[0x41])
             eff_pm_66 = (raw_pm_68 & 0x3F) if is_2220_for_66 else raw_pm_68
             _sync_eel66_learning_mask(

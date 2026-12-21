@@ -45,7 +45,14 @@ def _doc_fallback_sw_profile(screen: FpkeScreen) -> str | None:
         if inferred:
             return inferred
     if screen.document.ident_items:
-        return fpke_detect_sw_profile(screen.document.ident_items)
+        has_real_id = any(
+            it.get("did") in ("F189", "F187", "F191")
+            and "".join(str(it.get("value") or "").split()).upper() not in ("", "17")
+            and any(ch.isalnum() for ch in str(it.get("value") or ""))
+            for it in screen.document.ident_items
+        )
+        if has_real_id:
+            return fpke_detect_sw_profile(screen.document.ident_items)
     return None
 
 

@@ -1092,6 +1092,49 @@ def _reset_to_application(
     return info
 
 
+FPKE_ONDEMAND_EEL_IDENT_DIDS: frozenset[int] = frozenset({0xF187, 0xF191, 0xF1A3, 0xF18C, 0xF17C})
+
+
+def _recover_cluster_dcm_after_ondemand_did(
+    link: J533CanLink,
+    did_exc: BaseException,
+    *,
+    send_keepalive: bool,
+    fast_bus: bool,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> bool:
+    """Wait for cluster AUTOSAR Dcm (`0x714 -> 0x77E`) to release an active `0x78` window; return True if EEL/NvM was wedged."""
+    explicit_pending = bool(getattr(did_exc, "was_pending", False)) or (
+        isinstance(did_exc, UdsNegativeResponse) and did_exc.nrc in (0x78, 0x21)
+    )
+    if not explicit_pending and not isinstance(did_exc, TimeoutError):
+        return False
+    idle_dl = time.monotonic() + (0.15 if fast_bus else 5.6)
+    poll_idx = 0
+    saw_busy_on_tp = False
+    while time.monotonic() < idle_dl:
+        reporter.check_cancelled()
+        if send_keepalive:
+            for arb_id, ka_data in FPKE_KEEPALIVE_PATTERN:
+                with contextlib.suppress(*LINK_ERRORS):
+                    link.send_frame(arb_id, ka_data)
+        try:
+            try:
+                link.request_uds(b"\x3e\x00", 0x7E, timeout=0.4, allow_pending=False, resend=False)
+            except TypeError:
+                link.request_uds(b"\x3e\x00", 0x7E, timeout=0.4)
+            break
+        except LINK_ERRORS as tp_exc:
+            if isinstance(tp_exc, UdsNegativeResponse) and tp_exc.nrc not in (0x21, 0x78):
+                break
+            saw_busy_on_tp = True
+        poll_idx += 1
+        rem_idle = idle_dl - time.monotonic()
+        if rem_idle > 0:
+            time.sleep(min(0.25, rem_idle))
+    return explicit_pending or saw_busy_on_tp or poll_idx > 0
+
+
 # Identification the gateway answers in the extended session (checked on 3Q0907530AA / HW 3Q0907530C / SW 5366)
 ECU_IDENT_DIDS: tuple[tuple[int, str, str], ...] = (
     (0xF187, *source_pair("labels.can.fpke.part_number")),
@@ -1621,41 +1664,27 @@ def can_identify(
         result["responding"] = True
         reporter.step(2, 2, tr("can.workflows.reading_ecu_identification"))
         send_fpke_ka = probed_fpke and _can_send_direct_wake(link, interface, bus=bus)
-        fpke_ondemand_eel_dids = {0xF187, 0xF191, 0xF1A3, 0xF18C, 0xF17C}
         fpke_eel_wedged = False
         for did, ru, en in ECU_IDENT_DIDS:
-            if probed_fpke and fpke_eel_wedged and did in fpke_ondemand_eel_dids:
+            if probed_fpke and fpke_eel_wedged and did in FPKE_ONDEMAND_EEL_IDENT_DIDS:
                 continue
             if send_fpke_ka:
                 for arb_id, ka_data in FPKE_KEEPALIVE_PATTERN:
                     with contextlib.suppress(*LINK_ERRORS):
                         link.send_frame(arb_id, ka_data)
             try:
-                did_timeout = 1.2 if (probed_fpke and did in fpke_ondemand_eel_dids) else 2.0
+                did_timeout = 1.2 if (probed_fpke and did in FPKE_ONDEMAND_EEL_IDENT_DIDS) else 2.0
                 raw = link.request_uds(bytes([0x22, did >> 8, did & 0xFF]), 0x62, timeout=did_timeout)[3:]
             except LINK_ERRORS as did_exc:
-                if probed_fpke and did in fpke_ondemand_eel_dids and (
-                    isinstance(did_exc, TimeoutError)
-                    or (isinstance(did_exc, UdsNegativeResponse) and did_exc.nrc in (0x78, 0x21))
-                ):
-                    fpke_eel_wedged = True
-                    # Wait for Dcm's P2* pending window on the wedged EEL DID to release so ROM/RAM DIDs (F189, F190, 0600) answer
-                    idle_dl = time.monotonic() + (0.15 if bus is not None else 5.6)
-                    while time.monotonic() < idle_dl:
-                        reporter.check_cancelled()
-                        if send_fpke_ka:
-                            for arb_id, ka_data in FPKE_KEEPALIVE_PATTERN:
-                                with contextlib.suppress(*LINK_ERRORS):
-                                    link.send_frame(arb_id, ka_data)
-                        try:
-                            link.request_uds(b"\x3e\x00", 0x7E, timeout=0.4, allow_pending=False, resend=False)
-                            break
-                        except LINK_ERRORS as tp_exc:
-                            if isinstance(tp_exc, UdsNegativeResponse) and tp_exc.nrc not in (0x21, 0x78):
-                                break
-                        rem_idle = idle_dl - time.monotonic()
-                        if rem_idle > 0:
-                            time.sleep(min(0.25, rem_idle))
+                if probed_fpke and did in FPKE_ONDEMAND_EEL_IDENT_DIDS:
+                    if _recover_cluster_dcm_after_ondemand_did(
+                        link,
+                        did_exc,
+                        send_keepalive=send_fpke_ka,
+                        fast_bus=(bus is not None),
+                        reporter=reporter,
+                    ):
+                        fpke_eel_wedged = True
                 continue  # this ECU variant does not support the identifier
             if did == 0xF190 and raw in (b"", b"\x00" * len(raw), b"\xff" * len(raw), b"-" * len(raw)):
                 continue

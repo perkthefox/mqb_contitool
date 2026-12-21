@@ -819,7 +819,16 @@ class MrrCanLink(J533CanLink):
         fblv_in_default = False
         try:
             self.request_uds(b"\x10\x01", 0x50, timeout=0.6)
-            fblv_in_default = _probe_fblv_10_02_once(self, wait_sec=0.12) == "fblv"
+            if self._hw_uds or getattr(self.bus, "uds_only", False) or (
+                bool(getattr(self.bus, "nonraw", None)) and self.UDS_TX_ID not in getattr(self.bus, "nonraw", ())
+            ):
+                try:
+                    r1002 = self.request_uds(b"\x10\x02", 0x50, timeout=0.45, allow_pending=True, resend=False)
+                    fblv_in_default = len(r1002) >= 2 and r1002[0] == 0x50 and r1002[1] == 0x02
+                except UdsNegativeResponse:
+                    fblv_in_default = False
+            else:
+                fblv_in_default = _probe_fblv_10_02_once(self, wait_sec=0.12) == "fblv"
         except (*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
             pass
         finally:

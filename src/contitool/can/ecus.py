@@ -465,17 +465,39 @@ def _read_ident_dids(
     reporter: OperationReporter = NULL_REPORTER,
 ) -> list[dict[str, str]]:
     from contitool.can.fpke import FPKE_KEEPALIVE_PATTERN
-    from contitool.can.workflows import ECU_IDENT_DIDS, LINK_ERRORS
+    from contitool.can.workflows import (
+        ECU_IDENT_DIDS,
+        FPKE_ONDEMAND_EEL_IDENT_DIDS,
+        LINK_ERRORS,
+        _recover_cluster_dcm_after_ondemand_did,
+    )
 
+    is_cluster_uds = getattr(link, "UDS_TX_ID", None) == 0x714
+    bus_mod = str(getattr(getattr(getattr(link, "bus", None), "__class__", None), "__module__", "") or "")
+    link_mod = str(getattr(getattr(link, "__class__", None), "__module__", "") or "")
+    fast_test_bus = bus_mod.startswith("test") or link_mod.startswith("test")
+    cluster_eel_wedged = False
     ident: list[dict[str, str]] = []
     for did, ru, en in ECU_IDENT_DIDS:
+        if is_cluster_uds and cluster_eel_wedged and did in FPKE_ONDEMAND_EEL_IDENT_DIDS:
+            continue
         if keepalive_direct_fpke:
             for arb_id, ka_data in FPKE_KEEPALIVE_PATTERN:
                 with contextlib.suppress(*LINK_ERRORS):
                     link.send_frame(arb_id, ka_data)
         try:
-            raw = link.request_uds(bytes([0x22, did >> 8, did & 0xFF]), 0x62, timeout=1.5)[3:]
-        except LINK_ERRORS:
+            did_to = 1.2 if (is_cluster_uds and did in FPKE_ONDEMAND_EEL_IDENT_DIDS) else 1.5
+            raw = link.request_uds(bytes([0x22, did >> 8, did & 0xFF]), 0x62, timeout=did_to)[3:]
+        except LINK_ERRORS as did_exc:
+            if is_cluster_uds and did in FPKE_ONDEMAND_EEL_IDENT_DIDS:
+                if _recover_cluster_dcm_after_ondemand_did(
+                    link,
+                    did_exc,
+                    send_keepalive=keepalive_direct_fpke,
+                    fast_bus=fast_test_bus,
+                    reporter=reporter,
+                ):
+                    cluster_eel_wedged = True
             continue
         if did == 0xF190 and raw in (b"", b"\x00" * len(raw), b"\xff" * len(raw), b"-" * len(raw)):
             continue

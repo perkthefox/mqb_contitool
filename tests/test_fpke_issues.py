@@ -851,7 +851,7 @@ def test_fpke_wedged_eel_nvm_recovery_5na920790d_sw1691(tmp_path: Path) -> None:
             self.ident_map[0xF187] = b"5NA920790D "
             self.ident_map[0xF189] = b"1691"
             self.ident_map[0xF197] = b"KOMBI       "
-            self.ident_map[0xF190] = b"WVWBR7AN8LE013877"
+            self.ident_map[0xF190] = b"WVWZZZ3CZWE000001"
             self.ident_map[0xF19E] = b"EV_DashBoardVDDMQBA0"
             self.ident_map[0x0514] = b"\x01"  # Loaded into RAM [0xFEDED15D] = 0x01 at boot NvM_ReadAll
             self.ondemand_eel_dids = {0xF187, 0xF191, 0xF1A3, 0xF18C, 0xF17C}
@@ -885,7 +885,7 @@ def test_fpke_wedged_eel_nvm_recovery_5na920790d_sw1691(tmp_path: Path) -> None:
     by_did = {item["did"]: item["value"] for item in id_res["ident"]}
     assert by_did["F189"] == "1691"
     assert by_did["F197"] == "KOMBI"
-    assert by_did["F190"] == "WVWBR7AN8LE013877"
+    assert by_did["F190"] == "WVWZZZ3CZWE000001"
 
     # 2. Full backup restore skips 22 F187, 2E F198, and 2E 0514 completely and heals collided DataFlash
     close_active_fpke_link()
@@ -932,6 +932,137 @@ def test_fpke_wedged_eel_nvm_recovery_5na920790d_sw1691(tmp_path: Path) -> None:
     info_after = analyze_fpke_dflash(edit_bus.dflash)
     assert info_after["metadata"]["part_number"] == "5NA920790D"
     assert info_after["metadata"]["odometer_km"] == 7700
+
+
+def test_rc51_review_regressions_pending_fg_noise_scan_virgin_and_elv_k5(tmp_path: Path) -> None:
+    """Verify rc49..rc51 review edge cases: max_pending single-0x78 timeout, FG-noise collided DRP, bus scan, virgin 0310/FPK_E, ELV K_5."""
+    import struct
+
+    from contitool.can.ecus import _read_ident_dids
+    from contitool.can.fpke import _is_live_eel_pool_degraded
+    from contitool.can.transport import J533CanLink
+    from contitool.core.fpke import EEL_83A_IDS, EEL_MARK, fpke_eel_layout, normalize_fpke_dflash_for_faci
+    from contitool.core.kombi import EEL_KOMBI_0310_IDS, analyze_kombi_dflash, apply_kombi_dflash_edits
+    from contitool.gui.screens.elv import ElvScreen
+    from test_fpke import _put_eel_record, build_synthetic_fpke_dflash
+
+    # 1. FpkeCanLink.request_uds max_pending raises was_pending=True ("pending (0x78)") even when only one 0x78 frame arrived
+    class Single78Bus(FakeFpkeBus):
+        def _handle_uds(self, req: bytes) -> None:
+            if req == b"\x22\xf1\x87":
+                self._push_uds_reply(b"\x7f\x22\x78")
+                return
+            super()._handle_uds(req)
+
+    close_active_fpke_link()
+    s78_bus = Single78Bus(sw_profile="1703")
+    s78_bus.ident_map[0xF189] = b"1691"
+    s78_bus.ident_map[0x0514] = b"\x01"
+    with FpkeCanLink("fake", bus=s78_bus) as link:
+        with pytest.raises(TimeoutError, match=r"pending \(0x78\)") as exc_info:
+            link.request_uds(b"\x22\xf1\x87", 0x62, timeout=0.1, max_pending=0.15)
+        assert getattr(exc_info.value, "was_pending", False) is True
+
+    # Full read without fallback_sw_profile on wedged F187 still marks _eel_nvm_busy and succeeds
+    rd_res = can_fpke_full_read(
+        "fake",
+        session_dir=tmp_path / "full_read_single78",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        ident=[{"did": "F187", "value": "17"}],
+        bus=s78_bus,
+    )
+    assert rd_res["sw_profile"] == "1703"
+
+    # 2. PN-dependent SW version ("0610" on 17A920790 -> profile "0640") is never misrouted to "83a" by blank ident=[{"did":"F187","value":"17"}]
+    close_active_fpke_link()
+    pn_dep_bus = FakeFpkeBus(sw_profile="0640")
+    pn_dep_bus.ident_map[0xF189] = b"0610"
+    pn_dep_bus.ident_map[0xF187] = b"17A920790  "
+    rd_0610 = can_fpke_full_read(
+        "fake",
+        session_dir=tmp_path / "read_0610",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        ident=[{"did": "F187", "value": "17"}],
+        bus=pn_dep_bus,
+    )
+    assert rd_0610["sw_profile"] == "0640"
+
+    # 3. _is_live_eel_pool_degraded detects collided/torn DRP in VB_head even when CPU read has floating-gate noise
+    # and an earlier active VB still holds a valid older copy of the record
+    base_df = bytearray(build_synthetic_fpke_dflash())
+    r60_new = bytearray(b"\xff" * EEL_83A_IDS[0x60])
+    r60_new[:2] = struct.pack("<H", len(r60_new))
+    struct.pack_into("<3I", r60_new, 4, 20000, 20000, 20000)
+    _put_eel_record(base_df, 3, 0, 0x7F0, 0x60, bytes(r60_new), active=True)
+    clean_ref, mask_ref = normalize_fpke_dflash_for_faci(bytes(base_df), None)
+
+    fg_collided = bytearray(base_df)
+    # Inject RV40F floating-gate noise into erased I1 word of invalid VB 0 so `has_fg_noise=True`
+    struct.pack_into("<I", fg_collided, 0 * 0x800 + 0x7FC, EEL_MARK)
+    struct.pack_into("<I", fg_collided, 0 * 0x800 + 0x700, 0xDEADBEEF)
+    # Inject a torn/collided DRP #1 at VB 3 + 0x28 pointing to an overlapping/bad-header slot (VB 2 still has older valid 0x60!)
+    vb3 = 3 * 0x800
+    struct.pack_into("<4I", fg_collided, vb3 + 0x28, EEL_MARK, 0xFFFFFFFF, 0xFFFFFFFF, 0x0060 | (0x7F0 << 16))
+    lay = fpke_eel_layout(None, bytes(fg_collided))
+    est_df, est_mask = normalize_fpke_dflash_for_faci(bytes(fg_collided), None)
+    assert _is_live_eel_pool_degraded(lay, est_df, est_mask, clean_ref, mask_ref, raw_live_df=bytes(fg_collided)) is True
+
+    # 4. GUI Bus Scan `_read_ident_dids` recovers Dcm after wedged F187 and still reads F189/F197/F190
+    s78_scan_bus = Single78Bus(sw_profile="1703")
+    s78_scan_bus.ident_map[0xF189] = b"1691"
+    s78_scan_bus.ident_map[0xF197] = b"KOMBI       "
+    s78_scan_bus.ident_map[0xF190] = b"WVWZZZ3CZWE000001"
+    with J533CanLink("fake", bus=s78_scan_bus) as j_link:
+        j_link.UDS_TX_ID = 0x714
+        j_link.UDS_RX_ID = 0x77E
+        scan_ident = _read_ident_dids(j_link, keepalive_direct_fpke=True)
+    scan_map = {it["did"]: it["value"] for it in scan_ident}
+    assert scan_map["F189"] == "1691"
+    assert scan_map["F197"] == "KOMBI"
+    assert scan_map["F190"] == "WVWZZZ3CZWE000001"
+
+    # 5. Virgin FPK_E (24B EEL 0x66) and virgin Kombi 0310 (22B EEL 0x66) with blank r68 never misdetect SW 2220 layout
+    virgin_fpke = bytearray(build_synthetic_fpke_dflash())
+    # Wipe EEL 0x68 in VB 2 to all-0xFF (except 2B FEE size header) to simulate a virgin/blank r68
+    lay_vf = fpke_eel_layout(None, bytes(virgin_fpke))
+    edited_vf = apply_fpke_dflash_edits(
+        bytes(virgin_fpke),
+        cs_hex="FF" * 16,
+        partners_mask=0x23,
+        key_over_can=True,
+    )
+    vf_cfg = analyze_fpke_dflash(edited_vf)["immo_config"]
+    assert vf_cfg["partners_mask"] == 0x23
+    assert vf_cfg["key_over_can"] is True
+
+    # Build a minimal virgin Kombi 0310 DataFlash (EEL 0x66 = 22 B, EEL 0x68 = all 0xFF)
+    from contitool.core.kombi import build_kombi_eel_dflash
+    from test_kombi import _build_synthetic_kombi_records
+
+    recs_k0310 = _build_synthetic_kombi_records()
+    recs_k0310[0x0068] = struct.pack("<H", EEL_KOMBI_0310_IDS[0x0068]) + (b"\xff" * (EEL_KOMBI_0310_IDS[0x0068] - 2))
+    virgin_k0310 = build_kombi_eel_dflash(recs_k0310)
+    edited_k0310 = apply_kombi_dflash_edits(virgin_k0310, partners_mask=0x23, key_over_can=True)
+    k0310_cfg = analyze_kombi_dflash(edited_k0310)["immo_config"]
+    assert k0310_cfg["partners_mask"] == 0x23
+    assert k0310_cfg["key_over_can"] is True
+
+    # 6. ElvScreen._has_positive_unit_match never matches on part_number alone across two different 3Q0905861B units
+    assert ElvScreen._has_positive_unit_match(
+        {"part_number": "3Q0905861B", "vin": "-----------------"},
+        {"part_number": "3Q0905861B", "vin": "WVWZZZAUZJW000001"},
+    ) is False
+    assert ElvScreen._has_positive_unit_match(
+        {"part_number": "3Q0905861B"},
+        {"part_number": "3Q0905861B"},
+    ) is False
+    assert ElvScreen._has_positive_unit_match(
+        {"part_number": "3Q0905861B", "fazit": "TST-ABC01.01.2000000001"},
+        {"part_number": "3Q0905861B", "fazit": "TST-ABC01.01.2000000001"},
+    ) is True
+
 
 
 

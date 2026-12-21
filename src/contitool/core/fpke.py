@@ -2421,10 +2421,17 @@ def parse_fpke_immo_config(
     cs_personalized = cs_raw is not None and cs_raw not in (b"\xff" * 16, b"\x00" * 16, b"\xaa" * 16)
     k_ffb_hex = fpke_derive_k_ffb(cs_raw).hex().upper() if (cs_personalized and cs_raw is not None) else ""
     power_class = r68[0x40] if (r68 is not None and len(r68) > 0x40) else None
-    is_sw2220_layout = (
-        r68 is not None
-        and len(r68) >= 0x4E
-        and r68[0x4D:] == b"\xff" * (len(r68) - 0x4D)
+    r66_fee_len = int.from_bytes(r66[:2], "little") if (r66 is not None and len(r66) >= 2) else 0
+    is_sw2220_layout = bool(
+        (r66 is not None and (len(r66) <= 17 or (is_kombi and r66_fee_len == 17)))
+        or (
+            (is_kombi or r66 is None)
+            and (r66 is None or r66_fee_len <= 17)
+            and r68 is not None
+            and len(r68) >= 0x4E
+            and r68[0x41] != 0xFF
+            and r68[0x4D:] == b"\xff" * (len(r68) - 0x4D)
+        )
     )
     raw_41 = r68[0x41] if (r68 is not None and len(r68) > 0x41 and r68[0x41] != 0xFF) else 0
     if is_sw2220_layout:
@@ -4238,7 +4245,7 @@ def apply_fpke_dflash_edits(
         )
     ) or clear_lockouts:
         r68 = _base_record(0x68)
-        is_sw2220_r68 = len(r68) >= 0x4E and bytes(r68[0x4D:]) == b"\xff" * (len(r68) - 0x4D)
+        is_sw2220_r68 = lay["ids"].get(0x0066, 24) <= 17
         if status_hex is not None:
             st_b = _parse_exact_hex(status_hex, 5, "Status")
             r68[0x04] = st_b[0]
@@ -4348,9 +4355,7 @@ def apply_fpke_dflash_edits(
                     edited_partner_codes.add(norm_code)
         if need_r66_mask_sync:
             r68_for_66 = updates.get(0x68) or _base_record(0x68)
-            is_sw2220_for_66 = len(r66) <= 17 or (
-                len(r68_for_66) >= 0x4E and bytes(r68_for_66[0x4D:]) == b"\xff" * (len(r68_for_66) - 0x4D)
-            )
+            is_sw2220_for_66 = len(r66) <= 17 or lay["ids"].get(0x0066, 24) <= 17
             raw_pm_68 = 0 if r68_for_66[0x41] == 0xFF else int(r68_for_66[0x41])
             eff_pm_66 = (raw_pm_68 & 0x3F) if is_sw2220_for_66 else raw_pm_68
             _sync_eel66_learning_mask(

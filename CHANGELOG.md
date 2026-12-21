@@ -1,5 +1,40 @@
 # Changelog / История изменений
 
+## 2.3.0-rc52 — 2026-12-21
+
+> [!IMPORTANT]
+> **RC52** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC52** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC51
+
+- **17 FPK_E — надёжность восстановления заклинившего пула `R_EEL / NvM` при прямом чтении и через D-PDU / J2534:**
+  - В `FpkeCanLink.request_uds`, `dpdu.py` и `j2534.py` исправлена маркировка таймаутов `max_pending` после первого `7F xx 78` (`was_pending = True`): прямое «Чтение памяти» без открытого дампа и операции через шлюз по D-PDU / J2534 корректно дожидаются освобождения `Dcm` (`3E 00`) и повторяют `27 03` при `7F 27 21` (`busyRepeatRequest`).
+  - В `_is_live_eel_pool_degraded` и `can_fpke_write_dflash` устранена маскировка битых/коллизионных `DRP` в `VB_head` при шуме плавающего затвора `RV40F` (`raw_live_df` + проверка аппаратной маски `BCST` в свободном окне `VB_head`, включая `head_vb` перед `use_smart_noop`), а также дочистка шума плавающего затвора в `dflash_readback` на Step 5.
+  - Скан шины в GUI (`can_scan_bus` → `_read_ident_dids`) теперь синхронно с `can_identify` восстанавливает `Dcm` после зависшего `22 F187`, не пропуская остальные DID при обычной разовой потере кадра.
+  - Исключена подстановка дефолтного `fallback_sw_profile = "83a"` при пустом паспорте и пропуск `22 F187` на PN-зависимых версиях ПО (`0520`, `0610`, `2400`, `3190`), а при пропущенном `F187` сохранена проверка `F197 / F19E` для отсечения панелей других производителей.
+  - В `fpke_establish_level8` добавлен пропуск холостого fast-arm при `22 05 14 == 0x00` и сброс автомата `0x1BFCA2EC` (`06 00...`) перед фоллбэком на `2E F198 / 2E 0514`.
+- **17 FPK_E / 17 Kombi / AID12 — защита чистых (virgin) дампов от ложного определения `Kombi SW 2220`:**
+  - На пустых записях `EEL 0x0068` (`0xFF * 51` в хвосте) дампы `FPK_E` (`24 Б` `0x0066`) и `Kombi SW 0310+ / AID12` (`22 Б` `0x0066`) больше не принимаются за `Kombi SW 2220` (`17 Б` `0x0066`), сохраняя раздельную запись `partners_mask` (`r68[0x41]`) и `key_transport` (`r68[0x4D]`).
+- **2B ELV / 13 MRR — исправления краевых сценариев:**
+  - На экране `2B ELV` кэшированный `K_5` больше не переносится между разными блоками с одинаковым номером детали (`3Q0905861B`) без совпадения уникального идентификатора (`FAZIT`, серийного номера или `VIN`).
+  - На радарах `13 MRR` проверка зависания в загрузчике `FBLv` (`10 02`) при работе через шлюз по D-PDU / J2534 переведена на аппаратный ISO-TP `request_uds`.
+
+### 🇬🇧 Changes since RC51
+
+- **17 FPK_E — hardened wedged `R_EEL / NvM` pool recovery for direct reads and D-PDU / J2534 sessions:**
+  - Fixed `max_pending` timeout propagation after an initial `7F xx 78` across `FpkeCanLink.request_uds`, `dpdu.py`, and `j2534.py` (`was_pending = True`), plus `7F 27 21` (`busyRepeatRequest`) retry handling on `27 03`, so direct reads without an open backup and gateway D-PDU / J2534 sessions reliably wait for `Dcm` idle (`3E 00`).
+  - Hardened `_is_live_eel_pool_degraded` and `can_fpke_write_dflash` against real `RV40F` floating-gate noise hiding torn/collided `DRP` entries in `VB_head` (`raw_live_df` `EEL_MARK` stop-point check + post-Blank-Check `BCST` free-gap check including `head_vb` before `use_smart_noop`) and improved Step 5 `dflash_readback` floating-gate cleanup.
+  - Updated GUI bus scan (`can_scan_bus` → `_read_ident_dids`) to share `Dcm` `0x78` recovery with `can_identify` while avoiding false triggers on transient single-frame timeouts.
+  - Prevented bogus `fallback_sw_profile = "83a"` inference from empty/placeholder `ident` lists, kept `22 F187` probing active for PN-dependent SW versions (`0520`, `0610`, `2400`, `3190`), and preserved ROM-backed `F197 / F19E` non-Continental checks whenever `F187` is skipped.
+  - Skipped redundant fast-arm probing when `22 05 14` explicitly returns `0x00` and sent the `0x1BFCA2EC` `06 00...` reset frame if fast-arm falls back to `2E F198 / 2E 0514`.
+- **17 FPK_E / 17 Kombi / AID12 — prevented false `Kombi SW 2220` detection on virgin/blank `EEL 0x0068` records:**
+  - Virgin `FPK_E` (`24 B` `EEL 0x0066`) and `Kombi SW 0310+ / AID12` (`22 B` `EEL 0x0066`) dumps with `0xFF`-filled `r68[0x4D:]` tails are no longer misclassified as `17 B` `Kombi SW 2220`, preserving separate `r68[0x41]` (`partners_mask`) and `r68[0x4D]` (`key_transport`).
+- **2B ELV / 13 MRR — edge-case fixes:**
+  - `ElvScreen` now requires a positive unit-unique identifier match (`FAZIT`, serial number, or 17-char `VIN`) rather than `part_number` alone before restoring a cached live `K_5`.
+  - `MrrCanLink._is_stuck_in_fblv_without_app` now probes `10 02` via hardware ISO-TP `request_uds` when running over D-PDU / J2534 (`_hw_uds` / `uds_only`).
+
 ## 2.3.0-rc51 — 2026-12-21
 
 > [!IMPORTANT]

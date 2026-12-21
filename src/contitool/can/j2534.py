@@ -552,6 +552,7 @@ class J2534Bus(can.BusABC):
                     raise exc_to
                 if pending:
                     exc_to = J2534ResponseTimeout(tr("can.j2534.pending_timeout", rx_id=f"0x{self._uds_rx_id:03X}"))
+                    exc_to.was_pending = True  # type: ignore[attr-defined]
                     _session_log.record_can_uds_error(bus_tag, self._uds_tx_id, f"{type(exc_to).__name__}: {exc_to}")
                     raise exc_to
                 exc_to = TimeoutError(f"UDS response timeout ({timeout:.1f}s) for {payload[:8].hex()}")

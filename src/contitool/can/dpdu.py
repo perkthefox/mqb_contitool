@@ -1390,6 +1390,7 @@ class DPduBus(can.BusABC):
 
         hcop = start_primitive(1, payload)
         cop_done = False
+        saw_pending = False
 
         while True:
             while True:
@@ -1418,6 +1419,7 @@ class DPduBus(can.BusABC):
                             continue
                         if allow_pending and len(raw) >= 3 and raw[0] == 0x7F and raw[1] == req_sid and raw[2] == 0x78:
                             response.pending = True
+                            saw_pending = True
                             pend_rx = (self._uds_ids or (0x710, 0x77A))[1]
                             _session_log.record_can_uds(
                                 "uds_pending",
@@ -1434,7 +1436,10 @@ class DPduBus(can.BusABC):
                             continue
                         self._drain_uds_leftovers(hcll, hcop, response)
                         if err_code == ERR_EVT_RX_TIMEOUT:
-                            raise TimeoutError(f"UDS response timeout ({timeout:.1f}s) for {payload[:8].hex()}")
+                            exc_rx = TimeoutError(f"UDS response timeout ({timeout:.1f}s) for {payload[:8].hex()}")
+                            if saw_pending or response.pending:
+                                exc_rx.was_pending = True  # type: ignore[attr-defined]
+                            raise exc_rx
                         if not err_code:
                             self.spent = True
                             raise can.CanOperationError(tr("can.dpdu.lost_communication_vci_d_pdu_link"))
@@ -1454,7 +1459,10 @@ class DPduBus(can.BusABC):
                     hcop = start_primitive(0, b"")
                     cop_done = False
                     continue
-                raise TimeoutError(f"UDS response timeout ({timeout:.1f}s) for {payload[:8].hex()}")
+                exc_done = TimeoutError(f"UDS response timeout ({timeout:.1f}s) for {payload[:8].hex()}")
+                if saw_pending or response.pending:
+                    exc_done.was_pending = True  # type: ignore[attr-defined]
+                raise exc_done
 
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -1463,7 +1471,10 @@ class DPduBus(can.BusABC):
                 if (hcll, hcop) in self._cop_keep:
                     self.spent = True  # no confirmed stop, another request could overlap this one
                     response.delivery_uncertain = True
-                raise TimeoutError(f"UDS response timeout ({timeout:.1f}s) for {payload[:8].hex()}")
+                exc_dl = TimeoutError(f"UDS response timeout ({timeout:.1f}s) for {payload[:8].hex()}")
+                if saw_pending or response.pending:
+                    exc_dl.was_pending = True  # type: ignore[attr-defined]
+                raise exc_dl
             self._wait(hcll, RX_POLL, cap=min(remaining, CALLBACK_WAIT))
 
     # ------------------------------------------------------------------ receiving

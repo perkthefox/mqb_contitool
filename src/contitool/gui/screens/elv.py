@@ -886,6 +886,19 @@ class ElvScreen(UnitScreen):
             "passport": ref_pp,
         }
 
+    def _has_positive_unit_match(pp_a: dict[str, Any], pp_b: dict[str, Any]) -> bool:
+        if _elv_identity_conflict(pp_a, pp_b):
+            return False
+        for f in ("fazit", "serial", "vin"):
+            va = "".join(str(pp_a.get(f) or "").split()).upper()
+            vb = "".join(str(pp_b.get(f) or "").split()).upper()
+            if not va or va != vb or not va.strip("-F0"):
+                continue
+            if f == "vin" and len(va) != 17:
+                continue
+            return True
+        return False
+
     def _maybe_restore_cached_live_k5(self) -> None:
         if self._offline_mode or self.current_k5_hex or not isinstance(self._last_live_k5_cache, dict):
             return
@@ -893,15 +906,7 @@ class ElvScreen(UnitScreen):
         cached_pp = self._last_live_k5_cache.get("passport")
         if len(cached_k5) != 32 or not isinstance(cached_pp, dict):
             return
-        if _elv_identity_conflict(self._passport, cached_pp):
-            return
-        shared = any(
-            "".join(str(self._passport.get(f) or "").split()).strip("-")
-            and "".join(str(self._passport.get(f) or "").split()).upper()
-            == "".join(str(cached_pp.get(f) or "").split()).upper()
-            for f in ("fazit", "serial", "vin", "part_number")
-        )
-        if not shared:
+        if not ElvScreen._has_positive_unit_match(self._passport, cached_pp):
             return
         self._recovered_k5_hex = cached_k5
         self._recovered_k5_source = str(self._last_live_k5_cache.get("source") or "02f9")
@@ -990,7 +995,18 @@ class ElvScreen(UnitScreen):
         """Open or update ELV workspace from `can_elv_status` or `can_elv_read_dflash` result."""
         passport = res.get("passport") if isinstance(res.get("passport"), dict) else {}
         incoming = res.get("dflash_bytes")
-        same_open_unit = self._is_open and not self._offline_mode and not _elv_identity_conflict(self._passport, passport)
+        diff_dflash = incoming is not None and self._dflash_bytes is not None and bytes(incoming) != self._dflash_bytes
+        same_open_unit = (
+            self._is_open
+            and not self._offline_mode
+            and not _elv_identity_conflict(self._passport, passport)
+            and (
+                not diff_dflash
+                or ElvScreen._has_positive_unit_match(self._passport, passport)
+                or not any("".join(str(passport.get(f) or "").split()).strip("-F0") for f in ("fazit", "serial", "vin"))
+                and not any("".join(str(self._passport.get(f) or "").split()).strip("-F0") for f in ("fazit", "serial", "vin"))
+            )
+        )
         prev_rec_k5 = (self._recovered_k5_hex or self.current_k5_hex) if same_open_unit else ""
         prev_rec_src = (self._recovered_k5_source or "ram_02f9") if same_open_unit else ""
         prev_draft_cur_k5 = ""

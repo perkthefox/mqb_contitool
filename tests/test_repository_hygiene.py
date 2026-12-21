@@ -31,6 +31,7 @@ PRIVATE_SHA256: dict[int, set[str]] = {
         "f277ffe15a9d2b09ba4d98a2965cbc300851091859ada34f2db0a47cd1e2870c",
     },
     17: {
+        "0cdb3a6086c5965f07962b2b8d7536292a56526299c0c4a95022c0d8983ea80c",
         "689febe694482fbbd69f916476ada8338aa7cd629a5b534cb25e78a44b438dd2",
         "da7d423de7c2fdd11bc37bbc677d7333d7c0b877e8bba042f72cb14b9dddc494",
     },

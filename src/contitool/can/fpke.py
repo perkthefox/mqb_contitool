@@ -2167,9 +2167,15 @@ class FpkeCanLink:
                     raise TimeoutError(f"UDS response timeout ({timeout:.1f}s) for {req[:8].hex()}")
                 self._write_uds_jsonl("uds_tx", self.UDS_TX_ID, req)
                 self.tx_frames += 1
+                hw_timeout = max_pending if (allow_pending and max_pending is not None) else timeout
                 try:
-                    resp = self.bus.request_uds(req, timeout=timeout, allow_pending=allow_pending)
+                    resp = self.bus.request_uds(req, timeout=hw_timeout, allow_pending=allow_pending)
                 except BaseException as exc:
+                    if getattr(exc, "was_pending", False) and isinstance(exc, TimeoutError) and "pending (0x78)" not in str(exc):
+                        pend_exc = TimeoutError(f"UDS pending (0x78) timeout ({hw_timeout:.1f}s) for {req[:8].hex()}")
+                        pend_exc.was_pending = True  # type: ignore[attr-defined]
+                        self._write_uds_jsonl("uds_err", self.UDS_TX_ID, req, error=f"{type(pend_exc).__name__}: {pend_exc}")
+                        raise pend_exc from exc
                     self._write_uds_jsonl("uds_err", self.UDS_TX_ID, req, error=f"{type(exc).__name__}: {exc}")
                     raise
                 self._write_uds_jsonl("uds_rx", self.UDS_RX_ID, resp)
@@ -2182,20 +2188,37 @@ class FpkeCanLink:
         deadline = now0 + timeout
         pending_cap = (now0 + max_pending) if max_pending is not None else None
         wait = max(timeout, 2.5)
+        saw_pending = False
         while True:
             rem = deadline - time.monotonic()
             if rem <= 0:
+                if saw_pending:
+                    pend_to = max_pending if max_pending is not None else timeout
+                    pend_exc = TimeoutError(f"UDS pending (0x78) timeout ({pend_to:.1f}s) for {req[:8].hex()}")
+                    pend_exc.was_pending = True  # type: ignore[attr-defined]
+                    raise pend_exc
                 raise TimeoutError(f"UDS response timeout ({timeout:.1f}s) for {req[:8].hex()}")
-            resp = self.receive_uds(timeout=min(wait, rem))
+            try:
+                resp = self.receive_uds(timeout=min(wait, rem))
+            except TimeoutError as rx_to:
+                if saw_pending:
+                    pend_to = max_pending if max_pending is not None else timeout
+                    pend_exc = TimeoutError(f"UDS pending (0x78) timeout ({pend_to:.1f}s) for {req[:8].hex()}")
+                    pend_exc.was_pending = True  # type: ignore[attr-defined]
+                    raise pend_exc from rx_to
+                raise
             if not resp:
                 continue
             if resp[0] == 0x7F:
                 if len(resp) >= 2 and resp[1] != req_sid:
                     continue
                 if allow_pending and len(resp) >= 3 and resp[1] == req_sid and resp[2] == 0x78:
+                    saw_pending = True
                     now_p = time.monotonic()
                     if pending_cap is not None and now_p >= pending_cap:
-                        raise TimeoutError(f"UDS pending (0x78) timeout ({max_pending:.1f}s) for {req[:8].hex()}")
+                        pend_exc = TimeoutError(f"UDS pending (0x78) timeout ({max_pending:.1f}s) for {req[:8].hex()}")
+                        pend_exc.was_pending = True  # type: ignore[attr-defined]
+                        raise pend_exc
                     next_dl = now_p + P2_STAR_WAIT
                     if pending_cap is not None:
                         next_dl = min(next_dl, pending_cap)
@@ -2880,6 +2903,12 @@ def _wait_fpke_dcm_idle(
     return False
 
 
+def _is_uds_pending_hang(exc: BaseException) -> bool:
+    return bool(getattr(exc, "was_pending", False)) or (
+        isinstance(exc, TimeoutError) and "pending (0x78)" in str(exc)
+    ) or (isinstance(exc, UdsNegativeResponse) and exc.nrc in (0x78, 0x21))
+
+
 def _read_sw_profile(link: FpkeCanLink) -> str | None:
     """The profile the cluster reports itself in UDS `22 F189` / `22 F187`, or None when neither is present."""
     link._ident_probed = True
@@ -2888,32 +2917,26 @@ def _read_sw_profile(link: FpkeCanLink) -> str | None:
     try:
         r89 = link.request_uds(b"\x22\xf1\x89", 0x62, timeout=0.8, allow_pending=False)
         f189_str = r89[3:].decode("latin1", errors="ignore").strip("\x00\xff ")
-    except UdsNegativeResponse as exc89:
-        if exc89.nrc == 0x78:
+    except Exception as exc89:
+        if _is_uds_pending_hang(exc89):
             link._eel_nvm_busy = True
             _wait_fpke_dcm_idle(link, max_wait=6.5)
-    except Exception:
-        pass
     if f189_str and not any(ch.isalnum() for ch in f189_str):
         f189_str = ""
     fallback = getattr(link, "_fallback_sw_profile", None)
-    skip_f187 = bool(getattr(link, "_eel_nvm_busy", False)) or (
-        fallback in FPKE_PROFILES and (not f189_str or fpke_detect_sw_profile(f189=f189_str) == fallback)
+    pn_independent_match = bool(f189_str) and fallback in FPKE_PROFILES and all(
+        fpke_detect_sw_profile(f189=f189_str, f187=probe_pn) == fallback
+        for probe_pn in ("", "83A920700", "17A920790", "3G0920791", "5NA920790")
     )
+    skip_f187 = bool(getattr(link, "_eel_nvm_busy", False)) or pn_independent_match
     if not skip_f187:
         try:
             r87 = link.request_uds(b"\x22\xf1\x87", 0x62, timeout=0.8, max_pending=1.1)
             f187_str = r87[3:].decode("latin1", errors="ignore").strip("\x00\xff ")
-        except TimeoutError as exc87:
-            if "pending (0x78)" in str(exc87):
+        except Exception as exc87:
+            if _is_uds_pending_hang(exc87):
                 link._eel_nvm_busy = True
                 _wait_fpke_dcm_idle(link, max_wait=6.5)
-        except UdsNegativeResponse as exc87:
-            if exc87.nrc == 0x78:
-                link._eel_nvm_busy = True
-                _wait_fpke_dcm_idle(link, max_wait=6.5)
-        except Exception:
-            pass
     if f187_str and not any(ch.isalnum() for ch in f187_str):
         f187_str = ""
     if f189_str or f187_str:
@@ -2943,25 +2966,30 @@ def _check_fpke_link_support(
         last_sw = getattr(link, "_last_ident_sw", "")
         last_pn = getattr(link, "_last_ident_pn", "")
         sup = fpke_support_info(f189=last_sw, f187=last_pn)
-        if not sup["verified"] and (last_sw or last_pn):
+        if (not sup["verified"] or not last_pn) and (last_sw or last_pn or getattr(link, "_eel_nvm_busy", False)):
             extra_ident: list[dict[str, str]] = [
                 {"did": "F189", "value": last_sw},
                 {"did": "F187", "value": last_pn},
             ]
+            skip_f17c = bool(getattr(link, "_eel_nvm_busy", False) or (sup["verified"] and not last_pn))
             for did_hex, did_cmd in (("F197", b"\x22\xf1\x97"), ("F17C", b"\x22\xf1\x7c"), ("F19E", b"\x22\xf1\x9e")):
-                if did_hex == "F17C" and getattr(link, "_eel_nvm_busy", False):
+                if did_hex == "F17C" and skip_f17c:
                     continue
                 try:
-                    r_did = link.request_uds(did_cmd, 0x62, timeout=0.6, max_pending=1.0)
+                    r_did = link.request_uds(
+                        did_cmd,
+                        0x62,
+                        timeout=0.6,
+                        allow_pending=(did_hex == "F17C"),
+                        max_pending=1.0 if did_hex == "F17C" else None,
+                    )
                     val_str = r_did[3:].decode("latin1", errors="ignore").strip("\x00 ")
                     if val_str:
                         extra_ident.append({"did": did_hex, "value": val_str})
-                except TimeoutError as exc_did:
-                    if "pending (0x78)" in str(exc_did):
+                except Exception as exc_did:
+                    if _is_uds_pending_hang(exc_did):
                         link._eel_nvm_busy = True
                         _wait_fpke_dcm_idle(link, max_wait=6.5)
-                except Exception:
-                    pass
             if len(extra_ident) > 2:
                 sup = fpke_support_info(extra_ident, f189=last_sw, f187=last_pn)
     if sup["warning"] and not getattr(link, "_support_warned", False):
@@ -3232,6 +3260,9 @@ def fpke_establish_level8(
                 with contextlib.suppress(Exception):
                     link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
             except UdsNegativeResponse as exc:
+                if exc.nrc == 0x21 and sa_try + 1 < max_sa_tries:
+                    _wait_fpke_dcm_idle(link, max_wait=0.2 if is_test_bus else 6.0, reporter=reporter)
+                    continue
                 if exc.nrc in (0x7F, 0x22) and sa_try + 1 < max_sa_tries:
                     if not is_test_bus and wake_seconds > 0:
                         end_sa_wait = time.monotonic() + 1.1
@@ -3301,18 +3332,27 @@ def fpke_establish_level8(
         # if DID 0514 is already 0x01 in RAM from boot `NvM_ReadAll`, `0x1BFCA2EC` is already enabled in the CAN RX
         # table, avoiding `2E F198` / `2E 0514` `NvM_WriteBlock` hangs when the DataFlash EEL pool is wedged.
         did_0514_ram_enabled = False
+        did_0514_known_zero = False
         with contextlib.suppress(Exception):
             r0514 = link.request_uds(b"\x22\x05\x14", 0x62, timeout=0.8, allow_pending=False)
-            if len(r0514) >= 4 and r0514[3] == 0x01:
-                did_0514_ram_enabled = True
+            if len(r0514) >= 4:
+                did_0514_ram_enabled = r0514[3] == 0x01
+                did_0514_known_zero = r0514[3] == 0x00
 
         armed = False
-        if did_0514_ram_enabled or getattr(link, "_eel_nvm_busy", False):
+        tried_fast_arm = False
+        if did_0514_ram_enabled or (getattr(link, "_eel_nvm_busy", False) and not did_0514_known_zero):
+            tried_fast_arm = True
             with contextlib.suppress(Exception):
                 link.request_uds(b"\x3e\x00", 0x7E, timeout=1.5, allow_pending=False)
             armed = _send_ec_arm_and_wait()
 
         if not armed:
+            if tried_fast_arm:
+                with contextlib.suppress(Exception):
+                    link.send_frame(FPKE_ARM_ID, b"\x06\x00\x00\x00\x00\x00\x00\x00", extended=True)
+                    if not is_test_bus:
+                        time.sleep(0.05)
             try:
                 link.request_uds(
                     bytes.fromhex("2ef198010203040506"),
@@ -3321,9 +3361,8 @@ def fpke_establish_level8(
                     max_pending=None if is_test_bus else 3.0,
                 )
             except (TimeoutError, UdsNegativeResponse) as f198_exc:
-                is_pending_hang = (
-                    (isinstance(f198_exc, TimeoutError) and "pending (0x78)" in str(f198_exc))
-                    or (isinstance(f198_exc, UdsNegativeResponse) and f198_exc.nrc in (0x78, 0x72, 0x21))
+                is_pending_hang = _is_uds_pending_hang(f198_exc) or (
+                    isinstance(f198_exc, UdsNegativeResponse) and f198_exc.nrc == 0x72
                 )
                 if not is_pending_hang and not getattr(link, "_eel_nvm_busy", False):
                     raise
@@ -3351,9 +3390,8 @@ def fpke_establish_level8(
                         max_pending=None if (is_test_bus and not getattr(link, "_eel_nvm_busy", False)) else 4.5,
                     )
                 except (TimeoutError, UdsNegativeResponse) as d0514_exc:
-                    is_pending_hang = (
-                        (isinstance(d0514_exc, TimeoutError) and "pending (0x78)" in str(d0514_exc))
-                        or (isinstance(d0514_exc, UdsNegativeResponse) and d0514_exc.nrc in (0x78, 0x72, 0x21))
+                    is_pending_hang = _is_uds_pending_hang(d0514_exc) or (
+                        isinstance(d0514_exc, UdsNegativeResponse) and d0514_exc.nrc == 0x72
                     )
                     if not is_pending_hang and not getattr(link, "_eel_nvm_busy", False):
                         raise
@@ -4236,7 +4274,12 @@ def can_fpke_full_read(
     started = time.monotonic()
 
     eff_fallback_sw = fallback_sw_profile
-    if eff_fallback_sw is None and ident:
+    if eff_fallback_sw is None and ident and any(
+        it.get("did") in ("F189", "F187", "F191")
+        and "".join(str(it.get("value") or "").split()).upper() not in ("", "17")
+        and any(ch.isalnum() for ch in str(it.get("value") or ""))
+        for it in ident
+    ):
         eff_fallback_sw = fpke_detect_sw_profile(ident)
 
     with _managed_fpke_session(
@@ -7095,8 +7138,13 @@ def _is_live_eel_pool_degraded(
     live_mask: bytes | bytearray,
     ref_df: bytes,
     ref_mask: bytes | bytearray,
+    *,
+    raw_live_df: bytes | None = None,
+    hw_checked_vbs: set[int] | None = None,
 ) -> bool:
     """Return True if the live DataFlash EEL pool has collided/corrupted virtual blocks or lost active records vs `ref_df`."""
+    pool_end = lay["base"] + lay["n_vb"] * lay["vb"]
+    has_raw = raw_live_df is not None and len(raw_live_df) >= pool_end
     live_blocks, live_latest = eel_parse_pool(lay, live_df, live_mask)
     if not any(b["state"] == "active" for b in live_blocks):
         return True
@@ -7111,12 +7159,31 @@ def _is_live_eel_pool_degraded(
                 v_idx >= len(ref_blocks) or ref_blocks[v_idx].get("rwp_ok", True)
             ):
                 return True
+            vb_base = lay["base"] + v_idx * lay["vb"]
             sep = int(blk.get("separator", 0x18))
-            nxt_top = int(blk.get("next_top", lay["vb"] - 4))
-            if sep > (nxt_top - (lay["base"] + v_idx * lay["vb"])) + 4:
+            nxt_top = int(blk.get("next_top", vb_base + lay["vb"] - 8))
+            if sep > (nxt_top - vb_base) + 4:
+                return True
+            # On raw CPU reads with floating-gate noise, `normalize_fpke_dflash_for_faci` (`strict_packed=True`) stops
+            # right before any torn, uncommitted, overlapping, or bad-FEE-header DRP and zeroes its synthetic mask.
+            # Seeing `EEL_MARK` (`0x55555555`) at `vb_base + sep` in `raw_live_df` exposes that hidden DRP immediately.
+            if (
+                has_raw
+                and raw_live_df is not None
+                and vb_base + sep + 0x10 <= vb_base + lay["vb"] - 4
+                and struct.unpack_from("<I", raw_live_df, vb_base + sep)[0] == EEL_MARK
+            ):
+                return True
+            # Once hardware Blank-Check has scanned this VB, the supposed free gap `[vb_base + sep .. nxt_top + 4)`
+            # must be 100% blank (`BCST == 0`); any hardware-programmed word in it indicates a torn/collided write.
+            if (
+                hw_checked_vbs is not None
+                and v_idx in hw_checked_vbs
+                and vb_base + sep < nxt_top + 4
+                and any(live_mask[vb_base + sep : nxt_top + 4])
+            ):
                 return True
             # Check for overlapping top-down DRP record allocations within this active VB (e.g. from a mid-write collision)
-            vb_base = lay["base"] + v_idx * lay["vb"]
             spans: list[tuple[int, int]] = []
             pos = vb_base + 0x18
             while pos + 0x10 <= vb_base + lay["vb"] - 4:
@@ -7392,12 +7459,15 @@ def can_fpke_write_dflash(
             ref_clean_df, ref_mask = normalize_fpke_dflash_for_faci(ref_base, eff_cflash)
             cand_clean_df, cand_mask = normalize_fpke_dflash_for_faci(cand_bytes, eff_cflash)
             live_est_df, live_est_mask = normalize_fpke_dflash_for_faci(dflash_before, eff_cflash)
+            deg_ref_df = cand_clean_df if base_bytes is None else ref_clean_df
+            deg_ref_mask = cand_mask if base_bytes is None else ref_mask
             live_pool_degraded = bool(getattr(link, "_eel_nvm_busy", False)) or _is_live_eel_pool_degraded(
                 lay,
                 live_est_df,
                 live_est_mask,
-                cand_clean_df if base_bytes is None else ref_clean_df,
-                cand_mask if base_bytes is None else ref_mask,
+                deg_ref_df,
+                deg_ref_mask,
+                raw_live_df=dflash_before_raw,
             )
             can_smart_restore_pool = False
             if base_bytes is None and not allow_foreign and not live_pool_degraded:
@@ -7460,6 +7530,38 @@ def can_fpke_write_dflash(
             live_mask = bytearray()
 
             if use_smart_noop:
+                # Verify `head_vb` via hardware Blank-Check before skipping writes on D-PDU / J2534 so a torn record
+                # without an `EEL_MARK` DRP header in `VB_head`'s free gap is never missed.
+                blocks_noop, _ = eel_parse_pool(lay, live_est_df, live_est_mask)
+                active_noop = [b for b in blocks_noop if b["state"] == "active"]
+                if active_noop:
+                    active_nums_noop = {b["vb"] for b in active_noop}
+                    rs_noop = 0
+                    if 0 in active_nums_noop and (n_vb - 1) in active_nums_noop and len(active_nums_noop) < n_vb:
+                        rs_noop = n_vb - 1
+                        while ((rs_noop - 1) % n_vb) in active_nums_noop:
+                            rs_noop = (rs_noop - 1) % n_vb
+                    head_noop = max(active_noop, key=lambda b: (b["ec"] or 0, (b["vb"] - rs_noop) % n_vb))["vb"]
+                    h_off = lay["base"] + head_noop * vb_sz
+                    bc_h, mask_h = fpke_read_dflash_blank_checked(
+                        link, offset=h_off, length=vb_sz, cpu_dflash=dflash_before_raw, reporter=reporter
+                    )
+                    chk_df_mut = bytearray(live_est_df)
+                    chk_mask_mut = bytearray(live_est_mask)
+                    chk_df_mut[h_off : h_off + vb_sz] = bc_h
+                    chk_mask_mut[h_off : h_off + vb_sz] = mask_h
+                    if _is_live_eel_pool_degraded(
+                        lay,
+                        bytes(chk_df_mut),
+                        chk_mask_mut,
+                        deg_ref_df,
+                        deg_ref_mask,
+                        hw_checked_vbs={head_noop},
+                    ):
+                        use_smart_noop = False
+
+            smart_fell_back_to_full = False
+            if use_smart_noop:
                 write_mode = "smart_eel_append"
                 block_jobs = []
             elif use_smart_eel or use_smart_tail or use_smart_both:
@@ -7470,6 +7572,7 @@ def can_fpke_write_dflash(
                 else:
                     write_mode = "smart_tail_update"
 
+                hw_scanned_vbs: set[int] = set()
                 if link.interface in FPKE_NATIVE_INTERFACES:
                     # Single 64 KiB FACI Blank-Check pass (~6.5 s): faster than multiple applet round-trips and
                     # guarantees Dflash_before.bin + all 28 VBs carry exact hardware BCST.
@@ -7481,6 +7584,7 @@ def can_fpke_write_dflash(
                         reporter=reporter,
                     )
                     have_full_hw_mask = True
+                    hw_scanned_vbs = set(range(n_vb))
                     dflash_before = live_clean_df
                     atomic_write(before_path, dflash_before)
                     live_clean_mut = bytearray(live_clean_df)
@@ -7528,6 +7632,7 @@ def can_fpke_write_dflash(
                             )
                             live_clean_mut[vb_off : vb_off + vb_sz] = bc_slice
                             live_mask_mut[vb_off : vb_off + vb_sz] = bc_mask
+                            hw_scanned_vbs.add(v_idx)
                             for bo in range(vb_off, vb_off + vb_sz, 64):
                                 scanned_eel_offsets.add(bo)
                         blocks_live, _ = eel_parse_pool(lay, bytes(live_clean_mut), live_mask_mut)
@@ -7543,6 +7648,7 @@ def can_fpke_write_dflash(
                             )
                             live_clean_mut[lay["base"] : pool_end] = full_bc_df
                             live_mask_mut[lay["base"] : pool_end] = full_bc_mask
+                            hw_scanned_vbs = set(range(n_vb))
                             scanned_eel_offsets = set(range(lay["base"], pool_end, 64))
                             blocks_live, _ = eel_parse_pool(lay, bytes(live_clean_mut), live_mask_mut)
 
@@ -7563,117 +7669,129 @@ def can_fpke_write_dflash(
                     dflash_before = bytes(live_clean_mut)
                     atomic_write(before_path, dflash_before)
 
-                live_clean_df = bytes(live_clean_mut)
-                live_mask = live_mask_mut
-                target_clean_mut = bytearray(live_clean_df)
-                target_mask_mut = bytearray(live_mask)
-
-                if use_smart_eel or use_smart_both:
-                    synth_before_mask = eel_faci_word_mask(lay, live_clean_df)
-                    appended_df = eel_append_records(live_clean_df, eel_updates, eff_cflash)
-                    eel_target_clean, eel_target_mask = normalize_fpke_dflash_for_faci(appended_df, eff_cflash)
-                    blocks_after, _ = eel_parse_pool(lay, eel_target_clean, eel_target_mask)
-                    newly_activated_vbs = {
-                        v_idx
-                        for v_idx in range(n_vb)
-                        if blocks_live[v_idx]["state"] != "active" and blocks_after[v_idx]["state"] == "active"
-                    }
-                    # Check if rollover touched any VB outside `scanned_eel_offsets` and blank-check it as well
-                    for v_idx in range(n_vb):
-                        vb_off = lay["base"] + v_idx * vb_sz
-                        if vb_off in scanned_eel_offsets:
-                            continue
-                        if (
-                            v_idx in newly_activated_vbs
-                            or eel_target_clean[vb_off : vb_off + vb_sz] != live_clean_df[vb_off : vb_off + vb_sz]
-                            or eel_target_mask[vb_off : vb_off + vb_sz] != synth_before_mask[vb_off : vb_off + vb_sz]
-                        ):
-                            bc_slice, bc_mask = fpke_read_dflash_blank_checked(
-                                link,
-                                offset=vb_off,
-                                length=vb_sz,
-                                cpu_dflash=dflash_before_raw,
-                                reporter=reporter,
-                            )
-                            live_clean_mut[vb_off : vb_off + vb_sz] = bc_slice
-                            live_mask_mut[vb_off : vb_off + vb_sz] = bc_mask
-                            target_clean_mut[vb_off : vb_off + vb_sz] = bc_slice
-                            target_mask_mut[vb_off : vb_off + vb_sz] = bc_mask
-                            for bo in range(vb_off, vb_off + vb_sz, 64):
-                                scanned_eel_offsets.add(bo)
+                if (use_smart_eel or use_smart_both) and _is_live_eel_pool_degraded(
+                    lay,
+                    bytes(live_clean_mut),
+                    live_mask_mut,
+                    deg_ref_df,
+                    deg_ref_mask,
+                    hw_checked_vbs=hw_scanned_vbs,
+                ):
+                    smart_fell_back_to_full = True
+                else:
                     live_clean_df = bytes(live_clean_mut)
                     live_mask = live_mask_mut
-                    dflash_before = live_clean_df
-                    atomic_write(before_path, dflash_before)
-                    # Apply all newly added, newly erased (invalid VB rollover), or modified EEL words while
-                    # preserving exact hardware BCST on untouched words inside already-active VBs.
-                    for bo in scanned_eel_offsets:
-                        v_idx = (bo - lay["base"]) // vb_sz
-                        in_new_vb = v_idx in newly_activated_vbs
-                        for w in range(16):
-                            pos = bo + w * 4
-                            before_prog = any(synth_before_mask[pos : pos + 4])
-                            after_prog = any(eel_target_mask[pos : pos + 4])
-                            word_changed = in_new_vb or (before_prog != after_prog) or (
-                                after_prog and eel_target_clean[pos : pos + 4] != live_clean_df[pos : pos + 4]
-                            )
-                            if word_changed:
-                                target_mask_mut[pos : pos + 4] = eel_target_mask[pos : pos + 4]
-                                target_clean_mut[pos : pos + 4] = eel_target_clean[pos : pos + 4]
+                    target_clean_mut = bytearray(live_clean_df)
+                    target_mask_mut = bytearray(live_mask)
 
-                if use_smart_tail or use_smart_both:
-                    # Treat .FBL_RSAKEY (0xED00..0xED7F) as an atomic 128-byte logical field if any byte in it changed,
-                    # while preserving exact hardware BCST on untouched words elsewhere in scanned tail slices so
-                    # CPU-read floating-gate noise in erased cells is never programmed.
-                    rsa_off = FPKE_DFLASH_FBL_RSAKEY_OFFSET
-                    rsa_end = rsa_off + FPKE_DFLASH_FBL_RSAKEY_SIZE
-                    rsa_changed = (
-                        ref_clean_df[rsa_off:rsa_end] != cand_clean_df[rsa_off:rsa_end]
-                        or ref_mask[rsa_off:rsa_end] != cand_mask[rsa_off:rsa_end]
+                    if use_smart_eel or use_smart_both:
+                        synth_before_mask = eel_faci_word_mask(lay, live_clean_df)
+                        appended_df = eel_append_records(live_clean_df, eel_updates, eff_cflash)
+                        eel_target_clean, eel_target_mask = normalize_fpke_dflash_for_faci(appended_df, eff_cflash)
+                        blocks_after, _ = eel_parse_pool(lay, eel_target_clean, eel_target_mask)
+                        newly_activated_vbs = {
+                            v_idx
+                            for v_idx in range(n_vb)
+                            if blocks_live[v_idx]["state"] != "active" and blocks_after[v_idx]["state"] == "active"
+                        }
+                        # Check if rollover touched any VB outside `scanned_eel_offsets` and blank-check it as well
+                        for v_idx in range(n_vb):
+                            vb_off = lay["base"] + v_idx * vb_sz
+                            if vb_off in scanned_eel_offsets:
+                                continue
+                            if (
+                                v_idx in newly_activated_vbs
+                                or eel_target_clean[vb_off : vb_off + vb_sz] != live_clean_df[vb_off : vb_sz + vb_off]
+                                or eel_target_mask[vb_off : vb_off + vb_sz] != synth_before_mask[vb_off : vb_off + vb_sz]
+                            ):
+                                bc_slice, bc_mask = fpke_read_dflash_blank_checked(
+                                    link,
+                                    offset=vb_off,
+                                    length=vb_sz,
+                                    cpu_dflash=dflash_before_raw,
+                                    reporter=reporter,
+                                )
+                                live_clean_mut[vb_off : vb_off + vb_sz] = bc_slice
+                                live_mask_mut[vb_off : vb_off + vb_sz] = bc_mask
+                                target_clean_mut[vb_off : vb_off + vb_sz] = bc_slice
+                                target_mask_mut[vb_off : vb_off + vb_sz] = bc_mask
+                                for bo in range(vb_off, vb_off + vb_sz, 64):
+                                    scanned_eel_offsets.add(bo)
+                        live_clean_df = bytes(live_clean_mut)
+                        live_mask = live_mask_mut
+                        dflash_before = live_clean_df
+                        atomic_write(before_path, dflash_before)
+                        # Apply all newly added, newly erased (invalid VB rollover), or modified EEL words while
+                        # preserving exact hardware BCST on untouched words inside already-active VBs.
+                        for bo in scanned_eel_offsets:
+                            v_idx = (bo - lay["base"]) // vb_sz
+                            in_new_vb = v_idx in newly_activated_vbs
+                            for w in range(16):
+                                pos = bo + w * 4
+                                before_prog = any(synth_before_mask[pos : pos + 4])
+                                after_prog = any(eel_target_mask[pos : pos + 4])
+                                word_changed = in_new_vb or (before_prog != after_prog) or (
+                                    after_prog and eel_target_clean[pos : pos + 4] != live_clean_df[pos : pos + 4]
+                                )
+                                if word_changed:
+                                    target_mask_mut[pos : pos + 4] = eel_target_mask[pos : pos + 4]
+                                    target_clean_mut[pos : pos + 4] = eel_target_clean[pos : pos + 4]
+
+                    if use_smart_tail or use_smart_both:
+                        # Treat .FBL_RSAKEY (0xED00..0xED7F) as an atomic 128-byte logical field if any byte in it changed,
+                        # while preserving exact hardware BCST on untouched words elsewhere in scanned tail slices so
+                        # CPU-read floating-gate noise in erased cells is never programmed.
+                        rsa_off = FPKE_DFLASH_FBL_RSAKEY_OFFSET
+                        rsa_end = rsa_off + FPKE_DFLASH_FBL_RSAKEY_SIZE
+                        rsa_changed = (
+                            ref_clean_df[rsa_off:rsa_end] != cand_clean_df[rsa_off:rsa_end]
+                            or ref_mask[rsa_off:rsa_end] != cand_mask[rsa_off:rsa_end]
+                        )
+                        for t_off in tail_diff_128_offsets:
+                            for pos in range(t_off, t_off + 128, 4):
+                                in_changed_rsa = rsa_changed and (rsa_off <= pos < rsa_end)
+                                word_changed = (
+                                    ref_clean_df[pos : pos + 4] != cand_clean_df[pos : pos + 4]
+                                    or ref_mask[pos : pos + 4] != cand_mask[pos : pos + 4]
+                                )
+                                if in_changed_rsa or word_changed:
+                                    target_clean_mut[pos : pos + 4] = cand_clean_df[pos : pos + 4]
+                                    target_mask_mut[pos : pos + 4] = cand_mask[pos : pos + 4]
+
+                    target_clean_df = bytes(target_clean_mut)
+                    target_mask = target_mask_mut
+                    scanned_blk_offsets = scanned_eel_offsets | scanned_tail_offsets
+                    block_jobs = _build_faci_block_jobs(
+                        live_clean_df,
+                        live_mask,
+                        target_clean_df,
+                        target_mask,
+                        vb_size=vb_sz,
+                        pool_end=pool_end,
+                        only_offsets=scanned_blk_offsets,
                     )
-                    for t_off in tail_diff_128_offsets:
-                        for pos in range(t_off, t_off + 128, 4):
-                            in_changed_rsa = rsa_changed and (rsa_off <= pos < rsa_end)
-                            word_changed = (
-                                ref_clean_df[pos : pos + 4] != cand_clean_df[pos : pos + 4]
-                                or ref_mask[pos : pos + 4] != cand_mask[pos : pos + 4]
-                            )
-                            if in_changed_rsa or word_changed:
-                                target_clean_mut[pos : pos + 4] = cand_clean_df[pos : pos + 4]
-                                target_mask_mut[pos : pos + 4] = cand_mask[pos : pos + 4]
 
-                target_clean_df = bytes(target_clean_mut)
-                target_mask = target_mask_mut
-                scanned_blk_offsets = scanned_eel_offsets | scanned_tail_offsets
-                block_jobs = _build_faci_block_jobs(
-                    live_clean_df,
-                    live_mask,
-                    target_clean_df,
-                    target_mask,
-                    vb_size=vb_sz,
-                    pool_end=pool_end,
-                    only_offsets=scanned_blk_offsets,
-                )
-            else:
+            if smart_fell_back_to_full or (not use_smart_noop and not (use_smart_eel or use_smart_tail or use_smart_both)):
                 write_mode = "full_blank_checked_diff"
                 target_clean_df, target_mask = normalize_fpke_dflash_for_faci(cand_bytes, eff_cflash)
-                # The CPU-read backup already tells how many blocks change: guard/warn before the 64 KB blank-check
-                est_clean_df, est_mask = normalize_fpke_dflash_for_faci(dflash_before_raw, eff_cflash)
-                est_job_cnt = len(_build_faci_block_jobs(
-                    est_clean_df, est_mask, target_clean_df, target_mask, vb_size=vb_sz, pool_end=pool_end
-                ))
-                _refuse_slow_adapter_write(link.interface, est_job_cnt, reporter=reporter)
-                warned_large_vnci = link.interface == "dpdu" and est_job_cnt > FPKE_SLOW_ADAPTER_MAX_BLOCKS
-                live_clean_df, live_mask = fpke_read_dflash_blank_checked(
-                    link,
-                    offset=0,
-                    length=FPKE_DFLASH_SIZE,
-                    cpu_dflash=dflash_before_raw,
-                    reporter=reporter,
-                )
-                have_full_hw_mask = True
-                dflash_before = live_clean_df
-                atomic_write(before_path, dflash_before)
+                if not have_full_hw_mask:
+                    # The CPU-read backup already tells how many blocks change: guard/warn before the 64 KB blank-check
+                    est_clean_df, est_mask = normalize_fpke_dflash_for_faci(dflash_before_raw, eff_cflash)
+                    est_job_cnt = len(_build_faci_block_jobs(
+                        est_clean_df, est_mask, target_clean_df, target_mask, vb_size=vb_sz, pool_end=pool_end
+                    ))
+                    _refuse_slow_adapter_write(link.interface, est_job_cnt, reporter=reporter)
+                    warned_large_vnci = link.interface == "dpdu" and est_job_cnt > FPKE_SLOW_ADAPTER_MAX_BLOCKS
+                    live_clean_df, live_mask = fpke_read_dflash_blank_checked(
+                        link,
+                        offset=0,
+                        length=FPKE_DFLASH_SIZE,
+                        cpu_dflash=dflash_before_raw,
+                        reporter=reporter,
+                    )
+                    have_full_hw_mask = True
+                    dflash_before = live_clean_df
+                    atomic_write(before_path, dflash_before)
                 block_jobs = _build_faci_block_jobs(
                     live_clean_df,
                     live_mask,
@@ -7766,9 +7884,22 @@ def can_fpke_write_dflash(
                     post_mask[page_off : page_off + 128] = p_mask
                 with contextlib.suppress(Exception):
                     rb_lay = fpke_eel_layout(eff_cflash, dflash_readback_raw)
-                    rb_pool_end = int(rb_lay["base"]) + int(rb_lay["n_vb"]) * int(rb_lay["vb"])
+                    rb_vb_sz = int(rb_lay["vb"])
+                    rb_n_vb = int(rb_lay["n_vb"])
+                    rb_base = int(rb_lay["base"])
+                    rb_pool_end = rb_base + rb_n_vb * rb_vb_sz
                     synth_rb_mask = eel_faci_word_mask(rb_lay, dflash_readback_raw)
-                    for pos in range(int(rb_lay["base"]), min(rb_pool_end, FPKE_DFLASH_SIZE), 4):
+                    pre_blocks, _ = eel_parse_pool(rb_lay, dflash_before, live_mask)
+                    rb_blocks, _ = eel_parse_pool(rb_lay, dflash_readback_raw, synth_rb_mask)
+                    for v_idx in range(min(len(pre_blocks), len(rb_blocks))):
+                        v_off = rb_base + v_idx * rb_vb_sz
+                        if (
+                            rb_blocks[v_idx]["state"] == "prepared"
+                            and pre_blocks[v_idx]["state"] != "prepared"
+                            and not any(v_off <= p_off < v_off + rb_vb_sz for p_off in verified_page_masks)
+                        ):
+                            post_mask[v_off : v_off + rb_vb_sz] = synth_rb_mask[v_off : v_off + rb_vb_sz]
+                    for pos in range(rb_base, min(rb_pool_end, FPKE_DFLASH_SIZE), 4):
                         if any(synth_rb_mask[pos : pos + 4]) and not any(post_mask[pos : pos + 4]):
                             post_mask[pos : pos + 4] = b"\xff\xff\xff\xff"
                 clean_rb = bytearray(dflash_readback_raw)
@@ -7790,6 +7921,13 @@ def can_fpke_write_dflash(
                         raise
                     norm_rb, norm_mask = normalize_fpke_dflash_for_faci(dflash_readback_raw, eff_cflash)
                     clean_rb = bytearray(norm_rb)
+                    # Clean untouched non-EEL tail words that were blank in both reference/candidate masks so CPU-read
+                    # floating-gate noise in erased tail blocks is never saved as programmed data.
+                    for pos in range(pool_end, FPKE_DFLASH_ICUS_OFFSET, 4):
+                        if (pos & ~0x7F) in verified_page_masks:
+                            continue
+                        if not any(cand_mask[pos : pos + 4]) and not any(ref_mask[pos : pos + 4]):
+                            clean_rb[pos : pos + 4] = b"\xff\xff\xff\xff"
                     for page_off, p_mask in verified_page_masks.items():
                         for pos in range(page_off, page_off + 128, 4):
                             if any(p_mask[pos - page_off : pos - page_off + 4]):
