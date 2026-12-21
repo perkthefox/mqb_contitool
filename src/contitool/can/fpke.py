@@ -2841,7 +2841,7 @@ def _probe_link_sw_profile(link: FpkeCanLink, *, force: bool = False) -> str:
             link._resolved_saved_return = None
         link.sw_profile = str(fallback)
         return str(fallback)
-    if not force and cur in FPKE_PROFILES:
+    if cur in FPKE_PROFILES:
         return str(cur)
     link.sw_profile = "83a"
     return "83a"
@@ -3104,7 +3104,9 @@ def fpke_establish_level8(
     iface_norm = str(getattr(link, "interface", "") or "").strip().lower()
     if link.gateway_burst is None and not is_test_bus and frame_delay == FPKE_DEFAULT_FRAME_DELAY:
         attempt_delays: tuple[float, ...] = (
-            (0.00050, 0.00075) if iface_norm in ("slcan", "canhacker") else (FPKE_DEFAULT_FRAME_DELAY, 0.00060)
+            (0.00050, 0.00075, 0.00105)
+            if iface_norm in ("slcan", "canhacker")
+            else (FPKE_DEFAULT_FRAME_DELAY, 0.00060)
         )
     else:
         attempt_delays = (frame_delay,)
@@ -3139,19 +3141,49 @@ def fpke_establish_level8(
                 )
             )
             with contextlib.suppress(Exception):
+                link.request_uds(b"\x10\x01", 0x50, timeout=0.8)
+            if not is_test_bus:
+                time.sleep(0.05)
+            with contextlib.suppress(Exception):
                 link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
 
-        try:
-            seed_resp = link.request_uds(b"\x27\x03", 0x67, timeout=2.0)
-        except UdsNegativeResponse as exc:
-            if exc.nrc in (0x11, 0x12, 0x7F):
-                pn_lbl = getattr(link, "_last_ident_pn", "") or "17"
-                sw_lbl = getattr(link, "_last_ident_sw", "")
-                unit_lbl = f"{pn_lbl} (SW {sw_lbl})" if sw_lbl else pn_lbl
-                raise RuntimeError(
-                    tr("can.fpke.instrument_cluster_unit_lbl_rejected_uds", unit_lbl=unit_lbl, nrc=f'{exc.nrc:02X}')
-                ) from exc
-            raise
+        seed_resp = b""
+        max_sa_tries = 4 if (not is_test_bus and wake_seconds > 0) else 2
+        for sa_try in range(max_sa_tries):
+            try:
+                seed_resp = link.request_uds(b"\x27\x03", 0x67, timeout=2.0)
+                break
+            except TimeoutError:
+                if sa_try + 1 >= max_sa_tries or is_test_bus or wake_seconds <= 0:
+                    raise
+                end_sa_wait = time.monotonic() + 1.1
+                while time.monotonic() < end_sa_wait:
+                    reporter.check_cancelled()
+                    time.sleep(min(0.1, max(0.01, end_sa_wait - time.monotonic())))
+                with contextlib.suppress(Exception):
+                    link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+            except UdsNegativeResponse as exc:
+                if exc.nrc in (0x7F, 0x22) and sa_try + 1 < max_sa_tries:
+                    if not is_test_bus and wake_seconds > 0:
+                        end_sa_wait = time.monotonic() + 1.1
+                        while time.monotonic() < end_sa_wait:
+                            reporter.check_cancelled()
+                            time.sleep(min(0.1, max(0.01, end_sa_wait - time.monotonic())))
+                    with contextlib.suppress(Exception):
+                        link.request_uds(b"\x10\x01", 0x50, timeout=0.8)
+                    if not is_test_bus:
+                        time.sleep(0.05)
+                    with contextlib.suppress(Exception):
+                        link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+                    continue
+                if exc.nrc in (0x11, 0x12, 0x7F):
+                    pn_lbl = getattr(link, "_last_ident_pn", "") or "17"
+                    sw_lbl = getattr(link, "_last_ident_sw", "")
+                    unit_lbl = f"{pn_lbl} (SW {sw_lbl})" if sw_lbl else pn_lbl
+                    raise RuntimeError(
+                        tr("can.fpke.instrument_cluster_unit_lbl_rejected_uds", unit_lbl=unit_lbl, nrc=f'{exc.nrc:02X}')
+                    ) from exc
+                raise
         if len(seed_resp) != 6:
             raise RuntimeError(f"Unexpected SecurityAccess 27 03 response: {seed_resp.hex()}")
         seed_int = int.from_bytes(seed_resp[2:6], "big")
@@ -4012,11 +4044,12 @@ def _ensure_session_with_profile_fallback(
             )
             link._explicit_sw_profile = cand_name
             link.sw_profile = cand_name
+            retry_wake = max(3.5, wake_seconds) if wake_seconds > 0 else 0.0
             try:
                 info = fpke_ensure_level8(
                     link,
                     frame_delay=frame_delay,
-                    wake_seconds=0.3,
+                    wake_seconds=retry_wake,
                     reporter=reporter,
                 )
                 link._explicit_sw_profile = None
@@ -4045,6 +4078,7 @@ def can_fpke_full_read(
     cflash_bytes: bytes | None = None,
     ident: list[dict[str, str]] | None = None,
     sw_profile: str | None = None,
+    fallback_sw_profile: str | None = None,
     keep_open: bool = False,
     via_gateway: bool = False,
     gateway_bridge: bool = False,
@@ -4080,6 +4114,10 @@ def can_fpke_full_read(
     step_no = 1
     started = time.monotonic()
 
+    eff_fallback_sw = fallback_sw_profile
+    if eff_fallback_sw is None and ident:
+        eff_fallback_sw = fpke_detect_sw_profile(ident)
+
     with _managed_fpke_session(
         port,
         interface=interface,
@@ -4091,6 +4129,7 @@ def can_fpke_full_read(
         gateway_channel=gateway_channel,
         needs_level8=True,
         sw_profile=sw_profile,
+        fallback_sw_profile=eff_fallback_sw,
         reporter=reporter,
     ) as (link, bridged):
         eff_stream = use_stream and (not via_gateway or bridged)
@@ -4395,6 +4434,7 @@ def can_fpke_read_region(
     output_path: Path | None = None,
     session_dir: Path | None = None,
     sw_profile: str | None = None,
+    fallback_sw_profile: str | None = None,
     keep_open: bool = False,
     via_gateway: bool = False,
     gateway_bridge: bool = False,
@@ -4449,6 +4489,7 @@ def can_fpke_read_region(
         gateway_channel=gateway_channel,
         needs_level8=(mode != "known-key"),
         sw_profile=sw_profile,
+        fallback_sw_profile=fallback_sw_profile,
         reporter=reporter,
     ) as (link, bridged):
         eff_stream = use_stream and mode != "known-key" and (not via_gateway or bridged)
@@ -6575,16 +6616,21 @@ def fpke_read_dflash_blank_checked(
             groups = step_bytes // 128
             cur_off = offset + rel
             raw_res = b""
-            for attempt in range(1, max(1, attempts) + 1):
+            max_bc_attempts = max(48, attempts) if attempts == 8 else max(1, attempts)
+            for attempt in range(1, max_bc_attempts + 1):
                 fpke_write_memory_0x3d(link, src_param, struct.pack("<II", cur_off, groups))
                 fpke_write_memory_0x3d(link, saved_ret_addr, app_entry.to_bytes(4, "little"))
                 raw_res = fpke_read_memory_0x23(link, res_addr, FPKE_RESULT_SIZE)
                 mark = raw_res[256:260]
                 if mark == b"SCAN":
                     break
-                if mark == b"BUSY" and attempt < attempts:
+                if mark == b"BUSY" and attempt < max_bc_attempts:
                     time.sleep(retry_delay)
                     continue
+                if mark == b"BUSY":
+                    raise RuntimeError(
+                        f"DataFlash blank-check FACI BUSY timeout (FENTRYR != 0, marker={mark.hex()}) at 0x{cur_off:04X}"
+                    )
                 raise RuntimeError(f"DataFlash blank-check applet marker mismatch at 0x{cur_off:04X}: {mark.hex()}")
 
             for grp in range(groups):
@@ -6839,7 +6885,8 @@ def fpke_write_dflash_blocks_in_session(
             param = struct.pack("<HHI", blk_off, 1 if do_erase else 0, prog_mask << 16) + blk_data
             status = 0
             fstatr = 0
-            for attempt in range(1, max(1, attempts) + 1):
+            max_wr_attempts = max(48, attempts) if attempts == 8 else max(1, attempts)
+            for attempt in range(1, max_wr_attempts + 1):
                 fpke_write_memory_0x3d(link, src_param, param)
                 fpke_write_memory_0x3d(link, saved_ret_addr, app_entry.to_bytes(4, "little"))
                 raw_res = fpke_read_memory_0x23(link, res_addr, FPKE_RESULT_SIZE)
@@ -6881,7 +6928,7 @@ def fpke_write_dflash_blocks_in_session(
                     param = struct.pack("<HHI", blk_off, 1, prog_mask << 16) + blk_data
                     time.sleep(retry_delay)
                     continue
-                if status == 6 and attempt < attempts:
+                if status == 6 and attempt < max_wr_attempts:
                     busy_retries += 1
                     time.sleep(retry_delay)
                     continue
@@ -7204,6 +7251,8 @@ def can_fpke_write_dflash(
             use_smart_both = has_eel_append and bool(tail_diff_128_offsets)
             use_smart_noop = allow_smart_mode and can_smart_restore_pool and not eel_updates and not tail_diff_128_offsets
             warned_large_vnci = False
+            have_full_hw_mask = False
+            live_mask = bytearray()
 
             if use_smart_noop:
                 write_mode = "smart_eel_append"
@@ -7226,6 +7275,7 @@ def can_fpke_write_dflash(
                         cpu_dflash=dflash_before_raw,
                         reporter=reporter,
                     )
+                    have_full_hw_mask = True
                     dflash_before = live_clean_df
                     atomic_write(before_path, dflash_before)
                     live_clean_mut = bytearray(live_clean_df)
@@ -7416,6 +7466,7 @@ def can_fpke_write_dflash(
                     cpu_dflash=dflash_before_raw,
                     reporter=reporter,
                 )
+                have_full_hw_mask = True
                 dflash_before = live_clean_df
                 atomic_write(before_path, dflash_before)
                 block_jobs = _build_faci_block_jobs(
@@ -7470,6 +7521,7 @@ def can_fpke_write_dflash(
                 if bo_j not in skipped_icus_set:
                     final_jobs_by_off[bo_j] = j
             verified_pages: set[int] = {bo & ~0x7F for bo in final_jobs_by_off}
+            verified_page_masks: dict[int, bytes] = {}
             for page_off in sorted(verified_pages):
                 rb_slice, rb_mask = fpke_read_dflash_blank_checked(
                     link,
@@ -7478,6 +7530,7 @@ def can_fpke_write_dflash(
                     cpu_dflash=None,
                     reporter=reporter,
                 )
+                verified_page_masks[page_off] = bytes(rb_mask)
                 for bo, j in sorted(final_jobs_by_off.items()):
                     if not (page_off <= bo < page_off + 128):
                         continue
@@ -7496,19 +7549,49 @@ def can_fpke_write_dflash(
                             )
                         )
 
-            dflash_readback, readback_meta = _read_verified_dflash(
+            dflash_readback_raw, readback_meta = _read_verified_dflash(
                 link,
                 use_stream=False,
                 label="DataFlash (verify)",
                 reporter=reporter,
             )
-            dflash_readback = _apply_dflash_hardware_blank_check(
-                link,
-                dflash_readback,
-                readback_meta,
-                cflash_bytes=eff_cflash,
-                reporter=reporter,
-            )
+            if have_full_hw_mask and len(live_mask) == FPKE_DFLASH_SIZE:
+                post_mask = bytearray(live_mask)
+                for page_off, p_mask in verified_page_masks.items():
+                    post_mask[page_off : page_off + 128] = p_mask
+                with contextlib.suppress(Exception):
+                    rb_lay = fpke_eel_layout(eff_cflash, dflash_readback_raw)
+                    rb_pool_end = int(rb_lay["base"]) + int(rb_lay["n_vb"]) * int(rb_lay["vb"])
+                    synth_rb_mask = eel_faci_word_mask(rb_lay, dflash_readback_raw)
+                    for pos in range(int(rb_lay["base"]), min(rb_pool_end, FPKE_DFLASH_SIZE), 4):
+                        if any(synth_rb_mask[pos : pos + 4]) and not any(post_mask[pos : pos + 4]):
+                            post_mask[pos : pos + 4] = b"\xff\xff\xff\xff"
+                clean_rb = bytearray(dflash_readback_raw)
+                for pos in range(0, FPKE_DFLASH_SIZE, 4):
+                    if not any(post_mask[pos : pos + 4]):
+                        clean_rb[pos : pos + 4] = b"\xff\xff\xff\xff"
+                dflash_readback = bytes(clean_rb)
+            else:
+                try:
+                    dflash_readback = _apply_dflash_hardware_blank_check(
+                        link,
+                        dflash_readback_raw,
+                        readback_meta,
+                        cflash_bytes=eff_cflash,
+                        reporter=reporter,
+                    )
+                except RuntimeError as bc_exc:
+                    if "BUSY" not in str(bc_exc) and "42555359" not in str(bc_exc):
+                        raise
+                    norm_rb, norm_mask = normalize_fpke_dflash_for_faci(dflash_readback_raw, eff_cflash)
+                    clean_rb = bytearray(norm_rb)
+                    for page_off, p_mask in verified_page_masks.items():
+                        for pos in range(page_off, page_off + 128, 4):
+                            if any(p_mask[pos - page_off : pos - page_off + 4]):
+                                clean_rb[pos : pos + 4] = dflash_readback_raw[pos : pos + 4]
+                            else:
+                                clean_rb[pos : pos + 4] = b"\xff\xff\xff\xff"
+                    dflash_readback = bytes(clean_rb)
             atomic_write(readback_path, dflash_readback)
             atomic_write(dflash_path, dflash_readback)
 

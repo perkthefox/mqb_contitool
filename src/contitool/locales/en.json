@@ -2069,7 +2069,7 @@
     "core.fpke.unexpected_instructions_surrounding_bolo_rsa_1024": "Unexpected instructions surrounding the BOLO RSA-1024 verification loop.",
     "core.fpke.unit_fpk_basic_entry_not_supported": "8-inch Digital Cockpit Basic / FPK Entry cluster {unit_id} (*920320* / MQB-Evo IMMO 5C) uses a different hardware platform from 10.25-inch FPK_E (*920790* / 83A920700*) and 12.3-inch AID12 (*920791/795*), and is not supported for Level-8 memory read/write.",
     "core.fpke.unit_unit_id_not_officially_supported_non": "Unit {unit_id} is not officially supported (non-Continental instrument cluster, e.g. Bosch Virtual Cockpit / Magneti Marelli / Visteon / JCI, not Continental FPK_E). Only standard UDS operations are available; Continental RH850 Level 8 memory access is not applicable.",
-    "core.fpke.unit_unit_id_not_officially_supported_you": "Unit {unit_id} is not officially supported. A UDS response does not confirm Level 8 memory access. Verified Continental FPK_E software versions include 0510, 0620, 0640, 1651, 1701, 1703, 1711, 4192, 4193, 4310, 4320, 5320, 5400 and 6181. Check cluster compatibility before writing.",
+    "core.fpke.unit_unit_id_not_officially_supported_you": "Unit {unit_id} is not officially supported. A UDS response does not confirm Level 8 memory access. Verified Continental FPK_E software versions include 0510, 0620, 0640, 1651, 1691, 1701, 1703, 1711, 4192, 4193, 4310, 4320, 5320, 5400 and 6181. Check cluster compatibility before writing.",
     "core.fpke.vag_fpk_e_instrument_cluster_report_rh850": "VAG FPK_E INSTRUMENT CLUSTER REPORT (RH850/D1L)",
     "core.fpke.verdict": "Verdict",
     "core.fpke.vin_must_be_17_ascii_characters_got": "VIN must be 17 ASCII characters, got {vin}.",

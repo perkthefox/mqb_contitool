@@ -2069,7 +2069,7 @@
     "core.fpke.unexpected_instructions_surrounding_bolo_rsa_1024": "Неожиданные инструкции вокруг цикла проверки подписи RSA-1024 в загрузчике BOLO.",
     "core.fpke.unit_fpk_basic_entry_not_supported": "8-дюймовая панель Digital Cockpit Basic / FPK Entry {unit_id} (*920320* / MQB-Evo IMMO 5C) построена на другой аппаратной платформе (в отличие от 10.25\" FPK_E *920790*/83A920700* и 12.3\" AID12 *920791/795*) и не поддерживается для чтения/записи памяти через Level 8.",
     "core.fpke.unit_unit_id_not_officially_supported_non": "Блок {unit_id} официально не поддерживается (панель приборов другого производителя, например Bosch Virtual Cockpit / Magneti Marelli / Visteon / JCI, а не Continental FPK_E). Доступны только стандартные операции UDS; чтение памяти Continental RH850 Level 8 неприменимо.",
-    "core.fpke.unit_unit_id_not_officially_supported_you": "Блок {unit_id} официально не поддерживается. Ответ по UDS не подтверждает доступ к памяти Level 8. Проверенные версии ПО Continental FPK_E — 0510, 0620, 0640, 1651, 1701, 1703, 1711, 4192, 4193, 4310, 4320, 5320, 5400 и 6181. Перед записью проверьте совместимость панели.",
+    "core.fpke.unit_unit_id_not_officially_supported_you": "Блок {unit_id} официально не поддерживается. Ответ по UDS не подтверждает доступ к памяти Level 8. Проверенные версии ПО Continental FPK_E — 0510, 0620, 0640, 1651, 1691, 1701, 1703, 1711, 4192, 4193, 4310, 4320, 5320, 5400 и 6181. Перед записью проверьте совместимость панели.",
     "core.fpke.vag_fpk_e_instrument_cluster_report_rh850": "ОТЧЁТ ПО ПРИБОРНОЙ ПАНЕЛИ VAG FPK_E (RH850/D1L)",
     "core.fpke.verdict": "Итог сверки",
     "core.fpke.vin_must_be_17_ascii_characters_got": "VIN должен содержать 17 ASCII-символов (получено: {vin}).",

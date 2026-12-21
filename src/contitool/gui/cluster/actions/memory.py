@@ -14,6 +14,7 @@ from contitool.can.fpke import (
     can_fpke_full_read,
     can_fpke_read_region,
     can_fpke_write_dflash,
+    fpke_detect_sw_profile,
     fpke_infer_backup_sw_profile,
 )
 from contitool.core.fpke import (
@@ -28,6 +29,24 @@ from contitool.storage import new_session, unit_of_ident
 
 if TYPE_CHECKING:
     from contitool.gui.screens.fpke import FpkeScreen
+
+
+def _doc_fallback_sw_profile(screen: FpkeScreen) -> str | None:
+    """Infer a fallback SW profile from the currently open dump/ident when live cluster DIDs are blank."""
+    orig_df = getattr(screen.document, "orig_dflash_bytes", None) or getattr(
+        screen.document, "working_dflash_bytes", None
+    )
+    if orig_df is not None:
+        inferred = fpke_infer_backup_sw_profile(
+            orig_df,
+            path=getattr(screen.document, "orig_dflash_path", None),
+            cflash_bytes=getattr(screen.document, "cflash_bytes", None),
+        )
+        if inferred:
+            return inferred
+    if screen.document.ident_items:
+        return fpke_detect_sw_profile(screen.document.ident_items)
+    return None
 
 
 def run_full_read(screen: FpkeScreen) -> None:
@@ -55,6 +74,7 @@ def run_full_read(screen: FpkeScreen) -> None:
     gw_bridge = screen.document.gateway_bridge
     gw_ch = screen.document.gateway_channel
     rec_prof = screen.document.recovery_sw_profile
+    fb_prof = _doc_fallback_sw_profile(screen)
 
     def task(rep: Any) -> dict[str, Any]:
         return can_fpke_full_read(
@@ -67,6 +87,7 @@ def run_full_read(screen: FpkeScreen) -> None:
             read_cflash=read_cf,
             ident=ident_list,
             sw_profile=rec_prof,
+            fallback_sw_profile=fb_prof,
             keep_open=not via_gw,
             via_gateway=via_gw,
             gateway_bridge=gw_bridge,
@@ -117,6 +138,7 @@ def run_region_read(screen: FpkeScreen, mode: str, *, use_stream: bool = False) 
     gw_bridge = screen.document.gateway_bridge
     gw_ch = screen.document.gateway_channel
     rec_prof = screen.document.recovery_sw_profile
+    fb_prof = _doc_fallback_sw_profile(screen)
 
     def task(rep: Any) -> dict[str, Any]:
         return can_fpke_read_region(
@@ -127,6 +149,7 @@ def run_region_read(screen: FpkeScreen, mode: str, *, use_stream: bool = False) 
             use_stream=use_stream,
             blank_check_dflash=(mode == "dflash"),
             sw_profile=rec_prof,
+            fallback_sw_profile=fb_prof,
             keep_open=not via_gw,
             via_gateway=via_gw,
             gateway_bridge=gw_bridge,

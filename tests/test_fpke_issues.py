@@ -196,11 +196,10 @@ def test_issue_154_sw1691_profile_read_write_and_stack_refinement(tmp_path: Path
     ]
     assert fpke_detect_sw_profile(ident_1691) == "1691"
     assert fpke_detect_sw_profile(f189="1691", f187="565920790A") == "1691"
-    # Remains unverified until user supplies FRF to confirm all RAM mirror addresses
     sup = fpke_support_info(ident_1691)
-    assert sup["verified"] is False
+    assert sup["verified"] is True
     assert sup["non_continental"] is False
-    assert sup["warning"] is not None
+    assert sup["warning"] is None
 
     # Full read + Extra Area + IDAUTH + DFlash write on simulated 565920790A SW 1691
     close_active_fpke_link()

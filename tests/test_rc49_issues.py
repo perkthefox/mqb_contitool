@@ -834,3 +834,128 @@ def test_discover_gs_usb_winusb_pyusb_fallback(monkeypatch: Any) -> None:
     assert "USB 2:4" in found[0].detail
 
 
+def test_fpke_5na920790d_sw1691_verified_post_write_faci_busy_and_7f277f_recovery(tmp_path: Path) -> None:
+    """5NA920790D (SW 1691): official verified status, no post-write 42555359 BUSY crash, and 7F 27 7F / blank-DID recovery."""
+    import can
+
+    from contitool.can.fpke import (
+        FpkeCanLink,
+        can_fpke_full_read,
+        can_fpke_write_dflash,
+        close_active_fpke_link,
+        fpke_read_dflash_blank_checked,
+    )
+    from contitool.core.fpke import apply_fpke_dflash_edits, fpke_support_info
+    from test_fpke import FakeFpkeBus
+
+    # 1. 5NA920790D / 565920790A (SW 1691) is officially verified without false warning
+    sup_5na = fpke_support_info([{"did": "F187", "value": "5NA920790D"}, {"did": "F189", "value": "1691"}])
+    assert sup_5na["verified"] is True and sup_5na["warning"] is None
+    sup_565 = fpke_support_info([{"did": "F187", "value": "565920790A"}, {"did": "F189", "value": "1691"}])
+    assert sup_565["verified"] is True and sup_565["warning"] is None
+
+    # 2. fpke_read_dflash_blank_checked tolerates > 8 transient R_EEL_Handler FACI BUSY (42555359) polls
+    close_active_fpke_link()
+    busy_bus = FakeFpkeBus(sw_profile="1691")
+    busy_bus.ident_map[0xF187] = b"5NA920790D "
+    busy_bus.ident_map[0xF189] = b"1691"
+    with FpkeCanLink("fake", bus=busy_bus, sw_profile="1691") as b_link:
+        b_link.level8_active = True
+        busy_bus.vendor_level = 8
+        busy_bus.idst = b"\x00\x00\x00\x00"
+        busy_bus.faci_busy_countdown = 16
+        bc_slice, _bc_mask = fpke_read_dflash_blank_checked(
+            b_link,
+            offset=0,
+            length=128,
+            retry_delay=0.0,
+        )
+        assert bc_slice == busy_bus.dflash[:128]
+        assert busy_bus.faci_busy_countdown == 0
+
+    # 3. Post-write background R_EEL_Handler holding FACI BUSY after 128 B page verify no longer aborts write before SWRESA!
+    class _PostWriteBusyBus(FakeFpkeBus):
+        def __init__(self) -> None:
+            super().__init__(sw_profile="1691")
+            self.ident_map[0xF187] = b"5NA920790D "
+            self.ident_map[0xF189] = b"1691"
+            self.saw_write = False
+
+        def _handle_uds(self, req: bytes) -> None:
+            prev_writes = self.faci_words_written
+            super()._handle_uds(req)
+            if self.faci_words_written > prev_writes:
+                self.saw_write = True
+            # Once the 64 KB verify CPU read starts after page-verify, simulate R_EEL_Handler locking FENTRYR != 0 (BUSY)
+            if self.saw_write and req[:2] == b"\x23\x44" and int.from_bytes(req[2:6], "big") == 0xFF200000:
+                self.faci_busy_countdown = 999
+
+    pw_bus = _PostWriteBusyBus()
+    orig_df = pw_bus.dflash
+    edited_odo = apply_fpke_dflash_edits(orig_df, odometer_km=7_700)
+    wr_rep = can_fpke_write_dflash(
+        "fake",
+        edited_odo,
+        base_dflash=orig_df,
+        session_dir=tmp_path / "sw1691_write",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        keep_open=False,
+        bus=pw_bus,
+    )
+    assert wr_rep["ok"] is True
+    assert wr_rep["sw_profile"] == "1691"
+    assert pw_bus.swresa_resets == 1
+    assert wr_rep["secrets"]["metadata"]["odometer_km"] == 7_700
+
+    # 4. Recovery when live F187/F189 DIDs are blank after power-cycle AND 27 03 initially rejects with 7F 27 7F
+    #    until 10 01 -> 10 03 session reset is performed
+    class _BlankDid7F277FBus(FakeFpkeBus):
+        def __init__(self) -> None:
+            super().__init__(sw_profile="1691")
+            self.ident_map[0xF187] = b"\xff" * 11
+            self.ident_map[0xF189] = b"\xff" * 4
+            self.session = 0x60
+            self.seen_default_1001 = False
+            self.rejected_27_7f = 0
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            super().send(msg, timeout=timeout)
+
+        def _handle_uds(self, req: bytes) -> None:
+            if req[:2] == b"\x10\x01":
+                self.session = 0x01
+                self.seen_default_1001 = True
+                self._push_uds_reply(b"\x50\x01\x00\x32\x01\xf4")
+                return
+            if req[:2] == b"\x10\x60":
+                self.session = 0x60
+            elif req[:2] == b"\x10\x03":
+                # Simulate cluster refusing direct 0x60 -> 0x03 transition unless 10 01 was sent first
+                if self.session == 0x60 and not self.seen_default_1001 and self.rejected_27_7f > 0:
+                    self._push_uds_reply(b"\x7f\x10\x7e")
+                    return
+                if self.seen_default_1001:
+                    self.session = 0x03
+            elif req[:2] == b"\x27\x03" and (self.session != 0x03 or not self.seen_default_1001):
+                self.rejected_27_7f += 1
+                self._push_uds_reply(b"\x7f\x27\x7f")
+                return
+            super()._handle_uds(req)
+
+    rec_bus = _BlankDid7F277FBus()
+    read_rep = can_fpke_full_read(
+        "fake",
+        session_dir=tmp_path / "sw1691_recover_read",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        ident=[{"did": "F187", "value": "5NA920790D"}, {"did": "F189", "value": "1691"}],
+        keep_open=False,
+        bus=rec_bus,
+    )
+    assert read_rep["exploit"]["sw_profile"] == "1691"
+    assert rec_bus.rejected_27_7f >= 1
+    assert rec_bus.seen_default_1001 is True
+
+
+

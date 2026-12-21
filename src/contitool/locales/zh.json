@@ -2069,7 +2069,7 @@
     "core.fpke.unexpected_instructions_surrounding_bolo_rsa_1024": "BOLO RSA-1024 验证循环附近的指令与预期不符。",
     "core.fpke.unit_fpk_basic_entry_not_supported": "8 英寸 Digital Cockpit Basic / FPK Entry 仪表 {unit_id} (*920320* / MQB-Evo IMMO 5C) 采用不同于 10.25 英寸 FPK_E (*920790* / 83A920700*) 与 12.3 英寸 AID12 (*920791/795*) 的硬件平台，不支持 Level-8 内存读写。",
     "core.fpke.unit_unit_id_not_officially_supported_non": "控制单元 {unit_id} 暂未正式支持（其他厂商的组合仪表，如 Bosch Virtual Cockpit / Magneti Marelli / Visteon / JCI，并非 Continental FPK_E）。仅可执行标准 UDS 操作，不适用 Continental RH850 级别 8 存储器访问。",
-    "core.fpke.unit_unit_id_not_officially_supported_you": "控制单元 {unit_id} 暂未正式支持。收到 UDS 响应并不能确认是否可访问级别 8 的存储器。已验证的 Continental FPK_E 软件版本包括 0510、0620、0640、1651、1701、1703、1711、4192、4193、4310、4320、5320、5400 和 6181。写入前请确认组合仪表的兼容性。",
+    "core.fpke.unit_unit_id_not_officially_supported_you": "控制单元 {unit_id} 暂未正式支持。收到 UDS 响应并不能确认是否可访问级别 8 的存储器。已验证的 Continental FPK_E 软件版本包括 0510、0620、0640、1651、1691、1701、1703、1711、4192、4193、4310、4320、5320、5400 和 6181。写入前请确认组合仪表的兼容性。",
     "core.fpke.vag_fpk_e_instrument_cluster_report_rh850": "VAG FPK_E 组合仪表报告（RH850/D1L）",
     "core.fpke.verdict": "核对结论",
     "core.fpke.vin_must_be_17_ascii_characters_got": "VIN 必须由 17 个 ASCII 字符组成，实际为 {vin}。",
