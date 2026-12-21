@@ -47,9 +47,16 @@ STOCK_PORT_TABLES_SHA256 = "869d1085fdb38c0405ed44433574235c0011a705cc1c35d6e78a
 STOCK_PORT_CHANNELS: tuple[int, ...] = (2,)
 
 
-def bridge_bus_ok(interface: str, bus: Any = None) -> bool:
-    """The adapter can carry the bridge: a native one, or a VAS 6154 / VNCI whose RawMode passes every CAN id."""
-    return interface in BRIDGE_NATIVE_INTERFACES or bool(getattr(bus, "every_id_raw", False))
+def bridge_bus_ok(
+    interface: str,
+    bus: Any = None,
+    target_rx_filter: tuple[tuple[int, bool], ...] | None = None,
+) -> bool:
+    """The adapter can carry the bridge: native, raw every-id, or primed multi-URID allowlist covering `target_rx_filter`."""
+    if interface in BRIDGE_NATIVE_INTERFACES or bool(getattr(bus, "every_id_raw", False)):
+        return True
+    covers = getattr(bus, "allowlist_covers", None)
+    return bool(callable(covers) and covers(target_rx_filter))
 
 
 def bridge_bus_label(channel: int) -> str:
@@ -177,7 +184,19 @@ class J533CanBridge:
         )
         self._link = link
         try:
-            if self._injected_bus is None and not bridge_bus_ok(self.interface, link.bus):
+            def _ensure_allowlist() -> None:
+                if (
+                    self._injected_bus is None
+                    and self.interface == "dpdu"
+                    and self.target_rx_filter
+                    and getattr(link.bus, "_raw_needs_prime", False)
+                    and callable(getattr(link.bus, "prime_allowlist", None))
+                    and not bridge_bus_ok(self.interface, link.bus, self.target_rx_filter)
+                ):
+                    link.bus.prime_allowlist(self.target_rx_filter)
+
+            _ensure_allowlist()
+            if self._injected_bus is None and not bridge_bus_ok(self.interface, link.bus, self.target_rx_filter):
                 raise _no_bridge_adapter(self.interface)
             # On a fresh D-PDU session whose RawMode monitor has not yet seen a live bus frame, send one read-only
             # `10 03` check BEFORE entering `10 02` / RAM-Loader so a VNCI that needs CAN1 priming or falls back to
@@ -190,11 +209,13 @@ class J533CanBridge:
             ):
                 with contextlib.suppress(TimeoutError, UdsNegativeResponse, UnexpectedUdsResponse):
                     link.request_uds(b"\x10\x03", 0x50, timeout=1.0)
-                if not bridge_bus_ok(self.interface, link.bus):
+                _ensure_allowlist()
+                if not bridge_bus_ok(self.interface, link.bus, self.target_rx_filter):
                     raise _no_bridge_adapter(self.interface)
             self.loader_info = enter_ram_loader(link, reporter=self.reporter)
             # A VNCI may still turn out to need CAN1 primed while entering the loader (its monitor then filters ids)
-            if self._injected_bus is None and not bridge_bus_ok(self.interface, link.bus):
+            _ensure_allowlist()
+            if self._injected_bus is None and not bridge_bus_ok(self.interface, link.bus, self.target_rx_filter):
                 raise _no_bridge_adapter(self.interface)
             self.full_port_init_used = self._resolve_full_port_init(link)
             applet = build_j533_can_bridge_applet(
