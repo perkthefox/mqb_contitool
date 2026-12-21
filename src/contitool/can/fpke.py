@@ -874,11 +874,11 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
         "forged_ptr": 0xFEDF5015,
         "template": FPKE_0640_TEMPLATE,
         "template_sha256": FPKE_0640_TEMPLATE_SHA256,
-        "applet_entry": 0xFEDF3A00,
-        "source_param": 0xFEDF3B00,
-        "result_addr": 0xFEDF3C00,
-        "marker_addr": 0xFEDF3D00,
-        "saved_mpua3_addr": 0xFEDF3D10,
+        "applet_entry": 0xFEDF3B00,
+        "source_param": 0xFEDF3C00,
+        "result_addr": 0xFEDF3D00,
+        "marker_addr": 0xFEDF3E00,
+        "saved_mpua3_addr": 0xFEDF3E10,
         "saved_return": 0xFEDC3378,
         "caller_return": 0x00096BFC,
         "caller_r29": 0xFEDF50C0,
@@ -4182,6 +4182,13 @@ def can_fpke_full_read(
                     reporter.warning(
                         tr("can.fpke.skipping_extra_area_unverified_software_version", extra_exc=extra_exc)
                     )
+                    if fpke_check_level8(link) is None:
+                        _ensure_session_with_profile_fallback(
+                            link,
+                            frame_delay=frame_delay,
+                            wake_seconds=eff_wake,
+                            reporter=reporter,
+                        )
 
                 step_no += 1
                 reporter.step(
@@ -4213,6 +4220,13 @@ def can_fpke_full_read(
                         reporter.warning(
                             tr("can.fpke.hardware_dataflash_blank_check_failed_unverified_sw", bc_exc=bc_exc)
                         )
+                        if fpke_check_level8(link) is None:
+                            _ensure_session_with_profile_fallback(
+                                link,
+                                frame_delay=frame_delay,
+                                wake_seconds=eff_wake,
+                                reporter=reporter,
+                            )
                 else:
                     dflash_read_meta["blank_checked"] = False
                     if blank_check_dflash and not idauth_unlocked:
@@ -5017,11 +5031,14 @@ def fpke_coil_poll_transponder(
     from contitool.core.fpke import decode_fpke_02ee
 
     unavailable: list[str] = []
+    nrc_by_did: dict[int, int] = {}
 
     def optional(did: int, minimum: int, timeout: float) -> bytes | None:
         try:
             return _read_coil_did(link, did, minimum, timeout)
         except Exception as exc:
+            if isinstance(exc, UdsNegativeResponse):
+                nrc_by_did[did] = exc.nrc
             # Do not publish payloads or conflate a timeout with an empty slot.
             reason = f"NRC 0x{exc.nrc:02X}" if isinstance(exc, UdsNegativeResponse) else type(exc).__name__
             unavailable.append(f"{did:04X} ({reason})")
@@ -5058,10 +5075,14 @@ def fpke_coil_poll_transponder(
         coil_key_raw_hex = r_02e4[:4][::-1].hex().upper()
 
     learned_key_ids: list[str] = []
+    key_ids_nrc22 = False
     for k in range(learned):
-        rk = optional(0x02E5 + k, 4, 1.5)
+        did_k = 0x02E5 + k
+        rk = optional(did_k, 4, 1.5)
         if rk is not None:
             learned_key_ids.append(rk[:4].hex().upper())
+        elif nrc_by_did.get(did_k) == 0x22:
+            key_ids_nrc22 = True
     list_complete = valid_key_ids(learned_key_ids, learned)
 
     # Status and ID are observed at different times. Never join a previous
@@ -5111,7 +5132,11 @@ def fpke_coil_poll_transponder(
     if unavailable:
         msg += " " + tr("can.coil.unavailable", fields=", ".join(unavailable))
     if not list_complete:
-        msg += " " + tr("can.coil.incomplete_list")
+        msg += " " + (
+            tr("can.coil.key_ids_kl15_off")
+            if key_ids_nrc22
+            else tr("can.coil.incomplete_list")
+        )
     if unavailable or not list_complete:
         reporter.warning(msg)
     else:
@@ -5120,6 +5145,7 @@ def fpke_coil_poll_transponder(
         "ok": list_complete and not unavailable,
         "unavailable": unavailable,
         "key_list_complete": list_complete,
+        "key_ids_kl15_off": key_ids_nrc22,
         "coil_id_read": r_02e4 is not None,
         "summary": msg,
         "coil_key_id": coil_key_id,

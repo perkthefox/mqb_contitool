@@ -65,6 +65,8 @@ def checked_progress(poll: dict[str, Any]) -> CoilProgress:
         or type(remaining) is not int
         or not 0 <= remaining <= 8 - learned
     ):
+        if poll.get("key_ids_kl15_off") and type(learned) is int and learned > 0:
+            raise RuntimeError(tr("can.coil.key_ids_kl15_off"))
         raise RuntimeError(tr("can.coil.incomplete_list"))
     return CoilProgress(tuple(key.upper() for key in ids), remaining)
 

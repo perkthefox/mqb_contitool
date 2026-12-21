@@ -1011,6 +1011,28 @@ def _verify_live_02f9(
         did_02ee=did_02ee,
         c_diag=c_diag[:4],
     )
+    if not check.get("match"):
+        # `02ED` / `02EE` in `raw_dids` may be stale across `11 02` resets (slave status byte changes on reboot).
+        with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+            fresh_ed = link.request_uds(b"\x22\x02\xed", 0x62, timeout=1.2)[3:]
+            fresh_ee = link.request_uds(b"\x22\x02\xee", 0x62, timeout=1.2)[3:]
+            fresh_c = link.request_uds(b"\x22\x02\xe0", 0x62, timeout=1.2)[3:]
+            fresh_f9 = link.request_uds(b"\x22\x02\xf9", 0x62, timeout=1.5)[3:]
+            if len(fresh_ed) == 10 and len(fresh_ee) == 10 and len(fresh_c) >= 4 and len(fresh_f9) >= 5:
+                raw_dids[0x02ED] = fresh_ed
+                raw_dids[0x02EE] = fresh_ee
+                retry_check = elv_verify_02f9(
+                    k5,
+                    fresh_f9[:5],
+                    fazit=fazit_val,
+                    vin=vin_val,
+                    did_02ed=fresh_ed,
+                    did_02ee=fresh_ee,
+                    c_diag=fresh_c[:4],
+                )
+                retry_check["verified"] = True
+                retry_check["c_diag_hex"] = fresh_c[:4].hex().upper()
+                return retry_check
     check["verified"] = True
     check["c_diag_hex"] = c_diag[:4].hex().upper()
     return check
@@ -3113,10 +3135,11 @@ def _try_recover_encrypted_eeh_from_ram(
             key=lambda o: (poll_counts.get(o, 0), priority_order.index(o) if o in priority_order else 99, o),
         )
 
+    min_core_polls = 4 if len(vin) == 17 else 2
     for reset_idx in range(1, max_resets + 1):
         if not targets:
             break
-        if 3 in targets and not unlock_b3_vin_offsets and all(poll_counts.get(o, 0) >= 2 for o in (0x10, 0x18, 0x20)):
+        if 3 in targets and not unlock_b3_vin_offsets and all(poll_counts.get(o, 0) >= min_core_polls for o in (0x10, 0x18, 0x20)):
             unlock_b3_vin_offsets = True
         needed = _needed_offsets()
         if not needed:
@@ -3124,8 +3147,8 @@ def _try_recover_encrypted_eeh_from_ram(
         off = needed[0]
         poll_counts[off] = poll_counts.get(off, 0) + 1
 
-        if active_slot_idx == 0 and no_progress_streak >= 6:
-            active_slot_idx = 1
+        if no_progress_streak >= 3:
+            active_slot_idx = (active_slot_idx + 1) % 2
             no_progress_streak = 0
         slot = slot_addrs[active_slot_idx]
         addr = slot + off
@@ -3308,6 +3331,11 @@ def _try_recover_encrypted_eeh_from_ram(
         diag["reason"] = "recovered"
     elif diag["reason"] is None:
         diag["reason"] = "not_recovered"
+    reporter.can_log(
+        f"[ELV SPC560D RAM] reason={diag['reason']} slot={diag['slot_addr_hex']} "
+        f"resets={diag['resets_tried']}/{max_resets} cands={diag['candidate_counts']} "
+        f"recovered={sorted(diag['blocks_recovered'])}"
+    )
     for blk, (pt, _did) in resolved.items():
         for did in all_targets[blk]["copies"]:
             out["plaintext_by_did"][did] = pt
@@ -4181,6 +4209,7 @@ def can_elv_read_dflash_spc(
             reporter.info(
                 tr("can.elv.spc560d_trying_ram_staging_capture_for_n_encrypted", n=n_pending)
             )
+            eff_max_resets = 12 if _is_in_memory_bus(link) else (24 if getattr(link, "interface", "") == "slcan" else 18)
             capture = _try_recover_encrypted_eeh_from_ram(
                 link,
                 parsed,
@@ -4189,6 +4218,7 @@ def can_elv_read_dflash_spc(
                 dflash_bytes=dflash_bytes,
                 reporter=reporter,
                 allow_reset=allow_ram_reset_recovery,
+                max_resets=eff_max_resets,
             )
             parsed["ram_block_capture_diag"] = capture["diag"]
             capture_aborted = bool(
@@ -4543,6 +4573,7 @@ def can_elv_read_idp(
                         "ok": True,
                         "verified": True,
                         "source": "dflash_block04" if b04_pre.get("crc_ok") else "ram_staging_capture",
+                        "k5_hex": cur_k5.hex().upper(),
                         "idp_hex": b04_pre["idp_hex"],
                         "idac_hex": b04_pre.get("idac_hex", ""),
                         "idac_state": b04_pre.get("idac_state"),
@@ -4581,6 +4612,7 @@ def can_elv_read_idp(
             tr("can.elv.idp_elv_mac_idp_hex_confirmed_across", idp_hex=rec['idp_hex'])
         )
 
+    rec["k5_hex"] = cur_k5.hex().upper()
     rec["used_bridge"] = used_bridge
     rec["passport"] = post_passport
     rec["status"] = post_status
@@ -4641,6 +4673,9 @@ def _backup_and_resolve_current_k5(
                         reporter.info(
                             tr("can.elv.spc560d_trying_ram_staging_capture_for_n_encrypted", n=len(pending_cap))
                         )
+                        eff_max_resets = (
+                            12 if _is_in_memory_bus(link) else (24 if getattr(link, "interface", "") == "slcan" else 18)
+                        )
                         capture = _try_recover_encrypted_eeh_from_ram(
                             link,
                             parsed,
@@ -4649,6 +4684,7 @@ def _backup_and_resolve_current_k5(
                             dflash_bytes=spc_bytes,
                             reporter=reporter,
                             allow_reset=True,
+                            max_resets=eff_max_resets,
                             target_blocks=cap_blocks,
                         )
                         parsed["ram_block_capture_diag"] = capture["diag"]

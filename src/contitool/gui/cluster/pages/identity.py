@@ -95,11 +95,20 @@ def build_identity_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
 
     ed_kc = _key_fields(screen, sec_immo, by_id)
 
-    # Row 3: [VDO CS+ Slot A (4 B) | VDO CS+ Slot B (4 B)]
-    ed_crc_a, ed_crc_b = _slot_fields(sec_immo, slots)
+    # Row 3: [VDO CS+ Slot A (4 B) | VDO CS+ Slot B (4 B) | Status (5 B) | Config (6 B)]
+    ed_crc_a, ed_crc_b, ed_status, ed_config, init_status, init_config = _slot_fields(
+        screen, sec_immo, slots, immo_cfg, pers=pers
+    )
     lay.addWidget(sec_immo)
 
     sec_mac, ed_mac_dash, partner_controls = _partner_section(screen, immo_cfg)
+    _bind_status_config_sync(
+        ed_pc=ed_pc,
+        cmb_kpath=cmb_kpath,
+        ed_status=ed_status,
+        ed_config=ed_config,
+        partner_controls=partner_controls,
+    )
 
     def _save_immo_changes(silent_if_unchanged: bool = False) -> bool:
         if screen.runner.is_busy or screen._page_commit_fn is not _save_immo_changes:
@@ -107,7 +116,12 @@ def build_identity_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
         df_cur, cf_cur = screen._own_dflash_and_cflash()
         if df_cur is None:
             return False
-        base_mask = int(immo_cfg.get("partners_mask") or 0)
+        st_now = "".join(ed_status.text().split()).replace("0x", "").replace("0X", "").upper()
+        cfg_now = "".join(ed_config.text().split()).replace("0x", "").replace("0X", "").upper()
+        if len(cfg_now) == 12 and all(c in "0123456789ABCDEF" for c in cfg_now):
+            base_mask = int(cfg_now[0:2], 16)
+        else:
+            base_mask = int(immo_cfg.get("partners_mask") or 0)
         for chk_w, _ed_w, bit_idx in partner_controls.values():
             if chk_w.isChecked():
                 base_mask |= 1 << bit_idx
@@ -122,6 +136,8 @@ def build_identity_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
                 crc_a_hex=ed_crc_a.text(),
                 crc_b_hex=ed_crc_b.text(),
                 power_class=ed_pc.text(),
+                status_hex=ed_status.text() if st_now != init_status else None,
+                config_hex=ed_config.text() if cfg_now != init_config else None,
                 immo_mode=cmb_mode.currentData(),
                 key_over_can=bool(cmb_kpath.currentData()),
                 partners_mask=base_mask,
@@ -312,9 +328,16 @@ def _key_fields(screen: FpkeScreen, sec_immo: Section, by_id: dict[str, Any]) ->
     return ed_kc
 
 
-def _slot_fields(sec_immo: Section, slots: dict[str, Any]) -> tuple[QLineEdit, QLineEdit]:
-    row3 = QHBoxLayout()
-    row3.setSpacing(10)
+def _slot_fields(
+    screen: FpkeScreen,
+    sec_immo: Section,
+    slots: dict[str, Any],
+    immo_cfg: dict[str, Any],
+    *,
+    pers: bool = False,
+) -> tuple[QLineEdit, QLineEdit, QLineEdit, QLineEdit, str, str]:
+    slots_row = QHBoxLayout()
+    slots_row.setSpacing(10)
 
     raw_crc_a = (slots.get("A_crc32_le") or "").upper()
     ed_crc_a = QLineEdit("" if raw_crc_a == "FFFFFFFF" else raw_crc_a)
@@ -340,13 +363,141 @@ def _slot_fields(sec_immo: Section, slots: dict[str, Any]) -> tuple[QLineEdit, Q
     )
     bind_hex_validator(ed_crc_b, b_crc_b, 4)
 
-    row3.addWidget(c_crc_a, 1)
-    row3.addWidget(c_crc_b, 1)
-    row3.addStretch(1)
+    slots_row.addWidget(c_crc_a, 1)
+    slots_row.addWidget(c_crc_b, 1)
+
+    st_cfg_row = QHBoxLayout()
+    st_cfg_row.setSpacing(10)
+
+    raw_status = str(immo_cfg.get("status_5b") or "").upper()
+    init_status = "" if raw_status == "FF" * 5 else raw_status
+    ed_status = QLineEdit(init_status)
+    ed_status.setFont(mono_font(12))
+    ed_status.setMinimumWidth(0)
+    ed_status.setPlaceholderText("10 HEX")
+    btn_copy_status = copy_button(slot=lambda: copy_hex(screen, ed_status.text(), "Status"))
+    c_status, b_status = field_box(
+        tr("ui.cluster.identity.immo_status_5_b"),
+        ed_status,
+        trailing=(btn_copy_status,),
+        tip="EEL 0x68 + [0x04, 0x03, 0x02, 0x40 (PowerClass), 0x05] (5 B)",
+    )
+    bind_hex_validator(ed_status, b_status, 5)
+
+    raw_config = str(immo_cfg.get("config_6b") or "").upper()
+    init_config = (
+        ""
+        if (not pers and immo_cfg.get("immo_mode") is None and raw_config in ("", "00" * 6, "FF" * 6))
+        else raw_config
+    )
+    ed_config = QLineEdit(init_config)
+    ed_config.setFont(mono_font(12))
+    ed_config.setMinimumWidth(0)
+    ed_config.setPlaceholderText("12 HEX")
+    btn_copy_config = copy_button(slot=lambda: copy_hex(screen, ed_config.text(), "Config"))
+    c_config, b_config = field_box(
+        tr("ui.cluster.identity.immo_config_6_b"),
+        ed_config,
+        trailing=(btn_copy_config,),
+        tip="EEL 0x68/0x67: [partners, lf_cfg, key_path, keys(learned|allowed), brand, flags] (6 B)",
+    )
+    bind_hex_validator(ed_config, b_config, 6)
+
+    st_cfg_row.addWidget(c_status, 1)
+    st_cfg_row.addWidget(c_config, 1)
+
     sec_immo.body.setSpacing(5)
     sec_immo.body.setContentsMargins(14, 2, 14, 8)
-    sec_immo.body.addLayout(row3)
-    return ed_crc_a, ed_crc_b
+    sec_immo.body.addWidget(FieldColumns(slots_row, st_cfg_row))
+    return ed_crc_a, ed_crc_b, ed_status, ed_config, init_status, init_config
+
+
+def _bind_status_config_sync(
+    *,
+    ed_pc: QLineEdit,
+    cmb_kpath: QComboBox,
+    ed_status: QLineEdit,
+    ed_config: QLineEdit,
+    partner_controls: dict[str, tuple[QCheckBox, QLineEdit, int]],
+) -> None:
+    """Keep `Status[3]` synced with `Power Class` and `Config[0]/[2]` synced with partners & key reader."""
+    guard = {"busy": False}
+
+    def _clean(txt: str) -> str:
+        return "".join(txt.split()).replace("0x", "").replace("0X", "").upper()
+
+    def _on_pc_changed(_txt: str) -> None:
+        if guard["busy"]:
+            return
+        pc_c = _clean(ed_pc.text())
+        st_c = _clean(ed_status.text())
+        if len(pc_c) == 2 and all(c in "0123456789ABCDEF" for c in pc_c) and len(st_c) == 10:
+            new_st = st_c[:6] + pc_c + st_c[8:]
+            if new_st != st_c:
+                guard["busy"] = True
+                try:
+                    ed_status.setText(new_st)
+                finally:
+                    guard["busy"] = False
+
+    def _on_status_changed(_txt: str) -> None:
+        if guard["busy"]:
+            return
+        st_c = _clean(ed_status.text())
+        if len(st_c) == 10 and all(c in "0123456789ABCDEF" for c in st_c):
+            pc_from_st = st_c[6:8]
+            if pc_from_st != _clean(ed_pc.text()):
+                guard["busy"] = True
+                try:
+                    ed_pc.setText(pc_from_st)
+                finally:
+                    guard["busy"] = False
+
+    def _on_widgets_to_config(*_args: Any) -> None:
+        if guard["busy"]:
+            return
+        cfg_c = _clean(ed_config.text())
+        if len(cfg_c) == 12 and all(c in "0123456789ABCDEF" for c in cfg_c):
+            p_mask = int(cfg_c[0:2], 16)
+            for chk_w, _ed_w, bit_idx in partner_controls.values():
+                if chk_w.isChecked():
+                    p_mask |= 1 << bit_idx
+                else:
+                    p_mask &= ~(1 << bit_idx)
+            kt_b = int(cfg_c[4:6], 16)
+            if kt_b > 0x03 and (kt_b & 0x3F) == 0:
+                kt_b = (kt_b >> 6) & 0x03
+            kt_b = (kt_b | 0x02) if bool(cmb_kpath.currentData()) else (kt_b & ~0x02)
+            new_cfg = f"{p_mask:02X}{cfg_c[2:4]}{kt_b:02X}{cfg_c[6:]}"
+            if new_cfg != cfg_c:
+                guard["busy"] = True
+                try:
+                    ed_config.setText(new_cfg)
+                finally:
+                    guard["busy"] = False
+
+    def _on_config_changed(_txt: str) -> None:
+        if guard["busy"]:
+            return
+        cfg_c = _clean(ed_config.text())
+        if len(cfg_c) == 12 and all(c in "0123456789ABCDEF" for c in cfg_c):
+            p_mask = int(cfg_c[0:2], 16)
+            kt_b = int(cfg_c[4:6], 16)
+            k_can = bool((kt_b >> 6) & 0x02) if (kt_b > 0x03 and (kt_b & 0x3F) == 0) else bool(kt_b & 0x02)
+            guard["busy"] = True
+            try:
+                for chk_w, _ed_w, bit_idx in partner_controls.values():
+                    chk_w.setChecked(bool(p_mask & (1 << bit_idx)))
+                cmb_kpath.setCurrentIndex(1 if k_can else 0)
+            finally:
+                guard["busy"] = False
+
+    ed_pc.textChanged.connect(_on_pc_changed)
+    ed_status.textChanged.connect(_on_status_changed)
+    ed_config.textChanged.connect(_on_config_changed)
+    cmb_kpath.currentIndexChanged.connect(_on_widgets_to_config)
+    for chk_w, _ed_w, _bit in partner_controls.values():
+        chk_w.toggled.connect(_on_widgets_to_config)
 
 
 def _partner_section(

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import os
+from pathlib import Path
 import sys
 
 from contitool.i18n import source_text, tr
@@ -172,9 +174,81 @@ def _serial_title(p: DetectedCanPort) -> str:
     return p.description
 
 
+_LIBUSB_DLL_DIR_HANDLES: list[object] = []
+
+
+def find_bundled_libusb_path() -> Path | None:
+    """Locate a bundled `libusb-1.0` shared library (`libusb1` / `libusb-package` / PyInstaller `_MEIPASS`)."""
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        mp = Path(meipass)
+        candidates.extend((mp / "libusb-1.0.dll", mp / "usb1" / "libusb-1.0.dll"))
+    exe_dir = Path(sys.executable).resolve().parent
+    candidates.extend((exe_dir / "libusb-1.0.dll", exe_dir / "_internal" / "libusb-1.0.dll"))
+    try:
+        import libusb_package  # type: ignore[import-not-found]
+
+        get_path = getattr(libusb_package, "get_library_path", None)
+        if callable(get_path):
+            pkg_path = get_path()
+            if pkg_path:
+                candidates.append(Path(pkg_path))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import usb1  # type: ignore[import-not-found]
+
+        usb1_file = getattr(usb1, "__file__", None)
+        if usb1_file:
+            usb1_dir = Path(usb1_file).resolve().parent
+            candidates.extend(sorted(usb1_dir.rglob("libusb-1.0.dll")))
+            candidates.extend(sorted(usb1_dir.rglob("libusb-1.0.dylib")))
+            candidates.extend(sorted(usb1_dir.rglob("libusb-1.0.so*")))
+    except Exception:  # noqa: BLE001
+        pass
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def ensure_libusb_backend() -> object | None:
+    """Ensure PyUSB's `usb.backend.libusb1` singleton is primed before `gs_usb` calls `get_backend()` (#406)."""
+    try:
+        import usb.backend.libusb1 as libusb1
+    except Exception:  # noqa: BLE001
+        return None
+    backend = libusb1.get_backend()
+    if backend is not None:
+        return backend
+    lib_path = find_bundled_libusb_path()
+    if lib_path is not None:
+        lib_dir = str(lib_path.parent)
+        add_dll_dir = getattr(os, "add_dll_directory", None)
+        if callable(add_dll_dir):
+            try:
+                _LIBUSB_DLL_DIR_HANDLES.append(add_dll_dir(lib_dir))
+            except OSError:
+                pass
+        backend = libusb1.get_backend(find_library=lambda _name, p=str(lib_path): p)
+        if backend is not None:
+            return backend
+    try:
+        import libusb_package  # type: ignore[import-not-found]
+
+        find_fn = getattr(libusb_package, "find_library", None)
+        if callable(find_fn):
+            return libusb1.get_backend(find_library=find_fn)
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def discover_gs_usb() -> list[FoundAdapter]:
     """Discover connected `gs_usb` (CANable candleLight / Geschwister Schneider) USB CAN adapters."""
     try:
+        ensure_libusb_backend()
         from gs_usb.gs_usb import GsUsb
         import usb.util
 

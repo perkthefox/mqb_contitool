@@ -1,5 +1,48 @@
 # Changelog / История изменений
 
+## 2.3.0-rc49 — 2026-12-21
+
+> [!IMPORTANT]
+> **RC49** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC49** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC48
+
+- **17 FPK_E (`17A920890 SW 0640`, `17A920790 SW 0620`) — исправлены сбои чтения `Extra Area`, `Blank-Check`, `UFlash` и `BFlash` (#407, #409):**
+  - На приборках VW `17A` с профилем `0620 / 0640` фоновая задача прошивки циклически обновляет массив статуса в `.bss` по адресам `0xFEDF3A00..0xFEDF3A21`, куда попадало начало временного буфера вспомогательных процедур чтения. Рабочее окно буферов профиля `"0640"` перенесено в свободную область ОЗУ `0xFEDF3B00..0xFEDF3E20`, а `SW 0620` и `17A920890` / `17A920890A` добавлены в список официально проверенных `FPK_E`.
+- **Адаптеры `CANable candleLight` (`gs_usb`) на Windows — устранена ошибка `No backend available` (#406):**
+  - В Windows-зависимости и standalone-сборку PyInstaller включена библиотека `libusb-1.0.dll`, а перед сканированием и открытием `gs_usb` автоматически инициализируется бэкенд `usb.backend.libusb1`.
+- **2B ELV ST SPC560D (`3Q0905861B` и др.) — сохранение подобранного `K_5` перед `Virginize` и улучшение захвата из RAM по `slcan` (#402):**
+  - Ключ `ELV CS` (`K_5`), подобранный через `UDS 22 02F9` в WFS5-калькуляторе синхры или при `Read IDp`, теперь автоматически передаётся и кэшируется в экран `2B ELV` (`Current K_5`) — как до открытия блока со скана шины, так и между повторными чтениями дампа того же блока; в плашку индивидуального `seed10` на экране ELV добавлена прямая кнопка **«Подобрать K_5 по CAN (22 02F9)»**.
+  - В `_verify_live_02f9()` добавлено повторное чтение свежих `02ED / 02EE / 02E0 / 02F9` после серии ресетов `11 02` (если байт статуса слейвов `02EE` изменился при перезапуске), а для `slcan` увеличен бюджет выборок RAM-захвата с чередованием обоих staging-слотов и пропуском лишних ресетов по известному `VIN`.
+- **17 FPK_E / 17 Kombi / AID12 — редактируемые поля `Status` (5 Б) и `Config` (6 Б), калькулятор `S0 / S1 → CS`, поддержка `5G1920891B` и стендовые улучшения (#276, #400, #401, #403, #410):**
+  - На вкладку **Иммо** приборных панелей (`FPK_E`, `Kombi / AID12`, `MQB-IMMO.bin` 189 Б) добавлены редактируемые поля **`STATUS (5 Б)`** (`10 HEX`) и **`CONFIG (6 Б)`** (`12 HEX`) с двусторонней live-синхронизацией с `Power Class`, `Key Reader` (`Local Coil` / `KESSY over CAN`) и чекбоксами привязанных блоков (`ECU`, `TCU`, `ELV`).
+  - В WFS5-калькулятор синхры добавлены прямое редактирование полей `S0` и `S1` и кнопка **«Из S0 / S1...»** для мгновенного расчёта всех `CS` блоков (`ECU`, `TCU`, `ELV`, `OCU`, `MSG_2`) даже без дампа приборки, а также автоподстановка вычитанных `S0 / S1` при открытии калькулятора из мастера катушки LF.
+  - Панель `5G1920891B` (`SW 4191`, плюс `5G1920891` / `5G1920891A`) добавлена в список официально проверенных `SL 7 Kombi`.
+  - При записи `DataFlash` на `SL 7 Kombi` обновление живых 12-байтных слотов памяти ошибок `Dem` (`EEL 0x0047..0x005E`) активными стендовыми DTC теперь логируется предупреждением и не срывает финальный перезапуск `UDS 11 02`.
+  - При отказе `7F 22 22` на `DID 02E5..02EC` во время обучения ключей через шлюз `J533` выводится точная диагностика отсутствия статуса `Кл.15` (`0x3C0`) на шине приборки.
+- **13 ACC Radar (`MRR`) — определение зависания в загрузчике `FBLv` без приложения (#405):**
+  - Если радар отвечает только на паспорт бутлоадера и отклоняет `27 03` и все рабочие DID приложения (`0902`, `0600`, `03DE`, `F197`), ContiTool явно сообщает, что блок находится в режиме загрузчика `FBLv` и требует прошивки `FRF / ODX`, вместо сообщения про неподдерживаемый `DID 0x0902`.
+
+### 🇬🇧 Changes since RC48
+
+- **17 FPK_E (`17A920890 SW 0640`, `17A920790 SW 0620`) — fixed `Extra Area`, hardware `Blank-Check`, `UFlash`, and `BFlash` reads (#407, #409):**
+  - On VW `17A` clusters using profile `0620 / 0640`, a periodic firmware task updates a `.bss` status array at `0xFEDF3A00..0xFEDF3A21`, overlapping the start of the temporary helper workspace. Relocated profile `"0640"` workspace buffers into clean unused RAM (`0xFEDF3B00..0xFEDF3E20`) and added `SW 0620` and `17A920890` / `17A920890A` to the officially verified `FPK_E` list.
+- **`CANable candleLight` (`gs_usb`) on Windows — fixed `No backend available` (#406):**
+  - Bundled `libusb-1.0.dll` in Windows dependencies and standalone PyInstaller archives, and automatically primed `usb.backend.libusb1` before scanning or opening `gs_usb` interfaces.
+- **2B ELV ST SPC560D (`3Q0905861B`, etc.) — preserved recovered `K_5` for `Virginize` and tuned `slcan` RAM staging capture (#402):**
+  - `ELV CS` (`K_5`) recovered via `UDS 22 02F9` in the WFS5 Sync Calculator or during `Read IDp` now automatically propagates to and persists in `ElvScreen` (`Current K_5`) both before opening the unit from a bus scan and across subsequent DataFlash reads of the same unit; added a direct **Recover K_5 over CAN (22 02F9)** button to the custom-`seed10` callout on `ElvScreen`.
+  - `_verify_live_02f9()` now refreshes cached `02ED / 02EE / 02E0 / 02F9` DIDs after `11 02` resets when slave status changes on reboot, and `slcan` RAM capture now uses a larger reset budget, alternates staging slots, and avoids spending early resets on already-known `VIN` bytes.
+- **17 FPK_E / 17 Kombi / AID12 — editable Immo `Status` (5 B) & `Config` (6 B), `S0 / S1 → Module CS` calculator, `5G1920891B` support, and bench improvements (#276, #400, #401, #403, #410):**
+  - Added editable **`STATUS (5 B)`** (`10 HEX`) and **`CONFIG (6 B)`** (`12 HEX`) fields on the cluster **Immo** tab (`FPK_E`, `Kombi / AID12`, 189-byte `MQB-IMMO.bin`) with live two-way sync to `Power Class`, `Key Reader` (`Local Coil` / `KESSY over CAN`), and partner checkboxes (`ECU`, `TCU`, `ELV`).
+  - Made `S0` and `S1` directly editable in the WFS5 Sync Calculator and added a **From S0 / S1...** dialog to derive all partner module CS keys (`ECU`, `TCU`, `ELV`, `OCU`, `MSG_2`) standalone without a cluster dump, plus automatic pre-fill from cached LF-coil `S0 / S1`.
+  - Added `5G1920891B` (`SW 4191`, plus `5G1920891` / `5G1920891A`) to `KOMBI_VERIFIED_PART_NUMBERS` (`SL 7`).
+  - `SL 7 Kombi` post-write verification now warns instead of aborting before `UDS 11 02` when live 12-byte `Dem` fault-memory slots (`EEL 0x0047..0x005E`) are updated by active bench DTCs during readback.
+  - Added an explicit `KL15 OFF` (`0x3C0`) diagnostic when `DID 02E5..02EC` return `NRC 0x22` on bench behind a `J533` Gateway.
+- **13 ACC Radar (`MRR`) — detected radar stuck in `FBLv` bootloader without a running application (#405):**
+  - When a radar answers bootloader passport DIDs while rejecting `27 03` and all application DIDs (`0902`, `0600`, `03DE`, `F197`), ContiTool now reports that the unit is in `FBLv` bootloader mode and needs a valid `FRF / ODX` flash instead of raising an `0x0902` adaptation error.
+
 ## 2.3.0-rc48 — 2026-12-19
 
 > [!IMPORTANT]

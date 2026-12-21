@@ -801,6 +801,32 @@ class MrrCanLink(J533CanLink):
             return MRR_LOGIN_XCP_GATE_VW372
         return MRR_LOGIN_XCP_GATE
 
+    def _is_stuck_in_fblv_without_app(self) -> bool:
+        """Detect a radar sitting in `FBLv` bootloader mode without a running application (#405)."""
+        nrc31_count = 0
+        for app_did in (0x0902, 0x0600, 0x03DE, 0xF197):
+            try:
+                resp = self.read_did(app_did, timeout=0.45)
+                if resp is not None:
+                    return False
+            except UdsNegativeResponse as exc:
+                if exc.nrc == 0x31:
+                    nrc31_count += 1
+                elif exc.nrc in (0x22, 0x33):
+                    return False
+            except (*TRANSPORT_ERRORS, UnexpectedUdsResponse):
+                pass
+        fblv_in_default = False
+        try:
+            self.request_uds(b"\x10\x01", 0x50, timeout=0.6)
+            fblv_in_default = _probe_fblv_10_02_once(self, wait_sec=0.12) == "fblv"
+        except (*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+            pass
+        finally:
+            with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
+                self.request_uds(b"\x10\x03", 0x50, timeout=0.8)
+        return fblv_in_default or nrc31_count >= 3
+
     def enable_xcp_gate_uds(self, *, reporter: OperationReporter = NULL_REPORTER) -> dict[str, Any]:
         """Enable persistent XcpGate (DID 0x0902 = 0x08) over UDS 10 03 -> 27 03/04 -> 2E F198 -> 2E 0902 08."""
         self.request_uds(b"\x10\x03", 0x50, timeout=1.5)
@@ -895,6 +921,14 @@ class MrrCanLink(J533CanLink):
                 raise RuntimeError(
                     tr("can.mrr.13_acc_radar_rejected_securityaccess_key_27")
                 ) from last_nrc_35
+            if (
+                isinstance(primary_sa_err, UdsNegativeResponse)
+                and primary_sa_err.nrc in (0x11, 0x12, 0x7E, 0x7F)
+                and self._is_stuck_in_fblv_without_app()
+            ):
+                raise RuntimeError(
+                    tr("can.mrr.radar_stuck_in_fblv_no_app")
+                ) from primary_sa_err
             report_err = primary_sa_err if primary_sa_err is not None else last_err
             detail = f": {report_err}" if report_err is not None else ""
             raise RuntimeError(
@@ -940,6 +974,10 @@ class MrrCanLink(J533CanLink):
                         with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
                             self.request_uds(b"\x10\x03", 0x50, timeout=1.2)
             if not wrote_in_4f:
+                if first_write_err.nrc in (0x11, 0x31, 0x7E, 0x7F) and not unlocked and self._is_stuck_in_fblv_without_app():
+                    raise RuntimeError(
+                        tr("can.mrr.radar_stuck_in_fblv_no_app")
+                    ) from first_write_err
                 if first_write_err.nrc == 0x31:
                     asam_u = (self._detected_asam_odx or "").strip().upper()
                     if gate_login == MRR_LOGIN_XCP_GATE_VW372 or asam_u.startswith(

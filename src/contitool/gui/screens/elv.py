@@ -665,6 +665,9 @@ class ElvScreen(UnitScreen):
         self._pflash_path: Path | None = None
         self._report_path: Path | None = None
         self._verify_02f9: dict[str, Any] | None = None
+        self._recovered_k5_hex: str = ""
+        self._recovered_k5_source: str = ""
+        self._last_live_k5_cache: dict[str, Any] | None = None
         self._recovered_idp_hex: str = ""
         self._recovered_idp_source: str = ""
         self._bootloader_check: dict[str, Any] | None = None
@@ -730,14 +733,28 @@ class ElvScreen(UnitScreen):
             or "3Q0905861"
         )
 
+    def _b34_vaddrs(self) -> tuple[int, ...]:
+        is_spc = (
+            self._detected_variant() == ELV_VARIANT_SPC560D
+            or str((self._dflash_parsed or {}).get("format") or "").startswith("spc560d")
+        )
+        return _ELV_SPC_BLOCK34_VADDRS if is_spc else _ELV_BLOCK34_VADDRS
+
+    def _b04_vaddrs(self) -> tuple[int, ...]:
+        is_spc = (
+            self._detected_variant() == ELV_VARIANT_SPC560D
+            or str((self._dflash_parsed or {}).get("format") or "").startswith("spc560d")
+        )
+        return _ELV_SPC_BLOCK04_VADDRS if is_spc else _ELV_BLOCK04_VADDRS
+
     def _is_block34_crc_valid(self) -> bool:
-        return _is_parsed_block_crc_valid(self._dflash_parsed, "block34", _ELV_BLOCK34_VADDRS)
+        return _is_parsed_block_crc_valid(self._dflash_parsed, "block34", self._b34_vaddrs())
 
     def _is_block34_k5_valid(self) -> bool:
         return self._is_block34_crc_valid() or _is_ram_k5_confirmed(self._dflash_parsed, self._verify_02f9)
 
     def _is_block04_valid(self) -> bool:
-        return _is_parsed_block_crc_valid(self._dflash_parsed, "block04", _ELV_BLOCK04_VADDRS)
+        return _is_parsed_block_crc_valid(self._dflash_parsed, "block04", self._b04_vaddrs())
 
     def _is_block04_idp_valid(self) -> bool:
         return (
@@ -754,10 +771,12 @@ class ElvScreen(UnitScreen):
 
     @property
     def current_k5_hex(self) -> str:
-        if not self._is_block34_k5_valid():
-            return ""
-        b34 = (self._dflash_parsed or {}).get("block34") or {}
-        return str(b34.get("slot_a_hex") or "").upper()
+        if self._is_block34_k5_valid():
+            b34 = (self._dflash_parsed or {}).get("block34") or {}
+            val = str(b34.get("slot_a_hex") or "").upper()
+            if len(val) == 32:
+                return val
+        return self._recovered_k5_hex
 
     @property
     def current_idp_hex(self) -> str:
@@ -813,6 +832,8 @@ class ElvScreen(UnitScreen):
         self._pflash_path = None
         self._report_path = None
         self._verify_02f9 = None
+        self._recovered_k5_hex = ""
+        self._recovered_k5_source = ""
         self._recovered_idp_hex = ""
         self._recovered_idp_source = ""
         self._dtcs = None
@@ -848,9 +869,82 @@ class ElvScreen(UnitScreen):
             "asam_version": ecu.did_value("F1A2"),
             "in_bootloader": ecu.in_fbl,
         }
+        self._maybe_restore_cached_live_k5()
         self._refresh_cluster_from_provider()
         self._refresh_all()
         self.changed.emit()
+
+    def _cache_live_k5(self, k5_hex: str, source: str, passport: dict[str, Any] | None = None) -> None:
+        ref_pp = dict(self._passport)
+        if isinstance(passport, dict):
+            for k, v in passport.items():
+                if v not in (None, ""):
+                    ref_pp[k] = v
+        self._last_live_k5_cache = {
+            "k5_hex": k5_hex.upper(),
+            "source": source,
+            "passport": ref_pp,
+        }
+
+    def _maybe_restore_cached_live_k5(self) -> None:
+        if self._offline_mode or self.current_k5_hex or not isinstance(self._last_live_k5_cache, dict):
+            return
+        cached_k5 = str(self._last_live_k5_cache.get("k5_hex") or "").upper()
+        cached_pp = self._last_live_k5_cache.get("passport")
+        if len(cached_k5) != 32 or not isinstance(cached_pp, dict):
+            return
+        if _elv_identity_conflict(self._passport, cached_pp):
+            return
+        shared = any(
+            "".join(str(self._passport.get(f) or "").split()).strip("-")
+            and "".join(str(self._passport.get(f) or "").split()).upper()
+            == "".join(str(cached_pp.get(f) or "").split()).upper()
+            for f in ("fazit", "serial", "vin", "part_number")
+        )
+        if not shared:
+            return
+        self._recovered_k5_hex = cached_k5
+        self._recovered_k5_source = str(self._last_live_k5_cache.get("source") or "02f9")
+        if not self._draft_cur_k5:
+            self._draft_cur_k5 = cached_k5
+
+    def set_recovered_k5(
+        self,
+        k5_hex: str,
+        *,
+        source: str = "02f9",
+        passport: dict[str, Any] | None = None,
+        status: dict[str, Any] | None = None,
+    ) -> bool:
+        """Record a cryptographically verified `K_5` (e.g. from `22 02F9` Sync Calculator or `Read IDp`) for CAN Virginize/Adapt."""
+        cleaned = _clean_hex(k5_hex).upper()
+        if len(cleaned) != 32 or not all(c in "0123456789ABCDEF" for c in cleaned):
+            return False
+        self._cache_live_k5(cleaned, source, passport)
+        if self._offline_mode:
+            return False
+        if self._is_open and isinstance(passport, dict) and _elv_identity_conflict(self._passport, passport):
+            return False
+        if self._is_open:
+            self._sync_drafts()
+            if isinstance(passport, dict):
+                for k, v in passport.items():
+                    if v not in (None, ""):
+                        self._passport[k] = v
+            if isinstance(status, dict):
+                for k, v in status.items():
+                    if v is not None:
+                        self._status[k] = v
+            prev_k5 = self.current_k5_hex
+            self._recovered_k5_hex = cleaned
+            self._recovered_k5_source = source
+            if not self._draft_cur_k5 or self._draft_cur_k5.upper() == prev_k5:
+                self._draft_cur_k5 = cleaned
+            if not (isinstance(self._verify_02f9, dict) and self._verify_02f9.get("match") is True):
+                self._verify_02f9 = {"verified": True, "match": True, "source": source}
+            self._refresh_all(sync_drafts=False)
+            self.changed.emit()
+        return True
 
     def set_routing(
         self,
@@ -878,6 +972,9 @@ class ElvScreen(UnitScreen):
         self._spc_dflash_analysis = None
         self._dflash_path = None
         if new_k5:
+            self._recovered_k5_hex = new_k5.upper()
+            self._recovered_k5_source = "02f9"
+            self._cache_live_k5(new_k5.upper(), "02f9")
             self._draft_cur_k5 = new_k5.upper()
         self._refresh_all(sync_drafts=False)
 
@@ -893,12 +990,21 @@ class ElvScreen(UnitScreen):
         """Open or update ELV workspace from `can_elv_status` or `can_elv_read_dflash` result."""
         passport = res.get("passport") if isinstance(res.get("passport"), dict) else {}
         incoming = res.get("dflash_bytes")
+        same_open_unit = self._is_open and not self._offline_mode and not _elv_identity_conflict(self._passport, passport)
+        prev_rec_k5 = (self._recovered_k5_hex or self.current_k5_hex) if same_open_unit else ""
+        prev_rec_src = (self._recovered_k5_source or "ram_02f9") if same_open_unit else ""
+        prev_draft_cur_k5 = ""
+        if same_open_unit:
+            self._sync_drafts()
+            prev_draft_cur_k5 = self._draft_cur_k5
         if (
             not self._is_open
             or _elv_identity_conflict(self._passport, passport)
             or (incoming is not None and self._dflash_bytes is not None and incoming != self._dflash_bytes)
         ):
             self._clear_elv_data()
+            if same_open_unit:
+                self._draft_cur_k5 = prev_draft_cur_k5
         else:
             self._sync_drafts()
         self._session_gen += 1
@@ -941,6 +1047,15 @@ class ElvScreen(UnitScreen):
                 self._draft_cur_k5 = self.current_k5_hex
         elif isinstance(an_from_res, dict):
             self._dflash_parsed = None
+        if self.current_k5_hex:
+            self._cache_live_k5(self.current_k5_hex, "dflash")
+        elif prev_rec_k5:
+            self._recovered_k5_hex = prev_rec_k5
+            self._recovered_k5_source = prev_rec_src
+            if not self._draft_cur_k5:
+                self._draft_cur_k5 = prev_rec_k5
+        else:
+            self._maybe_restore_cached_live_k5()
         if dflash_path is not None:
             self._dflash_path = dflash_path
         elif (res.get("saved_files") or {}).get("dflash"):
@@ -1138,6 +1253,8 @@ class ElvScreen(UnitScreen):
         self._pflash_path = eff_pflash
         self._report_path = None
         self._verify_02f9 = None
+        self._recovered_k5_hex = ""
+        self._recovered_k5_source = ""
         self._recovered_idp_hex = ""
         self._recovered_idp_source = ""
         self._bootloader_check = None
@@ -1351,10 +1468,13 @@ class ElvScreen(UnitScreen):
             rep_sha = str((report_parsed or {}).get("sha256") or "")
             sib_sha = str(sanitized_sibling.get("sha256") or "")
             sha_ok = not rep_sha or not sib_sha or rep_sha == sib_sha
+            is_spc_rep = report_spc_analysis is not None or data.get("variant") == ELV_VARIANT_SPC560D
+            rep_b34_vaddrs = _ELV_SPC_BLOCK34_VADDRS if is_spc_rep else _ELV_BLOCK34_VADDRS
+            rep_b04_vaddrs = _ELV_SPC_BLOCK04_VADDRS if is_spc_rep else _ELV_BLOCK04_VADDRS
             if (
                 report_parsed is not None
                 and sha_ok
-                and not _is_parsed_block_crc_valid(sanitized_sibling, "block34", _ELV_BLOCK34_VADDRS)
+                and not _is_parsed_block_crc_valid(sanitized_sibling, "block34", rep_b34_vaddrs)
                 and _is_ram_k5_confirmed(report_parsed, verify_02f9_in)
             ):
                 sib_b34 = dict(sanitized_sibling.get("block34") or {})
@@ -1383,7 +1503,7 @@ class ElvScreen(UnitScreen):
             if (
                 report_parsed is not None
                 and sha_ok
-                and not _is_parsed_block_crc_valid(sanitized_sibling, "block04", _ELV_BLOCK04_VADDRS)
+                and not _is_parsed_block_crc_valid(sanitized_sibling, "block04", rep_b04_vaddrs)
                 and _is_wfs5_idp_confirmed(report_parsed)
             ):
                 sib_b04 = dict(sanitized_sibling.get("block04") or {})
@@ -2280,10 +2400,22 @@ class ElvScreen(UnitScreen):
                     tr("ui.elv.encrypted_eeh_blocks_2_4_5_34_2", xfer=transfer_label)
                 )
             co_enc_lay = co_enc.layout()
-            if co_enc_lay is not None and (self._dflash_bytes is not None or (not self._offline_mode and not self.current_idp_hex)):
+            if co_enc_lay is not None and (
+                self._dflash_bytes is not None
+                or (not self._offline_mode and (not self.current_idp_hex or not self.current_k5_hex))
+            ):
                 pf_row = QHBoxLayout()
                 pf_row.setContentsMargins(0, 4, 0, 0)
                 pf_row.setSpacing(8)
+                if not self._offline_mode and not self.current_k5_hex:
+                    btn_co_02f9 = button(
+                        tr("ui.elv.recover_k5_via_02f9_btn"),
+                        "PrimaryBtn",
+                        slot=self.action_open_sync_calculator_02f9,
+                    )
+                    btn_co_02f9.setEnabled(not busy)
+                    btn_co_02f9.setCursor(Qt.CursorShape.PointingHandCursor)
+                    pf_row.addWidget(btn_co_02f9)
                 if not self._offline_mode and not self.current_idp_hex:
                     btn_co_idp = button(
                         tr("ui.elv.read_idp_over_can_wfs5"),
@@ -2361,10 +2493,16 @@ class ElvScreen(UnitScreen):
         wfs_grid.addWidget(c_pcb, 0, 1)
 
         # Row 1 (full width): Key K_5 / Slot A
+        k5_via_02f9 = bool(slot_a and not b34_k5_ok and bool(self._recovered_k5_hex))
         k5_crc_err = (not slot_a) and bool(parsed and parsed.get("crc_total_count")) and not b34_k5_ok
         if slot_a:
             k5_ph = ""
-            k5_badge = ("16 B · RAM (11 02)" if ram_is_1102 else "16 B · RAM") if b34_ram_ok else "16 B"
+            if k5_via_02f9:
+                k5_badge = "16 B · 02F9"
+            elif b34_ram_ok:
+                k5_badge = "16 B · RAM (11 02)" if ram_is_1102 else "16 B · RAM"
+            else:
+                k5_badge = "16 B"
             k5_btone = "ok"
         elif k5_crc_err:
             k5_ph = tr("ui.elv.not_decrypted_crc_error_custom_seed10")
@@ -3416,7 +3554,17 @@ class ElvScreen(UnitScreen):
 
         slot_a_crc_bad = cm.get("slot_a_crc_ok") is False
         if cm.get("slot_a_hex") and not slot_a_crc_bad:
-            self._draft_new_k5 = str(cm["slot_a_hex"]).upper()
+            slot_a_up = str(cm["slot_a_hex"]).upper()
+            self._draft_new_k5 = slot_a_up
+            elv_vin_now = str(self._passport.get("vin") or "").strip().upper()
+            cm_vin_now = str(cm.get("vin") or "").strip().upper()
+            if (
+                not self.current_k5_hex
+                and not self._draft_cur_k5
+                and len(elv_vin_now) == 17
+                and elv_vin_now == cm_vin_now
+            ):
+                self._draft_cur_k5 = slot_a_up
 
         self._refresh_all(sync_drafts=False)
 
@@ -3881,6 +4029,38 @@ class ElvScreen(UnitScreen):
             on_success=_done,
         )
 
+    def action_open_sync_calculator_02f9(self) -> None:
+        """Open the WFS5 Sync Calculator to recover `2B ELV CS` (`K_5`) via read-only `UDS 22 02F9`."""
+        if self.runner.is_busy:
+            return
+        from contitool.gui.dialogs.sync_calculator import ClusterSyncCalculatorDialog
+
+        df_bytes: bytes | None = None
+        cf_bytes: bytes | None = None
+        if self._cluster_provider is not None:
+            mat = self._cluster_provider()
+            if isinstance(mat, dict) and mat.get("dflash_bytes"):
+                df_bytes = bytes(mat["dflash_bytes"])
+                if mat.get("cflash_bytes") is not None:
+                    cf_bytes = bytes(mat["cflash_bytes"])
+        dlg = ClusterSyncCalculatorDialog(
+            self.window(),
+            conn=self.conn,
+            runner=self.runner,
+            dflash_bytes=df_bytes,
+            cflash_bytes=cf_bytes,
+            initial_elv_cs_hex=self.current_k5_hex,
+            via_gateway=self._via_gateway,
+            on_elv_cs_recovered=lambda elv_hex, res: self.set_recovered_k5(
+                elv_hex,
+                source="02f9",
+                passport=res.get("passport") if isinstance(res.get("passport"), dict) else None,
+                status=res.get("status") if isinstance(res.get("status"), dict) else None,
+            ),
+        )
+        dlg.note.connect(self.note.emit)
+        run_dialog(dlg)
+
     def action_read_idp(self) -> None:
         if self.runner.is_busy:
             return
@@ -3964,8 +4144,17 @@ class ElvScreen(UnitScreen):
                         b04["idac_state_hex"] = f"0x{st_i:02X}"
                         b04["idac_state_label"] = elv_idac_state_label(st_i)
                     self._dflash_parsed["block04"] = b04
-            self._refresh_all()
-            self.changed.emit()
+            k5_from_idp = str(res.get("k5_hex") or "").upper()
+            if len(k5_from_idp) == 32:
+                self.set_recovered_k5(
+                    k5_from_idp,
+                    source=str(res.get("source") or "ram_02f9"),
+                    passport=res.get("passport") if isinstance(res.get("passport"), dict) else None,
+                    status=res.get("status") if isinstance(res.get("status"), dict) else None,
+                )
+            else:
+                self._refresh_all()
+                self.changed.emit()
             if idp_val:
                 self.note.emit(
                     tr("ui.elv.idp_elv_mac_idp_val_read_verified", idp_val=idp_val)
@@ -4074,6 +4263,9 @@ class ElvScreen(UnitScreen):
             if res.get("idp_hex"):
                 self._recovered_idp_hex = str(res["idp_hex"]).upper()
                 self._recovered_idp_source = str(res.get("idp_source") or "wfs5")
+            self._recovered_k5_hex = new_k5
+            self._recovered_k5_source = "02f9"
+            self._cache_live_k5(new_k5, "02f9")
             self._draft_cur_k5 = new_k5
             self._refresh_all(sync_drafts=False)
             self.changed.emit()
@@ -4216,7 +4408,11 @@ class ElvScreen(UnitScreen):
             self._spc_dflash_analysis = None
             self._dflash_path = None
             if res.get("virgin_k5_hex"):
-                self._draft_cur_k5 = str(res["virgin_k5_hex"]).upper()
+                vk5_up = str(res["virgin_k5_hex"]).upper()
+                self._recovered_k5_hex = vk5_up
+                self._recovered_k5_source = "02f9"
+                self._cache_live_k5(vk5_up, "02f9")
+                self._draft_cur_k5 = vk5_up
             self._refresh_all(sync_drafts=False)
             self.changed.emit()
             self.note.emit(tr("ui.elv.elv_reset_virgin_state_mode_1"))

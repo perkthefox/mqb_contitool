@@ -3649,6 +3649,9 @@ def _kombi_execute_verified_ecu_reset(
     }
 
 
+KOMBI_DEM_DTC_EEL_IDS: frozenset[int] = frozenset(range(0x0047, 0x005F))
+
+
 def _verification_failure_message(eid: int, *, current: bool, readback: Path) -> str:
     """Explain a failed readback without exposing the record or private filesystem paths."""
     heading = tr("can.kombi.post_write_verification_failed_eel_record_0x", eid=f"{eid:02X}")
@@ -4081,6 +4084,16 @@ def can_kombi_write_dflash(
                 else:
                     rec_match = got_rec == expected_rec
                 if got_src.get("generation") != "current" or not rec_match:
+                    if (
+                        got_src.get("generation") == "current"
+                        and eid in KOMBI_DEM_DTC_EEL_IDS
+                        and len(expected_rec) == 12
+                        and len(got_rec) == 12
+                    ):
+                        reporter.warning(
+                            tr("can.kombi.dem_dtc_slot_mutated_on_bench", eid=f"{eid:02X}")
+                        )
+                        continue
                     raise RuntimeError(
                         _verification_failure_message(
                             eid, current=got_src.get("generation") == "current", readback=readback_path

@@ -310,6 +310,8 @@ class ClusterLearningDialog(Dialog):
             runner=self.runner,
             dflash_info=self._dflash_info,
             initial_elv_cs_hex=self._initial_elv_cs_hex,
+            initial_s0_hex=self.ed_s0.text(),
+            initial_s1_hex=self.ed_s1.text(),
             via_gateway=self.via_gateway,
             on_apply_s0_s1=_apply_calculated,
         )

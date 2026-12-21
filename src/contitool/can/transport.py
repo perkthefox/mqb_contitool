@@ -173,6 +173,10 @@ def _validate_and_open_can_bus(kwargs: dict[str, Any]) -> Any:
     """Open `can.interface.Bus(**kwargs)` with clear diagnostics for SLCAN vs gs_usb port/driver mismatches (#55)."""
     interface = str(kwargs.get("interface") or "")
     port_str = str(kwargs.get("channel") or "").strip()
+    if interface == "gs_usb":
+        from contitool.can.ports import ensure_libusb_backend
+
+        ensure_libusb_backend()
     call_kwargs = _normalize_gs_usb_open_kwargs(kwargs) if interface == "gs_usb" else kwargs
     try:
         bus = can.interface.Bus(**call_kwargs)

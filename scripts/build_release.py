@@ -127,6 +127,11 @@ def build(*, clean: bool = False) -> None:
         "--hidden-import=usb",
         "--hidden-import=gs_usb",
     ]
+    from contitool.can.ports import find_bundled_libusb_path
+
+    libusb_bin = find_bundled_libusb_path()
+    if libusb_bin is not None:
+        pyi_args.append(f"--add-binary={libusb_bin}{os.pathsep}.")
     if clean:
         pyi_args.append("--clean")
     for pattern in ("*.qss", "*.svg", "*.webp"):

@@ -151,12 +151,12 @@ def test_fpke_1701_caller_return_and_post_stream_14ef_non_abort() -> None:
         assert res["sw_profile"] == "1701"
         assert link.level8_active is True
 
-    # 2. Unverified SW revision (e.g. 17A920790 SW 0620) where 0x23 stays locked (7F 23 33) reports clear unverified-SW error.
+    # 2. Unverified SW revision (e.g. 17A920790 SW 0610) where 0x23 stays locked (7F 23 33) reports clear unverified-SW error.
     class UnverifiedSwLockedBus(FakeFpkeBus):
         def __init__(self) -> None:
             super().__init__(sw_profile="0640")
             self.ident_map[0xF187] = b"17A920790   "
-            self.ident_map[0xF189] = b"0620"
+            self.ident_map[0xF189] = b"0610"
             self.resets: list[bytes] = []
 
         def send(self, msg: can.Message, timeout: float | None = None) -> None:

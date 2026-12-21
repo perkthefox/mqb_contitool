@@ -706,6 +706,8 @@ class FpkeScreen(UnitScreen):
             cflash_bytes=cf_bytes,
             source_path=src_path,
             initial_elv_cs_hex=self._open_elv_cs_hex(),
+            initial_s0_hex=self._cached_s0_hex,
+            initial_s1_hex=self._cached_s1_hex,
             via_gateway=self.document.via_gateway,
             on_apply_s0_s1=_cache_applied if self.document.dflash_info else None,
         )

@@ -334,6 +334,9 @@ KOMBI_VERIFIED_PART_NUMBERS: tuple[str, ...] = (
     "5G1920791",
     "5G1920791A",
     "5G1920791B",
+    "5G1920891",
+    "5G1920891A",
+    "5G1920891B",
     "5G1920795A",
     "5G1920795B",
     "5NA920791",
@@ -1704,7 +1707,13 @@ def analyze_kombi_dflash(dflash: bytes, cflash: bytes | None = None) -> dict[str
 
     r66_raw = records.get(0x66)
     r66_for_immo = r66_raw.ljust(0x16, b"\xff") if (r66_raw is not None and 0x11 <= len(r66_raw) < 0x16) else r66_raw
-    immo_cfg = parse_fpke_immo_config(r66_for_immo, records.get(0x68), records.get(0x6E), is_kombi=True)
+    immo_cfg = parse_fpke_immo_config(
+        r66_for_immo,
+        records.get(0x68),
+        records.get(0x6E),
+        is_kombi=True,
+        r67=records.get(0x67),
+    )
     odo_info = vote_fpke_odometer(records.get(0x60), records.get(0x35))
 
     meta: dict[str, Any] = {}
@@ -1897,6 +1906,7 @@ def extract_kombi_immo_passport(dflash: bytes, cflash: bytes | None = None) -> d
             "power_class_hex": immo_cfg.get("power_class_hex"),
             "power_class_int": immo_cfg.get("power_class"),
             "status": immo_cfg.get("status_5b") or None,
+            "config": immo_cfg.get("config_6b") or None,
             "mac_fields": dict(immo_cfg.get("mac_fields") or {}),
             "mac4": immo_cfg.get("mac4") or None,
             "keys": list(tp.get("display_ids") or []),
@@ -1961,6 +1971,8 @@ def apply_kombi_dflash_edits(
     slot_s0_hex: str | None = None,
     slot_s1_hex: str | None = None,
     power_class: int | str | None = None,
+    status_hex: str | None = None,
+    config_hex: str | None = None,
     immo_mode: int | None = None,
     key_over_can: bool | None = None,
     partners_mask: int | None = None,
@@ -1999,12 +2011,64 @@ def apply_kombi_dflash_edits(
 
     updates: dict[int, bytes] = {}
 
-    # 1. EEL 0x68 (128 B): VIN, CS/Kc, VDO CS+ A/B, PowerClass, partners_mask, immo_mode, key_over_can
+    # 1. EEL 0x68 (128 B): VIN, CS/Kc, VDO CS+ A/B, Status/Config, PowerClass, partners_mask, immo_mode, key_over_can
+    cfg_key_counts: tuple[int, int] | None = None
     if any(
         x is not None
-        for x in (vin, cs_hex, crc_a_hex, crc_b_hex, power_class, immo_mode, key_over_can, partners_mask)
+        for x in (
+            vin,
+            cs_hex,
+            crc_a_hex,
+            crc_b_hex,
+            status_hex,
+            config_hex,
+            power_class,
+            immo_mode,
+            key_over_can,
+            partners_mask,
+        )
     ) or clear_lockouts:
         r68 = _base_record(0x68)
+        is_2220_pre = (
+            lay["ids"].get(0x0066, 22) <= 17
+            or (len(r68) >= 0x80 and bytes(r68[0x4D:0x80]) == b"\xff" * 51)
+        )
+        if status_hex is not None:
+            st_b = _parse_exact_hex(status_hex, 5, "Status")
+            r68[0x04] = st_b[0]
+            r68[0x03] = st_b[1]
+            r68[0x02] = st_b[2]
+            r68[0x40] = st_b[3]
+            r68[0x05] = st_b[4]
+        if config_hex is not None:
+            cfg_clean = "".join(config_hex.split()).replace("0x", "").replace("0X", "")
+            if cfg_clean and cfg_clean not in ("—", "-"):
+                cfg_b = _parse_exact_hex(config_hex, 6, "Config", allow_empty=False)
+                kt_raw = cfg_b[2]
+                if kt_raw <= 0x03:
+                    kt_bits = kt_raw
+                elif (kt_raw & 0x3F) == 0:
+                    kt_bits = (kt_raw >> 6) & 0x03
+                else:
+                    raise ValueError(
+                        tr("core.fpke.invalid_immo_config_key_transport_byte", byte_hex=f"0x{kt_raw:02X}")
+                    )
+                cfg_learned = (cfg_b[3] >> 4) & 0x0F
+                cfg_allowed = cfg_b[3] & 0x0F
+                if cfg_learned > 8 or cfg_allowed > 8:
+                    raise ValueError(
+                        tr("common.up_8_transponder_key_slots_supported")
+                    )
+                cfg_key_counts = (cfg_learned, cfg_allowed)
+                if is_2220_pre:
+                    r68[0x41] = ((kt_bits & 0x03) << 6) | (cfg_b[0] & 0x3F)
+                else:
+                    r68[0x41] = cfg_b[0]
+                    cur_kt_68 = 0x00 if r68[0x4D] == 0xFF else r68[0x4D]
+                    r68[0x4D] = (cur_kt_68 & 0x3F) | ((kt_bits & 0x03) << 6)
+                r68[0x42] = cfg_b[1]
+                r68[0x16] = cfg_b[4]
+                r68[0x44] = cfg_b[5]
         if vin is not None:
             v_clean = vin.strip().upper()
             if not v_clean or v_clean in ("—", "-" * 17, "FF" * 17):
@@ -2144,6 +2208,21 @@ def apply_kombi_dflash_edits(
         if r67[0x26] == 0xFF:
             r67[0x26] = 0
         updates[0x67] = bytes(r67)
+    elif cfg_key_counts is not None:
+        r67 = _base_record(0x67)
+        cur_allowed_67 = 0 if r67[0x22] == 0xFF else (r67[0x22] & 0x0F)
+        cur_learned_67 = 0 if r67[0x23] == 0xFF else (r67[0x23] & 0x0F)
+        if cfg_key_counts != (cur_learned_67, cur_allowed_67):
+            cur_xor_67 = ((0x20 if r67[0x23] == 0xFF else r67[0x23]) >> 4) & 0x0F
+            r67[0x22] = cfg_key_counts[1]
+            r67[0x23] = (cur_xor_67 << 4) | cfg_key_counts[0]
+            if r67[0x24] == 0xFF:
+                r67[0x24] = 0
+            if r67[0x25] == 0xFF:
+                r67[0x25] = 0
+            if r67[0x26] == 0xFF:
+                r67[0x26] = 0
+            updates[0x67] = bytes(r67)
 
     # 3b. EEL 0x69 (34 B): Temporary slot secret S0 / S1 and synchronized EEL 0x68[0x44] (payload+0x42) bit 0 flag
     if slot_s0_hex is not None or slot_s1_hex is not None:
@@ -2298,6 +2377,15 @@ def summarize_kombi_dflash_changes(before_dflash: bytes, after_dflash: bytes) ->
     if im1.get("power_class_hex") != im2.get("power_class_hex"):
         lines.append(f"PowerClass: {im1.get('power_class_hex') or '—'} → {im2.get('power_class_hex') or '—'}")
         short_tags.append(f"PC → {im2.get('power_class_hex') or '—'}")
+
+    if im1.get("status") != im2.get("status"):
+        lines.append(f"Status: {im1.get('status') or '—'} → {im2.get('status') or '—'}")
+        if im1.get("power_class_hex") == im2.get("power_class_hex"):
+            short_tags.append("Status")
+
+    if im1.get("config") != im2.get("config"):
+        lines.append(f"Config: {im1.get('config') or '—'} → {im2.get('config') or '—'}")
+        short_tags.append("Config")
 
     mf1, mf2 = im1.get("mode_and_flags") or {}, im2.get("mode_and_flags") or {}
     if (

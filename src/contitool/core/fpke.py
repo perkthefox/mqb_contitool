@@ -705,6 +705,8 @@ def fpke_calculate_s0_s1_from_cs(
     dash_cs: bytes | str | None = None,
     crc_a_le: bytes | str | int | None = None,
     crc_b_le: bytes | str | int | None = None,
+    s0: bytes | str | None = None,
+    s1: bytes | str | None = None,
     ecu_cs: bytes | str | None = None,
     tcu_cs: bytes | str | None = None,
     elv_cs: bytes | str | None = None,
@@ -728,6 +730,8 @@ def fpke_calculate_s0_s1_from_cs(
     kc_b = _norm_opt_hex(dash_cs, 16, "Dash CS (K_c)")
     crc_a_u32 = _norm_crc32_le_u32(crc_a_le, "CRC-32(Slot A)")
     crc_b_u32 = _norm_crc32_le_u32(crc_b_le, "CRC-32(Slot B)")
+    s0_in = _norm_opt_hex(s0, 16, "S0")
+    s1_in = _norm_opt_hex(s1, 16, "S1")
 
     provided_inputs: list[tuple[str, str, bytes]] = []
     for key, label, raw_val in (
@@ -748,6 +752,13 @@ def fpke_calculate_s0_s1_from_cs(
     s_owner: tuple[list[str | None], list[str | None]] = ([None] * 16, [None] * 16)
     input_mode_mask = 0
     provided_keys: list[str] = []
+
+    for arr_idx, arr_label, raw_s in ((0, "S0", s0_in), (1, "S1", s1_in)):
+        if raw_s is not None:
+            provided_keys.append(arr_label.lower())
+            for byte_off, b_val in enumerate(raw_s):
+                s_known[arr_idx][byte_off] = b_val
+                s_owner[arr_idx][byte_off] = arr_label
 
     for key, label, cs_bytes in provided_inputs:
         provided_keys.append(key)
@@ -1069,6 +1080,10 @@ def format_wfs5_sync_summary(
     lines.append(f"ECU CS (01) : {drv.get('ecu', '')}")
     lines.append(f"TCU CS (02) : {drv.get('tcu', '')}")
     lines.append(f"ELV CS (2B) : {drv.get('elv', '')}")
+    if drv.get("ocu"):
+        lines.append(f"OCU CS (75) : {drv['ocu']}")
+    if drv.get("msg2"):
+        lines.append(f"MSG_2 CS    : {drv['msg2']}")
     for w in (calc.get("warnings_ru") if localized("ru", "en") == "ru" else calc.get("warnings_en")) or []:
         lines.append("")
         lines.append(w)
@@ -1269,6 +1284,7 @@ FPKE_VERIFIED_SW_VERSIONS: tuple[str, ...] = (
     "1701",
     "1651",
     "0640",
+    "0620",
     "0510",
 )
 FPKE_VERIFIED_PART_NUMBERS: tuple[str, ...] = (
@@ -1284,6 +1300,8 @@ FPKE_VERIFIED_PART_NUMBERS: tuple[str, ...] = (
     "5F0920790",
     "2G0920790A",
     "2G0920790",
+    "17A920890A",
+    "17A920890",
     "17A920790A",
     "17A920790",
     "5NA920790D",
@@ -2390,6 +2408,7 @@ def parse_fpke_immo_config(
     r6e: bytes | None = None,
     *,
     is_kombi: bool = False,
+    r67: bytes | None = None,
 ) -> dict[str, Any]:
     """Decode immobilizer configuration, PowerClass (`r68[0x40]`), MAC4 (`r66[0x02:0x06]`), and 8 partner slots."""
     has_68 = r68 is not None and len(r68) >= 0x4E
@@ -2421,9 +2440,41 @@ def parse_fpke_immo_config(
     lockouts = list(r68[0x45:0x4B]) if (r68 is not None and len(r68) >= 0x4B) else []
     immo_mode = r68[0x4B] if (r68 is not None and len(r68) > 0x4B and r68[0x4B] != 0xFF) else None
     identity_cnt = r68[0x4C] if (r68 is not None and len(r68) > 0x4C and r68[0x4C] != 0xFF) else None
+    brand_raw = r68[0x16] if (r68 is not None and len(r68) > 0x16 and r68[0x16] != 0xFF) else None
+    brand_id = brand_raw if brand_raw is not None else 0x03
     status_5b = (
         bytes([r68[4], r68[3], r68[2], r68[0x40], r68[5]]).hex().upper()
         if (r68 is not None and len(r68) > 0x40)
+        else ""
+    )
+    if r67 is not None and len(r67) >= 0x24:
+        cfg_allowed = 0 if r67[0x22] == 0xFF else (r67[0x22] & 0x0F)
+        cfg_learned = 0 if r67[0x23] == 0xFF else (r67[0x23] & 0x0F)
+    else:
+        cfg_allowed = 0
+        cfg_learned = 0
+    kt_cfg_byte = (
+        ((int(key_transport) >> 6) & 0x03)
+        if key_transport is not None
+        else ((0x02 if key_over_can else 0x00) | (0x01 if restart_window_disabled else 0x00))
+    )
+    lf_cfg_byte = 0x00 if (lf_cfg is None or lf_cfg == 0xFF) else (lf_cfg & 0xFF)
+    flags_cfg_byte = 0x00 if (immo_flags is None or immo_flags in (0xAA, 0xFF)) else (immo_flags & 0xFF)
+    brand_cfg_byte = brand_raw if brand_raw is not None else (0x03 if (cs_personalized or immo_mode is not None) else 0x00)
+    config_6b = (
+        bytes(
+            [
+                partners_mask & 0xFF,
+                lf_cfg_byte,
+                kt_cfg_byte,
+                ((cfg_learned & 0x0F) << 4) | (cfg_allowed & 0x0F),
+                brand_cfg_byte,
+                flags_cfg_byte,
+            ]
+        )
+        .hex()
+        .upper()
+        if (r68 is not None and len(r68) > 0x44)
         else ""
     )
 
@@ -2480,7 +2531,8 @@ def parse_fpke_immo_config(
         "power_class_hex": f"0x{power_class:02X}" if pc_valid and power_class is not None else None,
         "power_class_byte": f"{power_class:02X}" if pc_valid and power_class is not None else None,
         "status_5b": status_5b,
-        "brand_id": 0x03,
+        "config_6b": config_6b,
+        "brand_id": brand_id,
         "immo_mode": immo_mode,
         "identity_counter": identity_cnt,
         "key_transport_raw": key_transport,
@@ -2800,7 +2852,7 @@ def analyze_fpke_dflash(dflash: bytes, cflash: bytes | None = None) -> dict[str,
         "j533_ref_hex": r6d_opt[0x04:0x08].hex().upper() if len(r6d_opt) >= 0x08 else "",
     }
 
-    immo_cfg = parse_fpke_immo_config(records.get(0x66), records.get(0x68), records.get(0x6E))
+    immo_cfg = parse_fpke_immo_config(records.get(0x66), records.get(0x68), records.get(0x6E), r67=records.get(0x67))
     tp_records = parse_fpke_transponders(records.get(0x67), records.get(0x6A))
     odo_info = vote_fpke_odometer(records.get(0x60), records.get(0x35))
 
@@ -3400,6 +3452,7 @@ def extract_fpke_immo_passport(
             "power_class_hex": immo_cfg.get("power_class_hex"),
             "power_class_int": immo_cfg.get("power_class"),
             "status": immo_cfg.get("status_5b") or None,
+            "config": immo_cfg.get("config_6b") or None,
             "mac_fields": dict(immo_cfg.get("mac_fields") or {}),
             "mac4": immo_cfg.get("mac4") or None,
             "keys": list(tp.get("display_ids") or []),
@@ -3504,7 +3557,7 @@ def parse_mqb_immo_bin(data: bytes) -> dict[str, Any]:
     r67 = struct.pack("<H", 39) + r67_raw[2:39].ljust(37, b"\xff")
     r66 = struct.pack("<H", 22) + r66_raw[2:22].ljust(20, b"\xff")
 
-    immo_cfg = parse_fpke_immo_config(r66, r68, None, is_kombi=True)
+    immo_cfg = parse_fpke_immo_config(r66, r68, None, is_kombi=True, r67=r67)
     tp = parse_fpke_transponders(r67, None)
 
     vin_bytes = r68[0x17:0x28]
@@ -3610,6 +3663,7 @@ def extract_mqb_immo_passport(data: bytes) -> dict[str, Any]:
             "power_class_hex": immo_cfg.get("power_class_hex"),
             "power_class_int": immo_cfg.get("power_class"),
             "status": immo_cfg.get("status_5b") or None,
+            "config": immo_cfg.get("config_6b") or None,
             "mac_fields": dict(immo_cfg.get("mac_fields") or {}),
             "mac4": immo_cfg.get("mac4") or None,
             "keys": list(tp.get("display_ids") or []),
@@ -4090,6 +4144,8 @@ def apply_fpke_dflash_edits(
     slot_s0_hex: str | None = None,
     slot_s1_hex: str | None = None,
     power_class: int | str | None = None,
+    status_hex: str | None = None,
+    config_hex: str | None = None,
     immo_mode: int | None = None,
     key_over_can: bool | None = None,
     partners_mask: int | None = None,
@@ -4129,12 +4185,61 @@ def apply_fpke_dflash_edits(
 
     updates: dict[int, bytes] = {}
 
-    # 1. EEL 0x68 (VIN, CS/Kc, CRC A/B, PowerClass, partners_mask, immo_mode, key_over_can)
+    # 1. EEL 0x68 (VIN, CS/Kc, CRC A/B, Status/Config, PowerClass, partners_mask, immo_mode, key_over_can)
+    cfg_key_counts: tuple[int, int] | None = None
     if any(
         x is not None
-        for x in (vin, cs_hex, crc_a_hex, crc_b_hex, power_class, immo_mode, key_over_can, partners_mask)
+        for x in (
+            vin,
+            cs_hex,
+            crc_a_hex,
+            crc_b_hex,
+            status_hex,
+            config_hex,
+            power_class,
+            immo_mode,
+            key_over_can,
+            partners_mask,
+        )
     ) or clear_lockouts:
         r68 = _base_record(0x68)
+        is_sw2220_r68 = len(r68) >= 0x4E and bytes(r68[0x4D:]) == b"\xff" * (len(r68) - 0x4D)
+        if status_hex is not None:
+            st_b = _parse_exact_hex(status_hex, 5, "Status")
+            r68[0x04] = st_b[0]
+            r68[0x03] = st_b[1]
+            r68[0x02] = st_b[2]
+            r68[0x40] = st_b[3]
+            r68[0x05] = st_b[4]
+        if config_hex is not None:
+            cfg_clean = "".join(config_hex.split()).replace("0x", "").replace("0X", "")
+            if cfg_clean and cfg_clean not in ("—", "-"):
+                cfg_b = _parse_exact_hex(config_hex, 6, "Config", allow_empty=False)
+                kt_raw = cfg_b[2]
+                if kt_raw <= 0x03:
+                    kt_bits = kt_raw
+                elif (kt_raw & 0x3F) == 0:
+                    kt_bits = (kt_raw >> 6) & 0x03
+                else:
+                    raise ValueError(
+                        tr("core.fpke.invalid_immo_config_key_transport_byte", byte_hex=f"0x{kt_raw:02X}")
+                    )
+                cfg_learned = (cfg_b[3] >> 4) & 0x0F
+                cfg_allowed = cfg_b[3] & 0x0F
+                if cfg_learned > 8 or cfg_allowed > 8:
+                    raise ValueError(
+                        tr("common.up_8_transponder_key_slots_supported")
+                    )
+                cfg_key_counts = (cfg_learned, cfg_allowed)
+                if is_sw2220_r68:
+                    r68[0x41] = ((kt_bits & 0x03) << 6) | (cfg_b[0] & 0x3F)
+                else:
+                    r68[0x41] = cfg_b[0]
+                    cur_kt_68 = 0x00 if r68[0x4D] == 0xFF else r68[0x4D]
+                    r68[0x4D] = (cur_kt_68 & 0x3F) | ((kt_bits & 0x03) << 6)
+                r68[0x42] = cfg_b[1]
+                r68[0x16] = cfg_b[4]
+                r68[0x44] = cfg_b[5]
         if vin is not None:
             v_clean = vin.strip().upper()
             if not v_clean or v_clean in ("—", "-" * 17, "FF" * 17):
@@ -4267,6 +4372,21 @@ def apply_fpke_dflash_edits(
         if r67[0x26] == 0xFF:
             r67[0x26] = 0
         updates[0x67] = bytes(r67)
+    elif cfg_key_counts is not None:
+        r67 = _base_record(0x67)
+        cur_allowed_67 = 0 if r67[0x22] == 0xFF else (r67[0x22] & 0x0F)
+        cur_learned_67 = 0 if r67[0x23] == 0xFF else (r67[0x23] & 0x0F)
+        if cfg_key_counts != (cur_learned_67, cur_allowed_67):
+            cur_xor_67 = ((0x20 if r67[0x23] == 0xFF else r67[0x23]) >> 4) & 0x0F
+            r67[0x22] = cfg_key_counts[1]
+            r67[0x23] = (cur_xor_67 << 4) | cfg_key_counts[0]
+            if r67[0x24] == 0xFF:
+                r67[0x24] = 0
+            if r67[0x25] == 0xFF:
+                r67[0x25] = 0
+            if r67[0x26] == 0xFF:
+                r67[0x26] = 0
+            updates[0x67] = bytes(r67)
 
     # 3b. EEL 0x69 (Temporary slot secret S0 / S1) and synchronized EEL 0x68[0x44] bit 0 flag
     if slot_s0_hex is not None or slot_s1_hex is not None:
@@ -4561,6 +4681,15 @@ def summarize_fpke_dflash_changes(
     if im1.get("power_class_hex") != im2.get("power_class_hex"):
         lines.append(f"PowerClass: {im1.get('power_class_hex') or '—'} → {im2.get('power_class_hex') or '—'}")
         short_tags.append(f"PC → {im2.get('power_class_hex') or '—'}")
+
+    if im1.get("status") != im2.get("status"):
+        lines.append(f"Status: {im1.get('status') or '—'} → {im2.get('status') or '—'}")
+        if im1.get("power_class_hex") == im2.get("power_class_hex"):
+            short_tags.append("Status")
+
+    if im1.get("config") != im2.get("config"):
+        lines.append(f"Config: {im1.get('config') or '—'} → {im2.get('config') or '—'}")
+        short_tags.append("Config")
 
     mf1, mf2 = im1.get("mode_and_flags") or {}, im2.get("mode_and_flags") or {}
     if (
