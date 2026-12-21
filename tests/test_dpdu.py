@@ -1516,6 +1516,13 @@ class UnstartedCan1PduApi(UdsCapablePduApi):
         self.filtered = 0
         self.loader_running = False  # in the RAM-Loader: the sync on 0x6F0 is answered on 0x6F1, 0x710 is ignored
 
+    def PDUSetUniqueRespIdTable(self, hmod, hcll, table) -> int:  # noqa: N802
+        if hcll in self.uds_links:
+            t = table._obj if hasattr(table, "_obj") else table.contents
+            if t.NumEntries > 1:
+                return 0x50  # single-URID-only VCI refuses multi-entry tables
+        return super().PDUSetUniqueRespIdTable(hmod, hcll, table)
+
     def PDUCreateComLogicalLink(self, hmod, rsc, resource, tag, phcll, flag) -> int:  # noqa: N802
         rc = super().PDUCreateComLogicalLink(hmod, rsc, resource, tag, phcll, flag)
         if rc == 0 and rsc is None and resource == RAWCAN_OBD6_14:
@@ -2301,5 +2308,168 @@ def test_j533_bridge_checks_dpdu_priming_before_entering_ram_loader(monkeypatch)
         assert loader_called == []  # refused before 10 02 / RAM-Loader was ever attempted
         assert resets == []  # gateway was never disturbed
         assert bridge.active is False
+    finally:
+        bus.shutdown()
+
+
+class MultiUridCan1PduApi(UnstartedCan1PduApi):
+    """Simulates a VAS6154A whose ISO_15765 priming link programs a multi-entry RX allowlist (verified on 27.2)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.rx_allowlist: set[int] = set()
+        self.uds_urids_multi: dict[int, list[dict[int, int]]] = {}
+
+    def PDUSetUniqueRespIdTable(self, hmod, hcll, table) -> int:  # noqa: N802
+        if hcll not in self.uds_links:
+            return super().PDUSetUniqueRespIdTable(hmod, hcll, table)
+        t = table._obj if hasattr(table, "_obj") else table.contents
+        entries: list[dict[int, int]] = []
+        for idx in range(t.NumEntries):
+            e = t.pUniqueData[idx]
+            entries.append({
+                e.pParams[i].ComParamId: C.cast(e.pParams[i].pComParamData, C.POINTER(C.c_uint32)).contents.value
+                for i in range(e.NumParamItems)
+            })
+        self.uds_urids_multi[hcll] = entries
+        self.uds_urid[hcll] = entries[0]
+        return 0
+
+    def _start_cop(self, hmod, hcll, cop, size, data, ctrl, tag, hcop) -> int:
+        if hcll in self.uds_links and cop == COPT_STARTCOMM and self.raw_links:
+            entries = self.uds_urids_multi.get(hcll, [])
+            if entries:
+                self.can1_started = True
+                self.primes += 1
+                self.rx_allowlist = {e[0x1D] for e in entries if 0x1D in e}
+                self.rx_filter = None
+                return super(UnstartedCan1PduApi, self)._start_cop(hmod, hcll, cop, size, data, ctrl, tag, hcop)
+        return super()._start_cop(hmod, hcll, cop, size, data, ctrl, tag, hcop)
+
+    def _result(self, raw: bytes, flags: bytes, link: int | None = None) -> None:
+        received = len(flags) >= 4 and not flags[3] & 0x01 and link is None and len(raw) >= 4
+        if received and self.rx_allowlist and self.raw_links:
+            if int.from_bytes(raw[:4], "big") not in self.rx_allowlist:
+                self.filtered += 1
+                return
+            super(UnstartedCan1PduApi, self)._result(raw, flags, link)
+            return
+        super()._result(raw, flags, link)
+
+    def PDUDestroyComLogicalLink(self, _hmod, hcll, *_a) -> int:  # noqa: N802
+        self.raw_links.discard(hcll)
+        if not self.raw_links:
+            self.can1_started = False
+            self.rx_allowlist = set()
+            self.rx_filter = None
+        return 0
+
+
+def test_multi_urid_primed_vci_allows_all_configured_ids_without_repriming(monkeypatch) -> None:
+    """Verified on VAS6154A (VW_PDUAPI_27.2): a multi-entry URID prime programs an RX allowlist covering
+    gateway (0x77A), loader/stream (0x6F1), and slave UDS ids simultaneously with no re-priming."""
+    from contitool.can.bridge import bridge_bus_ok
+
+    monkeypatch.setattr(dpdu, "NONRAW_VERIFY_WAIT", 0.5)
+    api = MultiUridCan1PduApi()
+    bus = DPduBus(dll=api)
+    try:
+        can_identify("", bus=bus)
+        assert bus._raw_needs_prime is True
+        assert api.primes == 1
+        assert {0x77A, 0x6F1, 0x77E, 0x778, 0x7C1, 0x79B, 0x01A}.issubset(bus._prime_allowlist)
+        assert bus._prime_allowlist == api.rx_allowlist
+        # Honest capability: still NOT promiscuous every_id_raw, yet bridge_bus_ok passes for known allowlisted ids.
+        assert bus.every_id_raw is False
+        assert bridge_bus_ok("dpdu", bus) is True
+
+        # Unlisted 29-bit FPK_E ids are NOT covered until prime_allowlist adds them.
+        fpke_filter = ((0x77E, False), (0x6F1, False), (0x1BFCA2EE, True), (0x17FA0E14, True))
+        assert bridge_bus_ok("dpdu", bus, fpke_filter) is False
+
+        # Switching to the loader (0x6F0 -> 0x6F1) needs NO extra prime!
+        api.loader_running = True
+        bus.send(can.Message(arbitration_id=0x6F0, is_extended_id=False, data=LOADER_SYNC))
+        msg = bus.recv(1.0)
+        assert msg is not None and (msg.arbitration_id, bytes(msg.data)) == (0x6F1, b"\x84\x00")
+        assert api.primes == 1
+
+        # Upgrading allowlist with FPK_E 29-bit ids succeeds and unlocks bridge_bus_ok for fpke_filter.
+        assert bus.prime_allowlist(fpke_filter) is True
+        assert api.primes == 2
+        assert bridge_bus_ok("dpdu", bus, fpke_filter) is True
+        assert {0x1BFCA2EE, 0x17FA0E14}.issubset(api.rx_allowlist)
+        # Extended entries use PRIME_EXT29_FORMAT, 11-bit entries use format 5.
+        last_entries = list(api.uds_urids_multi.values())[-1]
+        fmts = {e[0x1D]: e.get(0x1C) for e in last_entries}
+        assert fmts[0x77A] == 5 and fmts[0x6F1] == 5 and fmts[0x77E] == 5
+        assert fmts[0x1BFCA2EE] == dpdu.PRIME_EXT29_FORMAT
+        assert fmts[0x17FA0E14] == dpdu.PRIME_EXT29_FORMAT
+
+        # Reopening the bus on a cached multi-URID module primes the allowlist directly on open.
+        bus._pause_raw()
+        assert bus._prime_allowlist == frozenset()
+        bus._resume_raw()
+        assert {0x77A, 0x6F1, 0x77E}.issubset(bus._prime_allowlist)
+    finally:
+        bus.shutdown()
+
+
+def test_j533_bridge_upgrades_multi_urid_allowlist_for_target_rx_filter(monkeypatch) -> None:
+    """When J533CanBridge starts on a multi-URID primed DPduBus with 29-bit target_rx_filter ids, it upgrades
+    the allowlist to cover those ids before entering the loader."""
+    from contitool.can import workflows
+    from contitool.can.bridge import j533_can_bridge
+
+    monkeypatch.setattr(dpdu, "NONRAW_VERIFY_WAIT", 0.3)
+    api = MultiUridCan1PduApi()
+    bus = DPduBus(dll=api)
+    monkeypatch.setattr(dpdu, "open_session", lambda *a, **k: bus)
+    monkeypatch.setattr(dpdu, "release_session", lambda *a, **k: None)
+    seen_before_loader: list[frozenset[int]] = []
+
+    def _enter_loader(_link, **_kw):
+        seen_before_loader.append(bus._prime_allowlist)
+        raise RuntimeError("stop-after-check")
+
+    monkeypatch.setattr(workflows, "enter_ram_loader", _enter_loader)
+    monkeypatch.setattr(workflows, "_reset_to_application", lambda *_a, **_k: None)
+
+    fpke_filter = ((0x77E, False), (0x6F1, False), (0x1BFCA2EE, True), (0x17FA0E14, True))
+    bridge = j533_can_bridge("VAS6154", interface="dpdu", target_rx_filter=fpke_filter)
+    try:
+        with pytest.raises(RuntimeError, match="stop-after-check"):
+            bridge.start()
+        assert seen_before_loader
+        assert {0x77A, 0x6F1, 0x77E, 0x1BFCA2EE, 0x17FA0E14}.issubset(seen_before_loader[0])
+    finally:
+        bus.shutdown()
+
+
+def test_primed_allowlist_re_primes_after_tx_recycle_and_long_idle(monkeypatch) -> None:
+    """After 5,000+ TX frames maybe_recycle_tx() drops and recreates h_tx, which can wipe CAN1's prime on
+    VAS6154A (VW_PDUAPI_27.2). Both maybe_recycle_tx() and claim() after >=30s idle must re-prime and preserve
+    the full allowlist (including 29-bit ids)."""
+    monkeypatch.setattr(dpdu, "NONRAW_VERIFY_WAIT", 0.3)
+    api = MultiUridCan1PduApi()
+    bus = DPduBus(dll=api)
+    try:
+        can_identify("", bus=bus)
+        fpke_filter = ((0x77E, False), (0x6F1, False), (0x1BFCA2EE, True), (0x17FA0E14, True))
+        assert bus.prime_allowlist(fpke_filter) is True
+        primes_before = api.primes
+
+        # 1. TX recycle at idle threshold must re-prime and keep 29-bit ids in the allowlist.
+        bus._tx_cop_count = dpdu.RAW_TX_IDLE_RECYCLE_THRESHOLD
+        bus.maybe_recycle_tx(dpdu.RAW_TX_IDLE_RECYCLE_THRESHOLD)
+        assert api.primes == primes_before + 1
+        assert {0x77A, 0x6F1, 0x77E, 0x1BFCA2EE, 0x17FA0E14}.issubset(bus._prime_allowlist)
+
+        # 2. Long idle gap (>= 30s) before claim() must also re-prime and preserve the allowlist.
+        bus.claimed = False
+        bus._idle_since = time.monotonic() - 45.0
+        bus.claim()
+        assert api.primes == primes_before + 2
+        assert {0x77A, 0x6F1, 0x77E, 0x1BFCA2EE, 0x17FA0E14}.issubset(bus._prime_allowlist)
     finally:
         bus.shutdown()

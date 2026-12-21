@@ -2591,6 +2591,18 @@ def _managed_fpke_session(
     probe._fallback_sw_profile = norm_fb
     keep_probe_open = False
     try:
+        # On a fresh D-PDU session (e.g. CLI without a prior bus scan), probe 10 03 first so healthy RawMode VCIs
+        # stay unprimed; only call fallback_from_silent_raw() if nothing non-echo arrived.
+        if (
+            bus is None
+            and interface == "dpdu"
+            and not getattr(probe.bus, "_raw_rx_verified", False)
+            and callable(getattr(probe.bus, "fallback_from_silent_raw", None))
+        ):
+            with contextlib.suppress(TimeoutError, UdsNegativeResponse, UnexpectedUdsResponse):
+                probe.request_uds(b"\x10\x03", 0x50, timeout=0.6)
+            if not getattr(probe.bus, "_raw_rx_verified", False):
+                probe.bus.fallback_from_silent_raw()
         already_l8 = False
         try:
             already_l8 = fpke_check_level8(probe, timeout=0.6) is not None

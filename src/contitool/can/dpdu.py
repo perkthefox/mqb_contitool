@@ -141,9 +141,13 @@ NONRAW_PAIRS = ((0x710, 0x77A), (0x6F0, 0x6F1))  # diagnostics, then the factory
 SLAVE_UDS_PAIRS = ((0x714, 0x77E), (0x70E, 0x778), (0x757, 0x7C1), (0x731, 0x79B))
 # Non-UDS raw CAN request/response pairs that also need CAN1 priming on primed D-PDU VCIs (e.g. 2B ELV WFS5 0x01B -> 0x01A).
 PRIME_RAW_PAIRS = ((0x01B, 0x01A),)
-# A VCI that needs CAN1 primed filters the raw monitor to the priming link's response id, so CAN1 is primed with the
-# pair of whatever id we are about to send on: gateway UDS, the RAM-loader, a slave ECU UDS channel, or WFS5 0x01B/0x01A.
-PRIME_PAIRS = {tx: (tx, rx) for tx, rx in (*NONRAW_PAIRS, *SLAVE_UDS_PAIRS, *PRIME_RAW_PAIRS)}
+# All 11-bit pairs known to ContiTool, programmed together into a primed VCI's RX allowlist when supported.
+PRIME_ALLOWLIST_PAIRS: tuple[tuple[int, int], ...] = (*NONRAW_PAIRS, *SLAVE_UDS_PAIRS, *PRIME_RAW_PAIRS)
+# Normal fixed 29-bit addressing format candidate for extended IDs inside a multi-URID priming link.
+PRIME_EXT29_FORMAT = 6
+# A VCI that needs CAN1 primed filters the raw monitor to the priming link's URID response ids, so CAN1 is primed
+# with the full 11-bit allowlist when the driver accepts multi-entry URID tables, or switched per pair otherwise.
+PRIME_PAIRS = {tx: (tx, rx) for tx, rx in PRIME_ALLOWLIST_PAIRS}
 NONRAW_BUS, NONRAW_PROTOCOL = "ISO_11898_2_DWCAN", "ISO_11898_RAW"
 NONRAW_PINS = ((6, "HI"), (14, "LOW"))
 NONRAW_VERIFY_WAIT = 2.0  # the gateway answers 10 03 in under a millisecond; this only has to outlast the driver
@@ -460,7 +464,10 @@ class DPduBus(can.BusABC):
         # CAN1 was started here but the ECU stayed silent (unpowered, or sitting in the RAM-Loader, which does not
         # answer on 0x710): priming is neither proven nor ruled out, so reopened raw links keep getting it.
         self._raw_prime_unproven = False
-        self._primed_ids: tuple[int, int] | None = None  # the pair CAN1 was last primed with (its receive filter)
+        self._primed_ids: tuple[int, int] | None = None  # the pair CAN1 was last primed with (single-URID mode)
+        self._prime_allowlist: frozenset[int] = frozenset()  # RX ids allowed by the last multi-URID prime
+        self._prime_ext29_format: int = PRIME_EXT29_FORMAT
+        self._idle_since: float = 0.0
         self._silent_raw_probe_at = 0.0
         # Set by a logging link: the VCI's echoes of our own frames, kept as (time, raw, flags) for its trace.
         self.echo_trace: collections.deque | None = None
@@ -590,11 +597,12 @@ class DPduBus(can.BusABC):
                 self._raw_needs_prime = True  # proven on this VCI earlier in this process: no silent first request
             if self._raw_needs_prime:
                 # Without a check: after `11 01` the ECU may still be booting, and the start alone unlocks CAN1.
-                if not self._prime_raw() and not self._prime_raw():
+                if not self._prime_allowlist_raw() and not self._prime_raw() and not self._prime_raw():
                     # Unprimed links would echo every frame and look healthy: better no link than a mute one.
                     raise can.CanOperationError(tr("can.dpdu.d_pdu_could_not_start_can1_iso"))
             elif self._raw_prime_unproven:
-                self._prime_raw()
+                if not self._prime_allowlist_raw():
+                    self._prime_raw()
         except RawModeUnavailable as refused:
             self._close_links()
             if not self._open_nonraw(bitrate, verify=verify):
@@ -616,6 +624,7 @@ class DPduBus(can.BusABC):
         self._raw_monitor_deaf = False
         self._raw_needs_prime = False
         self._raw_prime_unproven = False
+        self._prime_allowlist = frozenset()
         self._silent_raw_probe_at = 0.0
         self.uds_only = False
 
@@ -739,6 +748,7 @@ class DPduBus(can.BusABC):
         self._uds_ids = None
         self._tx_cop_count = 0
         self._primed_ids = None
+        self._prime_allowlist = frozenset()
         self.nonraw.clear()
         self._rx_id.clear()
         self._tx_in_flight.clear()
@@ -767,6 +777,72 @@ class DPduBus(can.BusABC):
         v = U32(value)
         raw = ParamItem(IT_PARAM, pid, PT_UNUM32, cls, C.cast(C.pointer(v), C.c_void_p))
         return self._try("PDUSetComParam", self.hmod, hcll, C.byref(raw)) == 0
+
+    def _set_uds_urids(self, hcll: int, entries: tuple[tuple[int, int, int], ...]) -> bool:
+        """Write a multi-entry URID table `(phys_id, resp_id, fmt)` onto a UDS link.
+
+        Returns True only when the driver accepted all entries (`rc == 0`)."""
+        if len(entries) == 1:
+            phys, resp, _fmt = entries[0]
+            self._set_uds_urid(hcll, phys, resp)
+            return True
+        table = C.POINTER(UridTable)()
+        if self._try("PDUGetUniqueRespIdTable", self.hmod, hcll, C.byref(table)) != 0 or not table:
+            return False
+        try:
+            t = table.contents
+            if t.NumEntries < 1 or not t.pUniqueData:
+                return False
+            src_entry = t.pUniqueData[0]
+            n_params = src_entry.NumParamItems
+            by_name = {
+                n: self._object_id(OBJT_COMPARAM, n)
+                for n in (
+                    "CP_CanPhysReqExtAddr",
+                    "CP_CanPhysReqFormat",
+                    "CP_CanPhysReqId",
+                    "CP_CanRespUSDTExtAddr",
+                    "CP_CanRespUSDTFormat",
+                    "CP_CanRespUSDTId",
+                    "CP_CanRespUUDTExtAddr",
+                    "CP_CanRespUUDTFormat",
+                    "CP_CanRespUUDTId",
+                )
+            }
+            keep: list[object] = []
+            arr_entries = (EcuUniqueRespData * len(entries))()
+            for idx, (phys, resp, fmt_val) in enumerate(entries, start=1):
+                params = (ParamItem * n_params)()
+                overrides = {
+                    by_name["CP_CanPhysReqExtAddr"]: 0,
+                    by_name["CP_CanPhysReqFormat"]: fmt_val,
+                    by_name["CP_CanPhysReqId"]: phys,
+                    by_name["CP_CanRespUSDTExtAddr"]: 0,
+                    by_name["CP_CanRespUSDTFormat"]: fmt_val,
+                    by_name["CP_CanRespUSDTId"]: resp,
+                    by_name["CP_CanRespUUDTExtAddr"]: 0,
+                    by_name["CP_CanRespUUDTFormat"]: 0,
+                    by_name["CP_CanRespUUDTId"]: 0xFFFFFFFF,
+                }
+                for i in range(n_params):
+                    sp = src_entry.pParams[i]
+                    params[i].ItemType = sp.ItemType
+                    params[i].ComParamId = sp.ComParamId
+                    params[i].ComParamDataType = sp.ComParamDataType
+                    params[i].ComParamClass = sp.ComParamClass
+                    if sp.ComParamDataType == PT_UNUM32 and sp.pComParamData:
+                        orig_val = C.cast(sp.pComParamData, C.POINTER(U32)).contents.value
+                        v = U32(overrides.get(sp.ComParamId, orig_val))
+                        keep.append(v)
+                        params[i].pComParamData = C.cast(C.pointer(v), C.c_void_p)
+                    else:
+                        params[i].pComParamData = sp.pComParamData
+                keep.append(params)
+                arr_entries[idx - 1] = EcuUniqueRespData(idx, n_params, params)
+            new_tbl = UridTable(t.ItemType, len(entries), arr_entries)
+            return self._try("PDUSetUniqueRespIdTable", self.hmod, hcll, C.byref(new_tbl)) == 0
+        finally:
+            self._try("PDUDestroyItem", table)
 
     def _set_uds_urid(self, hcll: int, phys: int, resp: int) -> None:
         """The UDS link's unique-response table as ODIS writes it: entry 1, physical request on `phys` (0x710),
@@ -893,7 +969,8 @@ class DPduBus(can.BusABC):
         self._rx_thread.start()
 
     def _open_uds_link(self, bus: int, protos: list[int], hi: int, low: int, tx_id: int, rx_id: int,
-                       *, verify: bool = True, must_start: bool = False) -> bool:
+                       *, verify: bool = True, must_start: bool = False,
+                       urid_entries: tuple[tuple[int, int, int], ...] | None = None) -> bool:
         """Open and live-verify (`3E 00`) an ISO 15765-2/3 link so VCI firmware segments 514-byte `0x36` blocks.
 
         Without `verify` nothing is asked of the ECU; `must_start` then still requires the VCI to report the link's
@@ -931,7 +1008,13 @@ class DPduBus(can.BusABC):
             # ~2.5 s are handled by the VCI (RC78Handling 1, up to 100 s), and request_uds bounds every wait itself.
             for name, value in ODIS_UDS_COMPARAMS:
                 self._set_named_u32(hcll, name, value, supported_only=True)
-            self._set_uds_urid(hcll, tx_id, rx_id)
+            if urid_entries is not None and len(urid_entries) > 1:
+                if not self._set_uds_urids(hcll, urid_entries):
+                    self.uds_refusal = f"PDUSetUniqueRespIdTable({len(urid_entries)}) refused"
+                    self._close_uds_link()
+                    return False
+            else:
+                self._set_uds_urid(hcll, tx_id, rx_id)
             self._watch(hcll)  # ODIS registers its callback before PDUConnect
             if (rc := self._try("PDUConnect", self.hmod, hcll)) != 0:
                 self.uds_refusal = f"PDUConnect 0x{rc:X}"
@@ -978,6 +1061,76 @@ class DPduBus(can.BusABC):
         self.spent = False
         return True
 
+    def _prime_allowlist_entries(self, extra_rx: tuple[tuple[int, bool], ...] = ()) -> tuple[tuple[int, int, int], ...]:
+        """Deduplicated `(tx_id, rx_id, fmt)` URID entries covering all known 11-bit pairs plus `extra_rx`."""
+        entries: list[tuple[int, int, int]] = [(tx, rx, 5) for tx, rx in PRIME_ALLOWLIST_PAIRS]
+        seen_rx: set[int] = {rx for _, rx, _ in entries}
+        for cid, is_ext in extra_rx:
+            rx = int(cid)
+            if rx in seen_rx:
+                continue
+            seen_rx.add(rx)
+            fmt_val = self._prime_ext29_format if (is_ext or rx > 0x7FF) else 5
+            entries.append((rx, rx, fmt_val))
+        return tuple(entries)
+
+    def _prime_allowlist_raw(self, extra_rx: tuple[tuple[int, bool], ...] = ()) -> bool:
+        """Start and close one multi-URID ISO_15765 link programming the VCI's RX allowlist for multiple CAN IDs.
+
+        Verified on VAS6154A (VW_PDUAPI_27.2): a single ~28 ms start accepts >=12 URID entries and passes every
+        listed response ID simultaneously without re-priming. Falls back cleanly (returns False) if a driver refuses
+        multi-entry URID tables."""
+        bus = self._object_id(OBJT_BUSTYPE, NONRAW_BUS)
+        hi, low = self._object_id(OBJT_PINTYPE, "HI"), self._object_id(OBJT_PINTYPE, "LOW")
+        protos = [p for name in UDS_PROTOCOLS if (p := self._object_id(OBJT_PROTOCOL, name)) is not None]
+        if bus is None or hi is None or low is None or not protos:
+            return False
+        entries = self._prime_allowlist_entries(extra_rx)
+        try:
+            opened = self._open_uds_link(
+                bus, protos, hi, low, entries[0][0], entries[0][1],
+                verify=False, must_start=True, urid_entries=entries,
+            )
+        except can.CanError:
+            opened = False
+        self._close_uds_link()
+        self.spent = False
+        if opened:
+            self._primed_ids = None
+            self._prime_allowlist = frozenset(rx for _, rx, _ in entries)
+        return opened
+
+    def prime_allowlist(self, extra_rx: tuple[tuple[int, bool], ...] = ()) -> bool:
+        """Pause RX, program the multi-URID allowlist on CAN1, and restart RX."""
+        restart = self._rx_thread is not None
+        if not self._stop_receiver():
+            return False
+        rx_err, rx_spent = self._rx_error, self.spent
+        try:
+            if rx_spent or self._rx_thread is not None:
+                return False
+            return self._prime_allowlist_raw(extra_rx)
+        finally:
+            self._rx_error = rx_err
+            if rx_spent:
+                self.spent = True
+            self._stop.clear()
+            if restart and not self.spent and self._rx_thread is None:
+                self._rx_thread = threading.Thread(target=self._rx_loop, name="dpdu-rx", daemon=True)
+                self._rx_thread.start()
+
+    def allowlist_covers(self, rx_filter: tuple[tuple[int, bool], ...] | None = None) -> bool:
+        """True when a primed VCI has an active multi-URID allowlist covering the gateway, loader, and `rx_filter`."""
+        if not self._prime_allowlist or not self.h_tx:
+            return False
+        if self.spent or self.nonraw or self.uds_only or self.j2534_wrapper:
+            return False
+        if 0x77A not in self._prime_allowlist or 0x6F1 not in self._prime_allowlist:
+            return False
+        if not rx_filter:
+            return True
+        return all(int(cid) in self._prime_allowlist for cid, _ in rx_filter)
+
     def _prime_raw(self, ids: tuple[int, int] = (0x710, 0x77A)) -> bool:
         """Start and close a hardware ISO_15765 link on CAN1 while the RawMode links stay open.
 
@@ -1000,6 +1153,7 @@ class DPduBus(can.BusABC):
         self.spent = False
         if opened:
             self._primed_ids = ids
+            self._prime_allowlist = frozenset()
         return opened
 
     def _prime_paused(self, ids: tuple[int, int] = (0x710, 0x77A), *, restart: bool = False) -> bool:
@@ -1030,6 +1184,8 @@ class DPduBus(can.BusABC):
         want = PRIME_PAIRS.get(tx_id)
         if want is None or want == self._primed_ids:
             return
+        if want[1] in self._prime_allowlist:
+            return
         if not (self._raw_needs_prime or self._raw_prime_unproven) or self.nonraw or self.uds_only:
             return
         self._check_rx()
@@ -1046,10 +1202,10 @@ class DPduBus(can.BusABC):
         return self.channel_key, self.module_label
 
     def _raw_answers_after_prime(self) -> bool:
-        """Prime CAN1 and ask `3E 00` through the RawMode links: True if the ECU answers on 0x77A."""
+        """Prime CAN1 (preferring the multi-URID allowlist when supported) and ask `3E 00` on RawMode."""
         if isinstance(self._rx_error, FrameError):
             self._rx_error = None
-        primed = self._prime_paused(restart=True)
+        primed = self.prime_allowlist() or self._prime_paused(restart=True)
         self._raw_prime_unproven = primed
         if not primed:
             return False
@@ -1929,6 +2085,9 @@ class DPduBus(can.BusABC):
             return
         if not self._tx_lock.acquire(blocking=False):
             return  # the driver is busy, try again at the next boundary
+        recycled = False
+        prev_allowlist = self._prime_allowlist
+        prev_pair = self._primed_ids
         try:
             end = time.monotonic() + 0.25
             while self._tx_in_flight and time.monotonic() < end:
@@ -1936,8 +2095,21 @@ class DPduBus(can.BusABC):
                 time.sleep(0.001)
             if not self._tx_in_flight and not self.spent and not self._stop.is_set():
                 self._recycle_raw_tx()
+                recycled = True
         finally:
             self._tx_lock.release()
+        if recycled and not self.spent and (
+            self._raw_needs_prime or (self._raw_prime_unproven and not self._raw_rx_verified)
+        ):
+            # Verified on VAS6154A (VW_PDUAPI_27.2): recycling h_tx after 5,000+ TX frames can drop the CAN1
+            # prime/allowlist. Re-prime right after releasing _tx_lock so the next operation is never left mute.
+            if prev_allowlist:
+                extra = tuple((cid, cid > 0x7FF) for cid in sorted(prev_allowlist))
+                ok = self.prime_allowlist(extra)
+            else:
+                ok = self._prime_paused(prev_pair or (0x710, 0x77A))
+            if not ok:
+                self.spent = True
 
     def _recycle_raw_tx(self) -> None:
         """Reopen the RawMode TX link while keeping the RX monitor running so VCI primitive tables never overflow."""
@@ -2132,7 +2304,22 @@ class DPduBus(can.BusABC):
                 raise can.CanOperationError(tr("can.dpdu.d_pdu_link_no_longer_works"))
             self._pending.clear()
             self.rx_queue_drops = self.rx_frame_errors = 0
+            idle_for = (time.monotonic() - self._idle_since) if self._idle_since else 0.0
+            self._idle_since = 0.0
             self.claimed = True
+        if idle_for >= 30.0 and not self.spent and (
+            self._raw_needs_prime or (self._raw_prime_unproven and not self._raw_rx_verified)
+        ):
+            # Re-establish CAN1 prime/allowlist if a primed VAS6154A stayed idle long enough to drop it.
+            if self._prime_allowlist:
+                extra = tuple((cid, cid > 0x7FF) for cid in sorted(self._prime_allowlist))
+                ok = self.prime_allowlist(extra)
+            else:
+                ok = self._prime_paused(self._primed_ids or (0x710, 0x77A))
+            if not ok:
+                self.spent = True
+                self.claimed = False
+                raise can.CanOperationError(tr("can.dpdu.d_pdu_link_no_longer_works"))
 
     def shutdown(self) -> None:
         if self._is_shutdown:
@@ -2240,6 +2427,7 @@ def release_session(bus: DPduBus) -> None:
         bus.spent = True
     finally:
         with _sessions:
+            bus._idle_since = time.monotonic()
             bus.claimed = False
             _sessions.notify_all()
             if _retiring.get(bus._driver_id) is bus:
