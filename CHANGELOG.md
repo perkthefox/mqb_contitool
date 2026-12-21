@@ -1,5 +1,25 @@
 # Changelog / История изменений
 
+## Unreleased
+
+### 🇷🇺 Что изменилось
+
+- **VAS 6154A (`VW_PDUAPI_27.2`) — поддержка multi-URID allowlist для RAM-моста `J533` и чтения `17 FPK_E` через шлюз:**
+  - В `dpdu.py` добавлен multi-URID прайминг CAN1 (`PRIME_ALLOWLIST_PAIRS`, `PRIME_EXT29_FORMAT = 6`, `_set_uds_urids()`, `_prime_allowlist_raw()`, `prime_allowlist()`, `allowlist_covers()`): вместо одной пары `(tx, rx)` таблица `URID` программирует аппаратный allowlist сразу на все известные 11-битные пары (плюс 29-битные ID для моста) за один запуск (~28 мс), без повторного прайминга при переключении ID. Для драйверов, не принимающих несколько записей `URID`, сохранён fallback на одиночный `_prime_raw()`.
+  - `every_id_raw` честно остаётся `False` для primed-адаптеров; `bridge_bus_ok()` и `J533CanBridge.start()` в `bridge.py` разрешают мост при активном allowlist, покрывающем `target_rx_filter`, и расширяют allowlist нужными 29-битными ID перед входом в загрузчик.
+  - В `maybe_recycle_tx()` (после пересоздания `h_tx` при 5 000+ TX-кадрах) и в `claim()` (после простоя `>= 30 s`) добавлен повторный прайминг с сохранением полного allowlist — только при `_raw_needs_prime` либо `(_raw_prime_unproven and not _raw_rx_verified)`.
+  - В `_managed_fpke_session()` (`fpke.py`) добавлена стартовая проба `10 03` с условным `fallback_from_silent_raw()` для холодных запусков CLI без предварительного сканирования шины.
+  - Проверено на стенде (`VAS6154A`, `VW_PDUAPI_27.2`, `3Q0907530AA` SW `5366` ↔ `5NA920790D` SW `1701`): CLI и GUI чтение `FPK_E` (`ch0`, `605 s`), включая `0x77A`, `0x6F1`, `0x77E`, 29-битный `0x1BFCA2EE` (`14 02`), `IDAUTH`, `DataFlash` и повторное чтение после простоя и TX-recycle.
+
+### 🇬🇧 What changed
+
+- **VAS 6154A (`VW_PDUAPI_27.2`) — multi-URID allowlist priming for the `J533` RAM bridge and `17 FPK_E` reads through a gateway:**
+  - Added multi-URID CAN1 priming in `dpdu.py` (`PRIME_ALLOWLIST_PAIRS`, `PRIME_EXT29_FORMAT = 6`, `_set_uds_urids()`, `_prime_allowlist_raw()`, `prime_allowlist()`, `allowlist_covers()`): programs the VCI's hardware RX allowlist with all known 11-bit pairs (plus target 29-bit IDs for the bridge) in a single ~28 ms start without re-priming between IDs. Falls back cleanly to single-URID `_prime_raw()` if a driver refuses multi-entry URID tables.
+  - Kept `every_id_raw = False` honestly for primed VCIs; updated `bridge_bus_ok()` and `J533CanBridge.start()` in `bridge.py` to accept an active allowlist covering `target_rx_filter` and upgrade it with required 29-bit IDs before entering the loader.
+  - Added re-priming (preserving the full allowlist including 29-bit IDs) in `maybe_recycle_tx()` after recreating `h_tx` (fixes silent loss of CAN1 prime after 5,000+ TX frames on `release_session()`) and in `claim()` after `>= 30 s` idle — only when `_raw_needs_prime` or `(_raw_prime_unproven and not _raw_rx_verified)`.
+  - Added a `10 03` pre-probe + conditional `fallback_from_silent_raw()` in `_managed_fpke_session()` (`fpke.py`) for cold CLI runs without a prior bus scan.
+  - Bench-verified on `VAS6154A` (`VW_PDUAPI_27.2`, `3Q0907530AA` SW `5366` ↔ `5NA920790D` SW `1701`): CLI and GUI `FPK_E` reads (`ch0`, `605 s`) covering `0x77A`, `0x6F1`, `0x77E`, 29-bit `0x1BFCA2EE` (`14 02`), `IDAUTH`, `DataFlash`, and follow-up reads after idle + TX recycle.
+
 ## 2.3.0-rc52 — 2026-12-21
 
 > [!IMPORTANT]
