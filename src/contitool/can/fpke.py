@@ -2152,6 +2152,7 @@ class FpkeCanLink:
         *,
         timeout: float = 2.0,
         allow_pending: bool = True,
+        max_pending: float | None = None,
     ) -> bytes:
         """Send UDS request on `0x714` and return validated response from `0x77E`, waiting through NRC `0x78`."""
         req = bytes(uds_payload)
@@ -2177,7 +2178,9 @@ class FpkeCanLink:
         self.drain_rx(quick=True)
         self.send_uds(req)
         want = positive_prefix(req) if expected_sid == ((req_sid + 0x40) & 0xFF) else bytes([expected_sid])
-        deadline = time.monotonic() + timeout
+        now0 = time.monotonic()
+        deadline = now0 + timeout
+        pending_cap = (now0 + max_pending) if max_pending is not None else None
         wait = max(timeout, 2.5)
         while True:
             rem = deadline - time.monotonic()
@@ -2190,8 +2193,14 @@ class FpkeCanLink:
                 if len(resp) >= 2 and resp[1] != req_sid:
                     continue
                 if allow_pending and len(resp) >= 3 and resp[1] == req_sid and resp[2] == 0x78:
-                    deadline = max(deadline, time.monotonic() + P2_STAR_WAIT)
-                    wait = P2_STAR_WAIT
+                    now_p = time.monotonic()
+                    if pending_cap is not None and now_p >= pending_cap:
+                        raise TimeoutError(f"UDS pending (0x78) timeout ({max_pending:.1f}s) for {req[:8].hex()}")
+                    next_dl = now_p + P2_STAR_WAIT
+                    if pending_cap is not None:
+                        next_dl = min(next_dl, pending_cap)
+                    deadline = max(deadline, next_dl)
+                    wait = min(P2_STAR_WAIT, max(0.05, deadline - now_p))
                     continue
                 return _checked_response(req_sid, resp, expected_sid, req=req)
             if not resp.startswith(want):
@@ -2847,18 +2856,64 @@ def _probe_link_sw_profile(link: FpkeCanLink, *, force: bool = False) -> str:
     return "83a"
 
 
+def _wait_fpke_dcm_idle(
+    link: FpkeCanLink,
+    *,
+    max_wait: float = 6.5,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> bool:
+    """Wait for AUTOSAR Dcm to release an active `0x78` (`ResponsePending`) lock while keeping `10 03` / `27 03` alive via `3E 00`."""
+    deadline = time.monotonic() + max(0.05, max_wait)
+    while time.monotonic() < deadline:
+        reporter.check_cancelled()
+        try:
+            link.request_uds(b"\x3e\x00", 0x7E, timeout=min(0.45, max(0.05, deadline - time.monotonic())), allow_pending=False)
+            return True
+        except UdsNegativeResponse as exc:
+            if exc.nrc not in (0x21, 0x78):
+                return True
+        except Exception:
+            pass
+        rem = deadline - time.monotonic()
+        if rem > 0:
+            time.sleep(min(0.30, rem))
+    return False
+
+
 def _read_sw_profile(link: FpkeCanLink) -> str | None:
     """The profile the cluster reports itself in UDS `22 F189` / `22 F187`, or None when neither is present."""
+    link._ident_probed = True
     f189_str = ""
     f187_str = ""
-    with contextlib.suppress(Exception):
-        r89 = link.request_uds(b"\x22\xf1\x89", 0x62, timeout=0.8)
+    try:
+        r89 = link.request_uds(b"\x22\xf1\x89", 0x62, timeout=0.8, allow_pending=False)
         f189_str = r89[3:].decode("latin1", errors="ignore").strip("\x00\xff ")
-    with contextlib.suppress(Exception):
-        r87 = link.request_uds(b"\x22\xf1\x87", 0x62, timeout=0.8)
-        f187_str = r87[3:].decode("latin1", errors="ignore").strip("\x00\xff ")
+    except UdsNegativeResponse as exc89:
+        if exc89.nrc == 0x78:
+            link._eel_nvm_busy = True
+            _wait_fpke_dcm_idle(link, max_wait=6.5)
+    except Exception:
+        pass
     if f189_str and not any(ch.isalnum() for ch in f189_str):
         f189_str = ""
+    fallback = getattr(link, "_fallback_sw_profile", None)
+    skip_f187 = bool(getattr(link, "_eel_nvm_busy", False)) or (
+        fallback in FPKE_PROFILES and (not f189_str or fpke_detect_sw_profile(f189=f189_str) == fallback)
+    )
+    if not skip_f187:
+        try:
+            r87 = link.request_uds(b"\x22\xf1\x87", 0x62, timeout=0.8, max_pending=1.1)
+            f187_str = r87[3:].decode("latin1", errors="ignore").strip("\x00\xff ")
+        except TimeoutError as exc87:
+            if "pending (0x78)" in str(exc87):
+                link._eel_nvm_busy = True
+                _wait_fpke_dcm_idle(link, max_wait=6.5)
+        except UdsNegativeResponse as exc87:
+            if exc87.nrc == 0x78:
+                link._eel_nvm_busy = True
+                _wait_fpke_dcm_idle(link, max_wait=6.5)
+        except Exception:
+            pass
     if f187_str and not any(ch.isalnum() for ch in f187_str):
         f187_str = ""
     if f189_str or f187_str:
@@ -2878,7 +2933,11 @@ def _check_fpke_link_support(
     if ident:
         sup = fpke_support_info(ident)
     else:
-        if not getattr(link, "_last_ident_sw", "") and not getattr(link, "_last_ident_pn", ""):
+        if (
+            not getattr(link, "_ident_probed", False)
+            and not getattr(link, "_last_ident_sw", "")
+            and not getattr(link, "_last_ident_pn", "")
+        ):
             with contextlib.suppress(Exception):
                 _read_sw_profile(link)
         last_sw = getattr(link, "_last_ident_sw", "")
@@ -2890,11 +2949,19 @@ def _check_fpke_link_support(
                 {"did": "F187", "value": last_pn},
             ]
             for did_hex, did_cmd in (("F197", b"\x22\xf1\x97"), ("F17C", b"\x22\xf1\x7c"), ("F19E", b"\x22\xf1\x9e")):
-                with contextlib.suppress(Exception):
-                    r_did = link.request_uds(did_cmd, 0x62, timeout=0.6)
+                if did_hex == "F17C" and getattr(link, "_eel_nvm_busy", False):
+                    continue
+                try:
+                    r_did = link.request_uds(did_cmd, 0x62, timeout=0.6, max_pending=1.0)
                     val_str = r_did[3:].decode("latin1", errors="ignore").strip("\x00 ")
                     if val_str:
                         extra_ident.append({"did": did_hex, "value": val_str})
+                except TimeoutError as exc_did:
+                    if "pending (0x78)" in str(exc_did):
+                        link._eel_nvm_busy = True
+                        _wait_fpke_dcm_idle(link, max_wait=6.5)
+                except Exception:
+                    pass
             if len(extra_ident) > 2:
                 sup = fpke_support_info(extra_ident, f189=last_sw, f187=last_pn)
     if sup["warning"] and not getattr(link, "_support_warned", False):
@@ -3072,6 +3139,8 @@ def fpke_establish_level8(
         time.sleep(0.5)
         link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
     link._stack_profile_verified = False
+    link._ident_probed = False
+    link._eel_nvm_busy = False
     if link.gateway_burst is not None:
         # The gateway holds the stream for one profile: if the cluster still reports DIDs, verify they agree
         want = str(link.gateway_burst_profile).upper()
@@ -3190,23 +3259,8 @@ def fpke_establish_level8(
         if seed_int != 0:
             key_bytes = ((seed_int + 0xB80B) & 0xFFFFFFFF).to_bytes(4, "big")
             link.request_uds(b"\x27\x04" + key_bytes, 0x67, timeout=2.0)
-        link.request_uds(bytes.fromhex("2ef198010203040506"), 0x6E, timeout=2.0)
-        armed = False
-        for arm_attempt in range(2):
-            if arm_attempt > 0:
-                with contextlib.suppress(Exception):
-                    link.send_frame(FPKE_ARM_ID, b"\x06\x00\x00\x00\x00\x00\x00\x00", extended=True)
-                    time.sleep(0.05)
-                    link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
-                    s_retry = link.request_uds(b"\x27\x03", 0x67, timeout=2.0)
-                    if len(s_retry) == 6:
-                        s_val = int.from_bytes(s_retry[2:6], "big")
-                        if s_val != 0:
-                            k_val = ((s_val + 0xB80B) & 0xFFFFFFFF).to_bytes(4, "big")
-                            link.request_uds(b"\x27\x04" + k_val, 0x67, timeout=2.0)
-            link.request_uds(bytes.fromhex("2e051401"), 0x6E, timeout=4.0, allow_pending=True)
-            link.request_uds(b"\x3e\x00", 0x7E, timeout=2.0)
 
+        def _send_ec_arm_and_wait() -> bool:
             link.drain_rx(quick=True)
             for idx, payload in enumerate(FPKE_ARM_FRAMES):
                 link.send_frame(FPKE_ARM_ID, payload, extended=True)
@@ -3222,8 +3276,7 @@ def fpke_establish_level8(
                     break
                 raw = bytes(msg.data)
                 if raw[:2] == b"\x14\x02":
-                    armed = True
-                    break
+                    return True
                 if raw[:2] in (b"\x14\xed", b"\x14\xee", b"\x14\xef"):
                     pn_lbl = getattr(link, "_last_ident_pn", "") or ""
                     sw_lbl = getattr(link, "_last_ident_sw", "") or ""
@@ -3242,8 +3295,76 @@ def fpke_establish_level8(
                             raw_hex=raw_hex,
                         )
                     )
-            if armed:
-                break
+            return False
+
+        # Fast RAM-only check (`22 05 14` -> `0x000930A2`, reads `[0xFEDED15D]` directly without touching NvM/EEL):
+        # if DID 0514 is already 0x01 in RAM from boot `NvM_ReadAll`, `0x1BFCA2EC` is already enabled in the CAN RX
+        # table, avoiding `2E F198` / `2E 0514` `NvM_WriteBlock` hangs when the DataFlash EEL pool is wedged.
+        did_0514_ram_enabled = False
+        with contextlib.suppress(Exception):
+            r0514 = link.request_uds(b"\x22\x05\x14", 0x62, timeout=0.8, allow_pending=False)
+            if len(r0514) >= 4 and r0514[3] == 0x01:
+                did_0514_ram_enabled = True
+
+        armed = False
+        if did_0514_ram_enabled or getattr(link, "_eel_nvm_busy", False):
+            with contextlib.suppress(Exception):
+                link.request_uds(b"\x3e\x00", 0x7E, timeout=1.5, allow_pending=False)
+            armed = _send_ec_arm_and_wait()
+
+        if not armed:
+            try:
+                link.request_uds(
+                    bytes.fromhex("2ef198010203040506"),
+                    0x6E,
+                    timeout=2.0,
+                    max_pending=None if is_test_bus else 3.0,
+                )
+            except (TimeoutError, UdsNegativeResponse) as f198_exc:
+                is_pending_hang = (
+                    (isinstance(f198_exc, TimeoutError) and "pending (0x78)" in str(f198_exc))
+                    or (isinstance(f198_exc, UdsNegativeResponse) and f198_exc.nrc in (0x78, 0x72, 0x21))
+                )
+                if not is_pending_hang and not getattr(link, "_eel_nvm_busy", False):
+                    raise
+                link._eel_nvm_busy = True
+                _wait_fpke_dcm_idle(link, max_wait=0.2 if is_test_bus else 28.0, reporter=reporter)
+
+            for arm_attempt in range(2):
+                if arm_attempt > 0:
+                    with contextlib.suppress(Exception):
+                        link.send_frame(FPKE_ARM_ID, b"\x06\x00\x00\x00\x00\x00\x00\x00", extended=True)
+                        time.sleep(0.05)
+                        link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+                        s_retry = link.request_uds(b"\x27\x03", 0x67, timeout=2.0)
+                        if len(s_retry) == 6:
+                            s_val = int.from_bytes(s_retry[2:6], "big")
+                            if s_val != 0:
+                                k_val = ((s_val + 0xB80B) & 0xFFFFFFFF).to_bytes(4, "big")
+                                link.request_uds(b"\x27\x04" + k_val, 0x67, timeout=2.0)
+                try:
+                    link.request_uds(
+                        bytes.fromhex("2e051401"),
+                        0x6E,
+                        timeout=4.0,
+                        allow_pending=True,
+                        max_pending=None if (is_test_bus and not getattr(link, "_eel_nvm_busy", False)) else 4.5,
+                    )
+                except (TimeoutError, UdsNegativeResponse) as d0514_exc:
+                    is_pending_hang = (
+                        (isinstance(d0514_exc, TimeoutError) and "pending (0x78)" in str(d0514_exc))
+                        or (isinstance(d0514_exc, UdsNegativeResponse) and d0514_exc.nrc in (0x78, 0x72, 0x21))
+                    )
+                    if not is_pending_hang and not getattr(link, "_eel_nvm_busy", False):
+                        raise
+                    link._eel_nvm_busy = True
+                    _wait_fpke_dcm_idle(link, max_wait=0.2 if is_test_bus else 28.0, reporter=reporter)
+                with contextlib.suppress(Exception):
+                    link.request_uds(b"\x3e\x00", 0x7E, timeout=2.0, allow_pending=False)
+
+                armed = _send_ec_arm_and_wait()
+                if armed:
+                    break
         if not armed:
             raise RuntimeError(
                 tr("can.fpke.ec_arming_readiness_0x1bfca2ee_14_02_was")
@@ -6625,7 +6746,9 @@ def fpke_read_dflash_blank_checked(
                 if mark == b"SCAN":
                     break
                 if mark == b"BUSY" and attempt < max_bc_attempts:
-                    time.sleep(retry_delay)
+                    wait_busy = min(retry_delay, 0.025 + (attempt % 4) * 0.007) if attempt <= 16 else retry_delay
+                    if wait_busy > 0:
+                        time.sleep(wait_busy)
                     continue
                 if mark == b"BUSY":
                     raise RuntimeError(
@@ -6930,7 +7053,9 @@ def fpke_write_dflash_blocks_in_session(
                     continue
                 if status == 6 and attempt < max_wr_attempts:
                     busy_retries += 1
-                    time.sleep(retry_delay)
+                    wait_busy = min(retry_delay, 0.025 + (attempt % 4) * 0.007) if attempt <= 16 else retry_delay
+                    if wait_busy > 0:
+                        time.sleep(wait_busy)
                     continue
                 err_lbl = {3: "ERSERR (erase failed)", 4: "PRGERR (program failed)", 6: "EEL_BUSY (FENTRYR != 0)"}.get(
                     status,
@@ -6962,6 +7087,76 @@ def fpke_write_dflash_blocks_in_session(
         "payload_sha256": hashlib.sha256(wr_payload).hexdigest(),
         "ram_restored": True,
     }
+
+
+def _is_live_eel_pool_degraded(
+    lay: dict[str, Any],
+    live_df: bytes,
+    live_mask: bytes | bytearray,
+    ref_df: bytes,
+    ref_mask: bytes | bytearray,
+) -> bool:
+    """Return True if the live DataFlash EEL pool has collided/corrupted virtual blocks or lost active records vs `ref_df`."""
+    live_blocks, live_latest = eel_parse_pool(lay, live_df, live_mask)
+    if not any(b["state"] == "active" for b in live_blocks):
+        return True
+    ref_blocks, ref_latest = eel_parse_pool(lay, ref_df, ref_mask)
+    ref_inconsistent = {b["vb"] for b in ref_blocks if b["state"] == "inconsistent"}
+    for blk in live_blocks:
+        v_idx = int(blk["vb"])
+        if blk["state"] == "inconsistent" and v_idx not in ref_inconsistent:
+            return True
+        if blk["state"] == "active":
+            if not blk.get("rwp_ok", True) and (
+                v_idx >= len(ref_blocks) or ref_blocks[v_idx].get("rwp_ok", True)
+            ):
+                return True
+            sep = int(blk.get("separator", 0x18))
+            nxt_top = int(blk.get("next_top", lay["vb"] - 4))
+            if sep > (nxt_top - (lay["base"] + v_idx * lay["vb"])) + 4:
+                return True
+            # Check for overlapping top-down DRP record allocations within this active VB (e.g. from a mid-write collision)
+            vb_base = lay["base"] + v_idx * lay["vb"]
+            spans: list[tuple[int, int]] = []
+            pos = vb_base + 0x18
+            while pos + 0x10 <= vb_base + lay["vb"] - 4:
+                if not any(live_mask[pos : pos + 4]) or struct.unpack_from("<I", live_df, pos)[0] != EEL_MARK:
+                    break
+                if not (
+                    (any(live_mask[pos + 8 : pos + 12]) and struct.unpack_from("<I", live_df, pos + 8)[0] == EEL_MARK)
+                    or (any(live_mask[pos + 4 : pos + 8]) and struct.unpack_from("<I", live_df, pos + 4)[0] == EEL_MARK)
+                ):
+                    return True
+                drp = struct.unpack_from("<I", live_df, pos + 0x0C)[0]
+                ident, widx = drp & 0xFFFF, (drp >> 16) & 0x7FFF
+                if ident in lay["ids"] and widx > 0 and widx + 4 <= lay["vb"] - 4:
+                    padded = (int(lay["ids"][ident]) + 3) & ~3
+                    top = vb_base + widx
+                    bottom = top - padded + 4
+                    if bottom < vb_base + sep:
+                        return True
+                    spans.append((bottom, top + 4))
+                pos += 0x10
+            spans.sort()
+            for s_idx in range(1, len(spans)):
+                if spans[s_idx][0] < spans[s_idx - 1][1]:
+                    return True
+
+    if set(ref_latest) - set(live_latest):
+        return True
+
+    for ident, (_vb, top, _ref) in live_latest.items():
+        size = int(lay["ids"][ident])
+        padded = (size + 3) & ~3
+        rec_bytes = b"".join(live_df[top - i : top - i + 4] for i in range(0, padded, 4))[:2]
+        if int.from_bytes(rec_bytes, "little") != size:
+            if ident in ref_latest:
+                ref_top = ref_latest[ident][1]
+                ref_hdr = b"".join(ref_df[ref_top - i : ref_top - i + 4] for i in range(0, min(padded, 4), 4))[:2]
+                if int.from_bytes(ref_hdr, "little") != size:
+                    continue
+            return True
+    return False
 
 
 def fpke_trigger_swresa_reset(
@@ -7015,7 +7210,7 @@ def fpke_trigger_swresa_reset(
             (0x0600, *source_pair("labels.can.fpke.coding"), True),
         ):
             with contextlib.suppress(Exception):
-                resp = link.request_uds(struct.pack(">BH", 0x22, did), 0x62, timeout=1.2)
+                resp = link.request_uds(struct.pack(">BH", 0x22, did), 0x62, timeout=1.2, max_pending=1.5)
                 raw_v = resp[3:]
                 val = raw_v.hex().upper() if is_hex else raw_v.decode("latin1", errors="replace").strip("\x00 ")
                 live_ident.append({"did": f"{did:04X}", "label_ru": ru_l, "label_en": en_l, "value": val})
@@ -7196,8 +7391,16 @@ def can_fpke_write_dflash(
             eel_updates = extract_fpke_eel_updates(ref_base, cand_bytes, eff_cflash)
             ref_clean_df, ref_mask = normalize_fpke_dflash_for_faci(ref_base, eff_cflash)
             cand_clean_df, cand_mask = normalize_fpke_dflash_for_faci(cand_bytes, eff_cflash)
+            live_est_df, live_est_mask = normalize_fpke_dflash_for_faci(dflash_before, eff_cflash)
+            live_pool_degraded = bool(getattr(link, "_eel_nvm_busy", False)) or _is_live_eel_pool_degraded(
+                lay,
+                live_est_df,
+                live_est_mask,
+                cand_clean_df if base_bytes is None else ref_clean_df,
+                cand_mask if base_bytes is None else ref_mask,
+            )
             can_smart_restore_pool = False
-            if base_bytes is None and not allow_foreign:
+            if base_bytes is None and not allow_foreign and not live_pool_degraded:
                 cand_lay = fpke_eel_layout(eff_cflash, cand_bytes)
                 if (
                     cand_lay["base"] == lay["base"]
@@ -7219,9 +7422,11 @@ def can_fpke_write_dflash(
             # Over D-PDU (VAS 6154 / VNCI), restoring a saved backup onto a cluster whose active EEL ring rotated
             # otherwise rewrites hundreds of rotated VB blocks for minutes; when the live EEL pool is healthy and
             # carries no extra IDs, smart EEL append + tail update restores 100% of logical records & tail bytes
-            # in seconds without erasing existing active VBs.
-            allow_smart_mode = (not full_rewrite) or (
-                link.interface not in FPKE_NATIVE_INTERFACES and can_smart_restore_pool
+            # in seconds without erasing existing active VBs. When the live EEL pool is degraded/wedged from an
+            # interrupted write, force full blank-checked diff so collided VBs are erased and healed completely.
+            allow_smart_mode = (not live_pool_degraded) and (
+                (not full_rewrite)
+                or (link.interface not in FPKE_NATIVE_INTERFACES and can_smart_restore_pool)
             )
             can_smart_append_without_base = can_smart_restore_pool and bool(eel_updates)
             has_eel_append = (

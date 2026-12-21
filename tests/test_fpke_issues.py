@@ -819,5 +819,121 @@ def test_issue_235_dflash_write_status4_prgerr_retries_with_erase() -> None:
     assert bytes(bus.dflash[0x100:0x140]) == blk_data
 
 
+def test_fpke_wedged_eel_nvm_recovery_5na920790d_sw1691(tmp_path: Path) -> None:
+    """5NA920790D SW 1691 with wedged R_EEL/NvM (7F 22/2E 78 on F187/F198/0514) recovers cleanly via 22 0514 fast-path."""
+    import struct
+
+    from contitool.can import can_identify
+    from contitool.can.fpke import can_fpke_write_dflash
+    from contitool.core.fpke import EEL_83A_IDS, analyze_fpke_dflash, apply_fpke_dflash_edits, normalize_fpke_dflash_for_faci
+    from test_fpke import _put_eel_record, build_synthetic_fpke_dflash
+
+    # Build a clean 5NA920790D SW 1691 backup DataFlash
+    clean_df_mut = bytearray(build_synthetic_fpke_dflash())
+    r45 = bytearray(b"\xff" * EEL_83A_IDS[0x45])
+    r45[:2] = struct.pack("<H", len(r45))
+    r45[2:6] = b"1691"
+    r45[37:48] = b"5NA920790D "
+    _put_eel_record(clean_df_mut, 3, 0, 0x7F0, 0x45, bytes(r45), active=True)
+    clean_backup_df = bytes(clean_df_mut)
+
+    # Simulate a mid-write R_EEL collision in live DataFlash (broken FEE size header / collided record in VB 3)
+    collided_df_mut = bytearray(clean_backup_df)
+    collided_df_mut[3 * 0x800 + 0x7F0 : 3 * 0x800 + 0x7F4] = b"\x00\x00\x00\x00"
+    collided_live_df = bytes(collided_df_mut)
+
+    class WedgedEelFpkeBus(FakeFpkeBus):
+        def __init__(self) -> None:
+            super().__init__(sw_profile="1703")
+            self.dflash = collided_live_df
+            _, m = normalize_fpke_dflash_for_faci(self.dflash, None)
+            self.faci_mask = bytearray(m)
+            self.ident_map[0xF187] = b"5NA920790D "
+            self.ident_map[0xF189] = b"1691"
+            self.ident_map[0xF197] = b"KOMBI       "
+            self.ident_map[0xF190] = b"WVWBR7AN8LE013877"
+            self.ident_map[0xF19E] = b"EV_DashBoardVDDMQBA0"
+            self.ident_map[0x0514] = b"\x01"  # Loaded into RAM [0xFEDED15D] = 0x01 at boot NvM_ReadAll
+            self.ondemand_eel_dids = {0xF187, 0xF191, 0xF1A3, 0xF18C, 0xF17C}
+            self.sent_2e_dids: list[int] = []
+            self.pre_reset_f187_count = 0
+
+        def _handle_uds(self, req: bytes) -> None:
+            sid = req[0]
+            if sid == 0x22 and len(req) >= 3 and self.swresa_resets == 0:
+                did = int.from_bytes(req[1:3], "big")
+                if did == 0xF187:
+                    self.pre_reset_f187_count += 1
+                if did in self.ondemand_eel_dids:
+                    # Wedged R_EEL queues NvM_ReadBlock(0x91) behind stuck pool and only emits 7F 22 78
+                    self._push_uds_reply(b"\x7f\x22\x78")
+                    return
+            if sid == 0x2E and len(req) >= 3 and self.swresa_resets == 0:
+                did = int.from_bytes(req[1:3], "big")
+                self.sent_2e_dids.append(did)
+                # Wedged R_EEL hangs NvM_WriteBlock(0x116 / 0x24) in 7F 2E 78 forever
+                self._push_uds_reply(b"\x7f\x2e\x78")
+                return
+            super()._handle_uds(req)
+
+    # 1. Direct bus identification recovers Dcm after F187 0x78 and still reads ROM/RAM DIDs (including F189=1691)
+    close_active_fpke_link()
+    id_bus = WedgedEelFpkeBus()
+    id_res = can_identify("fake", target="fpke", bus=id_bus)
+    assert id_res["responding"] is True
+    assert id_res["ecu_kind"] == "fpke"
+    by_did = {item["did"]: item["value"] for item in id_res["ident"]}
+    assert by_did["F189"] == "1691"
+    assert by_did["F197"] == "KOMBI"
+    assert by_did["F190"] == "WVWBR7AN8LE013877"
+
+    # 2. Full backup restore skips 22 F187, 2E F198, and 2E 0514 completely and heals collided DataFlash
+    close_active_fpke_link()
+    restore_bus = WedgedEelFpkeBus()
+    restore_path = tmp_path / "Dflash_clean_backup.bin"
+    restore_path.write_bytes(clean_backup_df)
+    rep_restore = can_fpke_write_dflash(
+        "fake",
+        restore_path,
+        session_dir=tmp_path / "restore_wedged",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        full_rewrite=True,
+        keep_open=False,
+        bus=restore_bus,
+    )
+    assert rep_restore["ok"] is True
+    assert rep_restore["sw_profile"] == "1703"
+    assert rep_restore["mode"] == "full_blank_checked_diff"
+    assert restore_bus.pre_reset_f187_count == 0
+    assert restore_bus.sent_2e_dids == []
+    assert restore_bus.swresa_resets == 1
+    assert any(it["did"] == "F187" and it["value"] == "5NA920790D" for it in rep_restore["ident"])
+    assert analyze_fpke_dflash(restore_bus.dflash)["metadata"]["part_number"] == "5NA920790D"
+
+    # 3. Differential write (base_dflash + odometer -> 7700 km) onto collided live DataFlash auto-upgrades to full heal
+    close_active_fpke_link()
+    edit_bus = WedgedEelFpkeBus()
+    edited_7700 = apply_fpke_dflash_edits(clean_backup_df, odometer_km=7700)
+    rep_edit = can_fpke_write_dflash(
+        "fake",
+        edited_7700,
+        base_dflash=clean_backup_df,
+        session_dir=tmp_path / "edit_wedged",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        full_rewrite=False,
+        keep_open=False,
+        bus=edit_bus,
+    )
+    assert rep_edit["ok"] is True
+    assert rep_edit["mode"] == "full_blank_checked_diff"
+    assert edit_bus.sent_2e_dids == []
+    info_after = analyze_fpke_dflash(edit_bus.dflash)
+    assert info_after["metadata"]["part_number"] == "5NA920790D"
+    assert info_after["metadata"]["odometer_km"] == 7700
+
+
+
 
 

@@ -1,5 +1,28 @@
 # Changelog / История изменений
 
+## 2.3.0-rc51 — 2026-12-21
+
+> [!IMPORTANT]
+> **RC51** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC51** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC50
+
+- **17 FPK_E (`5NA920790D SW 1691` и др.) — восстановление панелей с заклинившим пулом `R_EEL / NvM` (`No CAN frame from 0x77E within 6.0s`):**
+  - Вход в `Level 8` (`fpke_establish_level8`) сразу после `UDS 27 03 / 27 04` проверяет состояние `DID 0514` прямым чтением из ОЗУ (`UDS 22 05 14` без обращения к `NvM / R_EEL`): если флаг `0514` уже равен `0x01` в ОЗУ после стартового `NvM_ReadAll` (или обнаружена блокировка очереди `NvM`), запись `2E F198` и `2E 0514 01` пропускается полностью и сразу выполняется `EC arming` (`0x1BFCA2EC → 14 02`), исключая бесконечное зависание `Dcm` в `7F 2E 78` (`ResponsePending`).
+  - При автоопределении профиля ПО сначала опрашивается `22 F189` (чтение версии ПО из `CFlash` без `EEL 0x45`); при известном профиле из открытого бэкапа (`fallback_sw_profile`) запрос `22 F187` (`NvM_ReadBlock`) пропускается, исключены повторные опросы `F187` в `10 03` / `10 60`, а для on-demand EEL DID добавлен лимит ожидания `0x78` (`max_pending`) с синхронизацией освобождения `Dcm` по `3E 00`.
+  - В «Проверке связи с блоком» / сканировании шины на `FPK_E` при зависании `22 F187` в `0x78` программа дожидается освобождения `Dcm` и пропускает остальные on-demand EEL DID, сохраняя чтение `F189`, `F197`, `F190`, `F19E`, `F1A2` и `0600`.
+  - В `can_fpke_write_dflash` добавлена автодетекция повреждённого live-пула `EEL` (`_is_live_eel_pool_degraded`) и ускорен джиттер-повтор при кратковременном `FACI BUSY` (`FENTRYR != 0`): даже при обычной записи правок из открытого дампа («Записать в блок») на панели с повреждённым `VB_head` запись автоматически переключается с `smart_eel_append` на полный `full_blank_checked_diff`, стирает повреждённые блоки, восстанавливает пул `EEL` и перезапускает панель через `SWRESA`.
+
+### 🇬🇧 Changes since RC50
+
+- **17 FPK_E (`5NA920790D SW 1691`, etc.) — CAN recovery for clusters with a wedged `R_EEL / NvM` DataFlash pool (`No CAN frame from 0x77E within 6.0s`):**
+  - `fpke_establish_level8` now probes `UDS 22 05 14` (pure RAM read of `[0xFEDED15D]` without touching `NvM / R_EEL`) right after `27 03 / 27 04`: when `DID 0514` is already `0x01` in RAM from boot `NvM_ReadAll` (or `NvM` is flagged busy), ContiTool skips `2E F198` and `2E 0514 01` completely and proceeds directly to `EC arming` (`0x1BFCA2EC → 14 02`), avoiding `7F 2E 78` (`ResponsePending`) `NvM_WriteBlock` hangs.
+  - SW profile probing queries ROM-backed `22 F189` first, skips `22 F187` (`NvM_ReadBlock` on `EEL 0x45`) whenever the backup-inferred `fallback_sw_profile` already matches, avoids redundant re-probing in `10 03` / `10 60`, and bounds `0x78` pending waits via `max_pending` + `3E 00` `Dcm` idle synchronization.
+  - Direct `FPK_E` identification (`can_identify`) now recovers `Dcm` after an on-demand EEL DID (`F187`) stalls in `0x78` and skips remaining on-demand EEL DIDs so `F189`, `F197`, `F190`, `F19E`, `F1A2`, and `0600` still report cleanly.
+  - `can_fpke_write_dflash` now detects degraded/collided live `EEL` pools (`_is_live_eel_pool_degraded`) and uses fast jittered `FACI BUSY` (`FENTRYR != 0`) polling, automatically upgrading differential writes (`smart_eel_append`) to `full_blank_checked_diff` to erase and heal collided virtual blocks before `SWRESA` reset.
+
 ## 2.3.0-rc50 — 2026-12-21
 
 > [!IMPORTANT]

@@ -1621,14 +1621,41 @@ def can_identify(
         result["responding"] = True
         reporter.step(2, 2, tr("can.workflows.reading_ecu_identification"))
         send_fpke_ka = probed_fpke and _can_send_direct_wake(link, interface, bus=bus)
+        fpke_ondemand_eel_dids = {0xF187, 0xF191, 0xF1A3, 0xF18C, 0xF17C}
+        fpke_eel_wedged = False
         for did, ru, en in ECU_IDENT_DIDS:
+            if probed_fpke and fpke_eel_wedged and did in fpke_ondemand_eel_dids:
+                continue
             if send_fpke_ka:
                 for arb_id, ka_data in FPKE_KEEPALIVE_PATTERN:
                     with contextlib.suppress(*LINK_ERRORS):
                         link.send_frame(arb_id, ka_data)
             try:
-                raw = link.request_uds(bytes([0x22, did >> 8, did & 0xFF]), 0x62, timeout=2.0)[3:]
-            except LINK_ERRORS:
+                did_timeout = 1.2 if (probed_fpke and did in fpke_ondemand_eel_dids) else 2.0
+                raw = link.request_uds(bytes([0x22, did >> 8, did & 0xFF]), 0x62, timeout=did_timeout)[3:]
+            except LINK_ERRORS as did_exc:
+                if probed_fpke and did in fpke_ondemand_eel_dids and (
+                    isinstance(did_exc, TimeoutError)
+                    or (isinstance(did_exc, UdsNegativeResponse) and did_exc.nrc in (0x78, 0x21))
+                ):
+                    fpke_eel_wedged = True
+                    # Wait for Dcm's P2* pending window on the wedged EEL DID to release so ROM/RAM DIDs (F189, F190, 0600) answer
+                    idle_dl = time.monotonic() + (0.15 if bus is not None else 5.6)
+                    while time.monotonic() < idle_dl:
+                        reporter.check_cancelled()
+                        if send_fpke_ka:
+                            for arb_id, ka_data in FPKE_KEEPALIVE_PATTERN:
+                                with contextlib.suppress(*LINK_ERRORS):
+                                    link.send_frame(arb_id, ka_data)
+                        try:
+                            link.request_uds(b"\x3e\x00", 0x7E, timeout=0.4, allow_pending=False, resend=False)
+                            break
+                        except LINK_ERRORS as tp_exc:
+                            if isinstance(tp_exc, UdsNegativeResponse) and tp_exc.nrc not in (0x21, 0x78):
+                                break
+                        rem_idle = idle_dl - time.monotonic()
+                        if rem_idle > 0:
+                            time.sleep(min(0.25, rem_idle))
                 continue  # this ECU variant does not support the identifier
             if did == 0xF190 and raw in (b"", b"\x00" * len(raw), b"\xff" * len(raw), b"-" * len(raw)):
                 continue
