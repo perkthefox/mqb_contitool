@@ -4134,6 +4134,37 @@ def eel_append_records(
     return out_bytes
 
 
+def _sync_eel66_learning_mask(
+    r66: bytearray,
+    *,
+    effective_partners_mask: int,
+    explicit_codes: set[str] | None = None,
+    has_mask_context: bool = True,
+) -> None:
+    """Synchronize `EEL 0x0066[0x10]` (`learning_partners_mask`) with partner `IDp` slots.
+
+    In RH850 (`0x00138280`) and V850E2 (`0x00192516` / `0x0017368E`) cluster firmware, each bit
+    `(1 << p_idx)` in `r66[0x10]` indicates whether partner `p_idx`'s `IDp` is still unlearned (`1`)
+    or locked (`0`). Leaving bit `p_idx` set (`1`) when adapting an already-paired partner (such as
+    `2B ELV`, bit `0x20`) causes the cluster to clear `id_ok` back to `0` on every `0x01A` reply
+    and refuse unlock even when `Slot A` (`CS`) and `r66[0x0C:0x0E]` (`IDp`) match.
+    """
+    if len(r66) <= 0x10:
+        return
+    edited = explicit_codes or set()
+    mask_val = r66[0x10]
+    for p_idx, code, off, *_rest in FPKE_IMMO_PARTNERS:
+        if off == 0x10 or off + 2 > len(r66) or (len(r66) == 17 and off >= 0x10):
+            continue
+        bit = 1 << p_idx
+        slot_bytes = bytes(r66[off : off + 2])
+        if slot_bytes == b"\xff\xff":
+            mask_val |= bit
+        elif (effective_partners_mask & bit) or (code in edited and (p_idx < 6 or not has_mask_context)):
+            mask_val &= ~bit
+    r66[0x10] = mask_val
+
+
 def apply_fpke_dflash_edits(
     dflash: bytes,
     *,
@@ -4288,11 +4319,14 @@ def apply_fpke_dflash_edits(
             r68[0x4D] = (cur_kt | 0x80) if key_over_can else (cur_kt & ~0x80)
         updates[0x68] = bytes(r68)
 
-    # 2. EEL 0x66 (Cluster WFS MAC + Partner MAC IDs)
-    if mac_dash_hex is not None or partner_macs is not None:
-        r66 = _base_record(0x66)
+    # 2. EEL 0x66 (Cluster WFS MAC + Partner MAC IDs + r66[0x10] learning_partners_mask)
+    need_r66_mask_sync = any(x is not None for x in (partner_macs, partners_mask, config_hex))
+    if mac_dash_hex is not None or need_r66_mask_sync:
+        base_r66 = _base_record(0x66)
+        r66 = bytearray(base_r66)
         if mac_dash_hex is not None:
             r66[0x02:0x04] = _parse_exact_hex(mac_dash_hex, 2, "MAC DASH")
+        edited_partner_codes: set[str] = set()
         if partner_macs is not None:
             alias_map = {
                 "ECU": "MSG_1",
@@ -4305,10 +4339,24 @@ def apply_fpke_dflash_edits(
                 if norm_code not in off_by_code:
                     continue
                 off = off_by_code[norm_code]
-                r66[off : off + 2] = _parse_exact_hex(hex_val, 2, f"MAC {norm_code}")
-        if r66[0x10:0x12] == b"\xff\xff":
-            r66[0x10:0x12] = b"\x00\x00"
-        updates[0x66] = bytes(r66)
+                if off != 0x10 and off + 2 <= len(r66) and not (len(r66) == 17 and off >= 0x10):
+                    r66[off : off + 2] = _parse_exact_hex(hex_val, 2, f"MAC {norm_code}")
+                    edited_partner_codes.add(norm_code)
+        if need_r66_mask_sync:
+            r68_for_66 = updates.get(0x68) or _base_record(0x68)
+            is_sw2220_for_66 = len(r66) <= 17 or (
+                len(r68_for_66) >= 0x4E and bytes(r68_for_66[0x4D:]) == b"\xff" * (len(r68_for_66) - 0x4D)
+            )
+            raw_pm_68 = 0 if r68_for_66[0x41] == 0xFF else int(r68_for_66[0x41])
+            eff_pm_66 = (raw_pm_68 & 0x3F) if is_sw2220_for_66 else raw_pm_68
+            _sync_eel66_learning_mask(
+                r66,
+                effective_partners_mask=eff_pm_66,
+                explicit_codes=edited_partner_codes,
+                has_mask_context=(partners_mask is not None or config_hex is not None),
+            )
+        if mac_dash_hex is not None or partner_macs is not None or r66 != base_r66:
+            updates[0x66] = bytes(r66)
 
     # 3. EEL 0x67 (Transponder key table & counters)
     if any(x is not None for x in (key_display_ids, allowed_keys, learned_keys, session_xor_flags)):
@@ -4706,7 +4754,11 @@ def summarize_fpke_dflash_changes(
         )
         short_tags.append(tr("common.immo_mode"))
 
-    if im1.get("mac_fields") != im2.get("mac_fields") or _partner_mac_map(im1) != _partner_mac_map(im2):
+    if (
+        im1.get("mac_fields") != im2.get("mac_fields")
+        or _partner_mac_map(im1) != _partner_mac_map(im2)
+        or mf1.get("learning_partners_mask") != mf2.get("learning_partners_mask")
+    ):
         lines.append(f"MAC IDs (EEL 0x66): MAC4={im1.get('mac4') or '—'} → {im2.get('mac4') or '—'}")
         short_tags.append("MAC")
 

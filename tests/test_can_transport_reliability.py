@@ -461,6 +461,9 @@ def test_gs_usb_string_channel_opens_real_gsusbbus_and_stil_jump_without_typeerr
             self.timings.append((prop_seg, phase_seg1, phase_seg2, sjw, brp))
             return True
 
+        def set_bitrate(self, bitrate: int) -> bool:
+            return True
+
         def start(self, flags: int = 0) -> None:
             self.device_flags = flags
 
@@ -489,8 +492,41 @@ def test_gs_usb_string_channel_opens_real_gsusbbus_and_stil_jump_without_typeerr
             return True
 
     fake_dev = _FakeGsUsbHandle()
-    monkeypatch.setattr(gs_mod.GsUsb, "scan", classmethod(lambda cls: [fake_dev]))
-    monkeypatch.setattr("gs_usb.gs_usb.GsUsb.scan", classmethod(lambda cls: [fake_dev]))
+
+    class _FakeGsUsbCls:
+        def __new__(cls, raw_dev: Any = None) -> Any:
+            return fake_dev
+
+        @classmethod
+        def scan(cls) -> list[_FakeGsUsbHandle]:
+            return [fake_dev]
+
+        @staticmethod
+        def is_gs_usb_device(dev: Any) -> bool:
+            return dev is fake_dev.gs_usb
+
+    def _fake_usb_find(
+        *,
+        find_all: bool = False,
+        custom_match: Any = None,
+        bus: int | None = None,
+        address: int | None = None,
+        **_kwargs: Any,
+    ) -> Any:
+        cands = [fake_dev.gs_usb]
+        if bus is not None:
+            cands = [d for d in cands if d.bus == bus]
+        if address is not None:
+            cands = [d for d in cands if d.address == address]
+        if callable(custom_match):
+            cands = [d for d in cands if custom_match(d)]
+        if find_all:
+            return cands
+        return cands[0] if cands else None
+
+    monkeypatch.setattr(gs_mod, "GsUsb", _FakeGsUsbCls)
+    monkeypatch.setattr("gs_usb.gs_usb.GsUsb", _FakeGsUsbCls)
+    monkeypatch.setattr("usb.core.find", _fake_usb_find)
     monkeypatch.setattr("usb.util.dispose_resources", lambda _dev: None)
 
     found_gs = discover_gs_usb()

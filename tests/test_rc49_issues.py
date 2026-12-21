@@ -689,3 +689,148 @@ def test_wfs5_sync_calculator_derive_module_cs_from_s0_s1() -> None:
     finally:
         dlg.deleteLater()
 
+
+def test_cluster_elv_activation_syncs_eel66_learning_partners_mask_across_fpke_and_kombi() -> None:
+    """REA-verified fix: activating `2B ELV` (`0x20`) must clear bit 5 in `EEL 0x0066[0x10]` (`learning_partners_mask`)."""
+    from contitool.core.fpke import (
+        analyze_fpke_dflash,
+        apply_fpke_dflash_edits,
+        eel_append_records,
+        eel_read_record_any,
+        fpke_eel_layout,
+    )
+    from contitool.core.kombi import (
+        EEL_KOMBI_0310_IDS,
+        EEL_KOMBI_2220_IDS,
+        analyze_kombi_dflash,
+        apply_kombi_dflash_edits,
+        build_kombi_eel_dflash,
+        kombi_eel_layout,
+    )
+    from test_fpke import build_synthetic_fpke_dflash
+    from test_kombi import _build_synthetic_kombi_records
+
+    # 1. RH850 FPK_E (24-byte EEL 0x0066): non-ELV cluster starts at partners_mask=0x03, r66[0x10]=0xFC, r66[0x11]=0xFF
+    fpke_base = build_synthetic_fpke_dflash()
+    fpke_lay = fpke_eel_layout(None, fpke_base)
+    r66_fpke, _ = eel_read_record_any(fpke_lay, fpke_base, 0x66)
+    r66_fpke_ba = bytearray(r66_fpke)
+    r66_fpke_ba[0x04:0x06] = bytes.fromhex("c471")
+    r66_fpke_ba[0x0C:0x0E] = b"\xff\xff"
+    r66_fpke_ba[0x0E:0x10] = bytes.fromhex("a70c")
+    r66_fpke_ba[0x10:0x18] = bytes.fromhex("fcffffffffffffff")
+    fpke_no_elv = apply_fpke_dflash_edits(
+        eel_append_records(fpke_base, {0x66: bytes(r66_fpke_ba)}),
+        partners_mask=0x03,
+        key_over_can=False,
+    )
+
+    fpke_with_elv = apply_fpke_dflash_edits(
+        fpke_no_elv,
+        partners_mask=0x23,
+        key_over_can=True,
+        partner_macs={"MSG_1": "C471", "GSG": "A70C", "ELV": "B946"},
+    )
+    r66_after, _ = eel_read_record_any(fpke_lay, fpke_with_elv, 0x66)
+    assert r66_after[0x0C:0x0E] == bytes.fromhex("b946")
+    assert r66_after[0x10] == 0xDC  # bit 5 (0x20) cleared -> ELV IDp locked
+    assert r66_after[0x11:0x18] == bytes.fromhex("ffffffffffffff")  # alignment & tail preserved
+    elv_entry = next(p for p in analyze_fpke_dflash(fpke_with_elv)["immo_config"]["partners"] if p["code"] == "ELV")
+    assert elv_entry["adapted"] is True and elv_entry["learning"] is False and elv_entry["mac_id_hex"] == "B946"
+
+    # Clearing ELV IDp back to blank re-opens bit 5 (0x20 -> 0xFC) for virgin ELV auto-learning
+    fpke_virgin_elv = apply_fpke_dflash_edits(fpke_with_elv, partners_mask=0x23, partner_macs={"ELV": ""})
+    r66_reopen, _ = eel_read_record_any(fpke_lay, fpke_virgin_elv, 0x66)
+    assert r66_reopen[0x0C:0x0E] == b"\xff\xff"
+    assert r66_reopen[0x10] == 0xFC
+
+    # 2. V850E2 Kombi SW 0310 / 4270 (22-byte EEL 0x0066 with factory tail bytes at 0x11..0x15)
+    recs_0310 = _build_synthetic_kombi_records()
+    r66_0310 = bytearray(b"\xff" * EEL_KOMBI_0310_IDS[0x0066])
+    struct.pack_into("<H", r66_0310, 0, len(r66_0310))
+    r66_0310[0x02:0x06] = bytes.fromhex("1654c4ad")
+    r66_0310[0x10:0x16] = bytes.fromhex("feffffffffff")
+    r66_0310[0x14:0x16] = bytes.fromhex("77ff")  # factory tail bytes as seen on SW 4270 (#337)
+    recs_0310[0x0066] = bytes(r66_0310)
+    r68_0310 = bytearray(recs_0310[0x0068])
+    r68_0310[0x41] = 0x01
+    recs_0310[0x0068] = bytes(r68_0310)
+    df_0310 = build_kombi_eel_dflash(recs_0310)
+
+    df_0310_elv = apply_kombi_dflash_edits(
+        df_0310,
+        partners_mask=0x21,
+        key_over_can=True,
+        partner_macs={"MSG_1": "C4AD", "ELV": "55AA"},
+    )
+    r66_0310_after, _ = eel_read_record_any(kombi_eel_layout(df_0310_elv), df_0310_elv, 0x66)
+    assert r66_0310_after[0x0C:0x0E] == bytes.fromhex("55aa")
+    assert r66_0310_after[0x10] == 0xDE  # bits 0 (ECU) and 5 (ELV) cleared; bits 6..7 untouched
+    assert r66_0310_after[0x11:0x16] == bytes.fromhex("ffffff77ff")
+
+    # Also verify stale r66[0x10]=0xFE gets repaired when ELV IDp was already written and partners_mask=0x21 is saved
+    r66_stale = bytearray(r66_0310_after)
+    r66_stale[0x10] = 0xFE
+    recs_0310[0x0066] = bytes(r66_stale)
+    df_0310_stale = build_kombi_eel_dflash(recs_0310)
+    df_0310_repaired = apply_kombi_dflash_edits(df_0310_stale, partners_mask=0x21, key_over_can=True)
+    r66_0310_rep, _ = eel_read_record_any(kombi_eel_layout(df_0310_repaired), df_0310_repaired, 0x66)
+    assert r66_0310_rep[0x10] == 0xDE
+
+    # 3. V850E2 Kombi SW 2220 (17-byte EEL 0x0066 + packed r68[0x41] = (kt << 6) | (pm & 0x3F))
+    r66_2220 = bytearray.fromhex("110060e7f7c5ffffffffffffffffb9abfc")
+    assert len(r66_2220) == EEL_KOMBI_2220_IDS[0x0066] == 17
+    r68_2220 = bytearray(recs_0310[0x0068])
+    r68_2220[0x41] = 0x03
+    r68_2220[0x4D:0x80] = b"\xff" * 51
+    recs_2220 = {
+        0x0066: bytes(r66_2220),
+        0x0067: recs_0310[0x0067],
+        0x0068: bytes(r68_2220),
+    }
+    df_2220 = build_kombi_eel_dflash(recs_2220, eel_ids=EEL_KOMBI_2220_IDS)
+
+    df_2220_elv = apply_kombi_dflash_edits(
+        df_2220,
+        partners_mask=0x23,
+        key_over_can=True,
+        partner_macs={"ELV": "B946"},
+    )
+    lay_2220 = kombi_eel_layout(df_2220_elv)
+    r66_2220_after, _ = eel_read_record_any(lay_2220, df_2220_elv, 0x66)
+    r68_2220_after, _ = eel_read_record_any(lay_2220, df_2220_elv, 0x68)
+    assert len(r66_2220_after) == 17
+    assert r66_2220_after[0x0C:0x0E] == bytes.fromhex("b946")
+    assert r66_2220_after[0x10] == 0xDC
+    assert r68_2220_after[0x41] == 0xA3  # 0x80 (key_over_can) | 0x23 (ECU + TCU + ELV)
+    info_2220 = analyze_kombi_dflash(df_2220_elv)
+    assert info_2220["immo_config"]["key_over_can"] is True
+    assert info_2220["immo_config"]["partners_mask"] == 0x23
+
+
+def test_discover_gs_usb_winusb_pyusb_fallback(monkeypatch: Any) -> None:
+    """When `GsUsb.scan()` fails (e.g. WinUSB without libusb1), `discover_gs_usb()` falls back to `usb.core.find`."""
+    from contitool.can.ports import discover_gs_usb
+
+    class _RawUsbDev:
+        product = "candleLight WinUSB"
+        bus = 2
+        address = 4
+
+    raw_dev = _RawUsbDev()
+    monkeypatch.setattr("gs_usb.gs_usb.GsUsb.scan", classmethod(lambda cls: (_ for _ in ()).throw(RuntimeError("no libusb1"))))
+    monkeypatch.setattr("gs_usb.gs_usb.GsUsb.is_gs_usb_device", staticmethod(lambda d: d is raw_dev))
+    monkeypatch.setattr(
+        "usb.core.find",
+        lambda *, find_all=False, custom_match=None, **_kw: [d for d in (raw_dev,) if custom_match is None or custom_match(d)],
+    )
+    monkeypatch.setattr("usb.util.dispose_resources", lambda _d: None)
+
+    found = discover_gs_usb()
+    assert len(found) == 1
+    assert found[0].interface == "gs_usb"
+    assert found[0].channel == "0"
+    assert found[0].title == "candleLight WinUSB"
+    assert "USB 2:4" in found[0].detail
+
+

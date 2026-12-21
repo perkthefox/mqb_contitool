@@ -250,14 +250,23 @@ def discover_gs_usb() -> list[FoundAdapter]:
     try:
         ensure_libusb_backend()
         from gs_usb.gs_usb import GsUsb
+        import usb.core
         import usb.util
-
-        devs = GsUsb.scan()
-    except Exception:  # noqa: BLE001 - optional pyusb/libusb backend may be absent
+    except Exception:  # noqa: BLE001 - optional pyusb/gs_usb may be absent
         return []
+    devs: list[object] = []
+    try:
+        devs = list(GsUsb.scan() or ())
+    except Exception:  # noqa: BLE001 - GsUsb.scan forces libusb1; WinUSB may use another pyusb backend
+        devs = []
+    if not devs:
+        try:
+            devs = list(usb.core.find(find_all=True, custom_match=GsUsb.is_gs_usb_device) or ())
+        except Exception:  # noqa: BLE001 - no pyusb backend available
+            return []
     out: list[FoundAdapter] = []
     for idx, dev in enumerate(devs):
-        raw_usb = getattr(dev, "gs_usb", None)
+        raw_usb = getattr(dev, "gs_usb", dev)
         try:
             prod = ""
             try:
