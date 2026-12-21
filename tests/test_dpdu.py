@@ -2473,3 +2473,169 @@ def test_primed_allowlist_re_primes_after_tx_recycle_and_long_idle(monkeypatch) 
         assert {0x77A, 0x6F1, 0x77E, 0x1BFCA2EE, 0x17FA0E14}.issubset(bus._prime_allowlist)
     finally:
         bus.shutdown()
+
+
+def test_claim_and_recycle_reprime_guards_and_failure_handling(monkeypatch) -> None:
+    """claim() must skip re-priming on nonraw / uds_only links even if _raw_needs_prime was cached,
+    and re-prime failures on RawMode must mark the bus spent (and release claim in claim())."""
+    monkeypatch.setattr(dpdu, "NONRAW_VERIFY_WAIT", 0.3)
+    api = MultiUridCan1PduApi()
+    bus = DPduBus(dll=api)
+    try:
+        can_identify("", bus=bus)
+        assert bus._raw_needs_prime is True
+        primes_before = api.primes
+
+        # 1. uds_only / nonraw fallback after a cached _raw_needs_prime must NOT be torn down by claim().
+        bus.uds_only = True
+        bus.claimed = False
+        bus._idle_since = time.monotonic() - 45.0
+        bus.claim()
+        assert api.primes == primes_before
+        bus.uds_only = False
+
+        bus.nonraw = {0x710: 1}
+        bus.claimed = False
+        bus._idle_since = time.monotonic() - 45.0
+        bus.claim()
+        assert api.primes == primes_before
+        bus.nonraw.clear()
+
+        # 2. Re-prime failure in claim() releases claim, sets spent=True, and raises CanOperationError.
+        monkeypatch.setattr(bus, "prime_allowlist", lambda *_a, **_k: False)
+        bus.claimed = False
+        bus._idle_since = time.monotonic() - 45.0
+        with pytest.raises(can.CanOperationError):
+            bus.claim()
+        assert bus.spent is True
+        assert bus.claimed is False
+
+        # 3. Re-prime failure in maybe_recycle_tx() also marks the bus spent.
+        bus.spent = False
+        bus._tx_cop_count = dpdu.RAW_TX_IDLE_RECYCLE_THRESHOLD
+        bus.maybe_recycle_tx(dpdu.RAW_TX_IDLE_RECYCLE_THRESHOLD)
+        assert bus.spent is True
+    finally:
+        bus.shutdown()
+
+
+def test_set_uds_urids_rejects_missing_required_comparams_and_empty_entries(monkeypatch) -> None:
+    """_set_uds_urids() must fail cleanly when entries are empty or a required ComParam id is missing."""
+    api = MultiUridCan1PduApi()
+    bus = DPduBus(dll=api)
+    try:
+        api.uds_links.add(99)
+        entries = ((0x710, 0x77A, 5), (0x714, 0x77E, 5))
+        assert bus._set_uds_urids(99, ()) is False
+
+        # Control: valid required ComParams succeed and call PDUSetUniqueRespIdTable.
+        assert bus._set_uds_urids(99, entries) is True
+        assert 99 in api.uds_urids_multi
+
+        orig_object_id = bus._object_id
+
+        def _missing_resp_id(kind, name):
+            if kind == dpdu.OBJT_COMPARAM and name == "CP_CanRespUSDTId":
+                return None
+            return orig_object_id(kind, name)
+
+        monkeypatch.setattr(bus, "_object_id", _missing_resp_id)
+        api.uds_urids_multi.clear()
+        assert bus._set_uds_urids(99, entries) is False
+        assert 99 not in api.uds_urids_multi
+    finally:
+        bus.shutdown()
+
+
+def test_raw_answers_after_prime_restarts_rx_thread_once(monkeypatch) -> None:
+    """When a single-URID VCI refuses multi-URID, _raw_answers_after_prime() stops RX once and restarts it."""
+    monkeypatch.setattr(dpdu, "NONRAW_VERIFY_WAIT", 0.3)
+    api = UnstartedCan1PduApi()
+    bus = DPduBus(dll=api)
+    try:
+        stop_calls: list[int] = []
+        orig_stop = bus._stop_receiver
+
+        def _counted_stop() -> bool:
+            stop_calls.append(1)
+            return orig_stop()
+
+        monkeypatch.setattr(bus, "_stop_receiver", _counted_stop)
+        bus._stop_receiver()
+        assert bus._rx_thread is None
+        stop_calls.clear()
+
+        assert bus._raw_answers_after_prime() is True
+        assert len(stop_calls) == 1
+        assert bus._rx_thread is not None and bus._rx_thread.is_alive()
+    finally:
+        bus.shutdown()
+
+
+def test_fpke_cold_dpdu_session_probes_gateway_not_cluster(monkeypatch) -> None:
+    """On a fresh D-PDU session with an awake gateway (0x710) and silent cluster (0x714), _managed_fpke_session()
+    must verify RawMode against 0x710 so healthy RawMode VCIs are never falsely primed."""
+    from contitool.can import fpke, transport
+
+    sent_ids: list[int] = []
+
+    class _HealthyRawBus:
+        _raw_rx_verified = False
+        fallback_calls = 0
+
+        def fallback_from_silent_raw(self) -> bool:
+            self.fallback_calls += 1
+            return False
+
+    fake_bus = _HealthyRawBus()
+
+    class _FakeFpkeLink:
+        def __init__(self, *_a, **_k) -> None:
+            self.bus = fake_bus
+            self.is_closed = False
+
+        def request_uds(self, *_a, **_k) -> bytes:
+            sent_ids.append(0x714)
+            raise TimeoutError("cluster silent")
+
+        def close(self) -> None:
+            self.is_closed = True
+
+    class _FakeGwLink:
+        UDS_TX_ID = 0x710
+        UDS_RX_ID = 0x77A
+
+        def __init__(self, *_a, **kw) -> None:
+            assert kw.get("bus") is fake_bus
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a) -> None:
+            return None
+
+        def request_uds(self, req: bytes, expected_sid: int | None = None, **_k) -> bytes:
+            sent_ids.append(0x710)
+            assert req == b"\x10\x03" and expected_sid == 0x50
+            fake_bus._raw_rx_verified = True
+            return b"\x50\x03"
+
+    monkeypatch.setattr(fpke, "close_active_fpke_link", lambda: None)
+    monkeypatch.setattr(fpke, "FpkeCanLink", _FakeFpkeLink)
+    monkeypatch.setattr(fpke, "fpke_check_level8", lambda *_a, **_k: None)
+    monkeypatch.setattr(fpke, "_read_sw_profile", lambda *_a, **_k: None)
+    monkeypatch.setattr(fpke, "_check_fpke_link_support", lambda *_a, **_k: {})
+    monkeypatch.setattr(transport, "J533CanLink", _FakeGwLink)
+
+    with pytest.raises(RuntimeError):
+        with fpke._managed_fpke_session(
+            "VW_PDUAPI_27.2",
+            interface="dpdu",
+            via_gateway=True,
+            gateway_bridge=True,
+        ):
+            pass
+
+    assert sent_ids == [0x710]
+    assert fake_bus._raw_rx_verified is True
+    assert fake_bus.fallback_calls == 0
