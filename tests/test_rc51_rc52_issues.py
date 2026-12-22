@@ -735,7 +735,13 @@ def test_issue_427_corrupted_did_echo_and_fd11_lv7_backup_recovery(tmp_path: Pat
     )
 
     class _BrickedKombi0620Bus(FakeFpkeBus):
-        def __init__(self, *, hang_2704_once: bool = False) -> None:
+        def __init__(
+            self,
+            *,
+            hang_2704_once: bool = False,
+            fd11_state: str = "backup",
+            require_reboot_after_format: bool = False,
+        ) -> None:
             super().__init__(sw_profile="0640")
             self.ram.pop(int(self.prof["saved_return"]), None)
             self.prof["saved_return"] = 0xFEDC83A4
@@ -753,38 +759,99 @@ def test_issue_427_corrupted_did_echo_and_fd11_lv7_backup_recovery(tmp_path: Pat
                 0x0600: bytes.fromhex("0404000000000008000000000000000000000000"),
                 0x0514: b"\x00",
             }
-            self.dflash = b"\xff" * 65536
-            self.faci_mask = bytearray(65536)
+            # Simulate corrupted EEL pool (0x0000..0xDFFF) while keeping static tail (0xE000..0xFFFF) intact
+            self.dflash = (b"\x55" * 0x5800) + (b"\xff" * (0xE000 - 0x5800)) + bytes(backup_df[0xE000:])
+            self.faci_mask = bytearray((b"\xff" * 0x5800) + (b"\x00" * (0xE000 - 0x5800)) + (b"\xff" * 0x2000))
             self.hang_2704_once = hang_2704_once
+            self.fd11_state = fd11_state
+            self.require_reboot_after_format = require_reboot_after_format
+            self.eel_wedged = True
+            self.immo_mode = 1
+            self.fd30_calls: list[bytes] = []
+            self.fde3_calls = 0
+            self.diag_session = 0x01
             self.ec_arm_frames = 0
             self.fd11_req_level = 0
 
         def send(self, msg: Any, timeout: float | None = None) -> None:
             if msg.is_extended_id and msg.arbitration_id == FPKE_ARM_ID:
                 self.ec_arm_frames += 1
-                # DID 0514 stayed 0x00 in RAM because EEL is inconsistent -> 0x1BFCA2EC never answers 14 02!
                 return
             super().send(msg, timeout=timeout)
 
         def _handle_uds(self, req: bytes) -> None:
+            from contitool.core.fpke import FPKE_VIRGIN_ROM_FD11_ID, FPKE_VIRGIN_ROM_SL7_KEY
+
+            if req[:1] == b"\x10" and len(req) >= 2:
+                self.diag_session = req[1]
+            if req[:1] == b"\x11" and len(req) >= 2:
+                self.vendor_level = 0
+                self.diag_session = 0x01
+                if not self.eel_wedged:
+                    self.require_reboot_after_format = False
+                    self.immo_mode = 0
+                    self.fd11_state = "rom_fallback"
+                self._push_uds_reply(bytes([0x51, req[1]]))
+                return
+            if req[:2] == b"\x27\x03" and self.diag_session == 0x01:
+                self._push_uds_reply(b"\x7f\x27\x7f")
+                return
             if req[:2] == b"\x27\x04" and self.hang_2704_once:
                 self.hang_2704_once = False
+                self.diag_session = 0x01
                 self._push_uds_reply(b"\x7f\x27\x78")
                 return
             if req == b"\x2e\x05\x14\x01":
-                # Cluster replies 6E 05 14 while DID 0514 in RAM remains 0x00
                 self._push_uds_reply(b"\x6e\x05\x14")
+                return
+            if req == b"\x2e\xfd\xe3":
+                self.fde3_calls += 1
+                if self.vendor_level < 7 or self.diag_session != 0x60:
+                    self._push_uds_reply(b"\x7f\x2e\x33")
+                    return
+                if self.eel_wedged or self.require_reboot_after_format:
+                    self._push_uds_reply(b"\x7f\x2e\x72")
+                    return
+                self.immo_mode = 0
+                self._push_uds_reply(b"\x6e\xfd\xe3")
+                return
+            if len(req) == 4 and req[:3] == b"\x2e\xfd\x30":
+                self.fd30_calls.append(bytes(req))
+                if self.vendor_level < 7 or self.diag_session != 0x60:
+                    self._push_uds_reply(b"\x7f\x2e\x33")
+                    return
+                # R_EEL_CMD_FORMAT formats 0x0000..0xDFFF and leaves static tail 0xE000..0xFFFF untouched
+                self.dflash = (b"\xff" * 0xE000) + bytes(self.dflash[0xE000:])
+                self.faci_mask[:0xE000] = b"\x00" * 0xE000
+                self.eel_wedged = False
+                if req[3] != 0x42:
+                    self.vendor_level = 0
+                    self.diag_session = 0x01
+                    self.require_reboot_after_format = False
+                    self.immo_mode = 0
+                    self.fd11_state = "rom_fallback"
+                self._push_uds_reply(b"\x6e\xfd\x30")
                 return
             if len(req) >= 4 and req[:3] == b"\x2e\xfd\x11":
                 sub = req[3]
+                live_id = (
+                    b"\xff" * 15
+                    if self.fd11_state == "wiped_ff"
+                    else (FPKE_VIRGIN_ROM_FD11_ID if self.fd11_state == "rom_fallback" else fd11_id_bytes)
+                )
+                live_l7 = (
+                    b"\xff" * 16
+                    if self.fd11_state == "wiped_ff"
+                    else (FPKE_VIRGIN_ROM_SL7_KEY if self.fd11_state == "rom_fallback" else fd11_l7_key)
+                )
                 if sub == 0x03:
                     self.fd11_req_level = req[28] if len(req) >= 29 else 6
                     c8 = bytes.fromhex("0102030405060708")
-                    self._last_fd11_challenge = b"\x6e\xfd\x11" + c8 + fd11_id_bytes
+                    self._last_fd11_challenge = b"\x6e\xfd\x11" + c8 + live_id
                     self._push_uds_reply(self._last_fd11_challenge)
                     return
                 if sub == 0x04:
-                    exp = build_fd11_proof(self._last_fd11_challenge, fd11_l7_key)
+                    exp = build_fd11_proof(self._last_fd11_challenge, live_l7)
                     if self.fd11_req_level == 7 and req[4:] == exp:
                         self.vendor_level = 7
                         self._push_uds_reply(b"\x6e\xfd\x11")
@@ -792,11 +859,23 @@ def test_issue_427_corrupted_did_echo_and_fd11_lv7_backup_recovery(tmp_path: Pat
                         self._push_uds_reply(b"\x7f\x2e\x35")
                     return
                 if sub == 0x01:
-                    self._push_uds_reply(bytes([0x6E, 0xFD, 0x11, self.vendor_level]))
+                    self._push_uds_reply(bytes([0x6E, 0xFD, 0x11, self.vendor_level or 1]))
                     return
-            if req[:1] == b"\x3d" and self.vendor_level < 7:
-                self._push_uds_reply(b"\x7f\x3d\x33")
-                return
+            if req[:1] == b"\x3d":
+                w_addr = int.from_bytes(req[2:6], "big")
+                # Real RH850 MPU faults on non-mapped 0xFEBC0000..0xFEBFFFFF; WR_tbl requires level 8 while immo_mode != 0
+                if 0xFEBC0000 <= w_addr <= 0xFEBFFFFF:
+                    self.vendor_level = 0
+                    self.diag_session = 0x01
+                    return
+                min_lvl = 6 if self.immo_mode == 0 else 8
+                if self.vendor_level < min_lvl:
+                    self._push_uds_reply(b"\x7f\x3d\x33")
+                    return
+                w_size = int.from_bytes(req[6:10], "big")
+                w_data = req[10 : 10 + w_size]
+                if w_addr == int(self.prof["level_address"]) and w_data == b"\x08":
+                    self.vendor_level = 8
             super()._handle_uds(req)
 
     # 1. Identification strips `3200C8…` / `00` echoes (no NUL bytes, no false unsupported warning) and enables recovery dialog
@@ -820,28 +899,65 @@ def test_issue_427_corrupted_did_echo_and_fd11_lv7_backup_recovery(tmp_path: Pat
     dlg.btn_ok.click()
     assert dlg.restore_chosen is True
 
-    # 2. Backup restore recovers over FD11 Supplier Level 7 without cycling 9 SW profiles (both silent EC and 27 04 0x78 hang)
-    bak_path = tmp_path / "Dflash.bin"
-    bak_path.write_bytes(backup_df)
-    for idx_case, hang_2704 in enumerate((False, True)):
-        close_active_fpke_link()
-        rec_bus = _BrickedKombi0620Bus(hang_2704_once=hang_2704)
-        rep = can_fpke_write_dflash(
+    # 2. Damaged/incomplete backup (passes `is_fpke_dflash` like a dump read from an already-wedged cluster,
+    #    with corrupted VB header & missing EEL 0x68 / <8 records) is refused BEFORE `2E FD 30` formats live EEL
+    close_active_fpke_link()
+    damaged_bus = _BrickedKombi0620Bus(fd11_state="wiped_ff")
+    damaged_mut = bytearray(backup_df)
+    damaged_mut[0x1000:0x1018] = bytes.fromhex("79180224") * 6
+    damaged_df = bytes(damaged_mut)
+    with pytest.raises(RuntimeError, match="уже повреждён|already damaged"):
+        can_fpke_write_dflash(
             "fake",
-            bak_path,
-            session_dir=tmp_path / f"unbrick_{idx_case}",
+            damaged_df,
+            session_dir=tmp_path / "refuse_damaged",
             frame_delay=0.0,
             wake_seconds=0.0,
             full_rewrite=True,
+            keep_open=False,
+            bus=damaged_bus,
+        )
+    assert damaged_bus.fd30_calls == []
+
+    # 3. Backup restore recovers over FD11 Supplier Level 7 (`2E FD30` + `2E FDE3`, both in-session & post-reboot,
+    #    including `base_dflash` / `full_rewrite=False` auto-upgrading to full 64 KiB restore)
+    bak_path = tmp_path / "Dflash.bin"
+    bak_path.write_bytes(backup_df)
+    for idx_case, (hang_2704, fd11_state, need_reboot, use_base) in enumerate(
+        (
+            (False, "rom_fallback", False, False),
+            (True, "wiped_ff", True, True),
+            (False, "backup", False, False),
+        )
+    ):
+        close_active_fpke_link()
+        rec_bus = _BrickedKombi0620Bus(
+            hang_2704_once=hang_2704,
+            fd11_state=fd11_state,
+            require_reboot_after_format=need_reboot,
+        )
+        out_sdir = tmp_path / f"unbrick_{idx_case}"
+        rep = can_fpke_write_dflash(
+            "fake",
+            bak_path,
+            base_dflash=backup_df if use_base else None,
+            session_dir=out_sdir,
+            frame_delay=0.0,
+            wake_seconds=0.0,
+            full_rewrite=not use_base,
             keep_open=False,
             bus=rec_bus,
         )
         assert rep["ok"] is True
         assert rep["exploit"]["method"] == "fd11_sl7_recovery"
+        assert rep["exploit"]["eel_formatted"] is True
+        assert rep["mode"] == "full_blank_checked_diff"
+        assert (out_sdir / "Dflash_pre_recovery.bin").is_file()
         assert rep["sw_profile"] == "0640"
-        # Only initial EC arming attempt (<= 4 frames including 0x06 reset) — zero 9-profile cycling!
         assert rec_bus.ec_arm_frames <= 5
         assert rec_bus.swresa_resets == 1
-        assert analyze_fpke_dflash(rec_bus.dflash)["metadata"]["part_number"] == "17A920790"
+        restored_info = analyze_fpke_dflash(rec_bus.dflash)
+        assert restored_info["metadata"]["part_number"] == "17A920790"
+        assert restored_info["pool"]["active_ids"] == backup_info["pool"]["active_ids"]
 
 

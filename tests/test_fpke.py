@@ -717,8 +717,14 @@ class FakeFpkeBus:
                     applet_entry=app_entry,
                     caller_return=int(self.prof["caller_return"]),
                 )
+                from contitool.can.fpke import build_fpke_idauth_applet
+
+                idauth_code = build_fpke_idauth_applet(self.sw_profile)
                 rst_code = build_fpke_swresa_reset_applet()
-                if app_code.startswith(rst_code):
+                if app_code.startswith(idauth_code):
+                    self.idst = b"\x00\x00\x00\x00" if param[:16] == self.extra[0x50:0x60] else b"\x01\x00\x00\x00"
+                    self.ram[res_addr] = self.idst.ljust(256, b"\x00") + b"SCAN"
+                elif app_code.startswith(rst_code):
                     self.swresa_resets += 1
                     self.vendor_level = 0
                     info = analyze_fpke_dflash(self.dflash)
