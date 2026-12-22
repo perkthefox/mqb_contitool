@@ -989,8 +989,8 @@ def test_rc51_review_regressions_pending_fg_noise_scan_virgin_and_elv_k5(tmp_pat
     )
     assert rd_0610["sw_profile"] == "0640"
 
-    # 3. _is_live_eel_pool_degraded detects collided/torn DRP in VB_head even when CPU read has floating-gate noise
-    # and an earlier active VB still holds a valid older copy of the record
+    # 3. _is_live_eel_pool_degraded ignores ghost 0x55555555 floating-gate residue before Blank-Check (`BCST == 0`)
+    # and detects genuinely programmed (`BCST == 1`) torn DRPs once hardware Blank-Check has scanned the VB.
     base_df = bytearray(build_synthetic_fpke_dflash())
     r60_new = bytearray(b"\xff" * EEL_83A_IDS[0x60])
     r60_new[:2] = struct.pack("<H", len(r60_new))
@@ -999,15 +999,17 @@ def test_rc51_review_regressions_pending_fg_noise_scan_virgin_and_elv_k5(tmp_pat
     clean_ref, mask_ref = normalize_fpke_dflash_for_faci(bytes(base_df), None)
 
     fg_collided = bytearray(base_df)
-    # Inject RV40F floating-gate noise into erased I1 word of invalid VB 0 so `has_fg_noise=True`
     struct.pack_into("<I", fg_collided, 0 * 0x800 + 0x7FC, EEL_MARK)
     struct.pack_into("<I", fg_collided, 0 * 0x800 + 0x700, 0xDEADBEEF)
-    # Inject a torn/collided DRP #1 at VB 3 + 0x28 pointing to an overlapping/bad-header slot (VB 2 still has older valid 0x60!)
     vb3 = 3 * 0x800
     struct.pack_into("<4I", fg_collided, vb3 + 0x28, EEL_MARK, 0xFFFFFFFF, 0xFFFFFFFF, 0x0060 | (0x7F0 << 16))
     lay = fpke_eel_layout(None, bytes(fg_collided))
     est_df, est_mask = normalize_fpke_dflash_for_faci(bytes(fg_collided), None)
-    assert _is_live_eel_pool_degraded(lay, est_df, est_mask, clean_ref, mask_ref, raw_live_df=bytes(fg_collided)) is True
+    assert _is_live_eel_pool_degraded(lay, est_df, est_mask, clean_ref, mask_ref, raw_live_df=bytes(fg_collided)) is False
+    hw_mask = bytearray(est_mask)
+    hw_mask[vb3 + 0x28 : vb3 + 0x2C] = b"\xff\xff\xff\xff"
+    hw_mask[vb3 + 0x34 : vb3 + 0x38] = b"\xff\xff\xff\xff"
+    assert _is_live_eel_pool_degraded(lay, est_df, hw_mask, clean_ref, mask_ref, hw_checked_vbs={3}) is True
 
     # 4. GUI Bus Scan `_read_ident_dids` recovers Dcm after wedged F187 and still reads F189/F197/F190
     s78_scan_bus = Single78Bus(sw_profile="1703")

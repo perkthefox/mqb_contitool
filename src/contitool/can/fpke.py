@@ -91,7 +91,9 @@ from contitool.core.fpke import (
     fpke_extract_dflash_ident,
     fpke_support_info,
     is_fpke_dflash,
+    is_uninitialized_ascii_did_bytes,
     normalize_fpke_dflash_for_faci,
+    sanitize_fpke_did_token,
     summarize_fpke_dflash_changes,
     validate_fpke_extra_area,
 )
@@ -984,10 +986,17 @@ _FPKE_NON_AUDI_PN_PREFIXES: tuple[str, ...] = (
 
 
 def _clean_fpke_did_token(raw: str | None) -> str:
-    token = "".join(str(raw or "").split()).upper()
-    if not token or token == "17" or not any(ch.isalnum() for ch in token):
+    return sanitize_fpke_did_token(raw)
+
+
+def _decode_clean_ascii_did(raw_val: bytes, *, did: int = 0) -> str:
+    if is_uninitialized_ascii_did_bytes(raw_val, did=did):
         return ""
-    return token
+    trimmed = raw_val.rstrip(b"\x00\xff ")
+    if not trimmed or not all(0x20 <= b <= 0x7E for b in trimmed):
+        return ""
+    text = trimmed.decode("ascii", errors="ignore").strip()
+    return text if sanitize_fpke_did_token(text) else ""
 
 
 def _is_audi_fpke_pn(pn: str) -> bool:
@@ -2840,7 +2849,7 @@ def can_fpke_run_level8_action(
 
 
 def _reenter_session_1060(link: FpkeCanLink) -> None:
-    """Re-enter vendor session `10 60` after an `S3` timeout (`NRC 0x7F`), re-authenticating Kombi `FD11 SL 7` if cached."""
+    """Re-enter diagnostic session `10 60` after an `S3` timeout, re-authenticating cached `FD11` session state."""
     link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
     link.request_uds(b"\x10\x60", 0x50, timeout=1.5)
     if getattr(link, "ecu_kind", "") == "kombi":
@@ -2850,6 +2859,13 @@ def _reenter_session_1060(link: FpkeCanLink) -> None:
                 from contitool.can.kombi import kombi_authenticate_fd11
 
                 kombi_authenticate_fd11(link, sl7_key, level=7, allow_virgin_fallback=True)
+    else:
+        fd11_rec = getattr(link, "_fpke_fd11_recovery", None)
+        if isinstance(fd11_rec, tuple) and len(fd11_rec) == 2:
+            rec_lvl, rec_key = fd11_rec
+            if isinstance(rec_lvl, int) and isinstance(rec_key, bytes) and len(rec_key) == 16:
+                with contextlib.suppress(Exception):
+                    _fpke_auth_fd11_level(link, rec_key, level=rec_lvl)
 
 
 def _link_uses_hw_uds(link: Any) -> bool:
@@ -3044,13 +3060,11 @@ def _read_sw_profile(link: FpkeCanLink) -> str | None:
     f187_str = ""
     try:
         r89 = link.request_uds(b"\x22\xf1\x89", 0x62, timeout=0.8, allow_pending=False)
-        f189_str = r89[3:].decode("latin1", errors="ignore").strip("\x00\xff ")
+        f189_str = _decode_clean_ascii_did(r89[3:], did=0xF189)
     except Exception as exc89:
         if _is_uds_pending_hang(exc89):
             link._eel_nvm_busy = True
             _wait_fpke_dcm_idle(link, max_wait=6.5)
-    if f189_str and not any(ch.isalnum() for ch in f189_str):
-        f189_str = ""
     fallback = getattr(link, "_fallback_sw_profile", None)
     pn_independent_match = bool(f189_str) and fallback in FPKE_PROFILES and all(
         fpke_try_detect_sw_profile(f189=f189_str, f187=probe_pn) == fallback
@@ -3060,16 +3074,14 @@ def _read_sw_profile(link: FpkeCanLink) -> str | None:
     if not skip_f187:
         try:
             r87 = link.request_uds(b"\x22\xf1\x87", 0x62, timeout=0.8, max_pending=1.1)
-            f187_str = r87[3:].decode("latin1", errors="ignore").strip("\x00\xff ")
+            f187_str = _decode_clean_ascii_did(r87[3:], did=0xF187)
         except Exception as exc87:
             if _is_uds_pending_hang(exc87):
                 link._eel_nvm_busy = True
                 _wait_fpke_dcm_idle(link, max_wait=6.5)
-    if f187_str and not _clean_fpke_did_token(f187_str):
-        f187_str = ""
+    link._last_ident_sw = f189_str
+    link._last_ident_pn = f187_str
     if f189_str or f187_str:
-        link._last_ident_sw = f189_str
-        link._last_ident_pn = f187_str
         return fpke_try_detect_sw_profile(f189=f189_str, f187=f187_str)
     return None
 
@@ -3111,7 +3123,7 @@ def _check_fpke_link_support(
                         allow_pending=(did_hex == "F17C"),
                         max_pending=1.0 if did_hex == "F17C" else None,
                     )
-                    val_str = r_did[3:].decode("latin1", errors="ignore").strip("\x00 ")
+                    val_str = _decode_clean_ascii_did(r_did[3:], did=int(did_hex, 16))
                     if val_str:
                         extra_ident.append({"did": did_hex, "value": val_str})
                 except Exception as exc_did:
@@ -3427,7 +3439,33 @@ def fpke_establish_level8(
         seed_int = int.from_bytes(seed_resp[2:6], "big")
         if seed_int != 0:
             key_bytes = ((seed_int + 0xB80B) & 0xFFFFFFFF).to_bytes(4, "big")
-            link.request_uds(b"\x27\x04" + key_bytes, 0x67, timeout=2.0)
+            try:
+                link.request_uds(
+                    b"\x27\x04" + key_bytes,
+                    0x67,
+                    timeout=2.0,
+                    max_pending=None if is_test_bus else 4.5,
+                )
+            except (TimeoutError, UdsNegativeResponse) as sa_key_exc:
+                is_pending_hang = _is_uds_pending_hang(sa_key_exc) or (
+                    isinstance(sa_key_exc, UdsNegativeResponse) and sa_key_exc.nrc == 0x72
+                )
+                if not is_pending_hang:
+                    raise
+                link._eel_nvm_busy = True
+                _wait_fpke_dcm_idle(link, max_wait=0.2 if is_test_bus else 28.0, reporter=reporter)
+                with contextlib.suppress(Exception):
+                    s_chk = link.request_uds(b"\x27\x03", 0x67, timeout=1.5, allow_pending=False)
+                    if len(s_chk) == 6:
+                        s_rem = int.from_bytes(s_chk[2:6], "big")
+                        if s_rem != 0:
+                            k_rem = ((s_rem + 0xB80B) & 0xFFFFFFFF).to_bytes(4, "big")
+                            link.request_uds(
+                                b"\x27\x04" + k_rem,
+                                0x67,
+                                timeout=2.0,
+                                max_pending=None if is_test_bus else 4.5,
+                            )
 
         def _send_ec_arm_and_wait() -> bool:
             link.drain_rx(quick=True)
@@ -3538,8 +3576,32 @@ def fpke_establish_level8(
                 with contextlib.suppress(Exception):
                     link.request_uds(b"\x3e\x00", 0x7E, timeout=2.0, allow_pending=False)
 
+                did_0514_still_zero = False
+                if did_0514_known_zero:
+                    with contextlib.suppress(Exception):
+                        r0514_post = link.request_uds(b"\x22\x05\x14", 0x62, timeout=0.6, allow_pending=False)
+                        if len(r0514_post) >= 4 and r0514_post[3] == 0x00:
+                            did_0514_still_zero = True
+
                 armed = _send_ec_arm_and_wait()
                 if armed:
+                    break
+                if did_0514_still_zero and arm_attempt == 0:
+                    activated_in_4f = False
+                    with contextlib.suppress(Exception):
+                        link.send_frame(FPKE_ARM_ID, b"\x06\x00\x00\x00\x00\x00\x00\x00", extended=True)
+                        link.request_uds(b"\x10\x4f", 0x50, timeout=0.8, allow_pending=False)
+                        s4f = link.request_uds(b"\x27\x03", 0x67, timeout=1.2, allow_pending=False)
+                        if len(s4f) == 6:
+                            sv4f = int.from_bytes(s4f[2:6], "big")
+                            if sv4f != 0:
+                                kv4f = ((sv4f + 0xB80B) & 0xFFFFFFFF).to_bytes(4, "big")
+                                link.request_uds(b"\x27\x04" + kv4f, 0x67, timeout=1.5, max_pending=2.0)
+                        link.request_uds(bytes.fromhex("2e051401"), 0x6E, timeout=2.0, max_pending=2.5)
+                        r4f = link.request_uds(b"\x22\x05\x14", 0x62, timeout=0.6, allow_pending=False)
+                        activated_in_4f = len(r4f) >= 4 and r4f[3] == 0x01
+                    if activated_in_4f:
+                        armed = _send_ec_arm_and_wait()
                     break
         if not armed:
             raise RuntimeError(
@@ -3621,32 +3683,40 @@ def fpke_establish_level8(
             pn_lbl = getattr(link, "_last_ident_pn", "") or "17"
             sw_lbl = getattr(link, "_last_ident_sw", "") or ""
             unit = (tr("common.part_with_version", pn=pn_lbl, sw=sw_lbl) if sw_lbl else pn_lbl)
+            post_exc: BaseException
             if is_nrc33 and not sup.get("verified", True):
-                raise RuntimeError(
+                post_exc = RuntimeError(
                     tr(
                         "can.fpke.unverified_sw_level8_refused",
                         unit=unit,
                         prof_name=prof_name.upper(),
                     )
-                ) from exc
+                )
+                post_exc._level8_stream_attempted = True  # type: ignore[attr-defined]
+                raise post_exc from exc
             if post_err_raw is not None:
                 code_hex = post_err_raw[:2].hex(" ").upper()
-                raise RuntimeError(
+                post_exc = RuntimeError(
                     tr(
                         "can.fpke.instrument_cluster_unit_rejected_frame_stream",
                         unit=unit,
                         code_hex=code_hex,
                         post_raw=post_err_raw.hex(" ").upper(),
                     )
-                ) from exc
+                )
+                post_exc._level8_stream_attempted = True  # type: ignore[attr-defined]
+                raise post_exc from exc
             if is_nrc33:
-                raise RuntimeError(
+                post_exc = RuntimeError(
                     tr(
                         "can.fpke.memory_read_0x23_was_refused_cluster_unit",
                         unit=unit,
                         prof_name=prof_name.upper(),
                     )
-                ) from exc
+                )
+                post_exc._level8_stream_attempted = True  # type: ignore[attr-defined]
+                raise post_exc from exc
+            exc._level8_stream_attempted = True  # type: ignore[attr-defined]
             raise
     prof = _resolve_link_profile(link)
     reporter.can_log(
@@ -3670,6 +3740,297 @@ def fpke_establish_level8(
         "stream_elapsed_s": stream_elapsed,
         "cflash_first_16": cflash_control.hex(),
     }
+
+
+def _fpke_auth_fd11_level(
+    link: FpkeCanLink,
+    key_16b: bytes,
+    *,
+    level: int = 6,
+    challenge: bytes | None = None,
+) -> str:
+    """Authenticate `FD11` diagnostic level (`6` or `7`) in `10 60` using `key_16b`."""
+    if len(key_16b) != 16:
+        raise ValueError("FD11 key must contain exactly 16 bytes")
+    if level not in (6, 7):
+        raise ValueError(f"Unsupported FD11 level: {level}")
+    t16 = bytes(range(16))
+    t8 = bytes(range(0x10, 0x18))
+    ch = challenge
+    if ch is None:
+        with contextlib.suppress(Exception):
+            link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
+        link.request_uds(b"\x10\x60", 0x50, timeout=3.0)
+        req03 = b"\x2e\xfd\x11\x03" + t16 + t8 + bytes([level])
+        try:
+            ch = link.request_uds(req03, 0x6E, timeout=3.0)
+        except UdsNegativeResponse as exc:
+            if exc.sid != 0x2E or exc.nrc not in (0x22, 0x24, 0x33):
+                raise
+            with contextlib.suppress(Exception):
+                link.request_uds(b"\x2e\xfd\x11\x04" + bytes(32), 0x6E, timeout=1.5)
+            with contextlib.suppress(Exception):
+                link.request_uds(b"\x10\x01", 0x50, timeout=1.0)
+                link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
+                link.request_uds(b"\x10\x60", 0x50, timeout=2.5)
+            ch = link.request_uds(req03, 0x6E, timeout=3.0)
+    if len(ch) != 26 or ch[:3] != b"\x6e\xfd\x11":
+        raise RuntimeError(f"Unexpected FD11 challenge response: {ch.hex()}")
+    identifier = ch[11:26].hex()
+    proof = build_fd11_proof(ch, key_16b, t16=t16, t8=t8)
+    resp04 = link.request_uds(b"\x2e\xfd\x11\x04" + proof, 0x6E, timeout=3.0)
+    if resp04 != b"\x6e\xfd\x11":
+        raise RuntimeError(f"FD11 04 rejected: {resp04.hex()}")
+    if level == 6:
+        with contextlib.suppress(UdsNegativeResponse):
+            resp06 = link.request_uds(b"\x2e\xfd\x11\x06", 0x6E, timeout=3.0)
+            if len(resp06) == 39 and resp06[:3] == b"\x6e\xfd\x11":
+                crc_calc = struct.pack("<I", zlib.crc32(resp06[3:-4]) & 0xFFFFFFFF)
+                if crc_calc != resp06[-4:]:
+                    raise RuntimeError("FD11 06 response CRC-32 mismatch")
+    else:
+        with contextlib.suppress(UdsNegativeResponse):
+            resp01 = link.request_uds(b"\x2e\xfd\x11\x01", 0x6E, timeout=2.0)
+            if len(resp01) >= 4 and resp01[:3] == b"\x6e\xfd\x11" and resp01[3] != level:
+                raise RuntimeError(f"FD11 level verification mismatch: {resp01.hex()}")
+    return identifier
+
+
+def _extract_fpke_fd11_keys(
+    dflash_bytes: bytes | None,
+    cflash_bytes: bytes | dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Extract `(fd11_id, l7_key, l6_key)` from a 64 KiB FPK_E DataFlash image when `EEL 0x0063` is present."""
+    out: dict[str, Any] = {"fd11_id": "", "l7": None, "l6": None}
+    if not dflash_bytes or len(dflash_bytes) != FPKE_DFLASH_SIZE:
+        return out
+    with contextlib.suppress(Exception):
+        info = analyze_fpke_dflash(dflash_bytes, cflash_bytes if isinstance(cflash_bytes, bytes) else None)
+        out["fd11_id"] = str(info.get("fd11_identifier") or "").strip().lower()
+        for item in info.get("items", []):
+            if not isinstance(item, dict):
+                continue
+            kid = item.get("key_id")
+            raw_hex = "".join(str(item.get("hex") or "").split())
+            if len(raw_hex) != 32:
+                continue
+            raw_k = bytes.fromhex(raw_hex)
+            if raw_k in (b"\x00" * 16, b"\xff" * 16):
+                continue
+            if kid == "fd11_l7" and item.get("crc_valid", True):
+                out["l7"] = raw_k
+            elif kid == "fd11_l0_6" and item.get("crc_valid", True):
+                out["l6"] = raw_k
+    return out
+
+
+def _find_saved_fpke_fd11_keys(link: FpkeCanLink) -> list[tuple[str, int, bytes]]:
+    """Collect recent `(fd11_id_hex, level, key_16b)` entries from saved `fpke_report.json` / `fpke_write_report.json` sessions."""
+    bus_mod = str(getattr(getattr(getattr(link, "bus", None), "__class__", None), "__module__", "") or "")
+    link_mod = str(getattr(getattr(link, "__class__", None), "__module__", "") or "")
+    if bus_mod.startswith("test") or link_mod.startswith("test"):
+        return []
+    roots: list[Path] = []
+    seen_roots: set[Path] = set()
+    try:
+        from contitool.storage import runs_root
+
+        cand_roots = [
+            runs_root(),
+            Path.home() / "Documents" / "ContiTool" / "contitool_runs",
+            Path.cwd() / "contitool_runs",
+        ]
+    except Exception:
+        cand_roots = [Path.home() / "Documents" / "ContiTool" / "contitool_runs", Path.cwd() / "contitool_runs"]
+    for root in cand_roots:
+        with contextlib.suppress(OSError):
+            if root.is_dir():
+                res = root.resolve()
+                if res not in seen_roots:
+                    seen_roots.add(res)
+                    roots.append(res)
+    report_files: list[Path] = []
+    for root in roots:
+        for pat in ("**/fpke_report.json", "**/fpke_write_report.json"):
+            with contextlib.suppress(OSError):
+                report_files.extend(root.glob(pat))
+    report_files.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0.0, reverse=True)
+
+    found: list[tuple[str, int, bytes]] = []
+    seen_keys: set[tuple[int, bytes]] = set()
+    for rep_path in report_files[:48]:
+        with contextlib.suppress(Exception):
+            doc = json.loads(rep_path.read_text(encoding="utf-8"))
+            sec = doc.get("secrets") if isinstance(doc, dict) else None
+            if not isinstance(sec, dict):
+                continue
+            fid = "".join(str(sec.get("fd11_identifier") or "").split()).lower()
+            for item in sec.get("items", []):
+                if not isinstance(item, dict) or not item.get("crc_valid", True):
+                    continue
+                kid = item.get("key_id")
+                lvl = 7 if kid == "fd11_l7" else (6 if kid == "fd11_l0_6" else 0)
+                raw_hex = "".join(str(item.get("hex") or "").split())
+                if not lvl or len(raw_hex) != 32:
+                    continue
+                k16 = bytes.fromhex(raw_hex)
+                if k16 in (b"\x00" * 16, b"\xff" * 16) or (lvl, k16) in seen_keys:
+                    continue
+                seen_keys.add((lvl, k16))
+                found.append((fid, lvl, k16))
+    return found
+
+
+def fpke_try_fd11_recovery(
+    link: FpkeCanLink,
+    *,
+    fd11_bundle: dict[str, Any] | None = None,
+    needs_write: bool = True,
+    frame_delay: float = FPKE_DEFAULT_FRAME_DELAY,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, Any] | None:
+    """Fallback UDS `10 60 -> 2E FD11` recovery (`Supplier Level 7`) when `Level 8` stream initialization is unavailable."""
+    from contitool.core.kombi import KOMBI_VIRGIN_ROM_FD11_ID, KOMBI_VIRGIN_ROM_SL6_KEY, KOMBI_VIRGIN_ROM_SL7_KEY
+
+    t16 = bytes(range(16))
+    t8 = bytes(range(0x10, 0x18))
+    saved_entries = _find_saved_fpke_fd11_keys(link)
+    cand_fid = str((fd11_bundle or {}).get("fd11_id") or "").strip().lower()
+    cand_l7 = (fd11_bundle or {}).get("l7")
+    cand_l6 = (fd11_bundle or {}).get("l6")
+
+    levels_to_try = (7,) if needs_write else (7, 6)
+    reporter.info(tr("can.fpke.level8_unavailable_trying_fd11_lv7_recovery"))
+
+    for req_level in levels_to_try:
+        try:
+            with contextlib.suppress(Exception):
+                link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
+            link.request_uds(b"\x10\x60", 0x50, timeout=2.5)
+            req03 = b"\x2e\xfd\x11\x03" + t16 + t8 + bytes([req_level])
+            try:
+                ch = link.request_uds(req03, 0x6E, timeout=2.5)
+            except UdsNegativeResponse as exc03:
+                if exc03.sid == 0x2E and exc03.nrc in (0x22, 0x24, 0x33):
+                    with contextlib.suppress(Exception):
+                        link.request_uds(b"\x2e\xfd\x11\x04" + bytes(32), 0x6E, timeout=1.2)
+                        link.request_uds(b"\x10\x01", 0x50, timeout=0.8)
+                        link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
+                        link.request_uds(b"\x10\x60", 0x50, timeout=2.5)
+                    ch = link.request_uds(req03, 0x6E, timeout=2.5)
+                else:
+                    continue
+        except Exception:
+            continue
+        if len(ch) != 26 or ch[:3] != b"\x6e\xfd\x11":
+            continue
+        ch_8b = bytes(ch[3:11])
+        id_15b = bytes(ch[11:26])
+        if ch_8b in (b"\xff" * 8, b"\x00" * 8) and id_15b == b"\xff" * 15:
+            continue
+        live_fid = id_15b.hex().lower()
+
+        ordered_keys: list[bytes] = []
+
+        def _add_key(k: Any) -> None:
+            if isinstance(k, bytes) and len(k) == 16 and k not in ordered_keys:
+                ordered_keys.append(k)
+
+        cand_lvl_key = cand_l7 if req_level == 7 else cand_l6
+        virgin_rom_key = KOMBI_VIRGIN_ROM_SL7_KEY if req_level == 7 else KOMBI_VIRGIN_ROM_SL6_KEY
+        if id_15b == KOMBI_VIRGIN_ROM_FD11_ID:
+            _add_key(virgin_rom_key)
+        if cand_fid and live_fid == cand_fid:
+            _add_key(cand_lvl_key)
+        for s_fid, s_lvl, s_key in saved_entries:
+            if s_lvl == req_level and s_fid and s_fid == live_fid:
+                _add_key(s_key)
+        if id_15b == b"\xff" * 15:
+            _add_key(b"\xff" * 16)
+        elif id_15b == b"\x00" * 15:
+            _add_key(b"\x00" * 16)
+
+        _add_key(cand_lvl_key)
+        for _s_fid, s_lvl, s_key in saved_entries:
+            if s_lvl == req_level and len(ordered_keys) < 2:
+                _add_key(s_key)
+        if id_15b in (b"\xff" * 15, b"\x00" * 15, KOMBI_VIRGIN_ROM_FD11_ID) or not ordered_keys:
+            _add_key(virgin_rom_key)
+            _add_key(b"\xff" * 16)
+            _add_key(b"\x00" * 16)
+        ordered_keys = ordered_keys[:3]
+
+        for idx_k, key_16b in enumerate(ordered_keys):
+            cur_ch: bytes | None = ch if idx_k == 0 else None
+            try:
+                ident_hex = _fpke_auth_fd11_level(link, key_16b, level=req_level, challenge=cur_ch)
+            except Exception:
+                continue
+
+            try:
+                cflash_16 = fpke_read_memory_0x23(link, FPKE_CFLASH_ADDR, 16, timeout=2.0)
+                if cflash_16[:4] != FPKE_CFLASH_CONTROL_PREFIX:
+                    continue
+            except Exception:
+                continue
+
+            prof = _refine_link_profile_from_stack(link, force=True)
+            can_write_0x3d = False
+            src_param = int(prof["source_param"])
+            try:
+                orig_p = fpke_read_memory_0x23(link, src_param, 4, timeout=1.5)
+                fpke_write_memory_0x3d(link, src_param, orig_p, timeout=2.0)
+                can_write_0x3d = True
+            except Exception:
+                can_write_0x3d = False
+
+            if not can_write_0x3d and needs_write and link.gateway_burst is None:
+                with contextlib.suppress(Exception):
+                    link.request_uds(bytes.fromhex("2e051401"), 0x6E, timeout=2.0, max_pending=2.5)
+                    link.drain_rx(quick=True)
+                    for arm_i, arm_p in enumerate(FPKE_ARM_FRAMES):
+                        link.send_frame(FPKE_ARM_ID, arm_p, extended=True)
+                        if arm_i + 1 < len(FPKE_ARM_FRAMES):
+                            time.sleep(0.1)
+                    msg_ee = link.receive_frame(FPKE_ARM_RESPONSE_ID, extended=True, timeout=1.2)
+                    if bytes(msg_ee.data)[:2] == b"\x14\x02":
+                        burst = fpke_level8_frames(str(prof["name"]))
+                        with link.paused_keepalive():
+                            for arb_b, raw_b in burst:
+                                link.send_frame(arb_b, raw_b, extended=True)
+                                if frame_delay > 0:
+                                    time.sleep(frame_delay)
+                        time.sleep(0.5)
+                        fpke_verify_level8_control(link)
+                        orig_p2 = fpke_read_memory_0x23(link, src_param, 4, timeout=1.5)
+                        fpke_write_memory_0x3d(link, src_param, orig_p2, timeout=2.0)
+                        can_write_0x3d = True
+
+            if needs_write and not can_write_0x3d:
+                continue
+
+            if can_write_0x3d:
+                with contextlib.suppress(Exception):
+                    fpke_write_memory_0x3d(link, int(prof["level_address"]), b"\x08", timeout=1.5)
+
+            link.level8_active = True
+            link._fpke_fd11_recovery = (req_level, key_16b)
+            reporter.info(
+                tr(
+                    "can.fpke.fd11_lv7_recovery_established",
+                    level=req_level,
+                    identifier=ident_hex.upper(),
+                )
+            )
+            return {
+                "sw_profile": prof["name"],
+                "method": f"fd11_sl{req_level}_recovery",
+                "vendor_level": req_level,
+                "fd11_identifier": ident_hex,
+                "can_write_0x3d": can_write_0x3d,
+                "cflash_first_16": cflash_16.hex(),
+            }
+    return None
 
 
 def fpke_authenticate_fd11(
@@ -4321,16 +4682,18 @@ def _ensure_session_with_profile_fallback(
     *,
     frame_delay: float = FPKE_DEFAULT_FRAME_DELAY,
     wake_seconds: float = 4.0,
+    allow_fd11_recovery: bool = False,
+    fd11_bundle: dict[str, Any] | None = None,
+    needs_write: bool = True,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
-    """Establish diagnostic memory access, automatically iterating SW profiles when live DID F189 is blank/unrecognized."""
+    """Establish diagnostic memory access, iterating SW profiles after stream rejection and falling back to FD11 recovery when requested."""
     if (
         getattr(link, "sw_profile", None) is None
         and getattr(link, "_explicit_sw_profile", None) is None
         and getattr(link, "_fallback_sw_profile", None) is None
         and link.gateway_burst is None
     ):
-        # Pick a sensible initial candidate before live DID probing rather than always defaulting to Audi 83A.
         link.sw_profile = _fallback_profile_candidate_order(link)[0]
     try:
         return fpke_ensure_level8(
@@ -4339,50 +4702,78 @@ def _ensure_session_with_profile_fallback(
             wake_seconds=wake_seconds,
             reporter=reporter,
         )
-    except RuntimeError as first_err:
-        live_sw = getattr(link, "_last_ident_sw", "")
+    except (RuntimeError, TimeoutError) as first_err:
+        live_sw = _clean_fpke_did_token(getattr(link, "_last_ident_sw", ""))
+        live_pn = _clean_fpke_did_token(getattr(link, "_last_ident_pn", ""))
         sw_identified = bool(live_sw) and fpke_try_detect_sw_profile(f189=live_sw) is not None
+        stream_attempted = bool(getattr(first_err, "_level8_stream_attempted", False))
+        last_err: BaseException = first_err
         if (
-            getattr(link, "_explicit_sw_profile", None) is not None
-            or sw_identified
-            or link.gateway_burst is not None
+            isinstance(first_err, RuntimeError)
+            and stream_attempted
+            and getattr(link, "_explicit_sw_profile", None) is None
+            and not sw_identified
+            and link.gateway_burst is None
         ):
-            raise
-        cur_tried = str(getattr(link, "sw_profile", "") or _resolve_link_profile(link)["name"])
-        tried: set[str] = {cur_tried}
-        seen_sha: set[str] = set()
-        if cur_tried in FPKE_PROFILES:
-            seen_sha.add(str(FPKE_PROFILES[cur_tried]["template_sha256"]))
-        last_err: Exception = first_err
-        for cand_name in _fallback_profile_candidate_order(link):
-            cand_prof = FPKE_PROFILES[cand_name]
-            reporter.check_cancelled()
-            sha = str(cand_prof["template_sha256"])
-            if cand_name in tried or sha in seen_sha:
-                continue
-            tried.add(cand_name)
-            seen_sha.add(sha)
-            reporter.info(
-                tr("can.fpke.missing_f189_identification_trying_sw_profile_cand", cand_name=cand_name)
-            )
-            link._explicit_sw_profile = cand_name
-            link.sw_profile = cand_name
-            retry_wake = max(3.5, wake_seconds) if wake_seconds > 0 else 0.0
-            try:
-                info = fpke_ensure_level8(
-                    link,
-                    frame_delay=frame_delay,
-                    wake_seconds=retry_wake,
-                    reporter=reporter,
+            cur_tried = str(getattr(link, "sw_profile", "") or _resolve_link_profile(link)["name"])
+            tried: set[str] = {cur_tried}
+            seen_sha: set[str] = set()
+            if cur_tried in FPKE_PROFILES:
+                seen_sha.add(str(FPKE_PROFILES[cur_tried]["template_sha256"]))
+            for cand_name in _fallback_profile_candidate_order(link):
+                cand_prof = FPKE_PROFILES[cand_name]
+                reporter.check_cancelled()
+                sha = str(cand_prof["template_sha256"])
+                if cand_name in tried or sha in seen_sha:
+                    continue
+                tried.add(cand_name)
+                seen_sha.add(sha)
+                reporter.info(
+                    tr("can.fpke.missing_f189_identification_trying_sw_profile_cand", cand_name=cand_name)
                 )
-                link._explicit_sw_profile = None
-                _refine_link_profile_from_stack(link, force=True)
-                return info
-            except RuntimeError as exc:
-                last_err = exc
-                continue
-        link._explicit_sw_profile = None
-        raise last_err from first_err
+                link._explicit_sw_profile = cand_name
+                link.sw_profile = cand_name
+                retry_wake = max(3.5, wake_seconds) if wake_seconds > 0 else 0.0
+                try:
+                    info = fpke_ensure_level8(
+                        link,
+                        frame_delay=frame_delay,
+                        wake_seconds=retry_wake,
+                        reporter=reporter,
+                    )
+                    link._explicit_sw_profile = None
+                    _refine_link_profile_from_stack(link, force=True)
+                    return info
+                except RuntimeError as exc:
+                    last_err = exc
+                    if not getattr(exc, "_level8_stream_attempted", False):
+                        break
+                    continue
+            link._explicit_sw_profile = None
+
+        sup_now = fpke_support_info(f189=live_sw, f187=live_pn)
+        should_try_fd11 = (
+            not sup_now.get("non_continental")
+            and (
+                allow_fd11_recovery
+                or fd11_bundle is not None
+                or bool(getattr(link, "_eel_nvm_busy", False))
+                or (not live_sw and bool(getattr(link, "_ident_probed", False)))
+            )
+        )
+        if should_try_fd11:
+            fd11_info = fpke_try_fd11_recovery(
+                link,
+                fd11_bundle=fd11_bundle,
+                needs_write=needs_write,
+                frame_delay=frame_delay,
+                reporter=reporter,
+            )
+            if fd11_info is not None:
+                return fd11_info
+        if last_err is not first_err:
+            raise last_err from first_err
+        raise
 
 
 def can_fpke_full_read(
@@ -4475,6 +4866,7 @@ def can_fpke_full_read(
                 link,
                 frame_delay=frame_delay,
                 wake_seconds=eff_wake,
+                needs_write=False,
                 reporter=reporter,
             )
             if not ident:
@@ -4536,7 +4928,7 @@ def can_fpke_full_read(
                     )
                     reporter.info(tr("can.fpke.mcu_configuration_read_idcode_verified"))
                 except Exception as extra_exc:
-                    if sup["verified"]:
+                    if sup["verified"] and exploit_info.get("can_write_0x3d", True):
                         raise
                     idauth_info = {"accepted": False, "skipped": True, "error": str(extra_exc)}
                     reporter.warning(
@@ -7020,7 +7412,8 @@ def _build_faci_block_jobs(
             # Top 2 KiB (0xF800..0xFFFF, above the 992-block FDL host ceiling) is reserved for ICU-S2 SHE on ICUSD
             # units: CPU reads return 0xFF while FACI 0x71 sets BCST/protection bits, so never schedule erase/program.
             continue
-        if subset_match:
+        is_full_pool_vb_header = only_offsets is None and blk_off < pool_end and (blk_off % vb_size) == 0 and live_m16 != 0
+        if subset_match and not is_full_pool_vb_header:
             do_erase = False
             prog_mask = tgt_m16 & ~live_m16
         else:
@@ -7300,8 +7693,6 @@ def _is_live_eel_pool_degraded(
     hw_checked_vbs: set[int] | None = None,
 ) -> bool:
     """Return True if the live DataFlash EEL pool has collided/corrupted virtual blocks or lost active records vs `ref_df`."""
-    pool_end = lay["base"] + lay["n_vb"] * lay["vb"]
-    has_raw = raw_live_df is not None and len(raw_live_df) >= pool_end
     live_blocks, live_latest = eel_parse_pool(lay, live_df, live_mask)
     if not any(b["state"] == "active" for b in live_blocks):
         return True
@@ -7321,18 +7712,10 @@ def _is_live_eel_pool_degraded(
             nxt_top = int(blk.get("next_top", vb_base + lay["vb"] - 8))
             if sep > (nxt_top - vb_base) + 4:
                 return True
-            # On raw CPU reads with floating-gate noise, `normalize_fpke_dflash_for_faci` (`strict_packed=True`) stops
-            # right before any torn, uncommitted, overlapping, or bad-FEE-header DRP and zeroes its synthetic mask.
-            # Seeing `EEL_MARK` (`0x55555555`) at `vb_base + sep` in `raw_live_df` exposes that hidden DRP immediately.
-            if (
-                has_raw
-                and raw_live_df is not None
-                and vb_base + sep + 0x10 <= vb_base + lay["vb"] - 4
-                and struct.unpack_from("<I", raw_live_df, vb_base + sep)[0] == EEL_MARK
-            ):
-                return True
             # Once hardware Blank-Check has scanned this VB, the supposed free gap `[vb_base + sep .. nxt_top + 4)`
             # must be 100% blank (`BCST == 0`); any hardware-programmed word in it indicates a torn/collided write.
+            # Never check raw CPU bytes before Blank-Check: erased RV40F floating-gate residue frequently reads as
+            # ghost `0x55555555` (`EEL_MARK`) words from the previous EEL ring cycle.
             if (
                 hw_checked_vbs is not None
                 and v_idx in hw_checked_vbs
@@ -7436,8 +7819,11 @@ def fpke_trigger_swresa_reset(
             with contextlib.suppress(Exception):
                 resp = link.request_uds(struct.pack(">BH", 0x22, did), 0x62, timeout=1.2, max_pending=1.5)
                 raw_v = resp[3:]
-                val = raw_v.hex().upper() if is_hex else raw_v.decode("latin1", errors="replace").strip("\x00 ")
-                live_ident.append({"did": f"{did:04X}", "label_ru": ru_l, "label_en": en_l, "value": val})
+                if not is_hex and is_uninitialized_ascii_did_bytes(raw_v, did=did):
+                    continue
+                val = raw_v.hex().upper() if is_hex else _decode_clean_ascii_did(raw_v, did=did)
+                if val:
+                    live_ident.append({"did": f"{did:04X}", "label_ru": ru_l, "label_en": en_l, "value": val})
     reporter.info(
         tr("can.fpke.hardware_cluster_reset_swresa_completed_updated")
     )
@@ -7446,6 +7832,44 @@ def fpke_trigger_swresa_reset(
         "payload_sha256": hashlib.sha256(rst_payload).hexdigest(),
         "ident_after": live_ident,
     }
+
+
+def _refresh_rotated_eel_vbs(
+    link: FpkeCanLink,
+    lay: dict[str, Any],
+    est_mask: bytes | bytearray,
+    clean_df: bytes | bytearray,
+    hw_mask: bytearray,
+    *,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> tuple[bytes, bytearray]:
+    """Re-read CPU bytes + `BCST` (`cpu_dflash=None`) for any EEL VB where background `R_EEL_Handler` rotated or wrote words between `dflash_before_raw` and `hw_mask`."""
+    vb_sz = int(lay["vb"])
+    n_vb = int(lay["n_vb"])
+    base = int(lay["base"])
+    clean_mut = bytearray(clean_df)
+    mask_mut = bytearray(hw_mask)
+    for v_idx in range(n_vb):
+        vb_off = base + v_idx * vb_sz
+        hdr_changed = any(
+            bool(any(est_mask[vb_off + rel : vb_off + rel + 4])) != bool(any(mask_mut[vb_off + rel : vb_off + rel + 4]))
+            for rel in (0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, vb_sz - 4)
+        )
+        body_gained_prog = not hdr_changed and any(
+            any(mask_mut[pos : pos + 4]) and not any(est_mask[pos : pos + 4])
+            for pos in range(vb_off + 0x18, vb_off + vb_sz - 4, 4)
+        )
+        if hdr_changed or body_gained_prog:
+            fresh_slice, fresh_mask = fpke_read_dflash_blank_checked(
+                link,
+                offset=vb_off,
+                length=vb_sz,
+                cpu_dflash=None,
+                reporter=reporter,
+            )
+            clean_mut[vb_off : vb_off + vb_sz] = fresh_slice
+            mask_mut[vb_off : vb_off + vb_sz] = fresh_mask
+    return bytes(clean_mut), mask_mut
 
 
 def can_fpke_write_dflash(
@@ -7502,6 +7926,7 @@ def can_fpke_write_dflash(
         else (bytes(base_dflash) if base_dflash is not None else None)
     )
     inferred_sw = fpke_infer_backup_sw_profile(cand_bytes, path=cand_path, cflash_bytes=cflash_bytes)
+    cand_fd11_bundle = _extract_fpke_fd11_keys(cand_bytes, cflash_bytes)
 
     out_dir = session_dir or default_session_dir(None, "fpke_write")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -7532,12 +7957,15 @@ def can_fpke_write_dflash(
         eff_wake = min(wake_seconds, 2.0) if bridged else wake_seconds
         idauth_unlocked = False
         try:
-            # Step 1: Level 8 access
+            # Step 1: Level 8 access (with automatic FD11 Supplier Level 7 recovery fallback)
             reporter.step(1, total_steps, tr("can.fpke.checking_level_8_can_access"))
             access_info = _ensure_session_with_profile_fallback(
                 link,
                 frame_delay=frame_delay,
                 wake_seconds=eff_wake,
+                allow_fd11_recovery=True,
+                fd11_bundle=cand_fd11_bundle,
+                needs_write=True,
                 reporter=reporter,
             )
             _check_fpke_link_support(link, reporter=reporter)
@@ -7701,7 +8129,7 @@ def can_fpke_write_dflash(
                     head_noop = max(active_noop, key=lambda b: (b["ec"] or 0, (b["vb"] - rs_noop) % n_vb))["vb"]
                     h_off = lay["base"] + head_noop * vb_sz
                     bc_h, mask_h = fpke_read_dflash_blank_checked(
-                        link, offset=h_off, length=vb_sz, cpu_dflash=dflash_before_raw, reporter=reporter
+                        link, offset=h_off, length=vb_sz, cpu_dflash=None, reporter=reporter
                     )
                     chk_df_mut = bytearray(live_est_df)
                     chk_mask_mut = bytearray(live_est_mask)
@@ -7738,6 +8166,14 @@ def can_fpke_write_dflash(
                         offset=0,
                         length=FPKE_DFLASH_SIZE,
                         cpu_dflash=dflash_before_raw,
+                        reporter=reporter,
+                    )
+                    live_clean_df, live_mask = _refresh_rotated_eel_vbs(
+                        link,
+                        lay,
+                        live_est_mask,
+                        live_clean_df,
+                        live_mask,
                         reporter=reporter,
                     )
                     have_full_hw_mask = True
@@ -7784,7 +8220,7 @@ def can_fpke_write_dflash(
                                 link,
                                 offset=vb_off,
                                 length=vb_sz,
-                                cpu_dflash=dflash_before_raw,
+                                cpu_dflash=None,
                                 reporter=reporter,
                             )
                             live_clean_mut[vb_off : vb_off + vb_sz] = bc_slice
@@ -7805,6 +8241,16 @@ def can_fpke_write_dflash(
                             )
                             live_clean_mut[lay["base"] : pool_end] = full_bc_df
                             live_mask_mut[lay["base"] : pool_end] = full_bc_mask
+                            refreshed_df, refreshed_mask = _refresh_rotated_eel_vbs(
+                                link,
+                                lay,
+                                live_est_mask,
+                                bytes(live_clean_mut),
+                                live_mask_mut,
+                                reporter=reporter,
+                            )
+                            live_clean_mut[:] = refreshed_df
+                            live_mask_mut[:] = refreshed_mask
                             hw_scanned_vbs = set(range(n_vb))
                             scanned_eel_offsets = set(range(lay["base"], pool_end, 64))
                             blocks_live, _ = eel_parse_pool(lay, bytes(live_clean_mut), live_mask_mut)
@@ -7815,7 +8261,7 @@ def can_fpke_write_dflash(
                                 link,
                                 offset=t_off,
                                 length=128,
-                                cpu_dflash=dflash_before_raw,
+                                cpu_dflash=None,
                                 reporter=reporter,
                             )
                             live_clean_mut[t_off : t_off + 128] = bc_slice
@@ -7865,7 +8311,7 @@ def can_fpke_write_dflash(
                                     link,
                                     offset=vb_off,
                                     length=vb_sz,
-                                    cpu_dflash=dflash_before_raw,
+                                    cpu_dflash=None,
                                     reporter=reporter,
                                 )
                                 live_clean_mut[vb_off : vb_off + vb_sz] = bc_slice
@@ -7946,9 +8392,29 @@ def can_fpke_write_dflash(
                         cpu_dflash=dflash_before_raw,
                         reporter=reporter,
                     )
+                    live_clean_df, live_mask = _refresh_rotated_eel_vbs(
+                        link,
+                        lay,
+                        est_mask,
+                        live_clean_df,
+                        live_mask,
+                        reporter=reporter,
+                    )
                     have_full_hw_mask = True
                     dflash_before = live_clean_df
                     atomic_write(before_path, dflash_before)
+                # `.bin` backups do not encode RV40F BCST for `0xFFFFFFFF` words in the static non-EEL tail
+                # (`0xE000..0xF7FF`, e.g. `.BOLO_SHARED` `0xED80..0xEDBF`). Preserve factory-programmed (`BCST == 1`)
+                # `0xFFFFFFFF` words whenever target also wants `0xFFFFFFFF` so untouched tail blocks are never erased
+                # to floating-gate noise.
+                for pos in range(pool_end, FPKE_DFLASH_ICUS_OFFSET, 4):
+                    if (
+                        target_clean_df[pos : pos + 4] == b"\xff\xff\xff\xff"
+                        and not any(target_mask[pos : pos + 4])
+                        and any(live_mask[pos : pos + 4])
+                        and live_clean_df[pos : pos + 4] == b"\xff\xff\xff\xff"
+                    ):
+                        target_mask[pos : pos + 4] = b"\xff\xff\xff\xff"
                 block_jobs = _build_faci_block_jobs(
                     live_clean_df,
                     live_mask,
@@ -8019,6 +8485,29 @@ def can_fpke_write_dflash(
                     exp_64 = bytes(j["data"])
                     got_m16 = sum((1 << w) for w in range(16) if any(rb_mask[rel_bo + w * 4 : rel_bo + w * 4 + 4]))
                     exp_m16 = int(j["target_mask16"])
+                    if (got_64 != exp_64 or got_m16 != exp_m16) and not bool(j.get("do_erase")):
+                        heal_job = {
+                            "blk_off": bo,
+                            "do_erase": True,
+                            "prog_mask": exp_m16,
+                            "target_mask16": exp_m16,
+                            "data": exp_64,
+                        }
+                        with reporter.uninterruptible():
+                            heal_stats = fpke_write_dflash_blocks_in_session(link, [heal_job], reporter=reporter)
+                        write_stats["blocks_erased"] = int(write_stats.get("blocks_erased", 0)) + int(
+                            heal_stats.get("blocks_erased", 0)
+                        )
+                        rb_slice, rb_mask = fpke_read_dflash_blank_checked(
+                            link,
+                            offset=page_off,
+                            length=128,
+                            cpu_dflash=None,
+                            reporter=reporter,
+                        )
+                        verified_page_masks[page_off] = bytes(rb_mask)
+                        got_64 = rb_slice[rel_bo : rel_bo + 64]
+                        got_m16 = sum((1 << w) for w in range(16) if any(rb_mask[rel_bo + w * 4 : rel_bo + w * 4 + 4]))
                     if got_64 != exp_64 or got_m16 != exp_m16:
                         raise RuntimeError(
                             tr(

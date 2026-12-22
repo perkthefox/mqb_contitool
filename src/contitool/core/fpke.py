@@ -1384,6 +1384,46 @@ def is_fpke_ident(ident: list[dict[str, str]] | dict[str, Any] | None) -> bool:
     return False
 
 
+_ASCII_ECU_IDENT_DIDS: frozenset[int] = frozenset(
+    {0xF187, 0xF191, 0xF189, 0xF1A3, 0xF197, 0xF190, 0xF18C, 0xF17C, 0xF19E, 0xF1A2}
+)
+
+
+def is_uninitialized_ascii_did_bytes(raw: bytes, *, did: int = 0) -> bool:
+    """Return True when an ASCII identification DID reply is empty, wiped (`0x00`/`0xFF`), or a `50 03` UDS timing echo (`32 00 C8 …`)."""
+    if not raw:
+        return True
+    if raw in (b"\x00" * len(raw), b"\xff" * len(raw)):
+        return True
+    if did == 0xF190 and raw == b"-" * len(raw):
+        return True
+    # Corrupted/uninitialized NvM blocks on Continental RH850/V850 clusters leave the prior `50 03 00 32 00 C8`
+    # UDS TX buffer bytes (`32 00 C8 00 ...`) in `62 F1 xx` responses.
+    if len(raw) >= 3 and raw[:3] == b"\x32\x00\xc8":
+        return True
+    trimmed = raw.rstrip(b"\x00\xff ")
+    if not trimmed or b"\x00" in trimmed:
+        return True
+    if did in _ASCII_ECU_IDENT_DIDS and not all(0x20 <= b <= 0x7E for b in trimmed):
+        return True
+    return False
+
+
+def sanitize_fpke_did_token(raw: str | None) -> str:
+    """Normalize an FPK_E part/SW DID string, rejecting control bytes, all-zero/FF hex, and `3200C8…` UDS buffer echoes."""
+    s = str(raw or "")
+    if not s or any(ord(ch) < 0x20 or ord(ch) > 0x7E for ch in s):
+        return ""
+    token = "".join(s.split()).upper()
+    if not token or token == "17" or not any(ch.isalnum() for ch in token):
+        return ""
+    if set(token) <= {"0"} or (len(token) >= 4 and set(token) <= {"F"}):
+        return ""
+    if len(token) >= 6 and token.startswith("3200C8") and all(ch in "0123456789ABCDEF" for ch in token):
+        return ""
+    return token
+
+
 def fpke_support_info(
     ident: list[dict[str, str]] | dict[str, Any] | None = None,
     *,
@@ -1408,10 +1448,13 @@ def fpke_support_info(
             "F17C": str(ident.get("fazit") or ident.get("F17C") or "").strip(),
         }
 
-    pn = (f187 if f187 is not None else (vals.get("F187") or vals.get("F191") or (f191 or ""))).strip()
-    sw = (f189 if f189 is not None else vals.get("F189", "")).strip()
+    pn_raw = (f187 if f187 is not None else (vals.get("F187") or vals.get("F191") or (f191 or ""))).strip()
+    sw_raw = (f189 if f189 is not None else vals.get("F189", "")).strip()
+    pn = pn_raw if sanitize_fpke_did_token(pn_raw) else ""
+    sw = sw_raw if sanitize_fpke_did_token(sw_raw) else ""
     sys_name = (f197 if f197 is not None else vals.get("F197", "")).strip().upper()
-    odx = (f19e if f19e is not None else vals.get("F19E", "")).strip().upper()
+    odx_raw = (f19e if f19e is not None else vals.get("F19E", "")).strip()
+    odx = odx_raw.upper() if sanitize_fpke_did_token(odx_raw) else ""
     fazit = (f17c if f17c is not None else vals.get("F17C", "")).strip().upper()
 
     non_conti = fpke_is_non_continental(ident, f197=f197, f19e=f19e, f17c=f17c)

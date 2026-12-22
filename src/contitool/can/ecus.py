@@ -481,6 +481,7 @@ def _read_ident_dids(
         LINK_ERRORS,
         _recover_cluster_dcm_after_ondemand_did,
     )
+    from contitool.core.fpke import _ASCII_ECU_IDENT_DIDS, is_uninitialized_ascii_did_bytes
 
     is_cluster_uds = getattr(link, "UDS_TX_ID", None) == 0x714
     bus_mod = str(getattr(getattr(getattr(link, "bus", None), "__class__", None), "__module__", "") or "")
@@ -509,7 +510,7 @@ def _read_ident_dids(
                 ):
                     cluster_eel_wedged = True
             continue
-        if did == 0xF190 and raw in (b"", b"\x00" * len(raw), b"\xff" * len(raw), b"-" * len(raw)):
+        if did in _ASCII_ECU_IDENT_DIDS and is_uninitialized_ascii_did_bytes(raw, did=did):
             continue
         text = raw.rstrip(b"\x00 ").decode("latin-1")
         value = text.strip() if text and all(32 <= ord(ch) < 127 for ch in text) else raw.hex().upper()

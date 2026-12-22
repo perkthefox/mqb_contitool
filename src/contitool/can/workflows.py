@@ -119,7 +119,12 @@ from contitool.core.elv import (
     elv_detect_profile,
     is_elv_ident,
 )
-from contitool.core.fpke import fpke_support_info, is_fpke_ident
+from contitool.core.fpke import (
+    _ASCII_ECU_IDENT_DIDS,
+    fpke_support_info,
+    is_fpke_ident,
+    is_uninitialized_ascii_did_bytes,
+)
 from contitool.core.frf import FrfImage, frf_ident_problems, frf_signature_problem
 from contitool.core.hw_extra import (
     OPBT_EXTRA_AREA_OFFSET,
@@ -1686,7 +1691,7 @@ def can_identify(
                     ):
                         fpke_eel_wedged = True
                 continue  # this ECU variant does not support the identifier
-            if did == 0xF190 and raw in (b"", b"\x00" * len(raw), b"\xff" * len(raw), b"-" * len(raw)):
+            if did in _ASCII_ECU_IDENT_DIDS and is_uninitialized_ascii_did_bytes(raw, did=did):
                 continue
             text = raw.rstrip(b"\x00 ").decode("latin-1")
             value = text.strip() if text and all(32 <= ord(ch) < 127 for ch in text) else raw.hex().upper()

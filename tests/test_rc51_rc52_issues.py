@@ -557,3 +557,291 @@ def test_review_dpdu_open_session_30s_idle_reprime_runs_outside_sessions_lock_an
     finally:
         dpdu.close_session()
 
+
+def test_issue_427_rotating_eel_pool_and_fg_noise_preserve_smart_write_and_tail_bcst(tmp_path: Path) -> None:
+    """Issue #427 (`17A920790 SW 0620`):
+    1. Ghost `0x55555555` floating-gate residue in erased active-VB gaps + live background `R_EEL_Handler` rotation
+       between Step 2 CPU read and Step 3 Blank-Check must keep `can_fpke_write_dflash` in `smart_eel_append`
+       with zero erases instead of overwriting rotated VBs.
+    2. Full backup restore (`full_rewrite=True`) across a mid-Step-3 VB rotation refreshes rotated VBs coherently,
+       erases modified VB headers (`0x2800`), and preserves factory-programmed `BCST=1` `0xFFFFFFFF` tail words
+       in `0xE000..0xF7FF` (zero unnecessary tail erases).
+    """
+    import struct
+
+    from contitool.can.fpke import FPKE_DFLASH_ADDR, FPKE_DFLASH_ICUS_OFFSET, can_fpke_write_dflash, close_active_fpke_link
+    from contitool.core.fpke import (
+        EEL_83A_IDS,
+        EEL_MARK,
+        analyze_fpke_dflash,
+        apply_fpke_dflash_edits,
+        eel_append_records,
+        eel_cs24,
+        eel_faci_word_mask,
+        eel_parse_pool,
+        fpke_eel_layout,
+    )
+    from test_fpke import FakeFpkeBus, _put_eel_record, build_synthetic_fpke_dflash
+
+    base_mut = bytearray(build_synthetic_fpke_dflash())
+    r45 = bytearray(b"\xff" * EEL_83A_IDS[0x45])
+    r45[:2] = struct.pack("<H", len(r45))
+    r45[2:6] = b"0620"
+    r45[37:48] = b"17A920790  "
+    _put_eel_record(base_mut, 3, 0, 0x7F0, 0x45, bytes(r45), active=True)
+    # Set uniform EC=0x14D across active VBs 1..3 and prepared VB 4..5
+    for v_act, prev_sep in ((1, 0x7FC), (2, 1 * 0x800 + 0x48), (3, 2 * 0x800 + 0x48)):
+        struct.pack_into("<2I", base_mut, v_act * 0x800 + 0x10, eel_cs24(0x14D), eel_cs24(prev_sep))
+    for v_prep in (4, 5):
+        vb_off = v_prep * 0x800
+        base_mut[vb_off : vb_off + 0x800] = b"\xff" * 0x800
+        struct.pack_into("<I", base_mut, vb_off + 0x04, EEL_MARK)
+        struct.pack_into("<I", base_mut, vb_off + 0x10, eel_cs24(0x14D))
+    base_clean = bytes(base_mut)
+    lay = fpke_eel_layout(None, base_clean)
+    base_mask = bytearray(eel_faci_word_mask(lay, base_clean))
+    # Factory-programmed `0xFFFFFFFF` (`BCST == 1`) across `0xE000..0xF7FF`
+    for pos in range(0xE000, FPKE_DFLASH_ICUS_OFFSET, 4):
+        base_mask[pos : pos + 4] = b"\xff\xff\xff\xff"
+
+    edited_df = apply_fpke_dflash_edits(base_clean, odometer_km=50_000)
+
+    class _RotatingEelFpkeBus(FakeFpkeBus):
+        def __init__(self) -> None:
+            super().__init__(sw_profile="0640")
+            self.ram.pop(int(self.prof["saved_return"]), None)
+            self.prof["saved_return"] = 0xFEDC83A4
+            self.ram[0xFEDC83A4] = int(self.prof["caller_return"]).to_bytes(4, "little")
+            self.vendor_level = 8
+            self.ident_map[0xF187] = b"17A920790  "
+            self.ident_map[0xF189] = b"0620"
+            # Inject ghost 0x55555555 floating-gate residue right at `vb_base + sep` in erased cells (`BCST == 0`)
+            blks_init, _ = eel_parse_pool(lay, base_clean, base_mask)
+            noisy = bytearray(base_clean)
+            for blk in blks_init:
+                if blk["state"] == "active":
+                    sep_off = blk["vb"] * 0x800 + int(blk["separator"])
+                    struct.pack_into("<4I", noisy, sep_off, EEL_MARK, EEL_MARK, EEL_MARK, 0x4D006404)
+            self.dflash = bytes(noisy)
+            self.faci_mask = bytearray(base_mask)
+            self.rotated = False
+
+        def _rotate_once_after_full_cpu_read(self) -> None:
+            if self.rotated:
+                return
+            self.rotated = True
+            # Background R_EEL_Handler appends a large batch forcing rotation into VB 4 and prepares VB 0 with EC=0x14E!
+            r64_bg = bytearray(b"\x11" * EEL_83A_IDS[0x64])
+            r64_bg[:2] = struct.pack("<H", len(r64_bg))
+            clean_now = bytearray(self.dflash)
+            for p in range(0, 65536, 4):
+                if not any(self.faci_mask[p : p + 4]):
+                    clean_now[p : p + 4] = b"\xff\xff\xff\xff"
+            rot_df = bytearray(eel_append_records(bytes(clean_now), {0x64: bytes(r64_bg)}))
+            # Force VB 4 activation as well by filling VB 3 -> VB 4 via eel_append_records
+            for _ in range(14):
+                rot_df = bytearray(eel_append_records(bytes(rot_df), {0x64: bytes(r64_bg)}))
+            # Also prepare VB 0 with incremented EC=0x14E (simulating R_EEL erasing/preparing an older VB)
+            rot_df[0:0x800] = b"\xff" * 0x800
+            struct.pack_into("<I", rot_df, 0x04, EEL_MARK)
+            struct.pack_into("<I", rot_df, 0x10, eel_cs24(0x14E))
+            new_m = eel_faci_word_mask(lay, bytes(rot_df))
+            for pos in range(0xE000, FPKE_DFLASH_ICUS_OFFSET, 4):
+                new_m[pos : pos + 4] = b"\xff\xff\xff\xff"
+            self.dflash = bytes(rot_df)
+            self.faci_mask = new_m
+
+        def _read_region_slice(self, addr: int, size: int) -> bytes:
+            out = super()._read_region_slice(addr, size)
+            # Right as Step 2 finishes reading the last chunk of 0xFF200000..0xFF20FFFF, R_EEL rotates in background!
+            if addr + size == FPKE_DFLASH_ADDR + 0x10000 and size <= 500:
+                self._rotate_once_after_full_cpu_read()
+            return out
+
+    close_active_fpke_link()
+    bus_smart = _RotatingEelFpkeBus()
+    try:
+        res_smart = can_fpke_write_dflash(
+            "fake",
+            edited_df,
+            base_dflash=base_clean,
+            session_dir=tmp_path / "smart_rot",
+            frame_delay=0.0,
+            wake_seconds=0.0,
+            full_rewrite=False,
+            keep_open=False,
+            bus=bus_smart,
+        )
+        assert res_smart["ok"] is True
+        assert res_smart["mode"] == "smart_eel_append"
+        assert res_smart["blocks_erased"] == 0
+        assert bus_smart.faci_erases == 0
+        assert bus_smart.swresa_resets == 1
+        assert analyze_fpke_dflash(bus_smart.dflash)["metadata"]["odometer_km"] == 50_000
+        # All 0xE000..0xF7FF tail words kept `BCST == 1`
+        assert all(bus_smart.faci_mask[0xE000:FPKE_DFLASH_ICUS_OFFSET])
+
+        # Now test full backup restore (`full_rewrite=True`) under the same mid-read rotation!
+        close_active_fpke_link()
+        bus_full = _RotatingEelFpkeBus()
+        res_full = can_fpke_write_dflash(
+            "fake",
+            base_clean,
+            base_dflash=None,
+            session_dir=tmp_path / "full_rot",
+            frame_delay=0.0,
+            wake_seconds=0.0,
+            full_rewrite=True,
+            keep_open=False,
+            bus=bus_full,
+        )
+        assert res_full["ok"] is True
+        assert res_full["mode"] == "full_blank_checked_diff"
+        assert bus_full.swresa_resets == 1
+        # Zero tail blocks in 0xE000..0xF7FF were erased to BCST=0!
+        assert all(bus_full.faci_mask[0xE000:FPKE_DFLASH_ICUS_OFFSET])
+        assert analyze_fpke_dflash(bus_full.dflash)["metadata"]["part_number"] == "17A920790"
+    finally:
+        close_active_fpke_link()
+
+
+def test_issue_427_corrupted_did_echo_and_fd11_lv7_backup_recovery(tmp_path: Path) -> None:
+    """Recover an already-corrupted FPK_E cluster (`F187/F189 = 3200C800…`, `F19E = 00`, silent `0x1BFCA2EC`
+    or `27 04` `0x78` delay) via `FD11 Supplier Level 7` (`LV7`) without cycling 9 SW profiles."""
+    import struct
+
+    from contitool.can import can_identify
+    from contitool.can.fpke import FPKE_ARM_ID, can_fpke_write_dflash, close_active_fpke_link
+    from contitool.core.fpke import EEL_83A_IDS, analyze_fpke_dflash, build_fd11_proof
+    from contitool.gui.connection import CanConnection
+    from contitool.gui.dialogs.identified import EcuFoundDialog
+    from PySide6.QtWidgets import QApplication
+    from test_fpke import FakeFpkeBus, _put_eel_record, build_synthetic_fpke_dflash
+
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+
+    backup_mut = bytearray(build_synthetic_fpke_dflash())
+    r45 = bytearray(b"\xff" * EEL_83A_IDS[0x45])
+    r45[:2] = struct.pack("<H", len(r45))
+    r45[2:6] = b"0620"
+    r45[37:48] = b"17A920790  "
+    _put_eel_record(backup_mut, 3, 0, 0x7F0, 0x45, bytes(r45), active=True)
+    backup_df = bytes(backup_mut)
+    backup_info = analyze_fpke_dflash(backup_df)
+    fd11_id_bytes = bytes.fromhex(backup_info["fd11_identifier"])
+    fd11_l7_key = bytes.fromhex(
+        next(it["hex"] for it in backup_info["items"] if it["key_id"] == "fd11_l7")
+    )
+
+    class _BrickedKombi0620Bus(FakeFpkeBus):
+        def __init__(self, *, hang_2704_once: bool = False) -> None:
+            super().__init__(sw_profile="0640")
+            self.ram.pop(int(self.prof["saved_return"]), None)
+            self.prof["saved_return"] = 0xFEDC83A4
+            self.ram[0xFEDC83A4] = int(self.prof["caller_return"]).to_bytes(4, "little")
+            # Corrupted EEL pool at boot: DIDs return 50 03 UDS TX buffer echo `32 00 C8 00 ...` and `00`
+            self.ident_map = {
+                0xF187: bytes.fromhex("3200c80000000000000000"),
+                0xF191: bytes.fromhex("3200c80000000000000000"),
+                0xF189: bytes.fromhex("3200c800"),
+                0xF1A3: bytes.fromhex("3200c8"),
+                0xF197: b"KOMBI       ",
+                0xF17C: b"KOMBI  20.20.20\x00\x00\x00\x00\x00\x00\x00\x00",
+                0xF19E: b"\x00",
+                0xF1A2: b"\x00\x00\x00\x00\x00\x00",
+                0x0600: bytes.fromhex("0404000000000008000000000000000000000000"),
+                0x0514: b"\x00",
+            }
+            self.dflash = b"\xff" * 65536
+            self.faci_mask = bytearray(65536)
+            self.hang_2704_once = hang_2704_once
+            self.ec_arm_frames = 0
+            self.fd11_req_level = 0
+
+        def send(self, msg: Any, timeout: float | None = None) -> None:
+            if msg.is_extended_id and msg.arbitration_id == FPKE_ARM_ID:
+                self.ec_arm_frames += 1
+                # DID 0514 stayed 0x00 in RAM because EEL is inconsistent -> 0x1BFCA2EC never answers 14 02!
+                return
+            super().send(msg, timeout=timeout)
+
+        def _handle_uds(self, req: bytes) -> None:
+            if req[:2] == b"\x27\x04" and self.hang_2704_once:
+                self.hang_2704_once = False
+                self._push_uds_reply(b"\x7f\x27\x78")
+                return
+            if req == b"\x2e\x05\x14\x01":
+                # Cluster replies 6E 05 14 while DID 0514 in RAM remains 0x00
+                self._push_uds_reply(b"\x6e\x05\x14")
+                return
+            if len(req) >= 4 and req[:3] == b"\x2e\xfd\x11":
+                sub = req[3]
+                if sub == 0x03:
+                    self.fd11_req_level = req[28] if len(req) >= 29 else 6
+                    c8 = bytes.fromhex("0102030405060708")
+                    self._last_fd11_challenge = b"\x6e\xfd\x11" + c8 + fd11_id_bytes
+                    self._push_uds_reply(self._last_fd11_challenge)
+                    return
+                if sub == 0x04:
+                    exp = build_fd11_proof(self._last_fd11_challenge, fd11_l7_key)
+                    if self.fd11_req_level == 7 and req[4:] == exp:
+                        self.vendor_level = 7
+                        self._push_uds_reply(b"\x6e\xfd\x11")
+                    else:
+                        self._push_uds_reply(b"\x7f\x2e\x35")
+                    return
+                if sub == 0x01:
+                    self._push_uds_reply(bytes([0x6E, 0xFD, 0x11, self.vendor_level]))
+                    return
+            if req[:1] == b"\x3d" and self.vendor_level < 7:
+                self._push_uds_reply(b"\x7f\x3d\x33")
+                return
+            super()._handle_uds(req)
+
+    # 1. Identification strips `3200C8…` / `00` echoes (no NUL bytes, no false unsupported warning) and enables recovery dialog
+    set_lang("ru")
+    close_active_fpke_link()
+    id_bus = _BrickedKombi0620Bus()
+    id_res = can_identify("fake", target="fpke", bus=id_bus)
+    assert id_res["responding"] is True
+    assert id_res["ecu_kind"] == "fpke"
+    assert id_res["officially_supported"] is True
+    assert not id_res.get("support_warning")
+    by_did = {it["did"]: it["value"] for it in id_res["ident"]}
+    assert "F187" not in by_did and "F189" not in by_did and "F19E" not in by_did
+    assert by_did["F197"] == "KOMBI"
+
+    conn = CanConnection()
+    conn.interface = "slcan"
+    conn.port = "COM9"
+    dlg = EcuFoundDialog(id_res, conn)
+    assert dlg.btn_ok is not None
+    dlg.btn_ok.click()
+    assert dlg.restore_chosen is True
+
+    # 2. Backup restore recovers over FD11 Supplier Level 7 without cycling 9 SW profiles (both silent EC and 27 04 0x78 hang)
+    bak_path = tmp_path / "Dflash.bin"
+    bak_path.write_bytes(backup_df)
+    for idx_case, hang_2704 in enumerate((False, True)):
+        close_active_fpke_link()
+        rec_bus = _BrickedKombi0620Bus(hang_2704_once=hang_2704)
+        rep = can_fpke_write_dflash(
+            "fake",
+            bak_path,
+            session_dir=tmp_path / f"unbrick_{idx_case}",
+            frame_delay=0.0,
+            wake_seconds=0.0,
+            full_rewrite=True,
+            keep_open=False,
+            bus=rec_bus,
+        )
+        assert rep["ok"] is True
+        assert rep["exploit"]["method"] == "fd11_sl7_recovery"
+        assert rep["sw_profile"] == "0640"
+        # Only initial EC arming attempt (<= 4 frames including 0x06 reset) — zero 9-profile cycling!
+        assert rec_bus.ec_arm_frames <= 5
+        assert rec_bus.swresa_resets == 1
+        assert analyze_fpke_dflash(rec_bus.dflash)["metadata"]["part_number"] == "17A920790"
+
+
