@@ -201,7 +201,7 @@ def test_issues_251_272_169_fpke_4192_profile_sw_routing_and_bcm_0112() -> None:
 
     # #272 / #187 / #189 / #265: 4xxx / 5xxx / 6xxx SW revisions select matching generation profile instead of 1703
     assert fpke_detect_sw_profile(f189="4300", f187="565920790C") == "4320"
-    assert fpke_detect_sw_profile(f189="4197", f187="3V0920790D") == "4193"
+    assert fpke_detect_sw_profile(f189="4197", f187="3V0920790D") == "4197"
     assert fpke_detect_sw_profile(f189="5176", f187="3G0920320B") == "5400"
     assert fpke_detect_sw_profile(f189="6220", f187="3G0920320C") == "83a"
 

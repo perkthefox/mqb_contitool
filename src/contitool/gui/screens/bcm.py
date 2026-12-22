@@ -1862,7 +1862,7 @@ class BcmScreen(UnitScreen):
             dataset_count=ds_count,
             parent=self,
         )
-        if not run_dialog(dlg) or self.runner.is_busy:
+        if not run_dialog(dlg) or self.runner.is_busy or not ensure_ready(self.conn, self):
             return
         only_ds = dlg.chk_only_datasets.isChecked()
         keep_ffb = dlg.chk_keep_ffb.isChecked()
@@ -1897,7 +1897,7 @@ class BcmScreen(UnitScreen):
             cp_active=bool(self._status.get("cp_active_fault")),
             parent=self,
         )
-        if not run_dialog(dlg) or self.runner.is_busy:
+        if not run_dialog(dlg) or self.runner.is_busy or not ensure_ready(self.conn, self):
             return
         all_nvm = dlg.chk_all_nvm.isChecked()
         reset_cp = dlg.chk_reset_cp.isChecked()
@@ -1959,7 +1959,7 @@ class BcmScreen(UnitScreen):
             return
         if not run_dialog(BcmReadKeysDialog(include_ika=False, via_gateway=self._via_gateway, status=self._status, parent=self)):
             return
-        if self.runner.is_busy:
+        if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
         port, iface = self.conn.port, self.conn.interface
         out_root = self.conn.out_dir
@@ -1986,7 +1986,7 @@ class BcmScreen(UnitScreen):
             return
         if not run_dialog(BcmReadKeysDialog(include_ika=True, via_gateway=self._via_gateway, status=self._status, parent=self)):
             return
-        if self.runner.is_busy:
+        if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
         port, iface = self.conn.port, self.conn.interface
         out_root = self.conn.out_dir
@@ -2183,7 +2183,7 @@ class BcmScreen(UnitScreen):
             != QMessageBox.StandardButton.Yes
         ):
             return
-        if self.runner.is_busy:
+        if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
 
         port, iface = self.conn.port, self.conn.interface
@@ -2355,7 +2355,7 @@ class BcmScreen(UnitScreen):
             != QMessageBox.StandardButton.Yes
         ):
             return
-        if self.runner.is_busy:
+        if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
 
         port, iface = self.conn.port, self.conn.interface
@@ -2441,7 +2441,7 @@ class BcmScreen(UnitScreen):
             != QMessageBox.StandardButton.Yes
         ):
             return
-        if self.runner.is_busy:
+        if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
         if kc_txt and not self._kffb_manual_override:
             kffb_clean = bcm_derive_k_ffb(bytes.fromhex(kc_txt)).hex().upper()
@@ -2491,7 +2491,7 @@ class BcmScreen(UnitScreen):
             != QMessageBox.StandardButton.Yes
         ):
             return
-        if self.runner.is_busy:
+        if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
         port, iface = self.conn.port, self.conn.interface
         out_root = self.conn.out_dir

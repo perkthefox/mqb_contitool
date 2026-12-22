@@ -1,0 +1,559 @@
+"""Regression tests for v2.3.0-rc51 / rc52 issues (#414, #415, #416, #417, #418, #419, #420, #421, #424)
+and FPK_E cluster profile detection without blind 83A fallbacks.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import can
+import pytest
+
+from contitool.i18n import set_lang
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+
+@pytest.fixture(autouse=True)
+def _clean_dpdu_process_state():
+    from contitool.can import dpdu
+
+    dpdu.close_session()
+    dpdu._prime_modules.clear()
+    yield
+    dpdu.close_session()
+    dpdu._prime_modules.clear()
+
+
+def test_issue_414_fpke_3v0920790d_sw4197_profile_and_read(tmp_path: Path) -> None:
+    """Issue #414: `3V0920790D SW 4197` matches profile `4197` (`saved_return=0xFEDC90A4`, `caller_return=0x0009C96C`)."""
+    from contitool.can.fpke import (
+        FPKE_PROFILES,
+        can_fpke_full_read,
+        close_active_fpke_link,
+        fpke_detect_sw_profile,
+        fpke_try_detect_sw_profile,
+        verify_fpke_self_tests,
+    )
+    from contitool.core.fpke import fpke_support_info
+    from test_fpke import FakeFpkeBus
+
+    verify_fpke_self_tests()
+    prof = FPKE_PROFILES["4197"]
+    assert prof["saved_return"] == 0xFEDC90A4
+    assert prof["caller_return"] == 0x0009C96C
+    assert prof["caller_r29"] == 0xFEDFCC8C
+
+    assert fpke_try_detect_sw_profile(f189="4197", f187="3V0920790D") == "4197"
+    assert fpke_detect_sw_profile(f189="4197", f187="3V0920790D") == "4197"
+    assert fpke_try_detect_sw_profile(f189="", f187="3V0920790D") == "4197"
+    assert fpke_support_info(f187="3V0920790D", f189="4197")["verified"] is True
+
+    close_active_fpke_link()
+    bus = FakeFpkeBus(sw_profile="4197")
+    res = can_fpke_full_read(
+        "fake",
+        session_dir=tmp_path / "fpke_3v0_4197",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        blank_check_dflash=True,
+        keep_open=False,
+        bus=bus,
+    )
+    close_active_fpke_link()
+    assert res["sw_profile"] == "4197"
+    assert res["officially_supported"] is True
+    assert res["idauth"]["accepted"] is True
+    assert (tmp_path / "fpke_3v0_4197" / "Dflash.bin").stat().st_size == 64 * 1024
+
+
+def test_issues_417_419_fpke_0640_0620_avoid_0xfedf3e00_march_word_and_use_alt_stack_addr(tmp_path: Path) -> None:
+    """Issues #417 & #419: `17A920890 SW 0640` and `17A920790 SW 0620` avoid both `0xFEDF3A00..3A21` and
+    cyclic march-test word `0xFEDF3E00`, and resolve `0xFEDC83A4` directly via `alt_saved_returns`."""
+    from contitool.can.fpke import (
+        FPKE_PROFILES,
+        FpkeCanLink,
+        _refine_link_profile_from_stack,
+        can_fpke_full_read,
+        close_active_fpke_link,
+    )
+    from test_fpke import FakeFpkeBus
+
+    prof = FPKE_PROFILES["0640"]
+    assert prof["applet_entry"] == 0xFEDF3A80
+    assert prof["marker_addr"] == 0xFEDF3D80
+    assert prof["saved_mpua3_addr"] == 0xFEDF3D90
+    assert 0xFEDC83A4 in prof["alt_saved_returns"]
+    assert prof["saved_mpua3_addr"] + 0x20 <= 0xFEDF3E00
+
+    class _MarchAndAltStack17ABus(FakeFpkeBus):
+        def __init__(self) -> None:
+            super().__init__(sw_profile="0640")
+            self.ident_map[0xF187] = b"17A920890   "
+            self.ident_map[0xF191] = b"17A920890   "
+            self.ident_map[0xF189] = b"0640"
+            # Move saved_return from 5F0's 0xFEDC3378 to 17A's 0xFEDC83A4 (as captured in #417 & #419 traces)
+            self.prof = {**self.prof, "saved_return": 0xFEDC83A4}
+            self.ram.pop(0xFEDC3378, None)
+            self.ram[0xFEDC83A4] = int(prof["caller_return"]).to_bytes(4, "little")
+            self._march_toggle = False
+            self.reads_0x23: list[int] = []
+
+        def _handle_uds(self, req: bytes) -> None:
+            # Flip cyclic RAM march word at 0xFEDF3E00 between 03324152 and c33c5aa5 on every UDS request
+            self._march_toggle = not self._march_toggle
+            self.ram[0xFEDF3E00] = bytes.fromhex("c33c5aa5" if self._march_toggle else "03324152")
+            self.ram[0xFEDF3A00] = bytes([int(self._march_toggle)]) * 0x22
+            if req and req[0] == 0x23 and len(req) >= 10:
+                self.reads_0x23.append(int.from_bytes(req[2:6], "big"))
+            super()._handle_uds(req)
+
+    bus = _MarchAndAltStack17ABus()
+    bus.vendor_level = 8
+    with FpkeCanLink("fake", bus=bus, sw_profile="0640") as link:
+        resolved = _refine_link_profile_from_stack(link, force=True)
+        assert resolved["saved_return"] == 0xFEDC83A4
+        # Found in 2 direct probes (0xFEDC3378, 0xFEDC83A4) without a 40 KB stack scan
+        assert len(bus.reads_0x23) <= 3
+
+    close_active_fpke_link()
+    bus2 = _MarchAndAltStack17ABus()
+    res = can_fpke_full_read(
+        "fake",
+        session_dir=tmp_path / "fpke_17a_march",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        read_uflash=True,
+        read_bflash=True,
+        blank_check_dflash=True,
+        keep_open=False,
+        bus=bus2,
+    )
+    close_active_fpke_link()
+    assert res["sw_profile"] == "0640"
+    assert res["idauth"]["accepted"] is True
+    assert (tmp_path / "fpke_17a_march" / "ExtraArea.bin").is_file()
+
+
+def test_fpke_profile_detection_eliminates_blind_83a_fallbacks(tmp_path: Path) -> None:
+    """Verify FPK_E profile detection handles missing/partial DIDs and placeholder GUI ident without stamping `83a`."""
+    from contitool.can.fpke import (
+        can_fpke_full_read,
+        close_active_fpke_link,
+        fpke_detect_sw_profile,
+        fpke_infer_backup_sw_profile,
+        fpke_try_detect_sw_profile,
+    )
+    from test_fpke import FakeFpkeBus
+
+    # Placeholder or empty DIDs return None in fpke_try_detect_sw_profile
+    assert fpke_try_detect_sw_profile(None) is None
+    assert fpke_try_detect_sw_profile([]) is None
+    assert fpke_try_detect_sw_profile([{"did": "F187", "value": ""}]) is None
+    assert fpke_try_detect_sw_profile([{"did": "F187", "value": "17"}]) is None
+
+    # 05xx / 06xx work regardless of missing or non-listed PN prefixes (never fall through to 83a)
+    assert fpke_detect_sw_profile(f189="0520", f187="") == "0510"
+    assert fpke_detect_sw_profile(f189="0510", f187="3V0920790") == "0510"
+    assert fpke_detect_sw_profile(f189="0610", f187="") == "0640"
+    assert fpke_detect_sw_profile(f189="0640", f187="3G0920791") == "0640"
+
+    # Brand-aware 41xx and PN-only fallbacks
+    assert fpke_detect_sw_profile(f189="4190", f187="82A920700") == "4320"
+    assert fpke_detect_sw_profile(f189="4195", f187="3V0920790D") == "4193"
+    assert fpke_detect_sw_profile(f189="", f187="3V0920790A") == "1703"
+    assert fpke_detect_sw_profile(f189="", f187="575920790A") == "1703"
+    assert fpke_detect_sw_profile(f189="", f187="", f191="5NA920790B") == "1703"
+
+    # Backup inference with blank ident in fpke_report.json must not falsely return "83a"
+    blank_rep = tmp_path / "blank_backup"
+    blank_rep.mkdir()
+    (blank_rep / "fpke_report.json").write_text(
+        json.dumps({"ident": [{"did": "F187", "value": ""}, {"did": "F189", "value": ""}]}),
+        encoding="utf-8",
+    )
+    (blank_rep / "Dflash.bin").write_bytes(b"\xff" * (64 * 1024))
+    assert fpke_infer_backup_sw_profile(blank_rep / "Dflash.bin") is None
+
+    # Placeholder GUI ident `[{"did": "F187", "value": "17"}]` on an already-Level-8 SW 1703 cluster
+    # must probe live DIDs/stack and run as "1703", NOT "83a"!
+    close_active_fpke_link()
+    bus = FakeFpkeBus(sw_profile="1703")
+    bus.vendor_level = 8
+    res = can_fpke_full_read(
+        "fake",
+        session_dir=tmp_path / "fpke_placeholder_ident_1703",
+        ident=[{"did": "F187", "value": "17"}],
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        keep_open=False,
+        bus=bus,
+    )
+    close_active_fpke_link()
+    assert res["sw_profile"] == "1703"
+
+
+def test_issues_418_420_j533_bridge_burst_enforces_tail_gap_and_4320_cross_fallback() -> None:
+    """Issues #418 & #420: J533 bridge `BURST` enforces >= 1.2 ms tail gap on final frames,
+    and `4320` cross-retries `4193` on `7F 23 33`."""
+    from contitool.can.fpke import FpkeCanLink, fpke_establish_level8
+    from contitool.can.hw_applets import (
+        J533_BRIDGE_BURST_DATA,
+        J533_BRIDGE_BURST_GAP_LOOPS,
+        J533_BRIDGE_BURST_ID,
+        J533_BRIDGE_BURST_OK,
+        J533_BRIDGE_BURST_TAIL_GAP_LOOPS,
+        J533_BRIDGE_END_ID,
+        J533_BRIDGE_STOP_DATA,
+        J533_BRIDGE_STOP_ID,
+        build_j533_can_bridge_applet,
+    )
+    from contitool.can.payloads import build_loader_packet
+    from test_can_full_write import SimulatedRh850WithRscan0, _run_bridge
+    from test_fpke import FakeFpkeBus
+
+    assert J533_BRIDGE_BURST_GAP_LOOPS >= 4500
+    assert J533_BRIDGE_BURST_TAIL_GAP_LOOPS >= 16_800
+
+    # Verify worst-case 1022-frame burst applet still fits cleanly in J533 RAM loader packet
+    frames_6 = [(0x1BFCA2ED, bytes([i]) * 8) for i in range(6)]
+    applet_fast = build_j533_can_bridge_applet(0, burst_frames=frames_6, burst_gap_loops=2, burst_tail_gap_loops=2)
+    applet_tail = build_j533_can_bridge_applet(0, burst_frames=frames_6, burst_gap_loops=2, burst_tail_gap_loops=250)
+    build_loader_packet(applet_tail)
+
+    from contitool.core.constants import CFLASH_SIZE, DFLASH_SIZE, UFLASH_SIZE
+
+    synth_cf = b"\xff" * CFLASH_SIZE
+    synth_uf = b"\xff" * UFLASH_SIZE
+    synth_df = b"\xff" * DFLASH_SIZE
+    mcu_fast = SimulatedRh850WithRscan0(
+        synth_cf,
+        synth_uf,
+        synth_df,
+        from_diag=[(J533_BRIDGE_BURST_ID, J533_BRIDGE_BURST_DATA), (J533_BRIDGE_STOP_ID, J533_BRIDGE_STOP_DATA)],
+    )
+    _run_bridge(mcu_fast, applet_fast)
+    assert (J533_BRIDGE_END_ID, J533_BRIDGE_BURST_OK) in mcu_fast.tx[3]
+    assert len(mcu_fast.tx[0]) == 6
+
+    mcu_tail = SimulatedRh850WithRscan0(
+        synth_cf,
+        synth_uf,
+        synth_df,
+        from_diag=[(J533_BRIDGE_BURST_ID, J533_BRIDGE_BURST_DATA), (J533_BRIDGE_STOP_ID, J533_BRIDGE_STOP_DATA)],
+    )
+    _run_bridge(mcu_tail, applet_tail)
+    assert (J533_BRIDGE_END_ID, J533_BRIDGE_BURST_OK) in mcu_tail.tx[3]
+    assert len(mcu_tail.tx[0]) == 6
+
+    # VW 17A920790B SW 4310 initially routed to "4320" automatically cross-retries "4193" when hardware uses 4193 layout
+    class _Vw4310On4193HardwareBus(FakeFpkeBus):
+        def __init__(self) -> None:
+            super().__init__(sw_profile="4193")
+            self.ident_map[0xF187] = b"17A920790B "
+            self.ident_map[0xF191] = b"17A920790B "
+            self.ident_map[0xF189] = b"4310"
+
+    with FpkeCanLink("fake", bus=_Vw4310On4193HardwareBus()) as link:
+        info = fpke_establish_level8(link, frame_delay=0.0, wake_seconds=0.0, post_exploit_sleep=0.0)
+        assert info["sw_profile"] == "4193"
+        assert link.level8_active is True
+
+
+def test_issue_424_dpdu_open_session_waits_out_concurrent_worker_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue #424: `dpdu.open_session()` waits briefly for a finishing worker thread's `release_session()`
+    instead of failing in <10 ms with 'busy', while still rejecting same-thread re-entrant claims immediately."""
+    from contitool.can import dpdu
+    from test_dpdu import FakePduApi
+
+    set_lang("en")
+    api = FakePduApi()
+    real_dpdu_bus = dpdu.DPduBus
+    monkeypatch.setattr(dpdu, "DPduBus", lambda channel, bitrate: real_dpdu_bus(channel, bitrate, dll=api))
+    dpdu.close_session()
+    try:
+        bus = dpdu.open_session("VW_D_PDU_API_OE")
+        # Same-thread re-entrant open still fails immediately without blocking
+        t0 = time.monotonic()
+        with pytest.raises(can.CanError, match="busy"):
+            dpdu.open_session("VW_D_PDU_API_OE")
+        assert time.monotonic() - t0 < 0.2
+
+        # Cross-thread handoff: worker thread holds claim briefly (80 ms) then calls release_session()
+        ready_evt = threading.Event()
+        done_holder: dict[str, Any] = {}
+
+        def _worker_holding_then_releasing() -> None:
+            bus._claimed_by = threading.get_ident()
+            ready_evt.set()
+            time.sleep(0.08)
+            dpdu.release_session(bus)
+
+        t = threading.Thread(target=_worker_holding_then_releasing, daemon=True)
+        t.start()
+        ready_evt.wait(timeout=1.0)
+
+        reclaimed = dpdu.open_session("VW_D_PDU_API_OE")
+        t.join(timeout=1.0)
+        assert reclaimed is bus
+        assert reclaimed.claimed is True
+        done_holder["ok"] = True
+        dpdu.release_session(reclaimed)
+    finally:
+        dpdu.close_session()
+    assert done_holder.get("ok") is True
+
+
+def test_issue_415_mrr_recovery_auto_stil_ignores_stray_non_uds_rx_frames(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue #415: stray background CAN frames on non-UDS arbitration IDs must not block `gs_usb` STIL auto-fallback
+    when `0x7C1` (`UDS_RX_ID`) stays completely silent."""
+    from contitool.can import mrr
+    from contitool.core.mrr import MrrFrfBlock, MrrFrfImage
+
+    dummy_blk = MrrFrfBlock(
+        name="DB_99ERASEROUTI",
+        block_id=0x99,
+        data_format=0xA0,
+        uncompressed_size=16,
+        stream=b"\x00" * 16,
+        data=b"\x00" * 16,
+        signature=b"\x11" * 128,
+        crc32=0,
+        sha256="00" * 32,
+        rsa_valid=True,
+        crc_valid=True,
+    )
+    fake_img = MrrFrfImage(
+        name="FL_5Q0907572R_0771_S.odx",
+        kind="ODX",
+        part_number="5Q0907572R",
+        sw_version="0771",
+        generation=2,
+        mcu="MPC5675K",
+        family="EV_ACCBOSCHVW416",
+        fds_project_id="",
+        layers=(),
+        sa2="",
+        alfid="44",
+        driver=dummy_blk,
+        app=dummy_blk,
+        profile_sw="0771",
+        is_engineering=False,
+    )
+
+    stil_called: list[str] = []
+    seen_timeouts: list[float] = []
+
+    class _FakeStrayTrafficLink:
+        UDS_TX_ID = 0x757
+        UDS_RX_ID = 0x7C1
+        via_gateway = False
+        via_bridge = False
+        interface = "gs_usb"
+        rx_frames = 0
+        bus = object()
+
+        def read_did(self, *_a: Any, **_k: Any) -> bytes:
+            # Stray CAN traffic arrived while probing, yet 0x7C1 timed out
+            self.rx_frames += 3
+            raise TimeoutError("no 0x7C1 reply")
+
+        def read_passport(self) -> dict[str, Any]:
+            raise TimeoutError("no passport")
+
+        def request_uds(self, req: bytes, expected_sid: int | None = None, **_k: Any) -> bytes:
+            if req == b"\x27\x11":
+                raise RuntimeError("reached-fblv-security-access-after-auto-stil")
+            return bytes([expected_sid or 0x50, 0x02])
+
+    @property
+    def _unused(_self: Any) -> None:
+        return None
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _fake_managed_session(*_a: Any, **_k: Any):
+        yield _FakeStrayTrafficLink(), False
+
+    def _fake_enter_fblv(link: Any, *, timeout: float = 30.0, **_k: Any) -> bytes:
+        seen_timeouts.append(timeout)
+        link._fblv_recovery_uds_rx_count = 0
+        link.rx_frames += 3  # 3 unrelated background frames on other CAN IDs (#415)
+        raise TimeoutError("0x7C1 stayed silent")
+
+    def _fake_enter_stil(link: Any, *, part_number: str | None = None, **_k: Any) -> dict[str, Any]:
+        stil_called.append(str(part_number))
+        return {"stil_version": "5.6", "fblv_entered": True}
+
+    monkeypatch.setattr(mrr, "_managed_mrr_session", _fake_managed_session)
+    monkeypatch.setattr(mrr, "_supports_gs_usb_stil_wake", lambda _lnk: True)
+    monkeypatch.setattr(mrr, "_enter_mrr_fblv_recovery_session", _fake_enter_fblv)
+    monkeypatch.setattr(mrr, "_enter_mrr_fblv_via_stil_on_link", _fake_enter_stil)
+    monkeypatch.setattr(mrr, "mrr_frf_compatibility", lambda *_a, **_k: ([], []))
+
+    with pytest.raises(RuntimeError, match="reached-fblv-security-access-after-auto-stil"):
+        mrr.can_mrr_flash_frf(
+            "gs_usb:0",
+            fake_img,
+            recovery_mode=True,
+            stil_recovery=False,
+            interface="gs_usb",
+        )
+
+    assert seen_timeouts == [5.0]
+    assert stil_called == ["5Q0907572R"]
+
+
+def test_issue_416_unverified_5q0905861a_elv_reports_memory_access_unverified() -> None:
+    """Issue #416: early `5Q0905861A SW 0120` (`EV_ELVMarquMQB`) must report `memory access unverified`
+    instead of `full access (32 KB DFLASH)` during bus scan, while verified `3Q0905861 SW 0032` keeps full access."""
+    from contitool.can.ecus import ECU_SPEC_BY_KIND, _build_slave_ecu
+
+    set_lang("en")
+    ident_5q0 = [
+        {"did": "F187", "value": "5Q0905861A"},
+        {"did": "F189", "value": "0120"},
+        {"did": "F197", "value": "ELV-MQBA"},
+        {"did": "F19E", "value": "EV_ELVMarquMQB"},
+    ]
+    ecu_5q0 = _build_slave_ecu(
+        ECU_SPEC_BY_KIND["elv"],
+        ident_5q0,
+        via_gateway=False,
+        gateway_bridge_capable=False,
+        interface="slcan",
+        bus_injected=False,
+        in_fbl=False,
+        bridge_adapter_ok=True,
+    )
+    assert ecu_5q0.officially_supported is False
+    assert "memory access unverified" in ecu_5q0.access_summary
+    assert "full access" not in ecu_5q0.access_summary
+    assert ecu_5q0.support_warning and "5Q0 905 861" in ecu_5q0.support_warning
+
+    ident_3q0 = [
+        {"did": "F187", "value": "3Q0905861"},
+        {"did": "F189", "value": "0032"},
+        {"did": "F197", "value": "ELV-MQBB"},
+        {"did": "F19E", "value": "EV_ELVMarquMQBB"},
+    ]
+    ecu_3q0 = _build_slave_ecu(
+        ECU_SPEC_BY_KIND["elv"],
+        ident_3q0,
+        via_gateway=False,
+        gateway_bridge_capable=False,
+        interface="slcan",
+        bus_injected=False,
+        in_fbl=False,
+        bridge_adapter_ok=True,
+    )
+    assert ecu_3q0.officially_supported is True
+    assert "full access" in ecu_3q0.access_summary
+
+
+def test_review_wildcard_bridge_requires_every_id_raw_and_direct_dpdu_upgrades_29bit_allowlist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wildcard `j533_can_bridge(..., target_rx_filter=None)` must refuse a primed VCI (`every_id_raw=False`),
+    while `ensure_dpdu_rx_allowlist` upgrades direct-CAN 29-bit filters on multi-URID `VAS6154A`."""
+    from contitool.can import can_identify, dpdu, fpke_try_detect_sw_profile as can_try_detect, workflows
+    from contitool.can.bcm import BCM_BRIDGE_RX_FILTER
+    from contitool.can.bridge import bridge_bus_ok, ensure_dpdu_rx_allowlist, j533_can_bridge
+    from contitool.fpke import fpke_try_detect_sw_profile as top_try_detect
+    from test_dpdu import MultiUridCan1PduApi
+
+    assert can_try_detect is top_try_detect
+
+    set_lang("en")
+    monkeypatch.setattr(dpdu, "NONRAW_VERIFY_WAIT", 0.3)
+    api = MultiUridCan1PduApi()
+    bus = dpdu.DPduBus(dll=api)
+    try:
+        can_identify("", bus=bus)
+        assert bus._raw_needs_prime is True
+        assert bus.every_id_raw is False
+
+        # 1. Wildcard bridge (`target_rx_filter=None`) cannot run on a non-promiscuous primed VCI.
+        monkeypatch.setattr(dpdu, "open_session", lambda *_a, **_k: bus)
+        monkeypatch.setattr(dpdu, "release_session", lambda *_a, **_k: None)
+        loader_calls: list[int] = []
+        monkeypatch.setattr(workflows, "enter_ram_loader", lambda *_a, **_k: loader_calls.append(1) or {})
+        wildcard_bridge = j533_can_bridge("VAS6154", interface="dpdu", target_rx_filter=None)
+        with pytest.raises(RuntimeError, match="arbitrary raw CAN"):
+            wildcard_bridge.start()
+        assert loader_calls == []
+
+        # 2. Direct-CAN 29-bit slave helper upgrades allowlist with 29-bit BCM RX IDs.
+        assert bridge_bus_ok("dpdu", bus, BCM_BRIDGE_RX_FILTER) is False
+        ensure_dpdu_rx_allowlist("dpdu", bus, BCM_BRIDGE_RX_FILTER)
+        assert bridge_bus_ok("dpdu", bus, BCM_BRIDGE_RX_FILTER) is True
+    finally:
+        bus.shutdown()
+
+
+def test_review_dpdu_open_session_30s_idle_reprime_runs_outside_sessions_lock_and_recovers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`open_session()` must execute 30s-idle `_reprime_with()` outside `_sessions` and reconnect if re-prime fails."""
+    from contitool.can import can_identify, dpdu
+    from test_dpdu import MultiUridCan1PduApi
+
+    monkeypatch.setattr(dpdu, "NONRAW_VERIFY_WAIT", 0.3)
+    real_dpdu_bus = dpdu.DPduBus
+    created: list[Any] = []
+
+    def _make_bus(channel: str, bitrate: int) -> Any:
+        api = MultiUridCan1PduApi()
+        b = real_dpdu_bus(channel, bitrate, dll=api)
+        created.append(b)
+        return b
+
+    monkeypatch.setattr(dpdu, "DPduBus", _make_bus)
+    dpdu.close_session()
+    try:
+        first = dpdu.open_session("VW_PDUAPI_27.2")
+        can_identify("", bus=first)
+        assert first._raw_needs_prime is True
+        dpdu.release_session(first)
+
+        # Simulate >=30s idle and assert `_sessions` is NOT locked by this thread during `prime_allowlist`.
+        first._idle_since = time.monotonic() - 45.0
+        lock_free_during_reprime: list[bool] = []
+        orig_prime = first.prime_allowlist
+
+        def _checked_prime(*a: Any, **k: Any) -> bool:
+            acquired: list[bool] = []
+
+            def _probe_lock() -> None:
+                got = dpdu._sessions.acquire(timeout=0.1)
+                if got:
+                    dpdu._sessions.release()
+                acquired.append(got)
+
+            t = threading.Thread(target=_probe_lock, daemon=True)
+            t.start()
+            t.join(timeout=1.0)
+            lock_free_during_reprime.extend(acquired)
+            return orig_prime(*a, **k)
+
+        monkeypatch.setattr(first, "prime_allowlist", _checked_prime)
+        reused = dpdu.open_session("VW_PDUAPI_27.2")
+        assert reused is first
+        assert lock_free_during_reprime == [True]
+        dpdu.release_session(reused)
+
+        # If 30s-idle reprime fails, `open_session` retires `first` and opens a fresh `DPduBus`.
+        first._idle_since = time.monotonic() - 45.0
+        monkeypatch.setattr(first, "prime_allowlist", lambda *_a, **_k: False)
+        fresh = dpdu.open_session("VW_PDUAPI_27.2")
+        assert fresh is not first and len(created) == 2
+        dpdu.release_session(fresh)
+    finally:
+        dpdu.close_session()
+

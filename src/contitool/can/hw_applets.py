@@ -1384,10 +1384,12 @@ J533_BRIDGE_BURST_ID = 0x6F0
 J533_BRIDGE_BURST_DATA = b"BURST-GO"
 J533_BRIDGE_BURST_OK = b"BURST-OK"
 J533_BRIDGE_BURST_FAIL = b"BURST-NA"
-# Note: a busy loop, not a timer; ~60 us at 80 MHz, more on a slower clock (frames only get further apart).
-# Measure the frame spacing on the sub-bus and tune if a target needs an exact pace.
-J533_BRIDGE_BURST_GAP_LOOPS = 2400
-# The gap loop does not kick the watchdog: 100k loops ~2.5 ms at 80 MHz, still ~25 ms at a tenth of that clock,
+# Note: a busy loop, not a timer (~14 loops/us measured on 3Q0 907 530 RH850/F1L at 80 MHz):
+# 4,800 loops ~= 0.34 ms inter-frame gap (matching host `FPKE_DEFAULT_FRAME_DELAY = 0.35 ms`), while
+# 18,000 loops ~= 1.28 ms enforces the mandatory >= 1.2 ms minimum gap around the final 4 channel frames (#418, #420).
+J533_BRIDGE_BURST_GAP_LOOPS = 4800
+J533_BRIDGE_BURST_TAIL_GAP_LOOPS = 18_000
+# The gap loop does not kick the watchdog: 100k loops ~7 ms at 80 MHz, still ~70 ms at a tenth of that clock,
 # far inside the WDTA window (~0.273 s)
 J533_BRIDGE_BURST_GAP_MAX_LOOPS = 100_000
 
@@ -1463,6 +1465,7 @@ def build_j533_can_bridge_applet(
     idle_limit: int = 40_000_000,
     burst_frames: list[tuple[int, bytes]] | None = None,
     burst_gap_loops: int = J533_BRIDGE_BURST_GAP_LOOPS,
+    burst_tail_gap_loops: int | None = None,
     target_rx_filter: list[tuple[int, bool]] | tuple[tuple[int, bool], ...] | None = None,
     full_port_init: bool = False,
 ) -> bytes:
@@ -1520,6 +1523,7 @@ def build_j533_can_bridge_applet(
                 # GAFLID: IDE=0, RTR=0, LB=0; GAFLM: IDEM=1, RTRM=0, IDM=0x7FF (stock 3Q0 907 530)
                 encoded_tgt_rules.append((cid, 0x800007FF))
     burst_table = b""
+    eff_tail_gap_loops = burst_gap_loops
     if burst_frames is not None:
         if not burst_frames:
             raise ValueError("burst_frames must be non-empty")
@@ -1528,6 +1532,18 @@ def build_j533_can_bridge_applet(
                 f"burst_gap_loops must be 1..{J533_BRIDGE_BURST_GAP_MAX_LOOPS} (the gap does not kick the watchdog), "
                 f"got {burst_gap_loops}"
             )
+        if burst_tail_gap_loops is None:
+            eff_tail_gap_loops = (
+                max(burst_gap_loops, J533_BRIDGE_BURST_TAIL_GAP_LOOPS)
+                if burst_gap_loops >= J533_BRIDGE_BURST_GAP_LOOPS
+                else min(J533_BRIDGE_BURST_GAP_MAX_LOOPS, max(burst_gap_loops, burst_gap_loops * 4))
+            )
+        else:
+            if not 0 < burst_tail_gap_loops <= J533_BRIDGE_BURST_GAP_MAX_LOOPS:
+                raise ValueError(
+                    f"burst_tail_gap_loops must be 1..{J533_BRIDGE_BURST_GAP_MAX_LOOPS}, got {burst_tail_gap_loops}"
+                )
+            eff_tail_gap_loops = burst_tail_gap_loops
         for can_id, data in burst_frames:
             if len(data) != 8 or not 0 <= can_id <= 0x1FFFFFFF:
                 raise ValueError(f"Burst frame 0x{can_id:X} needs 8 data bytes and a 29-bit id")
@@ -2025,7 +2041,7 @@ def build_j533_can_bridge_applet(
     b.br_short("BRIDGE_RST_SPIN")
 
     if burst_table:
-        _emit_bridge_burst(b, len(burst_frames or ()), burst_gap_loops)
+        _emit_bridge_burst(b, len(burst_frames or ()), burst_gap_loops, eff_tail_gap_loops)
 
     _emit_wdt_subroutine(b, "SUB_WDT")
     if burst_table:
@@ -2035,11 +2051,17 @@ def build_j533_can_bridge_applet(
     return b.build()
 
 
-def _emit_bridge_burst(b: _Rh850Builder, count: int, gap_loops: int) -> None:
+def _emit_bridge_burst(
+    b: _Rh850Builder,
+    count: int,
+    gap_loops: int,
+    tail_gap_loops: int | None = None,
+) -> None:
     """`BURST`: send the `BURST_TABLE` frames on the target TX buffer, then answer on ch3 and rejoin `BRIDGE_LOOP`.
 
     Uses only r6..r10 and r23 (the bridge keeps its constants in r14..r29; SUB_WDT clobbers r11..r13).
     r24/r26/r27 = target TMID/TMC/TMSTS, r25/r28/r29 = ch3 TM48 TMID/TMC/TMSTS (set up by the bridge)."""
+    eff_tail_loops = gap_loops if tail_gap_loops is None else max(gap_loops, tail_gap_loops)
     ok_d0, ok_d1 = struct.unpack("<II", J533_BRIDGE_BURST_OK)
     na_d0, na_d1 = struct.unpack("<II", J533_BRIDGE_BURST_FAIL)
     b.label("BURST")
@@ -2088,6 +2110,14 @@ def _emit_bridge_burst(b: _Rh850Builder, count: int, gap_loops: int) -> None:
 
     b.label("BURST_SENT")
     b.mov_imm(gap_loops, 10)
+    if eff_tail_loops > gap_loops:
+        # Enforce a wider >= 1.2 ms gap around the final 4 alternating-ID channel frames (`r9 in 5..2`).
+        for tail_rem in (5, 4, 3, 2):
+            b.cmp_imm5(tail_rem, 9)
+            b.be_short("BURST_TAIL_GAP")
+        b.br_short("BURST_GAP")
+        b.label("BURST_TAIL_GAP")
+        b.mov_imm(eff_tail_loops, 10)
     b.label("BURST_GAP")
     b.add_imm5(-1, 10)
     b.cmp_imm5(0, 10)

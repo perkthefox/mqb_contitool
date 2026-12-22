@@ -1767,6 +1767,10 @@ def _managed_ars4b_link(
         via_gateway=via_gateway,
         via_bridge=False,
     ) as link:
+        if needs_xcp and bus is None and interface == "dpdu":
+            from contitool.can.bridge import ensure_dpdu_rx_allowlist
+
+            ensure_dpdu_rx_allowlist(interface, link.bus, ARS4B_BRIDGE_RX_FILTER)
         should_hw = getattr(link, "_should_use_hw_uds", None)
         if not needs_xcp and callable(should_hw) and should_hw():
             with link.uds_session() as hw_active:

@@ -383,9 +383,19 @@ class DiscoveredEcu:
             if self.via_gateway:
                 if self.bridge_available:
                     ch = 0 if self.gateway_channel is None else self.gateway_channel
+                    if not self.officially_supported:
+                        return tr(
+                            "can.ecus.cluster_memory_unverified",
+                            route=tr("can.ecus.via_j533_gateway_ram_bridge_ch_ch", ch=ch),
+                        )
                     return tr("can.ecus.via_j533_gateway_ram_bridge_ch_ch_5", ch=ch)
                 return tr("can.ecus.via_gateway_uds_passport_status_02e2_adaptation")
             if self.can_read_memory:
+                if not self.officially_supported:
+                    return tr(
+                        "can.ecus.cluster_memory_unverified",
+                        route=tr("common.direct_can"),
+                    )
                 return tr("can.ecus.direct_komfort_can_full_access_32_kb")
             return tr("common.direct_can_uds_only")
         return tr("common.uds")

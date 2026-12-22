@@ -2653,6 +2653,10 @@ def _managed_mrr_session(
         via_gateway=via_gateway,
         sw_profile=sw_profile,
     ) as link:
+        if needs_raw_extended_can and bus is None and interface == "dpdu":
+            from contitool.can.bridge import ensure_dpdu_rx_allowlist
+
+            ensure_dpdu_rx_allowlist(interface, link.bus, MRR_BRIDGE_RX_FILTER)
         if not needs_raw_extended_can and link._should_use_hw_uds():
             with link.uds_session() as active:
                 if not active and getattr(link.bus, "uds_only", False):
@@ -4397,10 +4401,14 @@ def _enter_mrr_fblv_recovery_session(
     in a loop. Rapidly polling `0x757: 02 10 02` (~15 ms interval) catches `FBLv` on power-on or the next reset cycle,
     handles `7F 10 78` pending responses, and drains any duplicate `50 02` before `27 11/12`.
     """
+    link._fblv_recovery_uds_rx_count = 0
     if has_app_passport:
         with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
             link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
-        return link.request_uds(b"\x10\x02", 0x50, timeout=timeout)
+            link._fblv_recovery_uds_rx_count += 1
+        resp = link.request_uds(b"\x10\x02", 0x50, timeout=timeout)
+        link._fblv_recovery_uds_rx_count += 1
+        return resp
 
     fake_bus = link._is_fake_bus()
     eff_timeout = min(timeout, 2.0) if fake_bus else timeout
@@ -4421,14 +4429,20 @@ def _enter_mrr_fblv_recovery_session(
             if getattr(link.bus, "spent", False):
                 raise TimeoutError("CAN adapter link lost while waiting for FBLv bootloader (10 02)")
             try:
-                return link.request_uds(b"\x10\x02", 0x50, timeout=0.6)
+                resp = link.request_uds(b"\x10\x02", 0x50, timeout=0.6)
+                link._fblv_recovery_uds_rx_count += 1
+                return resp
             except UdsNegativeResponse as exc:
+                link._fblv_recovery_uds_rx_count += 1
                 if exc.nrc in (0x22, 0x7E, 0x33):
                     with contextlib.suppress(*TRANSPORT_ERRORS, UdsNegativeResponse, UnexpectedUdsResponse):
                         link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
                     return link.request_uds(b"\x10\x02", 0x50, timeout=min(10.0, max(1.0, deadline - time.monotonic())))
                 time.sleep(0.05)
-            except (*TRANSPORT_ERRORS, UnexpectedUdsResponse):
+            except UnexpectedUdsResponse:
+                link._fblv_recovery_uds_rx_count += 1
+                time.sleep(0.01 if fake_bus else 0.05)
+            except TRANSPORT_ERRORS:
                 time.sleep(0.01 if fake_bus else 0.05)
         raise TimeoutError(
             tr("can.mrr.13_acc_radar_fblv_bootloader_did_not_2")
@@ -4447,6 +4461,7 @@ def _enter_mrr_fblv_recovery_session(
             msg = link._recv_matching({link.UDS_RX_ID}, rem)
             if msg is None:
                 break
+            link._fblv_recovery_uds_rx_count += 1
             raw = bytes(msg.data)
             if len(raw) < 3 or (raw[0] & 0xF0) != 0x00:
                 continue
@@ -4969,30 +4984,41 @@ def can_mrr_flash_frf(
                         reporter=reporter,
                     )
                 elif recovery_mode:
-                    rx_before = link.rx_frames
+                    auto_stil_eligible = (
+                        not link.via_gateway
+                        and _supports_gs_usb_stil_wake(link)
+                        and mrr_is_stil_supported_part(img.part_number, allow_unknown=False)
+                    )
+                    initial_fblv_timeout = 5.0 if auto_stil_eligible else 30.0
+                    link._fblv_recovery_uds_rx_count = 0
                     try:
                         _enter_mrr_fblv_recovery_session(
                             link,
                             has_app_passport=bool(passport_before),
-                            timeout=30.0,
+                            timeout=initial_fblv_timeout,
                             reporter=reporter,
                         )
                     except TimeoutError:
-                        can_auto_stil = (
-                            link.rx_frames == rx_before
-                            and not link.via_gateway
-                            and _supports_gs_usb_stil_wake(link)
-                            and mrr_is_stil_supported_part(img.part_number, allow_unknown=False)
-                        )
-                        if not can_auto_stil:
+                        # Check specifically for 0x7C1 (`UDS_RX_ID`) replies rather than `link.rx_frames`,
+                        # because unrelated background CAN frames on the bench harness increment `rx_frames` (#415).
+                        saw_uds_rx = int(getattr(link, "_fblv_recovery_uds_rx_count", 0)) > 0
+                        if auto_stil_eligible and not saw_uds_rx:
+                            reporter.warning(tr("can.mrr.stil_auto_fallback_notice"))
+                            result["stil_recovery_info"] = _enter_mrr_fblv_via_stil_on_link(
+                                link,
+                                part_number=img.part_number,
+                                timeout=35.0,
+                                reporter=reporter,
+                            )
+                        elif auto_stil_eligible and saw_uds_rx:
+                            _enter_mrr_fblv_recovery_session(
+                                link,
+                                has_app_passport=bool(passport_before),
+                                timeout=25.0,
+                                reporter=reporter,
+                            )
+                        else:
                             raise
-                        reporter.warning(tr("can.mrr.stil_auto_fallback_notice"))
-                        result["stil_recovery_info"] = _enter_mrr_fblv_via_stil_on_link(
-                            link,
-                            part_number=img.part_number,
-                            timeout=35.0,
-                            reporter=reporter,
-                        )
                 else:
                     link.request_uds(b"\x10\x03", 0x50, timeout=3.0)
                     link.request_uds(b"\x10\x02", 0x50, timeout=30.0)

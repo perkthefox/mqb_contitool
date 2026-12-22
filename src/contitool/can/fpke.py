@@ -638,6 +638,34 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
         "ram_eel68_addr": 0xFEDF2784,
         "ram_eel69_addr": 0xFEDF1ED4,
     },
+    "4197": {
+        "name": "4197",
+        "target_label": "Škoda/VW FPK_E SW 4197 (3V0920790D)",
+        "block_buffer": 0xFEDEC0A0,
+        "cantp_channel": 9,
+        "cantp_ptr": 0xFEDEE034,
+        "pointer_frame": 1010,
+        "pointer_offset": 4,
+        "level_address": 0xFEDFCBEF,
+        "forged_ptr": 0xFEDFCBE9,
+        "template": FPKE_4193_TEMPLATE,
+        "template_sha256": FPKE_4193_TEMPLATE_SHA256,
+        "applet_entry": 0xFEDFB900,
+        "source_param": 0xFEDFBA00,
+        "result_addr": 0xFEDFBB00,
+        "marker_addr": 0xFEDFBC00,
+        "saved_mpua3_addr": 0xFEDFBC10,
+        "saved_return": 0xFEDC90A4,
+        "caller_return": 0x0009C96C,
+        "caller_r29": 0xFEDFCC8C,
+        "ram_s0_addr": 0xFEDF6C6E,
+        "ram_slots_flag_addr": 0xFEDF6C68,
+        "ram_recog_state_addr": 0xFEDF6D1F,
+        "ram_last_key_id_addr": 0xFEDF741B,
+        "ram_eel67_addr": 0xFEDFCB04,
+        "ram_eel68_addr": 0xFEDFC7F8,
+        "ram_eel69_addr": 0xFEDFBF58,
+    },
     "4193": {
         "name": "4193",
         "target_label": "SEAT/VW FPK_E SW 4193 (6F0920790A)",
@@ -864,7 +892,7 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
     },
     "0640": {
         "name": "0640",
-        "target_label": "SEAT/VW FPK_E SW 0640 (5F0920790)",
+        "target_label": "SEAT/VW FPK_E SW 0640/0620 (5F0920790 / 17A920890 / 17A920790)",
         "block_buffer": 0xFEDEBAB4,
         "cantp_channel": 3,
         "cantp_ptr": 0xFEDED7E4,
@@ -874,12 +902,13 @@ FPKE_PROFILES: dict[str, dict[str, Any]] = {
         "forged_ptr": 0xFEDF5015,
         "template": FPKE_0640_TEMPLATE,
         "template_sha256": FPKE_0640_TEMPLATE_SHA256,
-        "applet_entry": 0xFEDF3B00,
-        "source_param": 0xFEDF3C00,
-        "result_addr": 0xFEDF3D00,
-        "marker_addr": 0xFEDF3E00,
-        "saved_mpua3_addr": 0xFEDF3E10,
+        "applet_entry": 0xFEDF3A80,
+        "source_param": 0xFEDF3B80,
+        "result_addr": 0xFEDF3C80,
+        "marker_addr": 0xFEDF3D80,
+        "saved_mpua3_addr": 0xFEDF3D90,
         "saved_return": 0xFEDC3378,
+        "alt_saved_returns": (0xFEDC83A4,),
         "caller_return": 0x00096BFC,
         "caller_r29": 0xFEDF50C0,
         "ram_s0_addr": 0xFEDF4C4C,
@@ -928,16 +957,66 @@ def fpke_get_profile(profile: str | None = None) -> dict[str, Any]:
     return FPKE_PROFILES[key]
 
 
-def fpke_detect_sw_profile(
+_FPKE_AUDI_PN_PREFIXES: tuple[str, ...] = ("83A", "82A", "81A", "8V0", "8W0", "8S0")
+_FPKE_NON_AUDI_PN_PREFIXES: tuple[str, ...] = (
+    "5E0",
+    "5E3",
+    "5G0",
+    "5G1",
+    "5NA",
+    "5NN",
+    "3G0",
+    "3GB",
+    "3V0",
+    "3VD",
+    "565",
+    "56G",
+    "575",
+    "5F0",
+    "17A",
+    "2GA",
+    "2G0",
+    "2GD",
+    "6F0",
+    "6V0",
+    "6VA",
+)
+
+
+def _clean_fpke_did_token(raw: str | None) -> str:
+    token = "".join(str(raw or "").split()).upper()
+    if not token or token == "17" or not any(ch.isalnum() for ch in token):
+        return ""
+    return token
+
+
+def _is_audi_fpke_pn(pn: str) -> bool:
+    return bool(pn) and pn.startswith(_FPKE_AUDI_PN_PREFIXES)
+
+
+def _is_non_audi_fpke_pn(pn: str) -> bool:
+    if not pn:
+        return False
+    if pn.startswith(_FPKE_NON_AUDI_PN_PREFIXES):
+        return True
+    return len(pn) >= 9 and pn[3:6] == "920" and not _is_audi_fpke_pn(pn)
+
+
+def fpke_try_detect_sw_profile(
     ident: list[dict[str, str]] | None = None,
     *,
     f189: str | None = None,
     f187: str | None = None,
-) -> str:
-    """Detect FPK_E software profile (`'83a'`, `'5400'`, `'5320'`, `'4320'`, `'4193'`, `'1703'`, `'1701'`, `'1711'`, `'1691'`, `'1651'`, `'0640'`, `'0510'`) from UDS identification DIDs (`F189`, `F187`, `F191`)."""
+    f191: str | None = None,
+) -> str | None:
+    """Detect FPK_E software profile from UDS DIDs (`F189`, `F187`, `F191`), or return `None` when DIDs are absent/unknown."""
     vals = {str(it.get("did", "")).upper(): str(it.get("value", "")).strip() for it in (ident or [])}
-    sw = "".join((f189 if f189 is not None else vals.get("F189", "")).split()).upper()
-    pn = "".join((f187 if f187 is not None else (vals.get("F187") or vals.get("F191") or "")).split()).upper()
+    sw = _clean_fpke_did_token(f189 if f189 is not None else vals.get("F189", ""))
+    pn_primary = _clean_fpke_did_token(f187 if f187 is not None else vals.get("F187", ""))
+    pn_hw = _clean_fpke_did_token(f191 if f191 is not None else vals.get("F191", ""))
+    pn = pn_primary or pn_hw
+    is_audi = _is_audi_fpke_pn(pn)
+
     if sw.startswith("1711"):
         return "1711"
     if sw.startswith("1701"):
@@ -946,40 +1025,71 @@ def fpke_detect_sw_profile(
         return "1691"
     if sw.startswith("1651"):
         return "1651"
-    if sw.startswith("0510") or (sw.startswith("05") and pn.startswith(("17A", "5F0", "5E0", "6V0", "2GA", "2G0"))):
+    if sw.startswith("05"):
         return "0510"
-    if sw.startswith(("0640", "0620")) or (sw.startswith("06") and pn.startswith(("5F0", "5E0", "6V0", "17A", "2GA", "2G0"))):
+    if sw.startswith("06"):
         return "0640"
+    if sw.startswith("4197"):
+        return "4197"
     if sw.startswith("4192"):
         return "4192"
-    if sw.startswith("4193") or (sw.startswith("41") and not pn.startswith("83A")):
+    if sw.startswith("4193") or (sw.startswith("41") and not is_audi):
         return "4193"
-    if sw.startswith(("4320", "4310")) or sw.startswith(("42", "43")) or (sw.startswith("41") and pn.startswith("83A")):
+    if (
+        sw.startswith(("4320", "4310"))
+        or sw.startswith(("40", "42", "43", "44", "45", "46", "47", "48", "49"))
+        or (sw.startswith("41") and is_audi)
+    ):
         return "4320"
     if sw.startswith("5320"):
         return "5320"
-    if sw.startswith("5400") or sw.startswith(("50", "51", "52", "53", "54", "55")):
+    if sw.startswith("5400") or sw.startswith(("50", "51", "52", "53", "54", "55", "5")):
         return "5400"
     if sw.startswith("6"):
         return "83a"
     if sw.startswith(("1703", "17", "16")):
         return "1703"
+
     if not sw:
+        if pn.startswith("3V0920790D"):
+            return "4197"
         if pn.startswith("6F0920790"):
             return "4193"
+        if pn.startswith("17A920790B"):
+            return "4320"
         if pn.startswith("17A920790A"):
             return "1651"
+        if pn.startswith("17A920890"):
+            return "0640"
         if pn.startswith("17A920790"):
             return "0510"
-        if pn.startswith(("5F0920790A", "2G0920790A")):
+        if pn.startswith(("5F0920790A", "2G0920790A", "5NA920790D")):
             return "1701"
+        if pn.startswith("565920790A"):
+            return "1691"
         if pn.startswith(("83A920700B", "83A920800B")):
             return "4320"
-        if pn.startswith("83A920700D"):
+        if pn.startswith(("83A920700D", "83A920800D")):
             return "5400"
-    if pn.startswith(("5E0", "5G0", "5G1", "5NA", "3G0", "565", "5F0", "17A", "2GA", "2G0", "6VA")):
+        if pn.startswith(("83A920700E", "83A920800E")):
+            return "83a"
+
+    if _is_non_audi_fpke_pn(pn):
         return "1703"
-    return "83a"
+    if is_audi:
+        return "83a"
+    return None
+
+
+def fpke_detect_sw_profile(
+    ident: list[dict[str, str]] | None = None,
+    *,
+    f189: str | None = None,
+    f187: str | None = None,
+    f191: str | None = None,
+) -> str:
+    """Detect FPK_E software profile (`'83a'`, `'5400'`, `'5320'`, `'4320'`, `'4197'`, `'4193'`, `'4192'`, `'1703'`, `'1701'`, `'1711'`, `'1691'`, `'1651'`, `'0640'`, `'0510'`) from UDS identification DIDs."""
+    return fpke_try_detect_sw_profile(ident, f189=f189, f187=f187, f191=f191) or "83a"
 
 
 def fpke_infer_backup_sw_profile(
@@ -1007,7 +1117,9 @@ def fpke_infer_backup_sw_profile(
                         return sw_p
                     ident_meta = meta.get("ident")
                     if isinstance(ident_meta, list) and ident_meta:
-                        return fpke_detect_sw_profile(ident_meta)
+                        det_meta = fpke_try_detect_sw_profile(ident_meta)
+                        if det_meta is not None:
+                            return det_meta
     try:
         raw = Path(candidate_dflash).read_bytes() if isinstance(candidate_dflash, (str, Path)) else bytes(candidate_dflash)
     except Exception:
@@ -1016,7 +1128,7 @@ def fpke_infer_backup_sw_profile(
     sw = df_ident.get("f189", "")
     pn = df_ident.get("f187") or df_ident.get("f191") or ""
     if sw or pn:
-        return fpke_detect_sw_profile(f189=sw, f187=pn)
+        return fpke_try_detect_sw_profile(f189=sw, f187=pn, f191=df_ident.get("f191", ""))
     return None
 
 
@@ -2591,6 +2703,20 @@ def _managed_fpke_session(
     probe._fallback_sw_profile = norm_fb
     keep_probe_open = False
     try:
+        # On a fresh D-PDU session (e.g. CLI without a prior bus scan), probe the gateway (0x710 -> 0x77A)
+        # so healthy RawMode VCIs stay unprimed even if the cluster on 0x714 is asleep or slow to wake;
+        # J533CanLink.request_uds() triggers fallback_from_silent_raw() itself if 0x710 gets no reply.
+        if (
+            bus is None
+            and interface == "dpdu"
+            and not getattr(probe.bus, "_raw_rx_verified", False)
+            and callable(getattr(probe.bus, "fallback_from_silent_raw", None))
+        ):
+            from contitool.can.transport import J533CanLink
+
+            with J533CanLink(port, interface=interface, bus=probe.bus) as gw_probe:
+                with contextlib.suppress(TimeoutError, UdsNegativeResponse, UnexpectedUdsResponse):
+                    gw_probe.request_uds(b"\x10\x03", 0x50, timeout=0.8)
         already_l8 = False
         try:
             already_l8 = fpke_check_level8(probe, timeout=0.6) is not None
@@ -2875,8 +3001,10 @@ def _probe_link_sw_profile(link: FpkeCanLink, *, force: bool = False) -> str:
         return str(fallback)
     if cur in FPKE_PROFILES:
         return str(cur)
-    link.sw_profile = "83a"
-    return "83a"
+    # Leave `link.sw_profile` unset (`None`) when neither live DIDs nor backup fallback identified the cluster
+    # so callers never mistake an unidentified unit for a positively detected Audi `83a` profile.
+    link.sw_profile = None
+    return ""
 
 
 def _wait_fpke_dcm_idle(
@@ -2925,7 +3053,7 @@ def _read_sw_profile(link: FpkeCanLink) -> str | None:
         f189_str = ""
     fallback = getattr(link, "_fallback_sw_profile", None)
     pn_independent_match = bool(f189_str) and fallback in FPKE_PROFILES and all(
-        fpke_detect_sw_profile(f189=f189_str, f187=probe_pn) == fallback
+        fpke_try_detect_sw_profile(f189=f189_str, f187=probe_pn) == fallback
         for probe_pn in ("", "83A920700", "17A920790", "3G0920791", "5NA920790")
     )
     skip_f187 = bool(getattr(link, "_eel_nvm_busy", False)) or pn_independent_match
@@ -2937,12 +3065,12 @@ def _read_sw_profile(link: FpkeCanLink) -> str | None:
             if _is_uds_pending_hang(exc87):
                 link._eel_nvm_busy = True
                 _wait_fpke_dcm_idle(link, max_wait=6.5)
-    if f187_str and not any(ch.isalnum() for ch in f187_str):
+    if f187_str and not _clean_fpke_did_token(f187_str):
         f187_str = ""
     if f189_str or f187_str:
         link._last_ident_sw = f189_str
         link._last_ident_pn = f187_str
-        return fpke_detect_sw_profile(f189=f189_str, f187=f187_str)
+        return fpke_try_detect_sw_profile(f189=f189_str, f187=f187_str)
     return None
 
 
@@ -3031,13 +3159,17 @@ def _refine_link_profile_from_stack(link: FpkeCanLink, *, force: bool = False) -
         link._resolved_saved_return = None
     by_saved_ret: dict[int, list[tuple[str, bytes]]] = {}
     for p_name, p_dict in FPKE_PROFILES.items():
-        s_addr = int(p_dict["saved_return"])
         c_bytes = int(p_dict["caller_return"]).to_bytes(4, "little")
-        by_saved_ret.setdefault(s_addr, []).append((p_name, c_bytes))
+        s_addrs = (int(p_dict["saved_return"]), *(int(a) for a in p_dict.get("alt_saved_returns", ())))
+        for s_addr in s_addrs:
+            by_saved_ret.setdefault(s_addr, []).append((p_name, c_bytes))
 
     probe_addrs: list[int] = []
     if cur in FPKE_PROFILES:
-        probe_addrs.append(int(FPKE_PROFILES[cur]["saved_return"]))
+        cur_dict = FPKE_PROFILES[cur]
+        for s_addr in (int(cur_dict["saved_return"]), *(int(a) for a in cur_dict.get("alt_saved_returns", ()))):
+            if s_addr not in probe_addrs:
+                probe_addrs.append(s_addr)
     for s_addr in by_saved_ret:
         if s_addr not in probe_addrs:
             probe_addrs.append(s_addr)
@@ -3047,8 +3179,10 @@ def _refine_link_profile_from_stack(link: FpkeCanLink, *, force: bool = False) -
             ret_word = fpke_read_memory_0x23(link, s_addr, 4, timeout=1.0)
             matching = [p_name for p_name, c_bytes in by_saved_ret[s_addr] if ret_word == c_bytes]
             if matching:
-                link.sw_profile = str(cur) if cur in matching else matching[0]
-                link._resolved_saved_return = None
+                matched_prof = str(cur) if cur in matching else matching[0]
+                link.sw_profile = matched_prof
+                default_ret = int(FPKE_PROFILES[matched_prof]["saved_return"])
+                link._resolved_saved_return = (matched_prof, s_addr) if s_addr != default_ret else None
                 link._stack_profile_verified = True
                 return _resolve_link_profile(link)
     if _scan_live_saved_return(link, _resolve_link_profile(link)) is not None:
@@ -3076,13 +3210,15 @@ def fpke_check_level8(link: FpkeCanLink, *, timeout: float = 0.8) -> bytes | Non
     """Probe whether vendor level 8 is already active in the current session (`10 03 -> 10 60 -> 23 44 00000000 00000010`)."""
     try:
         link.request_uds(b"\x10\x03", 0x50, timeout=timeout)
-        if getattr(link, "sw_profile", None) is None:
+        if getattr(link, "_explicit_sw_profile", None) is None and (
+            getattr(link, "sw_profile", None) is None or not getattr(link, "_ident_probed", False)
+        ):
             _probe_link_sw_profile(link)
         link.request_uds(b"\x10\x60", 0x50, timeout=timeout)
         cflash_16 = fpke_read_memory_0x23(link, FPKE_CFLASH_ADDR, 16, timeout=timeout)
         if cflash_16[:4] == FPKE_CFLASH_CONTROL_PREFIX:
             link.level8_active = True
-            _refine_link_profile_from_stack(link)
+            _refine_link_profile_from_stack(link, force=not getattr(link, "_stack_profile_verified", False))
             return cflash_16
     except Exception:
         pass
@@ -3205,16 +3341,18 @@ def fpke_establish_level8(
             if iface_norm in ("slcan", "canhacker")
             else (FPKE_DEFAULT_FRAME_DELAY, 0.00060)
         )
+    elif link.gateway_burst is not None and not is_test_bus:
+        attempt_delays = (frame_delay, frame_delay)
     else:
         attempt_delays = (frame_delay,)
 
     attempt_specs: list[tuple[str, float]] = [(prof_name, d) for d in attempt_delays]
     if (
-        prof_name in ("4192", "4193")
+        prof_name in ("4192", "4320", "4193", "4197")
         and link.gateway_burst is None
         and getattr(link, "_explicit_sw_profile", None) is None
     ):
-        alt_prof = "4193" if prof_name == "4192" else "4192"
+        alt_prof = "4193" if prof_name in ("4192", "4320") else "4320"
         attempt_specs.append((alt_prof, attempt_delays[-1]))
 
     cflash_control = b""
@@ -3468,7 +3606,7 @@ def fpke_establish_level8(
             with contextlib.suppress(Exception):
                 link.send_frame(FPKE_ARM_ID, bytes.fromhex("0600000000000000"), extended=True)
             is_nrc33 = isinstance(exc, UdsNegativeResponse) and exc.sid == 0x23 and exc.nrc == 0x33
-            if stream_attempt + 1 < len(attempt_specs) and is_nrc33:
+            if stream_attempt + 1 < len(attempt_specs) and (is_nrc33 or post_err_raw is not None):
                 time.sleep(0.08)
                 continue
             if prof_name != initial_prof_name:
@@ -4164,6 +4302,20 @@ def _probe_live_cflash_eel_layout(link: FpkeCanLink) -> dict[str, Any] | None:
     return None
 
 
+def _fallback_profile_candidate_order(link: FpkeCanLink) -> list[str]:
+    """Order unique profile candidates sensibly by brand when live `F189` is missing/unrecognized."""
+    pn = _clean_fpke_did_token(getattr(link, "_last_ident_pn", ""))
+    if _is_audi_fpke_pn(pn):
+        preferred = ("83a", "5400", "4320", "1701", "1703", "4193", "1651", "0640", "0510")
+    else:
+        preferred = ("1703", "4193", "4320", "1701", "1651", "0640", "0510", "5400", "83a")
+    out = [p for p in preferred if p in FPKE_PROFILES]
+    for p in FPKE_PROFILES:
+        if p not in out:
+            out.append(p)
+    return out
+
+
 def _ensure_session_with_profile_fallback(
     link: FpkeCanLink,
     *,
@@ -4171,7 +4323,15 @@ def _ensure_session_with_profile_fallback(
     wake_seconds: float = 4.0,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
-    """Establish diagnostic memory access, automatically iterating SW profiles when live DID F189 is blank."""
+    """Establish diagnostic memory access, automatically iterating SW profiles when live DID F189 is blank/unrecognized."""
+    if (
+        getattr(link, "sw_profile", None) is None
+        and getattr(link, "_explicit_sw_profile", None) is None
+        and getattr(link, "_fallback_sw_profile", None) is None
+        and link.gateway_burst is None
+    ):
+        # Pick a sensible initial candidate before live DID probing rather than always defaulting to Audi 83A.
+        link.sw_profile = _fallback_profile_candidate_order(link)[0]
     try:
         return fpke_ensure_level8(
             link,
@@ -4180,18 +4340,22 @@ def _ensure_session_with_profile_fallback(
             reporter=reporter,
         )
     except RuntimeError as first_err:
+        live_sw = getattr(link, "_last_ident_sw", "")
+        sw_identified = bool(live_sw) and fpke_try_detect_sw_profile(f189=live_sw) is not None
         if (
             getattr(link, "_explicit_sw_profile", None) is not None
-            or getattr(link, "_last_ident_sw", "")
+            or sw_identified
             or link.gateway_burst is not None
         ):
             raise
-        tried: set[str] = {str(getattr(link, "sw_profile", "") or "")}
+        cur_tried = str(getattr(link, "sw_profile", "") or _resolve_link_profile(link)["name"])
+        tried: set[str] = {cur_tried}
         seen_sha: set[str] = set()
-        if getattr(link, "sw_profile", None) in FPKE_PROFILES:
-            seen_sha.add(str(FPKE_PROFILES[str(link.sw_profile)]["template_sha256"]))
+        if cur_tried in FPKE_PROFILES:
+            seen_sha.add(str(FPKE_PROFILES[cur_tried]["template_sha256"]))
         last_err: Exception = first_err
-        for cand_name, cand_prof in FPKE_PROFILES.items():
+        for cand_name in _fallback_profile_candidate_order(link):
+            cand_prof = FPKE_PROFILES[cand_name]
             reporter.check_cancelled()
             sha = str(cand_prof["template_sha256"])
             if cand_name in tried or sha in seen_sha:
@@ -4274,13 +4438,8 @@ def can_fpke_full_read(
     started = time.monotonic()
 
     eff_fallback_sw = fallback_sw_profile
-    if eff_fallback_sw is None and ident and any(
-        it.get("did") in ("F189", "F187", "F191")
-        and "".join(str(it.get("value") or "").split()).upper() not in ("", "17")
-        and any(ch.isalnum() for ch in str(it.get("value") or ""))
-        for it in ident
-    ):
-        eff_fallback_sw = fpke_detect_sw_profile(ident)
+    if eff_fallback_sw is None and ident:
+        eff_fallback_sw = fpke_try_detect_sw_profile(ident)
 
     with _managed_fpke_session(
         port,
@@ -4299,8 +4458,6 @@ def can_fpke_full_read(
         eff_stream = use_stream and (not via_gateway or bridged)
         eff_wake = min(wake_seconds, 2.0) if bridged else wake_seconds
         try:
-            if ident and getattr(link, "sw_profile", None) is None:
-                link.sw_profile = fpke_detect_sw_profile(ident)
             sup = _check_fpke_link_support(link, ident=ident, reporter=reporter)
             if sup.get("non_continental"):
                 raise RuntimeError(

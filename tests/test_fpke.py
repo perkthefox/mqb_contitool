@@ -502,10 +502,15 @@ class FakeFpkeBus:
             "1703": (b"5E0920790A ", b"5E0920790  ", b"1703", b"EV_DashBoardVDDMQBAB"),
             "1701": (b"5F0920790A ", b"5F0920790A ", b"1701", b"EV_DashBoardVDDMQBA0"),
             "1711": (b"5E0920790A ", b"5E0920790  ", b"1711", b"EV_DashBoardVDDMQBAB"),
+            "1691": (b"565920790A ", b"565920790A ", b"1691", b"EV_DashBoardVDDMQBAB"),
             "1651": (b"17A920790A ", b"17A920790A ", b"1651", b"EV_DashBoardVDDMQBA0"),
             "0640": (b"5F0920790  ", b"5F0920790  ", b"0640", b"EV_DashBoardVDDMQBAB"),
             "0510": (b"17A920790  ", b"17A920790  ", b"0510", b"EV_DashBoardVDDMQBA0"),
+            "4197": (b"3V0920790D ", b"3V0920790  ", b"4197", b"EV_DashBoardVDDMQBAB"),
+            "4193": (b"6F0920790A ", b"6F0920790A ", b"4193", b"EV_DashBoardVDDMQBA0"),
+            "4192": (b"83A920800B ", b"83A920800B ", b"4192", b"EV_DashBoardAU27X"),
             "4320": (b"83A920700B ", b"83A920700B ", b"4320", b"EV_DashBoardAU27X"),
+            "5320": (b"83A920700D ", b"83A920700D ", b"5320", b"EV_DashBoardAU27X"),
             "5400": (b"83A920700D ", b"83A920700D ", b"5400", b"EV_DashBoardAU27X"),
         }
         part_b, hw_b, sw_b, odx_b = ident_by_profile.get(

@@ -74,12 +74,13 @@ def test_issues_407_409_fpke_0620_0640_scratch_buffers_and_verified_support(tmp_
     from test_fpke import FakeFpkeBus
 
     prof = FPKE_PROFILES["0640"]
-    assert prof["applet_entry"] == 0xFEDF3B00
-    assert prof["source_param"] == 0xFEDF3C00
-    assert prof["result_addr"] == 0xFEDF3D00
-    assert prof["marker_addr"] == 0xFEDF3E00
-    assert prof["saved_mpua3_addr"] == 0xFEDF3E10
+    assert prof["applet_entry"] == 0xFEDF3A80
+    assert prof["source_param"] == 0xFEDF3B80
+    assert prof["result_addr"] == 0xFEDF3C80
+    assert prof["marker_addr"] == 0xFEDF3D80
+    assert prof["saved_mpua3_addr"] == 0xFEDF3D90
     assert prof["result_addr"] + 0x100 == prof["marker_addr"]
+    assert prof["saved_mpua3_addr"] + 0x10 <= 0xFEDF3E00
     assert prof["saved_mpua3_addr"] + 0x10 <= prof["ram_eel69_addr"]
 
     assert fpke_detect_sw_profile(f189="0640", f187="17A920890") == "0640"

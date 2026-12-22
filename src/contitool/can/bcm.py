@@ -906,6 +906,10 @@ def _managed_bcm_session(
                         link.send_komfort_wake_burst()
                     yield link, False
                 return
+            if needs_raw_komfort and bus is None and interface == "dpdu":
+                from contitool.can.bridge import ensure_dpdu_rx_allowlist
+
+                ensure_dpdu_rx_allowlist(interface, link.bus, BCM_BRIDGE_RX_FILTER)
             if not via_gateway:
                 link.send_komfort_wake_burst()
             elif not link._hw_uds and not link._should_use_hw_uds() and not _is_in_memory_bus(link):

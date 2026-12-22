@@ -3965,7 +3965,10 @@ class MrrScreen(UnitScreen):
         if not self._callback_valid(expected_gen):
             return
         self._frf_recovery_mode = True
-        self._frf_stil_recovery = False
+        # Because `can_mrr_stil_jump_fblv` closes the CAN link when it finishes, FBLv's 5 s S3Server timer expires
+        # while the user picks an FRF/ODX file (#415). Keep `_frf_recovery_mode = True` (so fast 5 s `10 02` probe
+        # catches FBLv immediately if still awake, and auto-falls back to STIL on `gs_usb` if S3Server expired)
+        # without forcibly clearing a user-enabled `_frf_stil_recovery` flag.
         self.note.emit(tr("can.mrr.stil_fblv_ready"))
         self.refresh()
         self.changed.emit()
@@ -4026,6 +4029,8 @@ class MrrScreen(UnitScreen):
                 parent=self,
             )
         ):
+            return
+        if self.runner.is_busy or not ensure_ready(self.conn, self):
             return
         s_dir = self._mrr_session_dir("mrr_frf", dumps=False)
         if s_dir is None:

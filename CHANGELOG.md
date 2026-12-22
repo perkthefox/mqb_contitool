@@ -1,5 +1,40 @@
 # Changelog / История изменений
 
+## 2.3.0-rc53 — 2026-12-22
+
+> [!IMPORTANT]
+> **RC53** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC53** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC52
+
+- **17 FPK_E — переработка определения профилей ПО, профиль `SW 4197` и исправление буферов `0640 / 0620` (`#414`, `#417`, `#419`, `#420`):**
+  - Убран слепой дефолтный фоллбэк на профиль Audi `83a`: добавлена `fpke_try_detect_sw_profile(...) -> str | None`, исключена преждевременная подстановка `link.sw_profile` из заглушечного `ident` до опроса `22 F189` / живого стека, снято ограничение по неполному списку парт-номеров для `05xx → 0510` и `06xx → 0640`, учтено разделение префиксов Audi (`83A / 82A / 81A`) и всех платформ VW / Škoda / SEAT (`3V0`, `3VD`, `3GB`, `575`, `5NN`, `6F0`, `6V0`, `2GD`, `5E3` и др.), а также добавлен кросс-фоллбэк `4320 ↔ 4193` для всех прошивок `4xxx`.
+  - По аппаратному дампу стека добавлен и отмечен как официально проверенный профиль `SW 4197` для `3V0920790D` (`saved_return = 0xFEDC90A4`, `caller_return = 0x0009C96C`, `caller_r29 = 0xFEDFCC8C`, `#414`).
+  - На панелях `17A920890 SW 0640` и `17A920790 SW 0620` scratch-буферы профиля `0640` перенесены в чистый диапазон `0xFEDF3A80..0xFEDF3D9F` (без коллизии со словом фонового RAM-теста по `0xFEDF3E00` и `.bss` `0xFEDF3A00..3A21`), а адрес стека `0xFEDC83A4` добавлен в `alt_saved_returns` для прямого определения за 2 чтения без 40 КБ сканирования (`#417`, `#419`).
+- **19 J533 RAM-мост и VAS 6154A (`D-PDU`) — тайминг `BURST-GO`, multi-URID allowlist и синхронизация сессий (`#418`, `#420`, `#421`, `#424`):**
+  - В `BURST-GO` апплета моста `J533` базовый межкадровый зазор приведён к `~0.34 мс` (`4800` итераций), а вокруг финальных 4 кадров принудительно выдерживается `>= 1.2 мс` (`18000` итераций) с повторной попыткой при `14 EF` / `7F 23 33`, устраняя переполнение приёмника приборки (`#418`, `#420`).
+  - В `dpdu.py` и `bridge.py` интегрирован multi-URID allowlist прайминг CAN1 (`PRIME_ALLOWLIST_PAIRS`, `PRIME_EXT29_FORMAT = 6`, `prime_allowlist()`, `ensure_dpdu_rx_allowlist()`) для `VAS 6154A` (`VW_PDUAPI_27.2`) с автоматическим дописыванием 29-битных фильтров `FPK_E / BCM / MRR / ARS4B / ELV`, сохранением allowlist после `maybe_recycle_tx()` и простоя `>= 30 с`, и стартовой пробой `0x710: 10 03` на холодных CLI-запусках (`#421`).
+  - Устранена ложная ошибка `D-PDU адаптер занят другой операцией` при быстром запуске следующей задачи после завершения фонового воркера: `shutdown()` и re-prime после простоя вынесены за пределы глобального лока `_sessions`, добавлено окно ожидания освобождения `OPEN_BUSY_WAIT` и повторная проверка `ensure_ready` после модальных диалогов в GUI (`#424`).
+- **13 ACC (`MRR`) и 2B `ELV` — авто-фоллбэк `Bosch STIL 5.6 → FBLv` и честная индикация поддержки (`#415`, `#416`):**
+  - В режиме восстановления `13 ACC` на `gs_usb` авто-переход в `Bosch STIL 5.6` проверяет наличие ответов именно от `0x7C1` (`UDS_RX_ID`), игнорируя посторонний фоновый трафик на шине, использует быстрый 5-секундный опрос `10 02` перед авто-STIL и не сбрасывает флаг `STIL` в GUI после `STIL → FBLv` (`#415`).
+  - Ранние непроверенные блоки `2B ELV` `5Q0 905 861` (`EV_ELVMarquMQB`) при сканировании шины отображаются как `доступ к памяти не проверен` вместо `полный доступ (DFLASH 32 КБ)` с уточнённым диагностическим пояснением во всех 4 локалях (`#416`).
+
+### 🇬🇧 Changes since RC52
+
+- **17 FPK_E — overhauled SW profile detection, added `SW 4197` profile, and fixed `0640 / 0620` scratch buffers (`#414`, `#417`, `#419`, `#420`):**
+  - Eliminated blind default fallbacks to Audi `83a`: added `fpke_try_detect_sw_profile(...) -> str | None`, stopped pre-stamping `link.sw_profile` from placeholder `ident` items before live `22 F189` / stack probing, removed partial-PN restrictions on `05xx → 0510` and `06xx → 0640`, separated Audi prefixes (`83A / 82A / 81A`) from all VW / Škoda / SEAT prefixes (`3V0`, `3VD`, `3GB`, `575`, `5NN`, `6F0`, `6V0`, `2GD`, `5E3`, etc.), and enabled `4320 ↔ 4193` cross-template retry across all `4xxx` firmwares.
+  - Added hardware-verified profile `SW 4197` for `3V0920790D` (`saved_return = 0xFEDC90A4`, `caller_return = 0x0009C96C`, `caller_r29 = 0xFEDFCC8C`, `#414`).
+  - Relocated `0640` scratch buffers on `17A920890 SW 0640` and `17A920790 SW 0620` to `0xFEDF3A80..0xFEDF3D9F` (avoiding both `.bss` `0xFEDF3A00..3A21` and the cyclic RAM march-test word at `0xFEDF3E00`) and added `alt_saved_returns = (0xFEDC83A4,)` for 2-read stack resolution without a 40 KB stack scan (`#417`, `#419`).
+- **19 J533 RAM bridge & VAS 6154A (`D-PDU`) — `BURST-GO` tail pacing, multi-URID allowlist, and session handoff (`#418`, `#420`, `#421`, `#424`):**
+  - Updated the `J533` bridge `BURST-GO` loop to `~0.34 ms` base inter-frame spacing (`4,800` loops) with a mandatory `>= 1.2 ms` tail gap (`18,000` loops) around the final 4 channel frames plus automatic retry on `14 EF` / `7F 23 33`, preventing cluster RX overruns (`#418`, `#420`).
+  - Integrated multi-URID CAN1 allowlist priming (`PRIME_ALLOWLIST_PAIRS`, `PRIME_EXT29_FORMAT = 6`, `prime_allowlist()`, `ensure_dpdu_rx_allowlist()`) on `VAS 6154A` (`VW_PDUAPI_27.2`) with 29-bit RX allowlist upgrades for `FPK_E / BCM / MRR / ARS4B / ELV`, automatic re-priming after `maybe_recycle_tx()` and `>= 30 s` idle, and cold-CLI `0x710: 10 03` pre-probing (`#421`).
+  - Fixed false `D-PDU adapter is busy` errors during back-to-back GUI worker transitions by moving `shutdown()` and idle re-priming outside `_sessions`, adding a bounded cross-thread release grace wait (`OPEN_BUSY_WAIT`), and re-checking `ensure_ready` after modal confirmation dialogs (`#424`).
+- **13 ACC (`MRR`) & 2B `ELV` — `Bosch STIL 5.6 → FBLv` auto-fallback and honest capability reporting (`#415`, `#416`):**
+  - `can_mrr_flash_frf` recovery on `gs_usb` now tracks actual `0x7C1` (`UDS_RX_ID`) replies rather than global `link.rx_frames` (ignoring stray non-UDS bus traffic), probes `10 02` for `5 s` before automatically engaging `Bosch STIL 5.6`, and preserves the `STIL` toggle in GUI after `STIL → FBLv` (`#415`).
+  - Early unverified `2B ELV` `5Q0 905 861` (`EV_ELVMarquMQB`) units now report `memory access unverified` instead of `full access (32 KB DFLASH)` during bus scans, with clarified zero-read diagnostics across all 4 bundled locales (`#416`).
+
 ## 2.3.0-rc52 — 2026-12-21
 
 > [!IMPORTANT]

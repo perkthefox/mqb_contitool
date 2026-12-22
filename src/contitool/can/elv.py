@@ -808,6 +808,10 @@ def _managed_elv_session(
                         )
                     yield link, False
                 return
+            if needs_raw_komfort and bus is None and interface == "dpdu":
+                from contitool.can.bridge import ensure_dpdu_rx_allowlist
+
+                ensure_dpdu_rx_allowlist(interface, link.bus, ELV_BRIDGE_RX_FILTER)
             if not via_gateway:
                 link.send_elv_wake_burst()
             yield link, False
