@@ -2333,8 +2333,7 @@ class DPduBus(can.BusABC):
             self._check_rx()
             if self.spent or self._is_shutdown:
                 raise can.CanOperationError(tr("can.dpdu.d_pdu_link_no_longer_works"))
-    def _reserve_claim(self) -> tuple[bool, frozenset[int], tuple[int, int] | None]:
-        """Fast in-memory claim transition under `_rx_lock` (safe to run while `_sessions` is held)."""
+    def claim(self) -> None:
         with self._rx_lock:
             self._check_rx()
             if self.spent or self._is_shutdown:
@@ -2347,25 +2346,13 @@ class DPduBus(can.BusABC):
             prev_pair = self._primed_ids
             self.claimed = True
             self._claimed_by = threading.get_ident()
-            return idle_for >= 30.0, prev_allowlist, prev_pair
-
-    def _complete_claim_reprime(
-        self,
-        need_idle_reprime: bool,
-        prev_allowlist: frozenset[int],
-        prev_pair: tuple[int, int] | None,
-    ) -> None:
-        """Re-establish CAN1 prime/allowlist outside `_sessions` if a primed VAS6154A stayed idle >= 30 s."""
-        if need_idle_reprime and self._needs_reprime():
+        if idle_for >= 30.0 and self._needs_reprime():
+            # Re-establish CAN1 prime/allowlist if a primed VAS6154A stayed idle long enough to drop it.
             if not self._reprime_with(prev_allowlist, prev_pair):
                 self.spent = True
                 self.claimed = False
                 self._claimed_by = None
                 raise can.CanOperationError(tr("can.dpdu.d_pdu_link_no_longer_works"))
-
-    def claim(self) -> None:
-        need_reprime, prev_allowlist, prev_pair = self._reserve_claim()
-        self._complete_claim_reprime(need_reprime, prev_allowlist, prev_pair)
 
     def shutdown(self) -> None:
         if self._is_shutdown:
@@ -2429,7 +2416,6 @@ def open_session(channel: str = "", bitrate: int = 500_000) -> DPduBus:
         raise can.CanOperationError(tr("can.dpdu.d_pdu_adapter_busy_another_operation"))
     to_shutdown: list[DPduBus] = []
     reused_live: DPduBus | None = None
-    reprime_args: tuple[bool, frozenset[int], tuple[int, int] | None] = (False, frozenset(), None)
     cancelled: threading.Event | None = None
     try:
         if _opening is not None:
@@ -2452,18 +2438,10 @@ def open_session(channel: str = "", bitrate: int = 500_000) -> DPduBus:
         live = _session
         if live is not None:
             if not live.spent and (live.channel_key, live.bitrate) == (channel, bitrate):
-                try:
-                    reprime_args = live._reserve_claim()
-                except can.CanError:
-                    live.spent = True  # it died while idle
-                if not live.spent:
-                    reused_live = live
-                else:
-                    # A monitor failure can race _reserve_claim() itself. No borrower has
-                    # seen this bus yet, so it is safe to retire it immediately.
-                    live.claimed = False
-                    live._claimed_by = None
-            if reused_live is None:
+                live.claimed = True
+                live._claimed_by = me
+                reused_live = live
+            else:
                 live._closing = True
                 _session = None
                 to_shutdown.append(live)
@@ -2476,24 +2454,28 @@ def open_session(channel: str = "", bitrate: int = 500_000) -> DPduBus:
             old_bus.shutdown()
 
     if reused_live is not None:
+        claim_ok = False
         try:
-            reused_live._complete_claim_reprime(*reprime_args)
-            return reused_live
+            reused_live.claim()
+            claim_ok = not reused_live.spent
         except can.CanError:
-            with _sessions:
-                reused_live.claimed = False
-                reused_live._claimed_by = None
-                reused_live._closing = True
-                if _session is reused_live:
-                    _session = None
-                if _opening is not None:
-                    _sessions.notify_all()
-                    reused_live.shutdown()
-                    raise can.CanOperationError(tr("can.dpdu.d_pdu_adapter_busy_another_operation")) from None
-                last_module = ""
-                cancelled = _opening = threading.Event()
+            reused_live.spent = True
+        if claim_ok:
+            return reused_live
+        with _sessions:
+            reused_live.claimed = False
+            reused_live._claimed_by = None
+            reused_live._closing = True
+            if _session is reused_live:
+                _session = None
+            if _opening is not None:
                 _sessions.notify_all()
-            reused_live.shutdown()
+                reused_live.shutdown()
+                raise can.CanOperationError(tr("can.dpdu.d_pdu_adapter_busy_another_operation"))
+            last_module = ""
+            cancelled = _opening = threading.Event()
+            _sessions.notify_all()
+        reused_live.shutdown()
     assert cancelled is not None
 
     # Native discovery may wait for a USB device. Other callers can cancel
