@@ -789,7 +789,7 @@
     "can.kombi.sa1_0x_sa1_delta_rejected_7f_27": "SA1 with +0x{sa1_delta} rejected (7F 27 35) — retrying with alternate delta +0x{alt_delta}…",
     "can.kombi.security_block_eel_0x0063_0x_sl7_key": "Security block EEL 0x0063 in 0x{sl7_key_addr} is blank (FF…FF, CRC32=0xFFFFFFFF — interrupted 2E FD E3 unlock). Apply +12 V to ignition KL15 (J533 Pin 14), power-cycle the cluster (KL30), and click “Write backup…” with your previously saved Dflash.bin / EelLogical.bin to restore EEL 0x0063..0x006B.",
     "can.kombi.skipping_2e_fd11_04_during_staging_cluster": "Skipping 2E FD11 04 during staging: cluster returned timer placeholder ({ch}).",
-    "can.kombi.sl7_seed_timeout_bonnet_hint": "The cluster did not answer the SL 7 seed request (27 03). A common cause is a closed engine bonnet — the cluster can withhold the SecurityAccess seed while the bonnet is closed. Open the bonnet and retry (check BCM 09, DID 1961).",
+    "can.kombi.sl7_seed_timeout_bonnet_hint": "The cluster did not answer the SL 7 seed request (27 03). A common cause is the gateway diagnostic filter, which silently drops 27 03. Open the engine bonnet and retry (check gateway 19, DID 539B).",
     "can.kombi.sl_7_record_not_found_ram_after": "SL 7 record not found in RAM after S3 timeout — re-staging EEL 0x0063…",
     "can.kombi.slots_b_not_loaded_unit_ram_yet": "Slots A/B are not loaded in {unit} RAM yet (slots_flag={last_slots_flag}, recog_state={last_recog_state}). Hold a working key for this cluster against the stock LF coil (T18 pins 8 & 9) with ignition ON, wait 1–2 s, and retry.",
     "can.kombi.staging_eel_0x0063_into_0x_staging_addr": "Staging EEL 0x0063 into 0x{staging_addr} buffer (10 60 → 2E FD11 03/04)…",

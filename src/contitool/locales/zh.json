@@ -789,7 +789,7 @@
     "can.kombi.sa1_0x_sa1_delta_rejected_7f_27": "使用 +0x{sa1_delta} 的 SA1 被拒绝（7F 27 35），正在使用备用差值 +0x{alt_delta} 重试…",
     "can.kombi.security_block_eel_0x0063_0x_sl7_key": "0x{sl7_key_addr} 处的安全块 EEL 0x0063 为空（FF…FF，CRC32=0xFFFFFFFF，2E FD E3 解锁中断）。请向点火端子 KL15（J533 引脚 14）接入 +12 V 电源，关闭再接通组合仪表电源（KL30），点击“写入备份…”并选择先前保存的 Dflash.bin / EelLogical.bin，以恢复 EEL 0x0063..0x006B。",
     "can.kombi.skipping_2e_fd11_04_during_staging_cluster": "暂存期间跳过 2E FD11 04：组合仪表返回了计时器占位值（{ch}）。",
-    "can.kombi.sl7_seed_timeout_bonnet_hint": "仪表未响应 SL 7 种子请求（27 03）。常见原因是发动机舱盖未打开——机盖关闭时仪表可能会拒绝返回 SecurityAccess 种子。请打开机盖后重试（可检查 BCM 09，DID 1961）。",
+    "can.kombi.sl7_seed_timeout_bonnet_hint": "仪表未响应 SL 7 种子请求（27 03）。常见原因是网关诊断过滤器会静默丢弃 27 03。请打开发动机舱盖后重试（可检查网关 19，DID 539B）。",
     "can.kombi.sl_7_record_not_found_ram_after": "S3 超时后未在 RAM 中找到 SL 7 记录，正在重新暂存 EEL 0x0063…",
     "can.kombi.slots_b_not_loaded_unit_ram_yet": "{unit} 的 RAM 尚未加载槽位 A/B（slots_flag={last_slots_flag}，recog_state={last_recog_state}）。请在点火开关接通时将此组合仪表的有效钥匙紧贴原车低频线圈（T18 引脚 8 和 9），等待 1–2 s 后重试。",
     "can.kombi.staging_eel_0x0063_into_0x_staging_addr": "正在将 EEL 0x0063 暂存到 0x{staging_addr} 缓冲区（10 60 → 2E FD11 03/04）…",

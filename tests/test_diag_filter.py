@@ -6,11 +6,12 @@ import pytest
 
 from contitool.can.diag_filter import DiagFilterStatus, parse_diag_filter_status
 from contitool.can.ecus import _read_ident_dids
+from contitool.can.kombi import _preflight_warn_diag_filter
 from contitool.can.transport import UdsNegativeResponse
 from contitool.i18n import get_lang, set_lang
 from contitool.progress import OperationReporter
 
-GW, BCM = (0x710, 0x77A), (0x70E, 0x778)
+GW, BCM, KOMBI = (0x710, 0x77A), (0x70E, 0x778), (0x714, 0x77E)
 FILTER_ON = b"\x62\x53\x9b\x01\x01\x00\x00"
 FILTER_OFF_20KM = b"\x62\x53\x9b\x01\x00\x14\x01"
 NOT_ACTIVATED = b"\x62\x53\x9b\x00\x00\x00\x00"
@@ -33,8 +34,11 @@ def _reporter() -> tuple[OperationReporter, list[tuple[str, str]]]:
 class _Link:
     """Answers `22 539B` only as the gateway and `22 1961` only as the BCM."""
 
-    def __init__(self, ids: tuple[int, int], filter_reply: bytes | None) -> None:
+    def __init__(self, ids: tuple[int, int], filter_reply: bytes | None, *, hw_uds: bool = False) -> None:
         self.UDS_TX_ID, self.UDS_RX_ID = ids
+        self.UDS_FC_PAD = 0x55
+        self.via_gateway = True
+        self._hw_uds = hw_uds
         self.filter_reply = filter_reply
         self.reqs: list[tuple[tuple[int, int], bytes]] = []
 
@@ -70,16 +74,29 @@ def test_parse() -> None:
         (None, "1961", None),  # gateway without the DID: the BCM bonnet contact decides
     ],
 )
-def test_scan(reply: bytes | None, warning: str | None, log: str | None) -> None:
+def test_scan_and_preflight(reply: bytes | None, warning: str | None, log: str | None) -> None:
     # Bus scan: the gateway first, then the BCM over the same link. The bonnet reads closed throughout.
     rep, events = _reporter()
     link = _Link(GW, reply)
     _read_ident_dids(link, reporter=rep)  # type: ignore[arg-type]
     link.UDS_TX_ID, link.UDS_RX_ID = BCM
     _read_ident_dids(link, reporter=rep)  # type: ignore[arg-type]
+    # Before a cluster read
+    rep2, events2 = _reporter()
+    link2 = _Link(KOMBI, reply)
+    _preflight_warn_diag_filter(link2, reporter=rep2)
 
-    warns = _warnings(events)
-    assert len(warns) == (1 if warning else 0)
-    assert warning is None or warning in warns[0]
-    assert log is None or any(log in msg for _lvl, msg in events)
-    assert ((BCM, b"\x22\x19\x61") in link.reqs) == (reply is None)
+    for lnk, evs in ((link, events), (link2, events2)):
+        warns = _warnings(evs)
+        assert len(warns) == (1 if warning else 0)
+        assert warning is None or warning in warns[0]
+        assert log is None or any(log in msg for _lvl, msg in evs)
+        assert ((BCM, b"\x22\x19\x61") in lnk.reqs) == (reply is None)
+    assert (link2.UDS_TX_ID, link2.UDS_RX_ID, link2.UDS_FC_PAD) == (*KOMBI, 0x55)
+
+
+def test_preflight_sends_nothing_on_a_hardware_link_bound_to_the_cluster() -> None:
+    rep, events = _reporter()
+    link = _Link(KOMBI, FILTER_ON, hw_uds=True)
+    _preflight_warn_diag_filter(link, reporter=rep)
+    assert link.reqs == [] and events == []
