@@ -9,13 +9,18 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import re
 from typing import Any
 
 from contitool.i18n import tr
 from contitool.progress import NULL_REPORTER, OperationReporter
 
 DIAG_FILTER_STATUS_DID = 0x539B
+DIAG_FILTER_HISTORY_DID = 0x539C
 _DIAG_FILTER_REQ = b"\x22\x53\x9b"
+_DIAG_FILTER_HISTORY_REQ = b"\x22\x53\x9c"
+_HISTORY_SLOT = 31  # five text slots, e.g. `0012345*2026-01-02-03-04-05*1**`
+_HISTORY_RE = re.compile(r"(\d+)\*(\d{4}-\d\d-\d\d)-(\d\d)-(\d\d)-(\d\d)\*(\d+)")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -33,6 +38,66 @@ def parse_diag_filter_status(data: bytes) -> DiagFilterStatus | None:
     if len(data) != 4 or data[0] > 1 or data[1] > 1:
         return None
     return DiagFilterStatus(active=bool(data[0]), filter_on=bool(data[1]), km_left=data[2], reason=data[3])
+
+
+@dataclasses.dataclass(frozen=True)
+class DiagFilterEvent:
+    """One time the filter was switched off: odometer, gateway clock and deactivation reason."""
+
+    km: int
+    when: str
+    reason: int
+
+
+def parse_diag_filter_history(data: bytes) -> list[DiagFilterEvent]:
+    """Decode the slots of `DID 0x539C` in the gateway's order. Unused slots (reason 0) are left out."""
+    if not data or len(data) % _HISTORY_SLOT:
+        raise ValueError(f"539C: unexpected length {len(data)}")
+    events = []
+    for at in range(0, len(data), _HISTORY_SLOT):
+        slot = data[at : at + _HISTORY_SLOT]
+        if not slot.strip(b"\x00\xff "):
+            continue
+        m = _HISTORY_RE.match(slot.decode("latin-1"))
+        if m is None:
+            raise ValueError(f"539C: unexpected entry {slot.hex().upper()}")
+        km, day, hh, mm, ss, reason = m.groups()
+        if int(reason):
+            events.append(DiagFilterEvent(int(km), f"{day} {hh}:{mm}:{ss}", int(reason)))
+    return events
+
+
+def can_read_diag_filter(
+    port: str, *, interface: str = "slcan", bus: Any | None = None, reporter: OperationReporter = NULL_REPORTER
+) -> dict[str, Any]:
+    """Status (`22 539B`) and history (`22 539C`) of the gateway diagnostic filter. Read-only.
+
+    `history` is `None` when the gateway reports its status but its history could not be read."""
+    from contitool.can.transport import J533CanLink, UdsNegativeResponse
+    from contitool.can.workflows import LINK_ERRORS
+
+    with J533CanLink(port, interface=interface, bus=bus) as link:
+        reporter.step(1, 2, tr("can.diag_filter.reading_status"))
+        try:
+            raw = link.request_uds(_DIAG_FILTER_REQ, 0x62, timeout=2.0)[3:]
+        except UdsNegativeResponse as exc:
+            if exc.nrc != 0x31:
+                raise
+            raise RuntimeError(tr("can.diag_filter.not_reported")) from exc
+        status = parse_diag_filter_status(raw)
+        if status is None:
+            raise RuntimeError(tr("can.diag_filter.unexpected_answer", raw=raw.hex().upper()))
+        report_diag_filter_status(status, reporter=reporter)
+
+        reporter.step(2, 2, tr("can.diag_filter.reading_history"))
+        history: list[DiagFilterEvent] | None = None
+        try:
+            history = parse_diag_filter_history(link.request_uds(_DIAG_FILTER_HISTORY_REQ, 0x62, timeout=2.0)[3:])
+        except (*LINK_ERRORS, UdsNegativeResponse, ValueError) as exc:
+            reporter.warning(tr("can.diag_filter.history_not_read", error=exc))
+        for ev in history or []:
+            reporter.can_log(f"  539C {ev.when}, {ev.km} km, {ev.reason}")
+    return {"status": status, "history": history}
 
 
 def read_diag_filter_status(link: Any, *, timeout: float = 0.6) -> DiagFilterStatus | None:

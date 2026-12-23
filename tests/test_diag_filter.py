@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import pytest
 
-from contitool.can.diag_filter import DiagFilterStatus, parse_diag_filter_status
+from contitool.can.diag_filter import (
+    DiagFilterEvent,
+    DiagFilterStatus,
+    can_read_diag_filter,
+    parse_diag_filter_history,
+    parse_diag_filter_status,
+)
 from contitool.can.ecus import _read_ident_dids
 from contitool.can.kombi import _preflight_warn_diag_filter
 from contitool.can.transport import UdsNegativeResponse
 from contitool.i18n import get_lang, set_lang
 from contitool.progress import OperationReporter
+from test_identify import IDENT, FakeGateway
 
 GW, BCM, KOMBI = (0x710, 0x77A), (0x70E, 0x778), (0x714, 0x77E)
 FILTER_ON = b"\x62\x53\x9b\x01\x01\x00\x00"
@@ -93,6 +100,41 @@ def test_scan_and_preflight(reply: bytes | None, warning: str | None, log: str |
         assert log is None or any(log in msg for _lvl, msg in evs)
         assert ((BCM, b"\x22\x19\x61") in lnk.reqs) == (reply is None)
     assert (link2.UDS_TX_ID, link2.UDS_RX_ID, link2.UDS_FC_PAD) == (*KOMBI, 0x55)
+
+
+HISTORY = [b"0012345*2026-01-02-03-04-05*1**", b"0012300*2026-01-01-10-20-30*1**"]
+UNUSED = b"0000000*2000-01-01-00-00-00*0**"
+
+
+def test_history_keeps_the_gateway_order_and_drops_unused_slots() -> None:
+    assert parse_diag_filter_history(b"".join(HISTORY + [UNUSED] * 3)) == [
+        DiagFilterEvent(12345, "2026-01-02 03:04:05", 1),
+        DiagFilterEvent(12300, "2026-01-01 10:20:30", 1),
+    ]
+    assert parse_diag_filter_history(UNUSED * 5) == parse_diag_filter_history(bytes(155)) == []
+    for bad in (b"", HISTORY[0][:-1], b"x" * 31):
+        with pytest.raises(ValueError):
+            parse_diag_filter_history(bad)
+
+
+def _gateway(monkeypatch: pytest.MonkeyPatch, status: bytes | None, history: bytes | None) -> FakeGateway:
+    for did, value in ((0x539B, status), (0x539C, history)):
+        if value is None:
+            monkeypatch.delitem(IDENT, did, raising=False)
+        else:
+            monkeypatch.setitem(IDENT, did, value)
+    return FakeGateway()
+
+
+def test_read_over_can(monkeypatch: pytest.MonkeyPatch) -> None:
+    full = b"".join(HISTORY + [UNUSED] * 3)
+    res = can_read_diag_filter("fake", bus=_gateway(monkeypatch, bytes(4), full))
+    assert res["status"] == DiagFilterStatus(False, False, 0, 0) and [e.km for e in res["history"]] == [12345, 12300]
+    rep, events = _reporter()
+    res = can_read_diag_filter("fake", bus=_gateway(monkeypatch, FILTER_ON[3:], None), reporter=rep)
+    assert res["status"].filter_on and res["history"] is None and "history could not be read" in _warnings(events)[-1]
+    with pytest.raises(RuntimeError, match="does not report"):
+        can_read_diag_filter("fake", bus=_gateway(monkeypatch, None, full))
 
 
 def test_preflight_sends_nothing_on_a_hardware_link_bound_to_the_cluster() -> None:
