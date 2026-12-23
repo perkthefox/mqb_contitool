@@ -1,5 +1,26 @@
 # Changelog / История изменений
 
+## 2.3.0-rc55 — 2026-12-23
+
+> [!IMPORTANT]
+> **RC55** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC55** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC54
+
+- **17 FPK_E — доводка и верификация на эмуляторе RH850 (`qemu-system-rh850`) восстановления DataFlash через `FD11 Supplier Level 7` (`#419`, `#426`, `#427`):**
+  - Исправлено переподнятие сессии `10 03 -> 10 60 -> 2E FD 11` при потере `ConsecutiveFrame` / истечении `S3` (`NRC 0x33 / 0x7E / 0x7F`) на адаптерах `slcan` во время предварительного чтения `DataFlash (pre-recovery)` и сохранения уровня `[level_address] = 8`.
+  - Учтён аппаратный лимит прошивки RH850 в 3 вызова `2E FD 11 03` на один цикл питания (`[0xFEDF5A1E]`): убраны лишние запросы `FD11 03` при проверке `UDS 0x3D` и повторном входе перед `2E FD 30 00` (с предварительным опросом текущего уровня через `2E FD 11 01`), перебор ограничен максимум 2 ключами, а ожидание `2E FD 11 04` при записи лога входов в NvM-блок `0x7B` увеличено до `28 с`.
+  - Форматирование повреждённого пула переведено на штатный `2E FD 30 00` (`R_EEL_CMD_FORMAT` по `0x0000..0xDFFF` с автоматической перезагрузкой МК в чистый пул без зависания `2E FD E3` в `0x78`), фильтрацией пустого пост-форматного `EEL 0x0063` (`FF×15`), перехватом `UdsNegativeResponse` (`7F 27 37`) при переходе на `FD11`, остановкой фонового `R_EEL` через `2E FD 30 42` перед перезаписью пула и безусловным долечиванием расхождений `BCST` на верификации.
+
+### 🇬🇧 Changes since RC54
+
+- **17 FPK_E — RH850 emulator-verified (`qemu-system-rh850`) hardening of `FD11 Supplier Level 7` DataFlash recovery (`#419`, `#426`, `#427`):**
+  - Fixed automatic `10 03 -> 10 60 -> 2E FD 11` session re-authentication (including `[level_address] = 8` restoration) upon `slcan` ConsecutiveFrame drops / `S3` timeouts (`NRC 0x33 / 0x7E / 0x7F`) during `DataFlash (pre-recovery)` and backup reads.
+  - Respected the RH850 firmware's 3-challenge-per-boot `[0xFEDF5A1E]` limit on `2E FD 11 03`: eliminated redundant `FD11 03` challenges during `UDS 0x3D` probing and pre-format checks (verifying active level via `2E FD 11 01`), capped key attempts to at most 2 per cycle, and extended `2E FD 11 04` `0x78` pending wait to `28 s` for NvM block `0x7B` login-log writes.
+  - Switched corrupted pool formatting to `2E FD 30 00` (`R_EEL_CMD_FORMAT` over `0x0000..0xDFFF` with automatic MCU reset onto a clean pool, avoiding pre-reboot `2E FD E3` NvM `0x78` hangs), ignored blank post-format `FF×15` `EEL 0x0063` identifiers during foreign-dump checks, caught `7F 27 37` (`SecurityAccess` time delay) for automatic `FD11` fallback, froze background `R_EEL` writes via in-session `2E FD 30 42` prior to full pool rewrites, and enabled unconditional `BCST` verify-heal across all modified blocks.
+
 ## 2.3.0-rc54 — 2026-12-23
 
 > [!IMPORTANT]

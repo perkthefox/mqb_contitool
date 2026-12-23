@@ -772,6 +772,9 @@ def test_issue_427_corrupted_did_echo_and_fd11_lv7_backup_recovery(tmp_path: Pat
             self.diag_session = 0x01
             self.ec_arm_frames = 0
             self.fd11_req_level = 0
+            self.fd11_locked_c8 = False
+            self.drop_session_once_at_9c4 = False
+            self.eel_running_after_boot = False
 
         def send(self, msg: Any, timeout: float | None = None) -> None:
             if msg.is_extended_id and msg.arbitration_id == FPKE_ARM_ID:
@@ -785,8 +788,12 @@ def test_issue_427_corrupted_did_echo_and_fd11_lv7_backup_recovery(tmp_path: Pat
             if req[:1] == b"\x10" and len(req) >= 2:
                 self.diag_session = req[1]
             if req[:1] == b"\x11" and len(req) >= 2:
+                if req[1] == 0x01:
+                    self._push_uds_reply(b"\x7f\x11\x12")
+                    return
                 self.vendor_level = 0
                 self.diag_session = 0x01
+                self.fd11_locked_c8 = False
                 if not self.eel_wedged:
                     self.require_reboot_after_format = False
                     self.immo_mode = 0
@@ -830,6 +837,16 @@ def test_issue_427_corrupted_did_echo_and_fd11_lv7_backup_recovery(tmp_path: Pat
                     self.require_reboot_after_format = False
                     self.immo_mode = 0
                     self.fd11_state = "rom_fallback"
+                    if self.eel_running_after_boot:
+                        # Real firmware boots onto formatted pool and immediately creates blank EEL 0x0063 (FF*15)
+                        post_boot_df = bytearray(self.dflash)
+                        r63_blank = bytearray(b"\xff" * EEL_83A_IDS[0x63])
+                        r63_blank[:2] = struct.pack("<H", len(r63_blank))
+                        _put_eel_record(post_boot_df, 0, 0, 0x7F0, 0x63, bytes(r63_blank), active=True)
+                        self.dflash = bytes(post_boot_df)
+                        self.faci_mask[:0x800] = b"\xff" * 0x800
+                else:
+                    self.eel_running_after_boot = False
                 self._push_uds_reply(b"\x6e\xfd\x30")
                 return
             if len(req) >= 4 and req[:3] == b"\x2e\xfd\x11":
@@ -846,11 +863,14 @@ def test_issue_427_corrupted_did_echo_and_fd11_lv7_backup_recovery(tmp_path: Pat
                 )
                 if sub == 0x03:
                     self.fd11_req_level = req[28] if len(req) >= 29 else 6
-                    c8 = bytes.fromhex("0102030405060708")
+                    c8 = b"\xff" * 8 if self.fd11_locked_c8 else bytes.fromhex("0102030405060708")
                     self._last_fd11_challenge = b"\x6e\xfd\x11" + c8 + live_id
                     self._push_uds_reply(self._last_fd11_challenge)
                     return
                 if sub == 0x04:
+                    if self.fd11_locked_c8:
+                        self._push_uds_reply(b"\x7f\x2e\x35")
+                        return
                     exp = build_fd11_proof(self._last_fd11_challenge, live_l7)
                     if self.fd11_req_level == 7 and req[4:] == exp:
                         self.vendor_level = 7
@@ -860,6 +880,14 @@ def test_issue_427_corrupted_did_echo_and_fd11_lv7_backup_recovery(tmp_path: Pat
                     return
                 if sub == 0x01:
                     self._push_uds_reply(bytes([0x6E, 0xFD, 0x11, self.vendor_level or 1]))
+                    return
+            if req[:1] == b"\x23" and self.drop_session_once_at_9c4:
+                r_addr = int.from_bytes(req[2:6], "big")
+                if r_addr >= 0xFF2009C4:
+                    self.drop_session_once_at_9c4 = False
+                    self.diag_session = 0x01
+                    self.vendor_level = 0
+                    self._push_uds_reply(b"\x7f\x23\x7f")
                     return
             if req[:1] == b"\x3d":
                 w_addr = int.from_bytes(req[2:6], "big")
@@ -959,5 +987,26 @@ def test_issue_427_corrupted_did_echo_and_fd11_lv7_backup_recovery(tmp_path: Pat
         restored_info = analyze_fpke_dflash(rec_bus.dflash)
         assert restored_info["metadata"]["part_number"] == "17A920790"
         assert restored_info["pool"]["active_ids"] == backup_info["pool"]["active_ids"]
+
+    # 4. Real-world `slcan` + QEMU edge cases (`C8 == FF*8` RAM lockout cleared via `11 02`, S3 session drop mid-read
+    #    re-authenticating FD11 SL7, blank `FF*15` post-format EEL 0x0063 ignored, and `2E FD 30 42` freezing R_EEL)
+    close_active_fpke_link()
+    vitalik_bus = _BrickedKombi0620Bus(fd11_state="wiped_ff", require_reboot_after_format=True)
+    vitalik_bus.fd11_locked_c8 = True
+    vitalik_bus.drop_session_once_at_9c4 = True
+    vitalik_bus.eel_running_after_boot = True
+    rep_v = can_fpke_write_dflash(
+        "fake",
+        bak_path,
+        session_dir=tmp_path / "unbrick_vitalik",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        full_rewrite=True,
+        keep_open=False,
+        bus=vitalik_bus,
+    )
+    assert rep_v["ok"] is True
+    assert vitalik_bus.fd30_calls == [b"\x2e\xfd\x30\x00", b"\x2e\xfd\x30\x42"]
+    assert analyze_fpke_dflash(vitalik_bus.dflash)["metadata"]["part_number"] == "17A920790"
 
 
