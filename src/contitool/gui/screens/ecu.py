@@ -36,6 +36,7 @@ from contitool.can import (
     can_sync_zdc_coding,
     can_write_cflash,
     can_write_dflash,
+    can_write_eeprom,
     can_write_uflash,
 )
 from contitool.cli.formatting import Style, format_eeprom_report, format_opbt_report
@@ -1123,6 +1124,13 @@ class EcuScreen(UnitScreen):
                     self._show_eeprom_report,
                 )
             )
+        ee_btns.append(
+            self._btn(
+                "hw_write_eeprom",
+                tr("ui.ecu.write_eeprom_file"),
+                self._write_eeprom_live,
+            )
+        )
         self._block(
             lay,
             tr("ui.ecu.external_spi_eeprom_st_m95640_8_kb"),
@@ -1351,6 +1359,40 @@ class EcuScreen(UnitScreen):
                 reporter=rep,
             ),
             on_success=self._here(lambda _res: self._adopt_optional_read("eeprom", out_file)),
+        )
+
+    def _write_eeprom_live(self) -> None:
+        if not ensure_ready(self.conn, self):
+            return
+        title = tr("ui.ecu.write_eeprom_file")
+        chosen, _ = QFileDialog.getOpenFileName(
+            self,
+            title,
+            str(self.ws.path("eeprom") or self.ws.folder or Path.cwd()),
+            "Binary (*.bin *.raw);;All Files (*)",
+        )
+        if not chosen:
+            return
+        if QMessageBox.question(
+            self,
+            title,
+            tr("ui.ecu.write_eeprom_confirm", file=chosen),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        port, iface = self.conn.port, self.conn.interface
+        sdir = self._session("write_eeprom")
+
+        def done(_res: dict[str, Any]) -> None:
+            readback = sdir / "Eeprom_readback.bin"  # absent when the ECU already held this image
+            # Not _adopt_optional_read: that would overwrite Eeprom.bin of the open dump, which may be the backup
+            self.ws.replace("eeprom", readback if readback.is_file() else sdir / "backup" / "Eeprom_before.bin")
+
+        self.runner.run_task(
+            tr("ui.ecu.writing_eeprom"),
+            lambda rep: can_write_eeprom(port, Path(chosen), interface=iface, session_dir=sdir, reporter=rep),
+            on_success=self._here(done),
         )
 
     def _read_opbt_live(self) -> None:

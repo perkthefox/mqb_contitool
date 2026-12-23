@@ -1,8 +1,9 @@
-"""Writing the external ST M95640 EEPROM of J533: the RAM applet and the owner / content checks, and the CLI."""
+"""Writing the external ST M95640 EEPROM of J533: the RAM applet, the owner / content checks, the CLI and the GUI."""
 
 from __future__ import annotations
 
 import json
+import os
 import struct
 import time
 from pathlib import Path
@@ -11,14 +12,19 @@ from typing import Any
 import can
 import pytest
 
-from contitool.can import build_m95640_writer_payload, can_write_eeprom
-from contitool.can.payloads import MAX_LOADER_PACKET_SIZE, build_loader_packet
-from contitool.can.workflows import FAZIT_OFFSET, FAZIT_SIZE
-from contitool.cli.main import main as cli_main
-from contitool.core import EEPROM_SIZE, crc16_ccitt_false
-from contitool.i18n import set_lang
-from test_can_full_write import SimulatedJ533CanBus, SimulatedRh850FaciMcu
-from test_eeprom_opbt import make_synthetic_eeprom
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QFileDialog, QMessageBox  # noqa: E402
+
+from contitool.can import build_m95640_writer_payload, can_write_eeprom  # noqa: E402
+from contitool.can.payloads import MAX_LOADER_PACKET_SIZE, build_loader_packet  # noqa: E402
+from contitool.can.workflows import FAZIT_OFFSET, FAZIT_SIZE  # noqa: E402
+from contitool.cli.main import main as cli_main  # noqa: E402
+from contitool.core import EEPROM_SIZE, crc16_ccitt_false  # noqa: E402
+from contitool.gui.app import create_window  # noqa: E402
+from contitool.i18n import set_lang  # noqa: E402
+from test_can_full_write import SimulatedJ533CanBus, SimulatedRh850FaciMcu  # noqa: E402
+from test_eeprom_opbt import make_synthetic_eeprom  # noqa: E402
 
 CODING_AT = 0x03D0  # NvM 0x0D, 30 bytes behind a 6-byte header; spans two 32-byte pages
 
@@ -187,3 +193,44 @@ def test_cli_write_eeprom(ecu: Any, dump: Path, tmp_path: Path, capsys: pytest.C
     assert cli_main([*args, "--yes"]) == 0
     assert bytes(ecu.eeprom) == dump.read_bytes()
     assert "2 pages" in capsys.readouterr().out
+
+
+def test_gui_write_asks_first_and_keeps_the_open_dump(
+    ecu: Any, dump: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contitool.gui.screens.ecu as screen
+
+    app, win = create_window()
+    win.open_folder(str(dump.parent))
+    scr = win.ecu_screen
+    scr.select("hw")
+    app.processEvents()
+    assert "hw_write_eeprom" in scr.actions
+
+    chosen = tmp_path / "other" / "Eeprom.bin"
+    chosen.parent.mkdir()
+    for name in ("Cflash.bin", "Dflash.bin"):
+        (chosen.parent / name).write_bytes((dump.parent / name).read_bytes())
+    chosen.write_bytes(_new_coding(dump.read_bytes(), first=0x0B))
+    opened = dump.read_bytes()
+    tasks: list[tuple[Any, Any]] = []
+    answer = [QMessageBox.StandardButton.No]
+    monkeypatch.setattr(screen, "ensure_ready", lambda *_a: True)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_a, **_k: (str(chosen), ""))
+    monkeypatch.setattr(QMessageBox, "question", lambda *_a, **_k: answer[0])
+    monkeypatch.setattr(scr, "_session", lambda _n: tmp_path / "sess")
+    monkeypatch.setattr(scr, "_here", lambda fn: fn)
+    monkeypatch.setattr(scr.runner, "run_task", lambda _t, task, on_success=None, **_k: tasks.append((task, on_success)))
+
+    scr._write_eeprom_live()
+    assert tasks == []
+    answer[0] = QMessageBox.StandardButton.Yes
+    scr._write_eeprom_live()
+    from contitool.progress import NULL_REPORTER
+
+    task, done = tasks[0]
+    done(task(NULL_REPORTER))
+    assert bytes(ecu.eeprom) == chosen.read_bytes()
+    assert dump.read_bytes() == opened
+    assert win.ws.path("eeprom") == tmp_path / "sess" / "Eeprom_readback.bin"
+    win.close()
