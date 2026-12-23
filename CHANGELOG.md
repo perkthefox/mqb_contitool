@@ -1,5 +1,10 @@
 # Changelog / История изменений
 
+## Unreleased
+
+- 🇷🇺 **19 J533 — блок параметрии `0x3080` теперь подписан:** прогноз запаса хода электромобиля (раньше «Резервный блок #3»).
+- 🇬🇧 **19 J533 — dataset block `0x3080` now has a name:** range prediction for electric cars (was "Reserved Parameter Block #3").
+
 ## 2.3.0-rc55 — 2026-12-23
 
 > [!IMPORTANT]
