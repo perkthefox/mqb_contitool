@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 import pytest
 
-from contitool.can.diag_filter import (
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QLabel  # noqa: E402
+
+from contitool.can.diag_filter import (  # noqa: E402
     DiagFilterEvent,
     DiagFilterStatus,
     can_read_diag_filter,
@@ -14,6 +21,7 @@ from contitool.can.diag_filter import (
 from contitool.can.ecus import _read_ident_dids
 from contitool.can.kombi import _preflight_warn_diag_filter
 from contitool.can.transport import UdsNegativeResponse
+from contitool.gui.app import create_window
 from contitool.i18n import get_lang, set_lang
 from contitool.progress import OperationReporter
 from test_identify import IDENT, FakeGateway
@@ -135,6 +143,32 @@ def test_read_over_can(monkeypatch: pytest.MonkeyPatch) -> None:
     assert res["status"].filter_on and res["history"] is None and "history could not be read" in _warnings(events)[-1]
     with pytest.raises(RuntimeError, match="does not report"):
         can_read_diag_filter("fake", bus=_gateway(monkeypatch, None, full))
+
+
+def test_gateway_page(synth_cflash: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import contitool.gui.screens.ecu as screen
+
+    app, win = create_window()
+    (tmp_path / "Cflash.bin").write_bytes(synth_cflash)
+    win.open_folder(str(tmp_path))
+    scr = win.ecu_screen
+    scr.select("filter")
+    app.processEvents()
+    assert scr._state("filter").tone == "muted" and "filter_read" in scr.actions
+    answers = [
+        (DiagFilterStatus(True, True, 0, 0), None, "warn", "readable history"),
+        (DiagFilterStatus(True, False, 2, 1), parse_diag_filter_history(b"".join(HISTORY)), "ok", "2026-01-02 03:04:05"),
+        (DiagFilterStatus(False, False, 0, 0), [], "ok", "history is empty"),
+    ]
+    monkeypatch.setattr(screen, "ensure_ready", lambda *_a: True)
+    monkeypatch.setattr(scr.runner, "run_task", lambda _t, task, on_success=None, **_k: on_success(task(None)))
+    for status, history, tone, text in answers:
+        monkeypatch.setattr(screen, "can_read_diag_filter", lambda *_a, **_k: {"status": status, "history": history})
+        scr.actions["filter_read"].click()
+        app.processEvents()
+        assert scr._state("filter").tone == tone
+        assert any(text in lbl.text() for lbl in scr.findChildren(QLabel)), text
+    win.close()
 
 
 def test_preflight_sends_nothing_on_a_hardware_link_bound_to_the_cluster() -> None:
