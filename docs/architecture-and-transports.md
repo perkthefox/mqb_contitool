@@ -191,6 +191,7 @@ flowchart TD
 - **Апплеты аппаратной идентификации и SPI EEPROM (`can/hw_applets.py`, `core/hw_extra.py`):**
   - `OPBT_READER_STUB` — чтение 256 Б Extra Area (`0xFF300000` через переключение `BFASELR = 0xFFC59008`): `OPBT0..OPBT8`, 16-байтный `IDCODE`, биты OTP/Security и 32-байтный SCDS `Chip ID (0xFFCD00E0)`.
   - `EEPROM_M95640_READER_STUB` — чтение внешней 8-КБ SPI EEPROM `ST M95640` через `CSIH1` (`P10.11 CS#`) с разбором 96-элементной NvM-таблицы, `RDSR`, Long Coding, Verbauliste, DTC и `NvM 0x5E` (маска CP и флаги инженерного режима).
+  - `build_m95640_writer_payload` — запись изменённых 32-байтных страниц той же EEPROM (`WREN`, `WRITE`, опрос `RDSR.WIP`); `can write-eeprom` проверяет владельца, сохраняет прежний образ и читает всё обратно.
 - **Движок параметрии `ZDC` и ODIS XML (`core/zdc.py`, `core/zdc_templates.py`):**
   - Динамический разбор таблицы UDS `0x34` из родного `Cflash.bin` (`parse_cflash_zdc_upload_map()`), полный round-trip ODIS XML (`parse_odis_zdc_file` / `build_odis_zdc_file`), редактирование `ZDC #1` (MKE), `#2` (SSA), `#4` (FPA, включая поворотную шайбу `4MOTION Active Control`, гибридные слоты `Inst1`, ограничение `FPA_SHARED_SECTIONS = 206`) и `#6` (BEM, 9 слотов + 21 ROM-профиль).
 - **Multi-FSC и защита от чужого `VCRN` (`core/patcher.py`, `core/analyzer.py`):**

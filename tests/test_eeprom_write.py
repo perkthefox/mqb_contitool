@@ -1,4 +1,4 @@
-"""Writing the external ST M95640 EEPROM of J533: the RAM applet and the owner / content checks."""
+"""Writing the external ST M95640 EEPROM of J533: the RAM applet and the owner / content checks, and the CLI."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import pytest
 from contitool.can import build_m95640_writer_payload, can_write_eeprom
 from contitool.can.payloads import MAX_LOADER_PACKET_SIZE, build_loader_packet
 from contitool.can.workflows import FAZIT_OFFSET, FAZIT_SIZE
+from contitool.cli.main import main as cli_main
 from contitool.core import EEPROM_SIZE, crc16_ccitt_false
 from contitool.i18n import set_lang
 from test_can_full_write import SimulatedJ533CanBus, SimulatedRh850FaciMcu
@@ -177,3 +178,12 @@ def test_failed_write_keeps_backup_and_a_second_run_finishes_it(
     res = can_write_eeprom("mock0", dump, session_dir=tmp_path / "s2")
     assert res["complete"] and res["page_offsets"] == ["0x03E0"]
     assert bytes(ecu.eeprom) == dump.read_bytes()
+
+
+def test_cli_write_eeprom(ecu: Any, dump: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    args = ["--lang", "en", "can", "write-eeprom", "--port", "mock0", "-i", str(dump), "-o", str(tmp_path / "out")]
+    assert cli_main(args) != 0  # needs --yes
+    assert ecu.eeprom_page_writes == []
+    assert cli_main([*args, "--yes"]) == 0
+    assert bytes(ecu.eeprom) == dump.read_bytes()
+    assert "2 pages" in capsys.readouterr().out
