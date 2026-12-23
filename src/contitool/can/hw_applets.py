@@ -1,20 +1,23 @@
-"""Firmware-independent RH850/F1L hardware reader applets for OPBT and ST M95640 SPI EEPROM.
+"""Firmware-independent RH850/F1L hardware applets for OPBT and ST M95640 SPI EEPROM.
 
 Constructed programmatically from documented Renesas RH850/F1L peripheral registers so that
 reading Option Bytes (`Extra Area @ 0xFF300070..0xFF300093`) and the external 8 KB SPI EEPROM
 (`ST M95640` on `CSIH1` / `Port 10`) does not depend on firmware-specific CodeFlash addresses.
-Both applets are strictly read-only and restore all modified MCU registers before returning.
+The two readers are strictly read-only; `build_m95640_writer_payload` programs EEPROM pages. All of them restore
+every modified MCU register before returning.
 """
 
 from __future__ import annotations
 
 import hashlib
 import struct
+from collections.abc import Sequence
 
 from contitool.i18n import source_pair
 
 RESULT_BASE = 0xFEDE9000
 EEPROM_DATA_BASE = 0xFEDEA000
+EEPROM_PAGE_SIZE = 32
 
 # Renesas RH850/F1L registers (R01UH0390EJ0133)
 BFASELR = 0xFFC59008
@@ -735,6 +738,133 @@ def build_m95640_reader_payload(length: int = 0x2000) -> bytes:
     return b.build()
 
 
+def build_m95640_writer_payload(pages: Sequence[tuple[int, bytes]]) -> bytes:
+    """Build RAM-loader applet that programs 32-byte ST M95640 pages (`pages` = `(offset, 32 bytes)`).
+
+    Per page, as the gateway application does it: wait until `RDSR.WIP` clears, `WREN (0x06)`, `WRITE (0x02)`. In
+    addition `RDSR.WEL` must be set after `WREN`, and the applet stops when `RDSR.BP` protects any part of the chip
+    (the status register itself is never written). The caller verifies by reading the EEPROM back.
+
+    Result header at `0xFEDE9000`:
+      - `+0x000`: `status`: `1` = all pages programmed, `0` = SPI timeout, `2` = chip stays busy,
+        `3` = `WREN` not accepted, `4` = write-protected (or no chip answers: `RDSR` = `0xFF`)
+      - `+0x004`: last `RDSR` value, `+0x008`: pages sent
+      - `+0x100..+0x1CB`: Port 10 / CSIH1 before and after, as in `build_m95640_reader_payload`
+    """
+    if not 1 <= len(pages) <= 0x2000 // EEPROM_PAGE_SIZE:
+        raise ValueError(f"M95640 page count must be in 1..256, got {len(pages)}")
+    data = bytearray()
+    for off, page in pages:
+        if off % EEPROM_PAGE_SIZE or not 0 <= off < 0x2000 or len(page) != EEPROM_PAGE_SIZE:
+            raise ValueError(f"Invalid M95640 page 0x{off:04X} ({len(page)} bytes)")
+        data += struct.pack(">H", off) + page  # address goes out high byte first
+    data += bytes(-len(data) % 4)
+
+    b = _Rh850Builder()
+    b.save_context()
+
+    b.mov_imm(RESULT_BASE, 20)
+    b.mov_imm(RESULT_BASE + 0x100, 21)
+    b.st_w(0, 0x00, 20)
+    b.st_w(0, 0x04, 20)
+    b.st_w(0, 0x08, 20)
+    b.mov_imm(0, 23)  # pages sent
+
+    _emit_m95640_setup(b)
+
+    b.mov_label_addr("PAGE_DATA", 24)
+    b.mov_imm(len(pages), 25)
+
+    def select() -> None:
+        _mod_port16(b, P10, 0xF7FF, 0)
+
+    def deselect() -> None:
+        _mod_port16(b, P10, 0xF7FF, 0x0800)
+
+    def xfer() -> None:  # r6 -> r7
+        b.jarl("SUB_SPI_XFER")
+        b.cmp_imm5(1, 10)
+        b.bne("SPI_FAIL")
+
+    def read_status() -> None:  # -> r27, +0x004
+        select()
+        b.mov_imm(0x05, 6)
+        xfer()
+        b.mov_imm(0x00, 6)
+        xfer()
+        b.mov_reg(7, 27)
+        b.st_w(27, 0x04, 20)
+        deselect()
+
+    # 1. Wait until the chip is idle: before the first page and after every page (tW <= 5 ms)
+    b.label("EE_NEXT")
+    b.mov_imm(20_000, 26)
+    b.label("EE_WAIT_READY")
+    read_status()
+    b.mov_imm(4, 22)
+    b.andi(0x000C, 27, 6)  # BP1:BP0
+    b.cmp_imm5(0, 6)
+    b.bne("CLEANUP")
+    b.andi(0x0001, 27, 6)  # WIP
+    b.cmp_imm5(0, 6)
+    b.be("EE_READY")
+    b.jarl("SUB_WDT")
+    b.add_imm5(-1, 26)
+    b.cmp_imm5(0, 26)
+    b.bne("EE_WAIT_READY")
+    b.mov_imm(2, 22)
+    b.jr("CLEANUP")
+
+    b.label("EE_READY")
+    b.mov_imm(1, 22)
+    b.cmp_imm5(0, 25)
+    b.be("CLEANUP")
+
+    # 2. WREN, then make sure the chip took it
+    select()
+    b.mov_imm(0x06, 6)
+    xfer()
+    deselect()
+    read_status()
+    b.mov_imm(3, 22)
+    b.andi(0x0002, 27, 6)  # WEL
+    b.cmp_imm5(0, 6)
+    b.be("CLEANUP")
+
+    # 3. WRITE: opcode, 2 address bytes and 32 data bytes; CS# high starts the internal write cycle
+    select()
+    b.mov_imm(0x02, 6)
+    xfer()
+    b.mov_imm(2 + EEPROM_PAGE_SIZE, 26)
+    b.label("EE_WRITE_LOOP")
+    b.ld_bu_0(24, 6)
+    xfer()
+    b.add_imm5(1, 24)
+    b.add_imm5(-1, 26)
+    b.cmp_imm5(0, 26)
+    b.bne("EE_WRITE_LOOP")
+    deselect()
+    b.add_imm5(1, 23)
+    b.add_imm5(-1, 25)
+    b.jarl("SUB_WDT")
+    b.jr("EE_NEXT")
+
+    b.label("SPI_FAIL")
+    b.mov_imm(0, 22)
+
+    _emit_m95640_cleanup(b)
+    b.jarl("SUB_WDT")
+    b.st_w(23, 0x08, 20)
+    b.st_w(22, 0x00, 20)
+    b.restore_context_and_return()
+
+    _emit_spi_xfer_subroutine(b, "SUB_SPI_XFER")
+    _emit_wdt_subroutine(b, "SUB_WDT")
+    b.align(4)
+    b.label("PAGE_DATA")
+    return b.build() + bytes(data)
+
+
 def _emit_faci_wdt_subroutine(b: _Rh850Builder, label_name: str = "SUB_WDT") -> None:
     """Compact WDTA0 + WDTA1 VAC refresh using shared `0xFFED0000` base (`r11..r13` scratch)."""
     b.label(label_name)
@@ -1363,6 +1493,8 @@ UFLASH_FACI_STUB, UFLASH_STUB_PAGES_IMM_OFFSET = build_uflash_faci_stub()
 CFLASH_FACI_STUB = build_cflash_faci_stub()
 EXPECTED_OPBT_READER_STUB_SHA256 = "a5b1a7a12a8547e164ab0f4357257e6d422cec1780240d1c5716f4ac02f74067"
 EXPECTED_EEPROM_READER_STUB_SHA256 = "aeda839eeba9d6f307fe06f9278181b9feb11cb361125508f0cff2304ba63830"
+# The writer with one all-zero page at 0x0000 (its code does not depend on the pages, only their count)
+EXPECTED_EEPROM_WRITER_SHA256 = "f6a8814cfb85498bf1debce12630916f5da9bde6baea9828af2e6c5b3db41277"
 EXPECTED_UFLASH_FACI_STUB_SHA256 = "9718f50692f086cf2cea33287c9b9c0e1bb6c70bf0d961c4f3f7c65dc3fa549c"
 EXPECTED_CFLASH_FACI_STUB_SHA256 = "0598491f25906507b1b7d21072e1df676e0449a4929735c1b557e101d6646e99"
 
