@@ -1,5 +1,10 @@
 # Changelog / История изменений
 
+## Unreleased
+
+- 🇷🇺 **19 J533 — ПО `6383` (e-Golf): исправлена ложная «неизвестная модификация (NOT_FOUND)» в «Адаптации IKA/CP».** Место загрузки ключа `KSCHUTZ` теперь находится и в прошивках, где эта функция лежит по адресам `0x0009xxxx`; патч защиты компонентов для них тоже становится доступен.
+- 🇬🇧 **19 J533 — SW `6383` (e-Golf): fixed the false "unknown modification (NOT_FOUND)" in IKA/CP adaptation.** The `KSCHUTZ` key-load site is now also found in builds that place this function at `0x0009xxxx`; the component protection patch becomes available for them too.
+
 ## 2.3.0-rc55 — 2026-12-23
 
 > [!IMPORTANT]
