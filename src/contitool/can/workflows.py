@@ -55,6 +55,7 @@ from contitool.can.payloads import (
     FBL_SA2_DEFAULT_ROUNDS,
     fbl_sa2,
     fbl_sa2_rounds,
+    fbl_sa2_rounds_by_sw,
     verify_payload_self_tests,
 )
 from contitool.can.transport import (
@@ -4411,6 +4412,7 @@ def can_flash_frf(
     allow_unlisted: bool = False,
     fbl_modulus: bytes | None = None,
     fbl_open: bool = False,
+    sa2_rounds: int | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
     """Flash an ODIS FRF over UDS the way ODIS does: the application with the FRF's own signature, so the factory
@@ -4436,7 +4438,13 @@ def can_flash_frf(
                 raise RuntimeError(tr("can.workflows.kind_not_ecu", kind=frf.kind) + "; ".join(hard + soft))
             reporter.step(2, 3, tr("can.workflows.flashing_frf_name_over_uds_do_not", frf_name=frf.name))
             try:
-                result["uds"] = _program_application_uds(link, frf.app, signature_128b=frf.signature, reporter=reporter)
+                result["uds"] = _program_application_uds(
+                    link,
+                    frf.app,
+                    signature_128b=frf.signature,
+                    sa2_rounds=sa2_rounds or fbl_sa2_rounds_by_sw(str(ecu.get("F189", "")).strip()),
+                    reporter=reporter,
+                )
             except FblEraseFailedError as exc:
                 raise FblEraseFailedError(tr(
                     "can.workflows.fbl_bootloader_rejected_erasememory_exc_application",

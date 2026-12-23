@@ -514,6 +514,11 @@ def fbl_sa2_rounds(cflash: bytes | None) -> int | None:
     return cflash[pos] or None
 
 
+def fbl_sa2_rounds_by_sw(sw_ver: str) -> int:
+    """Loop count to assume when this ECU's CodeFlash was never read: 12 for SW 6xxx (e-Golf, seen on 6383), else 11."""
+    return 12 if len(sw_ver) == 4 and sw_ver.isdigit() and sw_ver[0] == "6" else FBL_SA2_DEFAULT_ROUNDS
+
+
 def fbl_sa2(seed: int, rounds: int = FBL_SA2_DEFAULT_ROUNDS) -> int:
     """Compute Continental J533 FBL SecurityAccess Level 0x11/0x12 key via exact VAG SA2 VM algorithm.
 

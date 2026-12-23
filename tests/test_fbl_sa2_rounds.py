@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from contitool.can import workflows
-from contitool.can.payloads import FBL_SA2_SCRIPT_OFFSET, fbl_sa2, fbl_sa2_rounds
+from contitool.can.payloads import FBL_SA2_SCRIPT_OFFSET, fbl_sa2, fbl_sa2_rounds, fbl_sa2_rounds_by_sw
 
 _CLEAR = bytes.fromhex("814a0a8400000001871edc6f41")
 _SET = bytes.fromhex("814a07871edc6f416b059300000001")
@@ -92,3 +92,9 @@ def test_restore_takes_the_count_from_the_backup(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(workflows, "_program_application_uds", lambda *_a, **kw: seen.update(kw) or {})
     workflows._restore_app_over_uds("fake", _boot(12) + b"\x00" * 64, "slcan", tmp_path, workflows.NULL_REPORTER)
     assert seen["sa2_rounds"] == 12
+
+
+def test_count_assumed_from_the_software_version() -> None:
+    assert fbl_sa2_rounds_by_sw("6383") == 12
+    for sw in ("5463", "5388", "", "6", "63A3"):
+        assert fbl_sa2_rounds_by_sw(sw) == 11

@@ -51,6 +51,7 @@ from contitool.cli.formatting import (
     format_opbt_report,
     format_uflash_report,
 )
+from contitool.can.payloads import fbl_sa2_rounds
 from contitool.core import (
     AUTHOR_CREDIT,
     AUTHOR_DONATE_BTC,
@@ -2032,9 +2033,11 @@ class MainWindow(QMainWindow):
         unit_dir = self.conn.out_dir / unit_of_ident(ident.get("ident") or [])
         cf, uf = latest_area(unit_dir, "Cflash.bin"), latest_area(unit_dir, "Uflash.bin")
         try:
-            fbl_modulus = cf.read_bytes()[FBL_MOD_OFFSET : FBL_MOD_OFFSET + 128] if cf else None
+            cflash = cf.read_bytes() if cf else None
         except OSError:
-            fbl_modulus = None
+            cflash = None
+        fbl_modulus = cflash[FBL_MOD_OFFSET : FBL_MOD_OFFSET + 128] if cflash else None
+        sa2_rounds = fbl_sa2_rounds(cflash)
         try:
             fbl_open = bool(uf) and analyze_uflash(uf.read_bytes()).rsa_bypassed
         except (OSError, ValueError):
@@ -2068,7 +2071,8 @@ class MainWindow(QMainWindow):
         self.runner.run_task(
             tr("ui.main_window.flashing_frf_name", frf_name=frf.name),
             lambda rep: can_flash_frf(port, frf, interface=iface, session_dir=sdir, allow_unlisted=bool(soft),
-                                      fbl_modulus=fbl_modulus, fbl_open=fbl_open, reporter=rep),
+                                      fbl_modulus=fbl_modulus, fbl_open=fbl_open, sa2_rounds=sa2_rounds,
+                                      reporter=rep),
         )
 
     def _record_adapter_change(self) -> None:
