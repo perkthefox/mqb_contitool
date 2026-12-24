@@ -314,7 +314,8 @@ class DiscoveredEcu:
         if self.kind in ("fpke", "kombi") and not self.officially_supported:
             from contitool.core.fpke import fpke_is_non_continental
 
-            if fpke_is_non_continental(self.ident):
+            sup_disp = slave_support_info(self.kind, self.ident) or {}
+            if fpke_is_non_continental(self.ident) or sup_disp.get("fpk_basic_entry"):
                 return tr("labels.targets.instrument_cluster")
         return self.spec.short_name
 
@@ -623,8 +624,8 @@ def _apply_slave_support(ecu: DiscoveredEcu) -> DiscoveredEcu:
         ecu.officially_supported = bool(sup.get("verified", True)) and not ecu.unsupported
         ecu.support_warning = sup.get("warning")
         ecu.support_warning_tone = str(sup.get("tone") or "warn")
-        # A usable CAN route does not make the Continental memory protocol applicable to another vendor.
-        if ecu.kind in ("fpke", "kombi") and sup.get("non_continental"):
+        # A usable CAN route does not make the Continental memory protocol applicable to another vendor or 8" FPK Entry.
+        if ecu.kind in ("fpke", "kombi") and (sup.get("non_continental") or sup.get("fpk_basic_entry")):
             ecu.capabilities = tuple(cap for cap in ecu.capabilities if cap not in ("memory", "bridge_memory"))
             ecu.memory_unavailable_reason = ecu.support_warning
         elif ecu.kind == "mrr" and sup.get("xcp_supported") is False:

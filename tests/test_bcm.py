@@ -265,6 +265,8 @@ class FakeBcmBus:
                 "ea_0511": b"5Q0937084EA ",
                 "dg_0312": b"5Q0937084DH ",
                 "dd_0273": b"5Q0937084DD ",
+                "cq_0253": b"5Q0937085BN ",
+                "cg_0236": b"5Q0937084CG ",
                 "bq_0212": b"5Q0937084BQ ",
                 "bl_0175": b"5Q0937084BL ",
                 "ac_0137": b"5Q0937085AC ",
@@ -274,6 +276,8 @@ class FakeBcmBus:
                 "ea_0511": b"0511",
                 "dg_0312": b"0312",
                 "dd_0273": b"0273",
+                "cq_0253": b"0253",
+                "cg_0236": b"0236",
                 "bq_0212": b"0212",
                 "bl_0175": b"0175",
                 "ac_0137": b"0137",
@@ -1088,7 +1092,7 @@ def test_bcm_unknown_sw_refuses_xcp_reads_and_protects_ffb(monkeypatch) -> None:
                 self._enqueue_isotp(BCM_UDS_RX_ID, b"\x62\xf1\x91" + b"5Q0937084CP ")
                 return
             if payload[:3] == b"\x22\xf1\x89":
-                self._enqueue_isotp(BCM_UDS_RX_ID, b"\x62\xf1\x89" + b"0253")
+                self._enqueue_isotp(BCM_UDS_RX_ID, b"\x62\xf1\x89" + b"0299")
                 return
             super()._handle_uds(payload)
 
@@ -1514,7 +1518,7 @@ def test_bcm_review_xcp_connect_no_mutation_and_profile_gating() -> None:
     dd_bus.ffb_serials[1] = bytes.fromhex("532B3512")
     dd_bus._sync_ffb_ram_mirror()
 
-    unmatched_prof = bcm_detect_profile({"part_number": "5Q0937084CP", "sw_version": "0253"})
+    unmatched_prof = bcm_detect_profile({"part_number": "5Q0937084CP", "sw_version": "0299"})
     assert unmatched_prof["matched"] is False
     orig_id = unmatched_prof["id"]
     orig_xcp_tx = unmatched_prof["xcp_tx_id"]
@@ -1568,7 +1572,7 @@ def test_bcm_review_adapt_ffb_early_validation_precheck_and_unverified_gate(monk
                 self._enqueue_isotp(BCM_UDS_RX_ID, b"\x62\xf1\x87" + b"5Q0937084CP ")
                 return
             if payload[:3] == b"\x22\xf1\x89":
-                self._enqueue_isotp(BCM_UDS_RX_ID, b"\x62\xf1\x89" + b"0253")
+                self._enqueue_isotp(BCM_UDS_RX_ID, b"\x62\xf1\x89" + b"0299")
                 return
             super()._handle_uds(payload)
 

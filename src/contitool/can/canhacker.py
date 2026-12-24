@@ -89,7 +89,7 @@ CHANNEL_TYPES = {0x00: "NONE", 0x01: "CAN", 0x02: "CANFD", 0x10: "LIN"}
 
 CANHACKER_VID, CANHACKER_PID = 0x0483, 0x5740  # STM32 virtual COM port of canhacker.ru adapters
 CANHACKER_BAUDRATE = 115_200
-WRITE_TIMEOUT = 1.0
+WRITE_TIMEOUT = 3.5  # Match FRAME_SEND_TIMEOUT so normal frame and sub-batch writes never reconfigure the VCP port
 
 # Applied by `CanHackerBus` when it is opened without an explicit value: the GUI's terminator checkbox keeps these
 # in sync for the running process, so a saved connection opens the channel already terminated.
@@ -363,7 +363,7 @@ class CanHackerBus(can.BusABC):
             self._check_io(closing=data[0] == CMD_DEVICE_CLOSE)
             try:
                 # Changing this value on every frame reconfigures the Windows COM port.
-                limit = WRITE_TIMEOUT if timeout is None else timeout
+                limit = WRITE_TIMEOUT if (timeout is None or timeout >= WRITE_TIMEOUT) else timeout
                 if self.ser.write_timeout != limit:
                     self.ser.write_timeout = limit
                 written = self.ser.write(data)
@@ -387,7 +387,12 @@ class CanHackerBus(can.BusABC):
         ev = threading.Event()
         seq = self._next_seq((ev, cmd, 0, b""))
         try:
-            self._write_packet(cmd, seq, flags, payload, timeout)
+            sub_timeout = (
+                timeout
+                if (timeout is not None and timeout < WRITE_TIMEOUT and not getattr(self, "_bus_opened", False))
+                else None
+            )
+            self._write_packet(cmd, seq, flags, payload, sub_timeout)
             if not ev.wait(timeout):
                 raise CarBusError(tr("can.canhacker.timeout_waiting_command_0x_cmd", cmd=f'{cmd:02X}'))
             self._check_io(closing=cmd == CMD_DEVICE_CLOSE)
@@ -612,8 +617,17 @@ class CanHackerBus(can.BusABC):
         if not msgs:
             return
         bus_tag = getattr(self, "_trace_tag", "canhacker")
+        # Keep `ser.write_timeout` at `WRITE_TIMEOUT` (3.5 s) across 16-frame sub-batches instead of raising it to
+        # `BLOCK_SEND_TIMEOUT` (15 s): pyserial's `write_timeout` setter calls `_reconfigure_port()` (`SetCommMask` +
+        # `SetCommState`), which stalls STM32 USB-CDC VCP TX mid-ISO-TP transfer on Windows (#434).
+        sub_timeout = timeout if (timeout is not None and timeout < WRITE_TIMEOUT) else None
+        deadline = None if timeout is None else (time.monotonic() + max(0.0, timeout))
         max_sub = 16
         for start in range(0, len(msgs), max_sub):
+            if start > 0 and deadline is not None and time.monotonic() >= deadline:
+                detail = f"CAN Hacker TX: SerialTimeoutException: batch timed out after {timeout:.2f}s"
+                self._fail_io(CanHackerWriteError, detail)
+                raise CanHackerWriteError(detail)
             sub = msgs[start : start + max_sub]
             blobs: list[bytes] = []
             for msg in sub:
@@ -633,7 +647,7 @@ class CanHackerBus(can.BusABC):
                     + payload
                 )
             try:
-                self._write_serial(b"".join(blobs), timeout)
+                self._write_serial(b"".join(blobs), sub_timeout)
             except BaseException as exc:
                 _session_log.record_bus_event(
                     "tx_err",

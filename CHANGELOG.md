@@ -1,5 +1,48 @@
 # Changelog / История изменений
 
+## 2.3.0-rc57 — 2026-12-24
+
+> [!IMPORTANT]
+> **RC57** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC57** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC56
+
+- **CAN-адаптеры (`CanHacker`, `gs_usb` / `candleLight`, оригинальный `VAS 6154A` D-PDU) (`#432`, `#434`):**
+  - Исправлена регрессия `CanHacker` на Windows при прошивке и многокадровой передаче ISO-TP (`#434`): `ser.write_timeout` больше не переключается между `3.5 с` (`send_frame`), `15.0 с` (`send_batch`) и `1.0 с` (`request`), что исключает вызовы `_reconfigure_port()` (`SetCommState`) в `pyserial` между `FirstFrame`/`FlowControl` и пакетами `ConsecutiveFrame`.
+  - Исправлено зависание адаптеров `gs_usb` (`candleLight` / `SH-C30x`) на 65-м кадре TX-потока с ошибкой `The message could not be sent` (`#432`): добавлено автоматическое дренирование USB Bulk IN TX-эхо (`msg.is_rx == False`) при отправке длинных последовательностей кадров с сохранением входящих RX-кадров в FIFO-очереди.
+  - Исправлена ошибка `PDUModuleConnect: D-PDU error 0x01` (`VAS6154_ERROR: lock denied`) на оригинальных двухсистемных адаптерах `VAS 6154A` при переключении прошивки VCI в `VW_PDUAPI_27.2`: `_modules()` отслеживает `Status='busy'` (`SuspendingLockSign`) в `VendorModuleName` и дожидается перехода в `Status='available'` (до `65 с` после перезагрузки VCI и `12 с` при обычном открытии), а при постоянной блокировке сторонней службой выдаёт понятное сообщение.
+- **09 BCM — официальные профили ОЗУ для `SW 0236` (`cg_0236`) и `SW 0253` (`cq_0253`) (`#357`, `#365`, `#451`):**
+  - По заводским прошивкам добавлены и верифицированы профили SRAM для `SW 0253` (`cq_0253`: `5Q0 937 084 CQ / CL / CM / CP`, `5Q0 937 085 BN`, `#451`) и `SW 0236` (`cg_0236`: `5Q0 937 084 CG / CF / CE / CD`, `#357`, `#365`) для чтения ключей `IKA + GFA` и адаптации радиоключей `FFB`.
+- **17 FPK_E — шаблон MQBA0 для `6F0 920 790 SW 1703`, фильтрация 8" `FPK Entry` и доводка восстановления DataFlash (`#418`, `#430`, `#450`):**
+  - Для панелей платформы MQBA0 (`6F0`, `5F0`, `2G0`, `2GD`, `83A`, `82A`, `81A`) с прошивками `SW 1703 / 1711 / 1691` автоматически выбирается шаблон `.bss` `1701` (как напрямую по CAN, так и через RAM-мост `J533`) с последующим уточнением профиля по стеку и перекрёстным повтором `1703 ↔ 1701` (`#418`, `#430`).
+  - Неподдерживаемые 8-дюймовые панели `Digital Cockpit Basic / FPK Entry` (`*920320*`) корректно ограничиваются диагностикой по UDS без запуска `Level 8` потока и моста `J533` (`#450`).
+  - В `eel_faci_word_mask` сохранена непрерывность CS24-подтверждённой цепочки `RWP` через отменённые хвостовые записи `DRP` на сырых CPU-read дампах, а после записи блоков DataFlash (`_dflash_write_committed`) повторный вход `_reenter_session_1060` использует ключ `FD11 L7` из восстановленного дампа без вызова `2E FD E3` и бесшовно переходит на штатный `Level 8` поток для завершения верификации.
+
+### 🇬🇧 Changes since RC56
+
+- **CAN Adapters (`CanHacker`, `gs_usb` / `candleLight`, genuine `VAS 6154A` D-PDU) (`#432`, `#434`):**
+  - Fixed a Windows `CanHacker` regression during ISO-TP multi-frame transfers and ECU flashing (`#434`): `ser.write_timeout` is kept constant at `3.5 s` across `send()`, `send_batch()`, and post-open `request()` calls so `pyserial` never invokes `_reconfigure_port()` (`SetCommState`) mid-transfer.
+  - Fixed `gs_usb` (`candleLight` / `SH-C30x`) stalling on frame #65 of >64-frame TX bursts with `The message could not be sent` (`#432`) by draining USB Bulk IN TX-echo packets (`msg.is_rx == False`) while stashing incoming RX frames in FIFO order.
+  - Fixed `PDUModuleConnect: D-PDU error 0x01` (`VAS6154_ERROR: lock denied`) on genuine dual-image `VAS 6154A` interfaces after `VW_PDUAPI_27.2` switches VCI firmware: `_modules()` now monitors `Status='busy'` (`SuspendingLockSign` lease) in `VendorModuleName` and waits for `Status='available'` (up to `65 s` post-update and `12 s` on cold open), reporting a clear busy-lock message if another VCI service holds the device.
+- **09 BCM — official SRAM profiles for `SW 0236` (`cg_0236`) and `SW 0253` (`cq_0253`) (`#357`, `#365`, `#451`):**
+  - Added firmware-verified SRAM symbol profiles for `SW 0253` (`cq_0253`: `5Q0 937 084 CQ / CL / CM / CP`, `5Q0 937 085 BN`, `#451`) and `SW 0236` (`cg_0236`: `5Q0 937 084 CG / CF / CE / CD`, `#357`, `#365`) for `IKA + GFA` key extraction and `FFB` remote key adaptation.
+- **17 FPK_E — MQBA0 `6F0 920 790 SW 1703` template, 8" `FPK Entry` gating, and DataFlash recovery hardening (`#418`, `#430`, `#450`):**
+  - Selected the MQBA0 (`1701`) `.bss` CAN-descriptor template for MQBA0 part prefixes (`6F0`, `5F0`, `2G0`, `2GD`, `83A`, `82A`, `81A`) on `SW 1703 / 1711 / 1691` (both direct CAN and via the `J533` RAM bridge) with stack-based profile refinement and `1703 ↔ 1701` cross-template retry (`#418`, `#430`).
+  - Cleanly gated unsupported 8-inch `Digital Cockpit Basic / FPK Entry` (`*920320*`) clusters to UDS diagnostics without launching the `J533` bridge or `0x1BFCA2EC/ED` stream (`#450`).
+  - Preserved CS24-verified `RWP` ring continuity in `eel_faci_word_mask` across trailing cancelled `DRP` entries on raw CPU-read dumps, and updated post-commit `_reenter_session_1060` recovery to authenticate with the restored backup's `FD11 L7` key without invoking `2E FD E3`, seamlessly transitioning to standard `Level 8` access for readback verification.
+
+## 2.3.0-rc56 — 2026-12-24
+
+### 🇷🇺 Что изменилось после RC55
+
+- **17 FPK_E (`#419`, `#426`, `#427`):** адаптация темпа кадров `slcan` и `STmin`, устойчивость восстановления `FD11 Supplier Level 7` к циклическому перезапуску по `WDTA`, живое сканирование `FEE` и ускоренное резервное чтение после форматирования пула.
+
+### 🇬🇧 Changes since RC55
+
+- **17 FPK_E (`#419`, `#426`, `#427`):** improved `slcan` frame pacing and `STmin` flow control, `WDTA`-resilient `FD11 Supplier Level 7` recovery, live `FEE` scanning, and fast post-format backup reads.
+
 ## 2.3.0-rc55 — 2026-12-23
 
 > [!IMPORTANT]

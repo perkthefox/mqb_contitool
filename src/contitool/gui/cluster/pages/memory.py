@@ -27,7 +27,9 @@ def build_read_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
     busy = screen.runner.is_busy
     iface = screen.conn.interface or "slcan"
     blocker = screen._memory_blocker()
-    native_ok = blocker is None and not screen._support_info().get("non_continental")
+    sup = screen._support_info()
+    platform_blocked = bool(sup.get("non_continental") or sup.get("fpk_basic_entry"))
+    native_ok = blocker is None and not platform_blocked
 
     if blocker:
         warn = Callout("err")
@@ -43,6 +45,10 @@ def build_read_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
             warn.label.setText(
                 tr("ui.cluster.memory.adapter_iface_selected_reading_instrument_cluster_2", iface=iface)
             )
+        lay.addWidget(warn)
+    elif platform_blocked and sup.get("warning"):
+        warn = Callout("err")
+        warn.label.setText(str(sup["warning"]))
         lay.addWidget(warn)
 
     live_f189 = next(

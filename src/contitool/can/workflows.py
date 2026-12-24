@@ -1793,6 +1793,9 @@ def can_identify(
             if sup["warning"]:
                 result["support_warning"] = sup["warning"]
                 result["support_warning_tone"] = sup["tone"]
+            if sup.get("non_continental") or sup.get("fpk_basic_entry"):
+                result["capabilities"] = ["uds", "dtc", "terminal"]
+                result["memory_unavailable_reason"] = sup["warning"]
             if interface not in FPKE_NATIVE_INTERFACES:
                 fpke_unsupported = tr("can.workflows.direct_fpk_e_operations_without_j533_gateway")
                 result["unsupported"] = fpke_unsupported

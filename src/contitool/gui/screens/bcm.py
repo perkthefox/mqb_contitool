@@ -574,6 +574,8 @@ class BcmScreen(UnitScreen):
                 "ea_0511": "EA / SW 0511",
                 "dg_0312": "DG / SW 0312",
                 "dd_0273": "DD / SW 0273",
+                "cq_0253": "CQ / SW 0253",
+                "cg_0236": "CG / SW 0236",
                 "bq_0212": "BQ / SW 0212",
                 "bl_0175": "BL / SW 0173/0175",
                 "ac_0137": "AC / SW 0137",
@@ -718,6 +720,8 @@ class BcmScreen(UnitScreen):
             self.cmb_profile.addItem("EA / BH — SW 0511", "ea_0511")
             self.cmb_profile.addItem("DG / DH — SW 0312", "dg_0312")
             self.cmb_profile.addItem("DD / CG — SW 0273", "dd_0273")
+            self.cmb_profile.addItem("CQ / BN — SW 0253", "cq_0253")
+            self.cmb_profile.addItem("CG / CE — SW 0236", "cg_0236")
             self.cmb_profile.addItem("BQ / BC — SW 0212", "bq_0212")
             self.cmb_profile.addItem("BL / CJ — SW 0173 / 0175", "bl_0175")
             self.cmb_profile.addItem("AC / BD / F — SW 0137", "ac_0137")

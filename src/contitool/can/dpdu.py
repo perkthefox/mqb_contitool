@@ -51,6 +51,9 @@ ERR_INVALID_PARAMETERS = 0x50
 VW_MODULE_TYPE_ID = 14  # a Volkswagen VCI (VAS 6154 / 6154A); 12 is some other vendor's J2534 driver
 VCI_RESTART_WAIT = 4.0
 VCI_UPDATE_MIN_WAIT = 5.0  # PDUModuleConnect reflashing the VCI ("UPDATE complete") takes ~15-50 s and ends with 0x01
+VCI_BUSY_WAIT = 12.0  # wait for a VW VCI reporting Status='busy' (lock lease / recent close) to become Status='available'
+VCI_REFLASH_BUSY_WAIT = 65.0  # genuine VAS6154A holds Status='busy' (SuspendingLockSign lease) ~30-50 s after image-switch reboot
+VCI_REFLASH_MAX_ATTEMPTS = 6  # across fresh PDUConstruct refreshes while a genuine VAS6154A completes reboot & ModuleUpdate
 # Driver versions (major.minor) that run without asking: 27.2 is verified on hardware (backup, write, UDS flash) and
 # ships with ContiTool in dpdu/. On 30.3, 31.0 and 31.1 the VCI stops answering partway through a UDS flash (around
 # block 550 of 2,975, every report so far), so those and anything unknown need the user's explicit go-ahead.
@@ -489,28 +492,41 @@ class DPduBus(can.BusABC):
         # stack frame that outlives the primitive, and nothing guarantees this driver copies them all at the call
         self._cop_keep: dict[tuple[int, int], tuple] = {}
         self._vci_updated = False
+        self._module_busy = False
         self._trace_tag = f"dpdu:{channel or self.driver_version or 'default'}"
         self._tx_echo_logged = 0
         reflashing = False
+        reflash_deadline = 0.0
         max_attempts = 2
         attempt = 0
         while attempt < max_attempts:
             attempt += 1
             self._vci_updated = False
+            self._module_busy = False
             self._call("PDUConstruct", None, None)
             try:
-                self._open(bitrate, module_wait)
+                cur_busy_wait = (
+                    min(20.0, max(0.0, reflash_deadline - time.monotonic()))
+                    if reflashing
+                    else VCI_BUSY_WAIT
+                )
+                self._open(bitrate, module_wait, busy_wait=cur_busy_wait)
                 self.spent = False  # a failed first attempt set it; this link is healthy and may be kept
                 break
             except can.CanError as exc:
                 self._teardown()
-                if self._vci_updated and not reflashing:
-                    reflashing = True
-                    max_attempts = 4  # freshly reflashed VCI may still be booting its RTOS on USB re-enumeration
+                if self._vci_updated:
+                    if not reflashing:
+                        reflashing = True
+                        max_attempts = max(max_attempts, VCI_REFLASH_MAX_ATTEMPTS)
+                    else:
+                        max_attempts = max(max_attempts, attempt + 2)
+                    reflash_deadline = max(reflash_deadline, time.monotonic() + VCI_REFLASH_BUSY_WAIT)
                 retryable = (
                     exc.error_code == ERR_COMM_PC_TO_VCI_FAILED
                     or self._vci_updated
-                    or (reflashing and exc.error_code == ERR_FCT_FAILED)
+                    or (reflashing and exc.error_code == ERR_FCT_FAILED and time.monotonic() < reflash_deadline)
+                    or (not reflashing and self._module_busy and exc.error_code == ERR_FCT_FAILED)
                 )
                 if attempt >= max_attempts or not retryable:
                     raise
@@ -534,7 +550,7 @@ class DPduBus(can.BusABC):
             },
         )
 
-    def _open(self, bitrate: int, module_wait: float) -> None:
+    def _open(self, bitrate: int, module_wait: float, *, busy_wait: float = VCI_BUSY_WAIT) -> None:
         """Take the first module that actually gives a raw CAN link.
 
         Accepting a connection proves nothing: a foreign J2534 driver connects happily and only then refuses the
@@ -543,7 +559,7 @@ class DPduBus(can.BusABC):
         tried: list[str] = []
         failure = ERR_FCT_FAILED
         last: BaseException | None = None
-        for hmod, name, vendor, is_vw in self._modules(module_wait):
+        for hmod, name, vendor, is_vw in self._modules(module_wait, busy_wait=busy_wait):
             self.hmod, self.module_label, self.module_vendor, self.module_is_vci = hmod, name, vendor, is_vw
             try:
                 t_conn = time.monotonic()
@@ -552,6 +568,11 @@ class DPduBus(can.BusABC):
                         # PDUAPI_VW.dll reflashed the VCI ("VAS6154_ERROR: UPDATE complete") and ends the call with 0x01;
                         # a fresh PDUConstruct/PDUModuleConnect after the VCI restarts connects cleanly (#23).
                         self._vci_updated = True
+                    if is_vw and self._module_busy and not self._vci_updated:
+                        raise can.CanOperationError(
+                            tr("can.dpdu.vci_busy_lock_denied", module=name),
+                            error_code=ERR_FCT_FAILED,
+                        )
                     raise can.CanOperationError(f"PDUModuleConnect: D-PDU error 0x{ERR_FCT_FAILED:02X}",
                                                 error_code=ERR_FCT_FAILED)
                 self._open_links(bitrate)
@@ -1763,7 +1784,7 @@ class DPduBus(can.BusABC):
             raw = "raw CAN"
         return f"{self.module_label} ({self.module_vendor or '?'}), {kind}, {raw}"
 
-    def _modules(self, wait: float) -> list[tuple[int, str, str, bool]]:
+    def _modules(self, wait: float, *, busy_wait: float = VCI_BUSY_WAIT) -> list[tuple[int, str, str, bool]]:
         """Ready modules as (hMod, name, vendor, is a VW VCI), VW VCIs first — never just the one the driver happens to list first.
 
         PDUGetModuleIds returns every D-PDU and J2534 driver installed on the PC, in an order that changes between
@@ -1772,10 +1793,12 @@ class DPduBus(can.BusABC):
         same PC worked or failed depending on the order. Modules of other vendors are tried only when no VW VCI is
         there at all: our raw-CAN resource is a VAS 6154 one, so for them a clear error is the best outcome."""
         end = time.monotonic() + wait
+        busy_end: float | None = None
         while True:
             items = C.POINTER(ModuleItem)()
             self._call("PDUGetModuleIds", C.byref(items))
-            vw: list[tuple[int, str, str, bool]] = []
+            vw_avail: list[tuple[int, str, str, bool]] = []
+            vw_busy: list[tuple[int, str, str, bool]] = []
             other: list[tuple[int, str, str, bool]] = []
             if items:
                 try:
@@ -1788,11 +1811,28 @@ class DPduBus(can.BusABC):
                         raw = (m.pVendorModuleName or b"").decode("latin-1", "replace")
                         is_vw = m.ModuleTypeId == VW_MODULE_TYPE_ID or "Volkswagen" in raw
                         entry = (m.hMod, self._label(m.pVendorModuleName), self._label(m.pVendorModuleName, "VendorName"), is_vw)
-                        (vw if is_vw else other).append(entry)
+                        if is_vw:
+                            st = self._label(m.pVendorModuleName, "Status").strip().lower()
+                            (vw_busy if st == "busy" else vw_avail).append(entry)
+                        else:
+                            other.append(entry)
                 finally:
                     self._dll.PDUDestroyItem(items)
-            if vw or other:
-                return vw or other
+            if vw_avail:
+                self._module_busy = False
+                return vw_avail
+            if vw_busy:
+                now = time.monotonic()
+                if busy_end is None:
+                    busy_end = now + max(0.0, float(busy_wait))
+                if now < busy_end:
+                    time.sleep(min(0.5, max(0.01, busy_end - now)))
+                    continue
+                self._module_busy = True
+                return vw_busy
+            if other:
+                self._module_busy = False
+                return other
             if time.monotonic() > end:
                 raise can.CanInitializationError(tr("can.dpdu.vas_6154_vnci_not_found_it_plugged"))
             time.sleep(0.5)

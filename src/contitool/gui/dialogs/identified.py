@@ -45,7 +45,7 @@ class EcuFoundDialog(Dialog):
             # A direct identification may omit the scan's capabilities or use an earlier UI language.
             support = cluster_support_info("kombi" if is_v850_kombi else "fpke", ident.get("ident") or [])
             support_warning = support["warning"] or support_warning
-            other_vendor = bool(support.get("non_continental"))
+            other_vendor = bool(support.get("non_continental") or support.get("fpk_basic_entry"))
             if not unsupported:
                 unsupported = support_warning if other_vendor else mem_unavail
         elif support_warning:

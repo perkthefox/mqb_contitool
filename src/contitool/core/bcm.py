@@ -214,6 +214,62 @@ BCM_PROFILES: dict[str, dict[str, Any]] = {
         "job3_state_addr": 0x40005FF0 + 3 * 0x11,  # 0x40006023
         "queue_slots": 13,  # 13 * 8 = 0x68 B (0x40005F84..0x40005FEB)
     },
+    "cq_0253": {
+        "id": "cq_0253",
+        "label": "5Q0 937 084 CQ / CL / CM / CP / 085 BN (SW 0253)",
+        "sw_versions": ("0253",),
+        "part_prefixes": ("5Q0937084CQ", "5Q0937084CL", "5Q0937084CM", "5Q0937084CP", "5Q0937085BN"),
+        "xcp_tx_id": BCM_XCP_TX_ID,
+        "xcp_rx_id": BCM_XCP_RX_ID,
+        "r13": 0x40008004,
+        "gfa_aes_buf": 0x4000F2FE,
+        "last_round_key_addr": 0x4000F460,
+        "gfa_working_addr": 0x4000025B,
+        "ika_working_addr": 0x4000026B,
+        "common_key_addr": 0x4000023B,
+        "ffb_key_addr": 0x400000A4,
+        "ffb_nvm_key_addr": 0x400042CC,  # NvM 0x02: 16 B decrypted K_ffb RAM mirror
+        "ffb_serials_addr": 0x400042DC,  # NvM 0x13..0x19: 7 x 4 B Serial IDs (BE)
+        "ffb_counters_addr": 0x400042F8,  # NvM 0x05..0x0B: 7 x 4 B Rolling Counters (BE)
+        "ffb_syncs_addr": 0x40004314,  # NvM 0x0C..0x12: 7 x 1 B sync status (0=OK, 2=desync)
+        "ffb_freq_addr": 0x4000704F,  # NvM 0x1C (DID 0x0A65, 7 B)
+        "wfs_rx_desc": 0x4000A584,
+        "wfs_rx_buf": 0x4000438A,
+        "selected_queue_addr": 0x40004580,
+        "queue_base_addr": 0x40004584,
+        "current_queue_addr": 0x400045C4,
+        "job_state_base_addr": 0x400045C8,
+        "job3_state_addr": 0x400045C8 + 3 * 0x11,  # 0x400045FB
+        "queue_slots": 8,  # 8 * 8 = 0x40 B (0x40004584..0x400045C3)
+    },
+    "cg_0236": {
+        "id": "cg_0236",
+        "label": "5Q0 937 084 CG / CF / CE / CD (SW 0236)",
+        "sw_versions": ("0236",),
+        "part_prefixes": ("5Q0937084CE", "5Q0937084CF", "5Q0937084CD"),
+        "xcp_tx_id": BCM_XCP_TX_ID,
+        "xcp_rx_id": BCM_XCP_RX_ID,
+        "r13": 0x40008004,
+        "gfa_aes_buf": 0x4000EAAE,
+        "last_round_key_addr": 0x4000EC10,
+        "gfa_working_addr": 0x40000257,
+        "ika_working_addr": 0x40000267,
+        "common_key_addr": 0x40000237,
+        "ffb_key_addr": 0x400000A4,
+        "ffb_nvm_key_addr": 0x40003FCE,  # NvM 0x02: 16 B decrypted K_ffb RAM mirror
+        "ffb_serials_addr": 0x40003FDE,  # NvM 0x13..0x19: 7 x 4 B Serial IDs (BE)
+        "ffb_counters_addr": 0x40003FFA,  # NvM 0x05..0x0B: 7 x 4 B Rolling Counters (BE)
+        "ffb_syncs_addr": 0x40004016,  # NvM 0x0C..0x12: 7 x 1 B sync status (0=OK, 2=desync)
+        "ffb_freq_addr": 0x40006B79,  # NvM 0x1C (DID 0x0A65, 7 B)
+        "wfs_rx_desc": 0x40009E84,
+        "wfs_rx_buf": 0x4000408C,
+        "selected_queue_addr": 0x40004280,
+        "queue_base_addr": 0x40004284,
+        "current_queue_addr": 0x400042C4,
+        "job_state_base_addr": 0x400042C8,
+        "job3_state_addr": 0x400042C8 + 3 * 0x11,  # 0x400042FB
+        "queue_slots": 8,  # 8 * 8 = 0x40 B (0x40004284..0x400042C3)
+    },
     "bq_0212": {
         "id": "bq_0212",
         "label": "5Q0 937 084 BQ / BC (SW 0212)",
@@ -337,7 +393,7 @@ BCM_PROFILES: dict[str, dict[str, Any]] = {
 
 
 def bcm_get_profile(profile_id: str) -> dict[str, Any]:
-    """Return a copy of the BCM firmware profile dict (`'ea_0511'`, `'dg_0312'`, `'dd_0273'`, `'bq_0212'`, `'bl_0175'`, `'ac_0137'`, or `'s_0112'`)."""
+    """Return a copy of the BCM firmware profile dict (`'ea_0511'`, `'dg_0312'`, `'dd_0273'`, `'cq_0253'`, `'cg_0236'`, `'bq_0212'`, `'bl_0175'`, `'ac_0137'`, or `'s_0112'`)."""
     key = (profile_id or "").strip().lower()
     if key in ("ea", "0511", "ea_0511", "5q0937084ea", "5q0937086bh", "5q0937085c"):
         return {**BCM_PROFILES["ea_0511"], "matched": True}
@@ -355,6 +411,33 @@ def bcm_get_profile(profile_id: str) -> dict[str, Any]:
         "5q0937086bm",
     ):
         return {**BCM_PROFILES["dg_0312"], "matched": True}
+    if key in (
+        "cq",
+        "cl",
+        "cm",
+        "cp",
+        "0253",
+        "cq_0253",
+        "bn_0253",
+        "5q0937084cq",
+        "5q0937084cl",
+        "5q0937084cm",
+        "5q0937084cp",
+        "5q0937085bn",
+    ):
+        return {**BCM_PROFILES["cq_0253"], "matched": True}
+    if key in (
+        "ce",
+        "cf",
+        "cd",
+        "0236",
+        "cg_0236",
+        "ce_0236",
+        "5q0937084ce",
+        "5q0937084cf",
+        "5q0937084cd",
+    ):
+        return {**BCM_PROFILES["cg_0236"], "matched": True}
     if key in ("bq", "bc", "0212", "bq_0212", "5q0937084bq", "5q0937084bc"):
         return {**BCM_PROFILES["bq_0212"], "matched": True}
     if key in (
@@ -411,7 +494,7 @@ def bcm_detect_profile(
     part_number: str = "",
     sw_profile: str | None = None,
 ) -> dict[str, Any]:
-    """Detect BCM RAM profile (`'ea_0511'`, `'dg_0312'`, `'dd_0273'`, `'bq_0212'`, `'bl_0175'`, `'ac_0137'`, or `'s_0112'`) from UDS identification or explicit profile ID."""
+    """Detect BCM RAM profile (`'ea_0511'`, `'dg_0312'`, `'dd_0273'`, `'cq_0253'`, `'cg_0236'`, `'bq_0212'`, `'bl_0175'`, `'ac_0137'`, or `'s_0112'`) from UDS identification or explicit profile ID."""
     if sw_profile:
         return bcm_get_profile(sw_profile)
 

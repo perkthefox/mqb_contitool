@@ -72,10 +72,12 @@ def build_dataset_page(screen: FpkeScreen, lay: QVBoxLayout) -> None:
     cluster_brand_label = info.get("cluster_brand_label") or "—"
     part_num = info.get("part_number") or ""
     busy = screen.runner.is_busy
+    sup_ds = screen._support_info()
     can_read_cflash = (
         screen.document.source == "can"
         and screen._memory_blocker() is None
-        and not screen._support_info().get("non_continental")
+        and not sup_ds.get("non_continental")
+        and not sup_ds.get("fpk_basic_entry")
     )
 
     # ── Top Banner: CFlash ROM-table verification & safety invariant ─────────

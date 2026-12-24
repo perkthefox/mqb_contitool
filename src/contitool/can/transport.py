@@ -169,6 +169,88 @@ def _normalize_gs_usb_open_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+GS_USB_ECHO_DRAIN_TRIGGER = 24
+GS_USB_ECHO_DRAIN_TARGET = 8
+
+
+def _tune_gs_usb_bus(bus: Any) -> None:
+    """Drain `gs_usb` USB Bulk IN TX-echo frames during TX bursts so 64-slot candleLight pools never stall (#432).
+
+    `candleLight` / `gs_usb` STM32 firmware queues one `GsUsbFrame` TX echo (`msg.is_rx == False`) on USB Bulk IN `0x81`
+    for every transmitted frame and shares a 64-slot `gs_host_frame` pool between Bulk OUT and Bulk IN. Because
+    `python-can`'s `GsUsbBus` only reads `0x81` inside `recv()`, sending >64 frames back-to-back (e.g. J533 RAM-loader
+    reader applets, CAN-bridge uploads, or 512-byte UDS `0x36` blocks) exhausts all 64 slots and stalls frame #65 with
+    `USBTimeoutError` (`The message could not be sent`). Draining ready echoes in bounded batches while preserving any
+    real `msg.is_rx == True` frames in a FIFO stash keeps device pool occupancy <= 24 frames.
+    """
+    if getattr(bus, "_contitool_gs_usb_tuned", False) or getattr(bus, "gs_usb", None) is None:
+        return
+    orig_send = getattr(bus, "send", None)
+    orig_recv_internal = getattr(bus, "_recv_internal", None)
+    if not callable(orig_send) or not callable(orig_recv_internal):
+        return
+
+    rx_lock = threading.Lock()
+    tx_lock = threading.Lock()
+    echo_lock = threading.Lock()
+    rx_stash: collections.deque[Any] = collections.deque()
+    pending_echoes = 0
+
+    def _drain_ready_echoes_locked() -> None:
+        nonlocal pending_echoes
+        budget = GS_USB_ECHO_DRAIN_TRIGGER
+        while budget > 0:
+            with echo_lock:
+                if pending_echoes <= GS_USB_ECHO_DRAIN_TARGET:
+                    break
+            budget -= 1
+            msg, _filtered = orig_recv_internal(0.001)
+            if msg is None:
+                with echo_lock:
+                    pending_echoes = 0
+                break
+            if not getattr(msg, "is_rx", True):
+                with echo_lock:
+                    if pending_echoes > 0:
+                        pending_echoes -= 1
+            else:
+                rx_stash.append(msg)
+
+    def _tuned_send(msg: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal pending_echoes
+        with tx_lock:
+            res = orig_send(msg, *args, **kwargs)
+            with echo_lock:
+                pending_echoes += 1
+                need_drain = pending_echoes >= GS_USB_ECHO_DRAIN_TRIGGER
+        if need_drain and rx_lock.acquire(blocking=False):
+            try:
+                _drain_ready_echoes_locked()
+            finally:
+                rx_lock.release()
+        return res
+
+    def _tuned_recv_internal(timeout: float | None) -> tuple[Any, bool]:
+        nonlocal pending_echoes
+        with rx_lock:
+            if rx_stash:
+                return rx_stash.popleft(), False
+            msg, filtered = orig_recv_internal(timeout)
+            if msg is None:
+                with echo_lock:
+                    pending_echoes = 0
+                return None, filtered
+            if not getattr(msg, "is_rx", True):
+                with echo_lock:
+                    if pending_echoes > 0:
+                        pending_echoes -= 1
+            return msg, filtered
+
+    bus.send = _tuned_send
+    bus._recv_internal = _tuned_recv_internal
+    bus._contitool_gs_usb_tuned = True
+
+
 def _validate_and_open_can_bus(kwargs: dict[str, Any]) -> Any:
     """Open `can.interface.Bus(**kwargs)` with clear diagnostics for SLCAN vs gs_usb port/driver mismatches (#55)."""
     interface = str(kwargs.get("interface") or "")
@@ -198,6 +280,8 @@ def _validate_and_open_can_bus(kwargs: dict[str, Any]) -> Any:
                 tr("can.transport.interface_gs_usb_candlelight_requires_pyusb_libusb", exc=exc)
             ) from exc
         raise
+    if interface == "gs_usb":
+        _tune_gs_usb_bus(bus)
     return _session_log.attach_bus_trace(
         bus,
         f"{interface or 'can'}:{port_str or 'default'}",

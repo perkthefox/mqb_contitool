@@ -83,12 +83,24 @@ def test_cluster_scan_distinguishes_incompatible_unverified_and_verified(gateway
         assert other.to_ident_dict()["capabilities"] == ["uds"]
         assert other.bridge_available is gateway
 
-        # #326, #328, #331 and #332 reported unverified versions, not a proven vendor mismatch.
+        # 8-inch Digital Cockpit Basic / FPK Entry (*920320*, #450) is incompatible with 10.25-inch FPK_E Level-8 memory access.
+        for pn, sw, odx in (
+            ("3G0920320F", "7851", ""),
+            ("3G0920320C", "6170", ""),
+        ):
+            fpk_entry = _scan_unit(pn, sw, odx, gateway)
+            assert fpk_entry.uds_available and not fpk_entry.memory_access_available
+            assert fpk_entry.access_summary == (
+                tr("can.ecus.via_gateway_uds_only") if gateway else tr("common.direct_can_uds_only")
+            )
+            assert fpk_entry.memory_unavailable_reason == fpk_entry.support_warning
+            assert fpk_entry.support_warning and pn in fpk_entry.support_warning and sw in fpk_entry.support_warning
+            assert fpk_entry.to_ident_dict()["capabilities"] == ["uds"]
+
+        # #326 and #331 reported unverified versions, not a proven vendor/family mismatch.
         for pn, sw, odx in (
             ("3G0920741", "5320", ""),
-            ("3G0920320F", "7851", ""),
             ("3G0920791C", "3197", ""),
-            ("3G0920320C", "6170", ""),
             ("5E0920751F", "2800", "EV_DashBoardVDDMQBAB"),
         ):
             ecu = _scan_unit(pn, sw, odx, gateway)
@@ -114,7 +126,7 @@ def test_cluster_scan_distinguishes_incompatible_unverified_and_verified(gateway
             else tr("can.ecus.direct_can_full_access")
         )
         assert _scan_unit("", "", "", gateway).memory_access_available
-        unbridged = _scan_unit("3G0920320C", "6170", "", True, bridge=False)
+        unbridged = _scan_unit("3G0920791C", "3197", "", True, bridge=False)
         assert not unbridged.memory_access_available
         assert unbridged.access_summary == tr("can.ecus.via_gateway_uds_only")
     finally:
@@ -139,7 +151,8 @@ def test_cluster_status_in_bus_dialog_and_workspace(gateway: bool) -> None:
     for ecu, enabled in (
         (_scan_unit("3G0920741", "5320", "EV_DashBoardJCIMQBAB", gateway), False),
         (_scan_unit("3G0920741", "5320", "EV_DashBoardJCIMQBAB", gateway, target="kombi"), False),
-        (_scan_unit("3G0920320C", "6170", "", gateway), True),
+        (_scan_unit("3G0920320C", "6170", "", gateway), False),
+        (_scan_unit("3G0920791C", "3197", "", gateway), True),
         (_scan_unit("5E0920751F", "2800", "EV_DashBoardVDDMQBAB", gateway), True),
     ):
         is_kombi = ecu.kind == "kombi"

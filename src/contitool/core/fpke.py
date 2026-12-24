@@ -1897,23 +1897,52 @@ def eel_faci_word_mask(lay: dict[str, Any], df: bytes) -> bytearray:
         if 0 <= addr <= FPKE_DFLASH_SIZE - 4:
             mask[addr : addr + 4] = b"\xff\xff\xff\xff"
 
-    def _scan_drps(b: int, limit_addr: int, strict_packed: bool) -> tuple[int, list[tuple[int, int, int]]]:
+    def _scan_drps(
+        b: int,
+        limit_addr: int,
+        strict_packed: bool,
+        *,
+        bounded_by_rwp: bool = False,
+    ) -> tuple[int, list[tuple[int, int, int]]]:
         a = b + 0x18
         exp_widx = vb_sz - 8
         entries: list[tuple[int, int, int]] = []
+        first_packed = False
         while a + 0x10 <= limit_addr and word(a) == EEL_MARK:
             if not (word(a + 4) == EEL_MARK or word(a + 8) == EEL_MARK):
                 break
             drp = word(a + 0xC)
             ident, widx = drp & 0xFFFF, (drp >> 16) & 0x7FFF
             rec_sz = lay["ids"].get(ident, 0)
+            hdr_sz = (
+                struct.unpack_from("<H", df, b + widx)[0]
+                if (widx & 3) == 0 and 0x18 <= widx <= vb_sz - 8
+                else 0
+            )
             if strict_packed:
                 if not rec_sz or (widx & 3) != 0 or not (0x18 <= widx <= exp_widx):
                     break
-                if struct.unpack_from("<H", df, b + widx)[0] != rec_sz:
+                if hdr_sz != rec_sz:
                     break
-                exp_widx = widx - ((rec_sz + 3) & ~3)
-            entries.append((a, b + widx, (rec_sz + 3) & ~3 if rec_sz and widx > 0 else 0))
+                emit_sz = (rec_sz + 3) & ~3
+                exp_widx = widx - emit_sz
+            elif bounded_by_rwp:
+                if not rec_sz or (widx & 3) != 0 or not (0x18 <= widx <= vb_sz - 8):
+                    break
+                if not entries and widx == vb_sz - 8 and hdr_sz == rec_sz:
+                    first_packed = True
+                if not first_packed:
+                    break
+                if widx == exp_widx and hdr_sz == rec_sz:
+                    emit_sz = (rec_sz + 3) & ~3
+                    exp_widx = widx - emit_sz
+                elif 4 <= hdr_sz <= rec_sz:
+                    emit_sz = (hdr_sz + 3) & ~3
+                else:
+                    emit_sz = 0
+            else:
+                emit_sz = (rec_sz + 3) & ~3 if rec_sz and widx > 0 else 0
+            entries.append((a, b + widx, emit_sz))
             a += 0x10
         return a, entries
 
@@ -1969,8 +1998,14 @@ def eel_faci_word_mask(lay: dict[str, Any], df: bytes) -> bytearray:
                 continue
             exp_ec = cur["ec"] + (1 if nxt_idx == 0 else 0)
             rwp_val = nxt["rwp"]
-            if nxt["ec"] == exp_ec and cur["b"] + 0x18 <= rwp_val <= cur["b"] + vb_sz - 4:
+            if (
+                nxt["ec"] == exp_ec
+                and cur["b"] + 0x18 <= rwp_val <= cur["b"] + vb_sz - 4
+                and (rwp_val - (cur["b"] + 0x18)) % 0x10 == 0
+            ):
                 sep_end, _ = _scan_drps(cur["b"], rwp_val, True)
+                if sep_end != rwp_val and rwp_val > cur["b"] + 0x18:
+                    sep_end, _ = _scan_drps(cur["b"], rwp_val, False, bounded_by_rwp=True)
                 if sep_end == rwp_val:
                     succ[n] = nxt_idx
                     pred[nxt_idx] = n
@@ -2045,8 +2080,11 @@ def eel_faci_word_mask(lay: dict[str, Any], df: bytes) -> bytearray:
                     put(b + 0x10)
                 if m["rwp_ok"]:
                     put(b + 0x14)
-                limit = vb_meta[succ[n]]["rwp"] if (n in succ and succ[n] in active_set) else (b + vb_sz - 4)
+                has_active_succ = n in succ and succ[n] in active_set
+                limit = vb_meta[succ[n]]["rwp"] if has_active_succ else (b + vb_sz - 4)
                 _sep, ents = _scan_drps(b, limit, True)
+                if has_active_succ and _sep != limit and limit > b + 0x18:
+                    _sep, ents = _scan_drps(b, limit, False, bounded_by_rwp=True)
                 _emit_entries(b, ents)
             elif m["i0"] and m["i1"]:
                 is_true_invalid = n in succ or not active_set

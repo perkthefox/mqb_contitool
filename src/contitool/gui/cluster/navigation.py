@@ -102,8 +102,11 @@ def update_write_bar(screen: FpkeScreen) -> None:
     screen.btn_revert_df.setEnabled(not busy)
     screen.btn_save_df.setText(tr("ui.cluster.navigation.save_as"))
     screen.btn_save_df.setEnabled(not busy)
+    sup_nav = screen._support_info()
     screen.btn_write_ecu.setText(tr("common.write_ecu"))
-    screen.btn_write_ecu.setEnabled(not busy and not screen._support_info().get("non_continental"))
+    screen.btn_write_ecu.setEnabled(
+        not busy and not sup_nav.get("non_continental") and not sup_nav.get("fpk_basic_entry")
+    )
 
 
 def update_identity(screen: FpkeScreen) -> None:
@@ -111,7 +114,7 @@ def update_identity(screen: FpkeScreen) -> None:
     meta = (screen.document.dflash_info or {}).get("metadata") or {}
 
     support = screen._support_info()
-    other_vendor = bool(support.get("non_continental"))
+    other_vendor = bool(support.get("non_continental") or support.get("fpk_basic_entry"))
     screen.lbl_pn.setText(screen.part_number)
     sys_txt = vals.get("F197") or (tr("labels.targets.instrument_cluster") if other_vendor else "KOMBI FPK_E")
     screen.lbl_sys.set_path(sys_txt)

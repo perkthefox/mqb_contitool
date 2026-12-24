@@ -4126,7 +4126,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_bcm.add_argument("--gateway-channel", type=int, default=0, help=tr("cli.main.j533_rscan0_sub_bus_channel_default_0"))
     p_bcm.add_argument(
         "--profile",
-        choices=("ea_0511", "dg_0312", "dd_0273", "bq_0212", "bl_0175", "ac_0137", "s_0112"),
+        choices=("ea_0511", "dg_0312", "dd_0273", "cq_0253", "cg_0236", "bq_0212", "bl_0175", "ac_0137", "s_0112"),
         help=tr("cli.main.explicit_bcm_ram_profile_ea_0511_dg"),
     )
     p_bcm.add_argument("--current-ika", help=tr("cli.main.current_16_byte_bcm_ika_32_hex"))

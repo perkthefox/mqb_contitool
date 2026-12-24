@@ -80,7 +80,7 @@ class FakeMultiEcuBus:
             {
                 0xF187: b"5Q0937084CG",
                 0xF191: b"5Q0937084AN",
-                0xF189: b"0253",
+                0xF189: b"0299",
                 0xF197: b"BCM MQBAB H",
                 0xF19E: b"EV_BCMMQB",
             }
@@ -1291,7 +1291,7 @@ def test_slave_support_warnings_do_not_block_reads_while_gateway_stays_strict() 
     ]
     assert unsupported_ecu_reason(lear_ident) is not None
 
-    # 2. Bus scan on unverified FPK_E (83A920700B / 0295) + unverified BCM (5Q0937084CG / 0253)
+    # 2. Bus scan on unverified FPK_E (83A920700B / 0295) + unverified BCM (5Q0937084CG / 0299)
     bus = FakeMultiEcuBus(has_j533=True, has_fpke=True, has_bcm=True)
     warns: list[str] = []
 
@@ -1309,9 +1309,9 @@ def test_slave_support_warnings_do_not_block_reads_while_gateway_stays_strict() 
     assert fpke.support_warning and "83A920700B" in fpke.support_warning and "0295" in fpke.support_warning
     assert bcm.unsupported is None
     assert bcm.officially_supported is False
-    assert bcm.support_warning and "5Q0937084CG" in bcm.support_warning and "0253" in bcm.support_warning
+    assert bcm.support_warning and "5Q0937084CG" in bcm.support_warning and "0299" in bcm.support_warning
     assert any("83A920700B" in w and "0295" in w for w in warns)
-    assert any("5Q0937084CG" in w and "0253" in w for w in warns)
+    assert any("5Q0937084CG" in w and "0299" in w for w in warns)
 
     # 3. BusScreen & EcuFoundDialog display warning AND keep Read button enabled
     app = QApplication.instance() or QApplication([])
@@ -1321,7 +1321,7 @@ def test_slave_support_warnings_do_not_block_reads_while_gateway_stays_strict() 
         app.processEvents()
         bus_labels = [lbl.text() for lbl in win.bus_screen.findChildren(QLabel)]
         assert any("83A920700B" in t and "0295" in t for t in bus_labels)
-        assert any("5Q0937084CG" in t and "0253" in t for t in bus_labels)
+        assert any("5Q0937084CG" in t and "0299" in t for t in bus_labels)
 
         dlg_fpk = EcuFoundDialog(fpke.to_ident_dict(), win.conn, win)
         assert not dlg_fpk.unsupported

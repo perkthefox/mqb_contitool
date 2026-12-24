@@ -1004,6 +1004,17 @@ def _decode_clean_ascii_did(raw_val: bytes, *, did: int = 0) -> str:
     return text if sanitize_fpke_did_token(text) else ""
 
 
+_FPKE_MQBA0_17XX_PN_PREFIXES: tuple[str, ...] = ("6F0", "5F0", "2G0", "2GD", "83A", "82A", "81A")
+
+
+def _fpke_stream_template_profile(prof_name: str, pn: str) -> str:
+    """Select the matching MQBA0 vs MQBAB `.bss` stream template profile for `SW 17xx / 1691` (#418, #430)."""
+    clean_pn = _clean_fpke_did_token(pn)
+    if prof_name in ("1703", "1711", "1691") and clean_pn.startswith(_FPKE_MQBA0_17XX_PN_PREFIXES):
+        return "1701"
+    return prof_name
+
+
 def _is_audi_fpke_pn(pn: str) -> bool:
     return bool(pn) and pn.startswith(_FPKE_AUDI_PN_PREFIXES)
 
@@ -2800,8 +2811,9 @@ def _managed_fpke_session(
         # table (which depends on the firmware profile) goes into its RAM with the bridge applet. When live DIDs are
         # wiped on a corrupted cluster, fall back to an explicit or backup-inferred profile.
         burst_profile = (norm_sw or _read_sw_profile(probe) or norm_fb) if gateway_sends_stream else None
+        probe_pn = getattr(probe, "_last_ident_pn", "")
         sup_pre = _check_fpke_link_support(probe, reporter=reporter)
-        if sup_pre.get("non_continental"):
+        if sup_pre.get("non_continental") or sup_pre.get("fpk_basic_entry"):
             raise RuntimeError(
                 str(
                     sup_pre.get("warning")
@@ -2828,13 +2840,18 @@ def _managed_fpke_session(
         (FPKE_ARM_RESPONSE_ID, True),
         (FPKE_CF_CH9_ID, True),
     )
+    burst_tpl_profile = (
+        _fpke_stream_template_profile(burst_profile, probe_pn)
+        if (burst_profile and norm_sw is None)
+        else burst_profile
+    )
     with j533_can_bridge(
         port,
         interface=interface,
         target_channel=gateway_channel,
         log_path=None,
         bus=bus,
-        burst_frames=fpke_level8_frames(burst_profile) if burst_profile else None,
+        burst_frames=fpke_level8_frames(burst_tpl_profile) if burst_tpl_profile else None,
         target_rx_filter=fpke_rx_filter,
         reporter=reporter,
     ) as bridge:
@@ -2931,6 +2948,7 @@ def _reenter_session_1060(link: FpkeCanLink) -> None:
             fd11_bundle_saved = getattr(link, "_fpke_fd11_bundle", None) or {}
             b_fid = str(fd11_bundle_saved.get("fd11_id") or "").strip().lower()
             b_key = fd11_bundle_saved.get("l7" if rec_lvl == 7 else "l6")
+            transition_to_stream_l8 = False
             for _fd_try in range(2):
                 try:
                     with link.paused_keepalive():
@@ -2967,6 +2985,11 @@ def _reenter_session_1060(link: FpkeCanLink) -> None:
                                 link.request_uds(lvl_req, 0x7D, timeout=1.2)
                             except UdsNegativeResponse as exc_l8:
                                 if exc_l8.sid == 0x3D and exc_l8.nrc == 0x33 and rec_lvl == 7:
+                                    if getattr(link, "_dflash_write_committed", False):
+                                        # Never run `2E FDE3` after DataFlash restore has already written EEL 0x68;
+                                        # switch to standard keyless Level-8 stream on the newly healed cluster instead.
+                                        transition_to_stream_l8 = True
+                                        break
                                     with contextlib.suppress(Exception):
                                         link.request_uds(
                                             b"\x2e\xfd\xe3",
@@ -2983,6 +3006,12 @@ def _reenter_session_1060(link: FpkeCanLink) -> None:
                     if _fd_try == 0:
                         time.sleep(0.12)
                         continue
+            if transition_to_stream_l8 and (
+                link.gateway_burst is not None or link.interface in FPKE_NATIVE_INTERFACES
+            ):
+                link._fpke_fd11_recovery = None
+                link._fpke_fd11_elevated_l8 = False
+                fpke_establish_level8(link, wake_seconds=0.0, post_exploit_sleep=0.5)
 
     if getattr(link, "_in_reenter_1060", False):
         return
@@ -3546,7 +3575,7 @@ def fpke_establish_level8(
     elif getattr(link, "_explicit_sw_profile", None) is None:
         _probe_link_sw_profile(link, force=True)
     sup = _check_fpke_link_support(link, reporter=reporter)
-    if sup.get("non_continental"):
+    if sup.get("non_continental") or sup.get("fpk_basic_entry"):
         raise RuntimeError(
             str(
                 sup.get("warning")
@@ -3575,7 +3604,12 @@ def fpke_establish_level8(
     else:
         attempt_delays = (frame_delay,)
 
-    attempt_specs: list[tuple[str, float]] = [(prof_name, d) for d in attempt_delays]
+    primary_tpl_prof = (
+        _fpke_stream_template_profile(prof_name, getattr(link, "_last_ident_pn", ""))
+        if (link.gateway_burst is None and getattr(link, "_explicit_sw_profile", None) is None)
+        else prof_name
+    )
+    attempt_specs: list[tuple[str, float]] = [(primary_tpl_prof, d) for d in attempt_delays]
     if (
         prof_name in ("4192", "4320", "4193", "4197")
         and link.gateway_burst is None
@@ -3583,6 +3617,13 @@ def fpke_establish_level8(
     ):
         alt_prof = "4193" if prof_name in ("4192", "4320") else "4320"
         attempt_specs.append((alt_prof, attempt_delays[-1]))
+    elif (
+        prof_name in ("1703", "1701", "1711", "1691")
+        and link.gateway_burst is None
+        and getattr(link, "_explicit_sw_profile", None) is None
+    ):
+        alt_17xx = prof_name if primary_tpl_prof != prof_name else ("1701" if prof_name != "1701" else "1703")
+        attempt_specs.append((alt_17xx, attempt_delays[-1]))
 
     cflash_control = b""
     stream_elapsed = 0.0
@@ -3881,6 +3922,12 @@ def fpke_establish_level8(
         link.start_keepalive()
 
         try:
+            if prof_name == primary_tpl_prof and prof_name != initial_prof_name:
+                link.sw_profile = initial_prof_name
+                link._stack_profile_verified = False
+                link._resolved_saved_return = None
+                prof = _resolve_link_profile(link)
+                prof_name = str(prof["name"])
             cflash_control = fpke_verify_level8_control(link)
             break
         except Exception as exc:
@@ -4049,7 +4096,7 @@ def _extract_fpke_fd11_keys(
     if not dflash_bytes or len(dflash_bytes) != FPKE_DFLASH_SIZE:
         return out
     with contextlib.suppress(Exception):
-        cf_opt = cflash_bytes if isinstance(cflash_bytes, bytes) else None
+        cf_opt: Any = cflash_bytes if isinstance(cflash_bytes, (bytes, dict)) else None
         clean_df, _ = normalize_fpke_dflash_for_faci(dflash_bytes, cf_opt)
         info = analyze_fpke_dflash(clean_df, cf_opt)
         pool = info.get("pool") or {}
@@ -4060,22 +4107,29 @@ def _extract_fpke_fd11_keys(
         out["active_ids"] = active_ids
         out["inconsistent"] = inconsistent
         out["pool_healthy"] = inconsistent == 0 and active_ids >= 8 and has_68
-        raw_fid = str(info.get("fd11_identifier") or "").strip().lower()
-        out["fd11_id"] = "" if raw_fid in ("ff" * 15, "00" * 15) else raw_fid
-        for item in info.get("items", []):
-            if not isinstance(item, dict):
-                continue
-            kid = item.get("key_id")
-            raw_hex = "".join(str(item.get("hex") or "").split())
-            if len(raw_hex) != 32:
-                continue
-            raw_k = bytes.fromhex(raw_hex)
-            if raw_k in (b"\x00" * 16, b"\xff" * 16):
-                continue
-            if kid == "fd11_l7" and item.get("crc_valid", True):
-                out["l7"] = raw_k
-            elif kid == "fd11_l0_6" and item.get("crc_valid", True):
-                out["l6"] = raw_k
+
+        def _populate_keys(src_info: dict[str, Any]) -> None:
+            raw_fid = str(src_info.get("fd11_identifier") or "").strip().lower()
+            if not out["fd11_id"] and raw_fid not in ("", "ff" * 15, "00" * 15):
+                out["fd11_id"] = raw_fid
+            for item in src_info.get("items", []):
+                if not isinstance(item, dict):
+                    continue
+                kid = item.get("key_id")
+                raw_hex = "".join(str(item.get("hex") or "").split())
+                if len(raw_hex) != 32:
+                    continue
+                raw_k = bytes.fromhex(raw_hex)
+                if raw_k in (b"\x00" * 16, b"\xff" * 16):
+                    continue
+                if kid == "fd11_l7" and item.get("crc_valid", True) and out["l7"] is None:
+                    out["l7"] = raw_k
+                elif kid == "fd11_l0_6" and item.get("crc_valid", True) and out["l6"] is None:
+                    out["l6"] = raw_k
+
+        _populate_keys(info)
+        if not out["fd11_id"] or out["l7"] is None:
+            _populate_keys(analyze_fpke_dflash(dflash_bytes, cf_opt))
     return out
 
 
@@ -5763,6 +5817,7 @@ def _ensure_session_with_profile_fallback(
         sup_now = fpke_support_info(f189=live_sw, f187=live_pn)
         should_try_fd11 = (
             not sup_now.get("non_continental")
+            and not sup_now.get("fpk_basic_entry")
             and (
                 allow_fd11_recovery
                 or fd11_bundle is not None
@@ -5859,7 +5914,7 @@ def can_fpke_full_read(
         eff_wake = min(wake_seconds, 2.0) if bridged else wake_seconds
         try:
             sup = _check_fpke_link_support(link, ident=ident, reporter=reporter)
-            if sup.get("non_continental"):
+            if sup.get("non_continental") or sup.get("fpk_basic_entry"):
                 raise RuntimeError(
                     str(
                         sup.get("warning")
@@ -9026,6 +9081,7 @@ def can_fpke_write_dflash(
     ) as (link, bridged):
         eff_wake = min(wake_seconds, 2.0) if bridged else wake_seconds
         idauth_unlocked = False
+        link._dflash_write_committed = False
         try:
             # Step 1: Level 8 access (with automatic FD11 Supplier Level 7 recovery fallback)
             reporter.step(1, total_steps, tr("can.fpke.checking_level_8_can_access"))
@@ -9087,6 +9143,12 @@ def can_fpke_write_dflash(
             eff_cflash: bytes | dict[str, Any] | None = (
                 cflash_bytes if cflash_bytes is not None else _probe_live_cflash_eel_layout(link)
             )
+            if eff_cflash is not None and (not cand_fd11_bundle.get("fd11_id") or not cand_fd11_bundle.get("l7")):
+                refreshed_bundle = _extract_fpke_fd11_keys(cand_bytes, eff_cflash)
+                for b_key in ("fd11_id", "l7", "l6"):
+                    if not cand_fd11_bundle.get(b_key) and refreshed_bundle.get(b_key):
+                        cand_fd11_bundle[b_key] = refreshed_bundle[b_key]
+                link._fpke_fd11_bundle = dict(cand_fd11_bundle)
             dflash_before, _ = normalize_fpke_dflash_for_faci(dflash_before_raw, eff_cflash)
             atomic_write(before_path, dflash_before)
             before_info = analyze_fpke_dflash(dflash_before, eff_cflash)
@@ -9592,6 +9654,7 @@ def can_fpke_write_dflash(
                 )
                 with reporter.uninterruptible():
                     write_stats = fpke_write_dflash_blocks_in_session(link, block_jobs, reporter=reporter)
+                link._dflash_write_committed = True
             else:
                 write_stats = {
                     "blocks_written": 0,

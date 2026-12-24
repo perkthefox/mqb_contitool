@@ -556,7 +556,7 @@ def test_issues_126_and_131_bcm_profiles_s_0112_and_ac_0137_static_layout() -> N
     # Unsupported SW warning lists 0112 and 0137 in both RU and EN
     for lang in ("ru", "en"):
         set_lang(lang)
-        unv = bcm_support_info({"part_number": "5Q0937084CP", "sw_version": "0253"})
+        unv = bcm_support_info({"part_number": "5Q0937084CP", "sw_version": "0299"})
         assert unv["verified"] is False
         assert unv["warning"] and "0112" in unv["warning"] and "0137" in unv["warning"]
 
