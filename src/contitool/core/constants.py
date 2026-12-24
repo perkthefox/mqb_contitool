@@ -144,8 +144,8 @@ ZDC_DATASET_SPECS: tuple[tuple[int, str, int, int, str, str], ...] = (
     (2, "SSA_REASONS", 0x0200, 0x0800, *source_pair(
         "labels.core.constants.start_stop_inhibition_reasons_hmi_bap_0x27",
     )),
-    (3, "RESERVE_3", 0x0A00, 0x0400, *source_pair(
-        "labels.core.constants.reserved_parameter_block_3_byte_19_bit",
+    (3, "RANGE", 0x0A00, 0x0400, *source_pair(
+        "labels.core.constants.electric_range_prediction_byte_19_bit",
     )),
     (4, "MAIN_GW", 0x1340, 0x1100, *source_pair("labels.core.constants.driving_profile_selection_fpa_multiko")),
     (5, "RESERVE_5", 0x1200, 0x012E, *source_pair(
