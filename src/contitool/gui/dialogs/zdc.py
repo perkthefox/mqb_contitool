@@ -1,4 +1,4 @@
-"""User-friendly ZDC parameterization dialogs: Driving Profiles & Buttons (FPA), Driver Alert (MKE), Start-Stop, Alternator (BEM), and Passport/Blocks."""
+"""User-friendly ZDC parameterization dialogs: Driving Profiles & Buttons (FPA), Driver Alert (MKE), Start-Stop, Range (electric cars), Alternator (BEM), and Passport/Blocks."""
 
 from __future__ import annotations
 
@@ -45,6 +45,7 @@ from contitool.core import (
     analyze_gateway_coding_consistency,
     apply_fpa_dataset,
     apply_mke_config,
+    apply_range_config,
     apply_ssa_config,
     apply_zdc_passport,
     build_fpa_preset_block,
@@ -56,6 +57,7 @@ from contitool.core import (
     inject_ssa_preset,
     parse_bem_block,
     parse_mke_block,
+    parse_range_block,
     parse_ssa_block,
     parse_zdc_passport,
     replace_bem_slot_from_rom,
@@ -1532,6 +1534,119 @@ class MkeEditorDialog(Dialog):
         for attr, spn in self._spins.items():
             setattr(self._cfg, attr, spn.value())
         out = apply_mke_config(self._df, self._cfg)
+        pp = parse_zdc_passport(out)
+        if pp.empty or not pp.crc_ok:
+            out = apply_zdc_passport(out)
+        return out
+
+
+class RangeEditorDialog(Dialog):
+    """Editor for the range prediction of electric cars (`ZDC #3`)."""
+
+    def __init__(self, df: bytes, parent: QWidget | None = None) -> None:
+        super().__init__(
+            parent,
+            tr("common.electric_range"),
+            tr("ui.dialog.zdc.range_low_warning_and_calculation"),
+            width=680,
+        )
+        self._df = bytes(df)
+        self._cfg = parse_range_block(self._df)
+        ready = self._cfg.supported
+        if not ready:
+            notice = Callout("warn")
+            notice.label.setTextFormat(Qt.TextFormat.PlainText)
+            notice.label.setText(
+                tr("ui.dialog.zdc.range_no_settings")
+                if self._cfg.empty
+                else tr("ui.dialog.zdc.range_unknown_layout_or_checksum")
+            )
+            self.body.addWidget(notice)
+
+        self._spins: dict[str, QSpinBox] = {}
+        sec = Section()
+        sec.set_text(tr("ui.dialog.zdc.range_low_warning"), tr("ui.dialog.zdc.range_warning_goes_off_only"))
+        self.chk_warn = QCheckBox(tr("ui.dialog.zdc.range_warning_enabled"))
+        self.chk_warn.setChecked(bool(self._cfg.warn_enabled))
+        sec.body.addWidget(self.chk_warn)
+        sec.body.addLayout(self._grid((
+            ("warn_on_km", tr("ui.dialog.zdc.range_comes_on_at_km"), 4095, 1),
+            ("warn_off_km", tr("ui.dialog.zdc.range_goes_off_above_km"), 4095, 1),
+        )))
+        self.body.addWidget(sec)
+        for attr in ("warn_on_km", "warn_off_km"):  # settle both limits once typing is finished, not per digit
+            self._spins[attr].setKeyboardTracking(False)
+        self._spins["warn_on_km"].valueChanged.connect(
+            lambda v: self._spins["warn_off_km"].setValue(max(v, self._spins["warn_off_km"].value())))
+        self._spins["warn_off_km"].valueChanged.connect(
+            lambda v: self._spins["warn_on_km"].setValue(min(v, self._spins["warn_on_km"].value())))
+
+        self.btn_adv = button(tr("ui.dialog.zdc.advanced_settings"), "GhostBtn", symbol="next")
+        self.btn_adv.setCheckable(True)
+        self.pnl_adv = Section()
+        self.pnl_adv.hide_head()
+        self.cmb_route = QComboBox()
+        for value, name in ((0, "PSD_01 / 02"), (1, "PSD_04 / 05 / 06")):
+            self.cmb_route.addItem(name, value)
+        if self._cfg.route_source > 1:
+            self.cmb_route.addItem(str(self._cfg.route_source), self._cfg.route_source)
+        self.cmb_route.setCurrentIndex(self.cmb_route.findData(self._cfg.route_source))
+        lbl_route = QLabel(tr("ui.dialog.zdc.range_route_data_source"))
+        lbl_route.setWordWrap(True)
+        lbl_route.setBuddy(self.cmb_route)
+        grid_adv = self._grid((
+            ("mass_kg", tr("ui.dialog.zdc.range_vehicle_mass_kg"), 4095, 10),
+            ("smoothing_s", tr("ui.dialog.zdc.range_smoothing_s"), 4095, 1),
+            ("climate_max_w", tr("ui.dialog.zdc.range_climate_max_w"), 65535 * 50, 50),
+            ("ac_max_w", tr("ui.dialog.zdc.range_ac_max_w"), 65535 * 50, 50),
+            ("dcdc_max_w", tr("ui.dialog.zdc.range_dcdc_max_w"), 65535 * 50, 50),
+        ))
+        grid_adv.addWidget(lbl_route, 5, 0)
+        grid_adv.addWidget(self.cmb_route, 5, 1)
+        self.pnl_adv.body.addLayout(grid_adv)
+        self.pnl_adv.setVisible(False)
+        self.btn_adv.toggled.connect(self._toggle_adv)
+        self.body.addLayout(row(self.btn_adv))
+        self.body.addWidget(self.pnl_adv)
+
+        for part in (sec, self.btn_adv, self.pnl_adv):
+            part.setEnabled(ready)
+        self.btn_ok = button(tr("common.save_settings"), "PrimaryBtn", slot=self.accept)
+        self.btn_ok.setEnabled(ready)
+        self.finish(ok=self.btn_ok)
+
+    def _grid(self, fields: tuple[tuple[str, str, int, int], ...]) -> QGridLayout:
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(10)
+        for r, (attr, label, top, step) in enumerate(fields):
+            spn = QSpinBox()
+            spn.setRange(0, top)
+            spn.setSingleStep(step)
+            spn.setValue(int(getattr(self._cfg, attr)))
+            self._spins[attr] = spn
+            caption = QLabel(label)
+            caption.setWordWrap(True)
+            caption.setBuddy(spn)
+            grid.addWidget(caption, r, 0)
+            grid.addWidget(spn, r, 1)
+        grid.setColumnStretch(0, 1)
+        return grid
+
+    def _toggle_adv(self, on: bool) -> None:
+        self.pnl_adv.setVisible(on)
+        icons.decorate(self.btn_adv, "down" if on else "next")
+        self.fit_height()
+
+    def result_dflash(self) -> bytes:
+        cfg = copy.copy(self._cfg)
+        for attr, spn in self._spins.items():
+            spn.interpretText()
+            setattr(cfg, attr, spn.value())
+        if self.chk_warn.isChecked() != bool(cfg.warn_enabled):
+            cfg.warn_enabled = int(self.chk_warn.isChecked())
+        cfg.route_source = int(self.cmb_route.currentData())
+        out = apply_range_config(self._df, cfg)
         pp = parse_zdc_passport(out)
         if pp.empty or not pp.crc_ok:
             out = apply_zdc_passport(out)

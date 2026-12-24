@@ -17,8 +17,10 @@ from contitool.core.zdc import (  # noqa: E402
     build_odis_zdc_file,
     erase_zdc_block,
     export_zdc_block,
+    parse_odis_zdc_blocks,
     parse_odis_zdc_file,
     populated_zdc_blocks,
+    zdc_crc32_le,
 )
 from contitool.i18n import set_lang  # noqa: E402
 
@@ -79,3 +81,28 @@ def test_export_and_import_from_the_dataset_page(synth_dflash: bytes, tmp_path: 
     assert win.ws.modified("dflash")
     assert export_zdc_block(win.ws.path("dflash").read_bytes(), 4) == export_zdc_block(df, 4)
     win.close()
+
+
+def test_odis_file_with_several_blocks_in_odis_byte_notation(synth_dflash: bytes) -> None:
+    """ODIS writes `0x35,0x4A,...` and puts all blocks of a gateway into one file."""
+    def block(tag: bytes, size: int) -> bytes:
+        body = (tag + bytes(range(256)) * 5)[: size - 4]
+        return body + zdc_crc32_le(body).to_bytes(4, "little")
+
+    def node(addr: str, payload: bytes, text: str | None = None) -> str:
+        text = ",".join(f"0x{b:02X}" for b in payload) if text is None else text
+        return (f'<PARAMETER_DATA DIAGNOSTIC_ADDRESS="0x0019" START_ADDRESS="{addr}" ZDC_NAME="V09999999ZZ" '
+                f'ZDC_VERSION="0001">{text}</PARAMETER_DATA>')
+
+    mke, rng = block(b"86", 256), block(b"5J00", 1024)
+    parsed = parse_odis_zdc_blocks(f"<MESSAGE>{node('0x000A80', mke)}{node('0x3080', rng)}</MESSAGE>")
+    assert [(p.zdc_idx, p.payload) for p in parsed] == [(1, mke), (3, rng)]
+    out = synth_dflash
+    for p in parsed:
+        out = apply_odis_zdc_file(out, p)
+    assert export_zdc_block(out, 1) == mke and export_zdc_block(out, 3) == rng
+
+    broken = rng[:20] + b"\x00" + rng[21:]
+    for bad in (node("0x3080", broken), node("0x1234", rng), node("0x3080", rng, "0x35,0x4AA,0x30"), node("0x3080", b"")):
+        with pytest.raises(ValueError):
+            parse_odis_zdc_blocks(f"<MESSAGE>{node('0x000A80', mke)}{bad}</MESSAGE>")

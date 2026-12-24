@@ -441,7 +441,7 @@ def test_settings_list_and_menus_keep_their_commands_after_a_language_change(
         set_lang(language)
         app.processEvents()
         page = screen.page_area.widget()
-        assert len(page.findChildren(SettingRow)) == 5
+        assert len(page.findChildren(SettingRow)) == 6
         choices = page.findChild(CommandMenu).menu().actions()
         assert screen.actions["zdc_export"] in choices
         assert screen.actions["zdc_import_odis"] in choices

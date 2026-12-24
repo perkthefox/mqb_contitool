@@ -5,6 +5,7 @@ Supports:
 - Per-block binary export / import / donor transplant / erase (`ZDC #0..#6`, keeping 0x3040..0xFFFF intact)
 - `ZDC #1` (`MKE` Driver Alert, `0x0100..0x01FF`, 256 B)
 - `ZDC #2` (`Start-Stop Reasons` BAP LSG 0x27, `0x0200..0x09FF`, 2048 B)
+- `ZDC #3` (`Range prediction` for electric cars, `0x0A00..0x0DFF`, 1024 B)
 - `ZDC #4` (`MultiKo / FPA`, `0x1340..0x243F`, 4352 B): profiles, 2-level Kl.15 memory, Console MODE +
   simultaneous Steering-Wheel MFL button mapping, S031 target matrix, S033 Individual menu, schema-preserving
   presets (`JC00` / `PC00` / `NC00`), and `DID 0x0600` Long Coding consistency
@@ -16,7 +17,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 import dataclasses
+import re
 import struct
+from xml.etree.ElementTree import Element
 from xml.sax.saxutils import escape
 import zlib
 
@@ -336,7 +339,14 @@ def build_odis_zdc_file(df: bytes, idx: int) -> bytes:
 
 
 def parse_odis_zdc_file(data: bytes | str) -> OdisZdcFile:
-    """Read an ODIS parameterization file (`GetParametrizeData`, the `arbeits_datei_*.xml` work file).
+    """The first dataset block of an ODIS parameterization file, see parse_odis_zdc_blocks."""
+    return parse_odis_zdc_blocks(data)[0]
+
+
+def parse_odis_zdc_blocks(data: bytes | str) -> list[OdisZdcFile]:
+    """Read every dataset block of an ODIS parameterization file (`GetParametrizeData`, the `arbeits_datei_*.xml`
+    work file). One file can carry several blocks; the payload is plain hex or ODIS's own `0x35,0x4A,...` list.
+    A file with any block that does not fit is refused as a whole.
 
     It is the vehicle's own dataset with its own identity: the block content, its part number (`ZDC_NAME` ->
     `DID 0xF1A0`) and its version (`ZDC_VERSION` -> `DID 0xF1A1`). The firmware does not compare the passport
@@ -360,12 +370,23 @@ def parse_odis_zdc_file(data: bytes | str) -> OdisZdcFile:
     except ET.ParseError as exc:
         raise ValueError(tr("core.zdc.not_odis_parameterization_xml_file_exc", exc=exc)) from exc
 
-    node = next((el for el in root.iter() if el.tag.rpartition("}")[2] == "PARAMETER_DATA"), None)
-    if node is None or not (node.text or "").strip():
+    nodes = [el for el in root.iter() if el.tag.rpartition("}")[2] == "PARAMETER_DATA"]
+    if not nodes or not all((node.text or "").strip() for node in nodes):
         raise ValueError(
             tr("core.zdc.file_has_no_parameter_data_element_carrying")
         )
-    hex_text = "".join((node.text or "").split())
+    return [_parse_odis_block(node) for node in nodes]
+
+
+def _parse_odis_block(node: Element) -> OdisZdcFile:
+    text = (node.text or "").strip()
+    if text[:2].lower() == "0x":  # ODIS: one 0x.. item per byte
+        items = [item for item in re.split(r"[\s,;]+", text) if item]
+        if not all(re.fullmatch(r"0[xX][0-9A-Fa-f]{1,2}", item) for item in items):
+            raise ValueError(tr("core.zdc.dataset_payload_not_hexadecimal_exc", exc=text[:24]))
+        hex_text = "".join(item[2:].zfill(2) for item in items)
+    else:
+        hex_text = "".join(text.split())
     try:
         payload = bytes.fromhex(hex_text)
     except ValueError as exc:
@@ -775,6 +796,87 @@ def apply_ssa_config(
         tr("core.zdc.updated_start_stop_hmi_reasons_zdc_2", mode_bits=mode_bits)
     )
     return bytes(out)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# ZDC #3 — Range prediction for electric cars (`0x0A00..0x0DFF`, 1024 B)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+@dataclasses.dataclass
+class RangeConfig:
+    """`ZDC #3` layout `5J00` (3Q0 907 530 AA and newer). Offsets come from the block's readers in SW 6383."""
+
+    empty: bool
+    crc_ok: bool
+    supported: bool  # the `5J00` layout with a valid CRC-32; anything else is never edited
+    version_tag: str = ""
+    warn_enabled: int = 0    # +0x186: low-range warning on / off
+    warn_on_km: int = 0      # +0x188: warning comes on at or below (BE16, 1/16 km)
+    warn_off_km: int = 0     # +0x18A: may go off above, only while charging or at ignition on (BE16, 1/16 km)
+    mass_kg: int = 0         # +0x194: vehicle mass for the gradient calculation (BE16, 1/16 kg)
+    route_source: int = 0    # +0x193: 0 = PSD_01/02, 1 = PSD_04/05/06
+    smoothing_s: int = 0     # +0x178: energy / consumption smoothing (BE16, 1/16 s)
+    climate_max_w: int = 0   # +0x11E: upper limit of the cabin climate deviation (BE16, 50 W)
+    ac_max_w: int = 0        # +0x136: upper limit of the A/C power (BE16, 50 W)
+    dcdc_max_w: int = 0      # +0x14A: upper limit of the DC-DC power (BE16, 50 W)
+    raw_1024: bytes = b""
+
+
+# attribute -> offset, bytes, raw steps per unit (numerator, denominator)
+_RANGE_FIELDS: dict[str, tuple[int, int, int, int]] = {
+    "warn_enabled": (0x186, 1, 1, 1),
+    "warn_on_km": (0x188, 2, 16, 1),
+    "warn_off_km": (0x18A, 2, 16, 1),
+    "mass_kg": (0x194, 2, 16, 1),
+    "route_source": (0x193, 1, 1, 1),
+    "smoothing_s": (0x178, 2, 16, 1),
+    "climate_max_w": (0x11E, 2, 1, 50),
+    "ac_max_w": (0x136, 2, 1, 50),
+    "dcdc_max_w": (0x14A, 2, 1, 50),
+}
+
+
+def parse_range_block(df: bytes) -> RangeConfig:
+    """Parse `ZDC #3` (`0x0A00..0x0DFF`, 1024 B) range prediction parameters."""
+    validate_dflash_bytes(df)
+    buf = export_zdc_block(df, 3)
+    if all(b == 0xFF for b in buf):
+        return RangeConfig(empty=True, crc_ok=False, supported=False, raw_1024=buf)
+    crc_ok = zdc_crc32_le(buf[:-4]) == int.from_bytes(buf[-4:], "little")
+    tag = _ascii_field(buf[:4])
+    cfg = RangeConfig(empty=False, crc_ok=crc_ok, supported=crc_ok and tag == "5J00", version_tag=tag, raw_1024=buf)
+    if cfg.supported:
+        for attr, (off, width, num, den) in _RANGE_FIELDS.items():
+            setattr(cfg, attr, int.from_bytes(buf[off : off + width], "big") * den // num)
+    return cfg
+
+
+def apply_range_config(
+    df: bytes,
+    cfg: RangeConfig,
+    *,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> bytes:
+    """Write the edited fields of `cfg` into `ZDC #3` and seal CRC-32. A field that was not edited keeps its exact
+    raw value. There is no factory preset: a dump without a `5J00` block is refused."""
+    stock = parse_range_block(df)
+    if not stock.supported:
+        raise ValueError(tr("core.zdc.range_block_missing_or_unknown"))
+    if cfg.warn_off_km < cfg.warn_on_km:
+        raise ValueError(tr("core.zdc.range_off_limit_below_on_limit", on=cfg.warn_on_km, off=cfg.warn_off_km))
+    buf = bytearray(stock.raw_1024)
+    for attr, (off, width, num, den) in _RANGE_FIELDS.items():
+        value = int(getattr(cfg, attr))
+        if value == getattr(stock, attr):
+            continue
+        raw = (value * num + den // 2) // den
+        if not 0 <= raw < 1 << (8 * width):
+            raise ValueError(f"{attr}: {value}")
+        buf[off : off + width] = raw.to_bytes(width, "big")
+    out = import_zdc_block(df, 3, bytes(buf))
+    reporter.info(tr("core.zdc.updated_range_zdc_3", on=cfg.warn_on_km, off=cfg.warn_off_km))
+    return out
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -2431,6 +2533,7 @@ __all__ = [
     "MFL_KEYCODE_PRESETS",
     "MasterCodingGate",
     "MkeConfig",
+    "RangeConfig",
     "POWERTRAIN_KL15_SG_IDS",
     "PacoParticipantInfo",
     "ROM_BEM_CATALOG",
@@ -2444,6 +2547,7 @@ __all__ = [
     "analyze_gateway_coding_consistency",
     "apply_fpa_dataset",
     "apply_mke_config",
+    "apply_range_config",
     "apply_ssa_config",
     "apply_odis_zdc_file",
     "apply_zdc_passport",
@@ -2458,7 +2562,9 @@ __all__ = [
     "parse_bem_block",
     "parse_cflash_zdc_upload_map",
     "parse_mke_block",
+    "parse_range_block",
     "parse_ssa_block",
+    "parse_odis_zdc_blocks",
     "parse_odis_zdc_file",
     "parse_zdc_passport",
     "replace_bem_slot_from_rom",
