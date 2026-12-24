@@ -81,6 +81,7 @@ from contitool.can import (
     can_verify,
     can_write_cflash,
     can_write_dflash,
+    can_write_eeprom,
     can_write_uflash,
     default_session_dir,
     discover_gs_usb,
@@ -1114,7 +1115,7 @@ def cmd_can(args: argparse.Namespace) -> int:
 
     _apply_allow_dpdu_driver(args)
 
-    write_actions = ("write-uflash", "write-dflash", "write-cflash", "turnkey", "zdc-upload")
+    write_actions = ("write-uflash", "write-dflash", "write-cflash", "write-eeprom", "turnkey", "zdc-upload")
     if action in write_actions and not args.yes:
         raise ValueError(
             tr("cli.main.operation_action_erases_programs_gateway_flash", action=action)
@@ -1289,6 +1290,21 @@ def cmd_can(args: argparse.Namespace) -> int:
             print(
                 f"✓ DataFlash programmed & verified ({res.get('blocks_changed', 0)} blocks) | Session: {res['session_dir']}"
             )
+        elif action == "write-eeprom":
+            if not args.input:
+                raise ValueError(tr("cli.main.write_eeprom_requires_input"))
+            in_ee = clean_user_path(args.input)
+            if not in_ee.is_file():
+                raise FileNotFoundError(str(in_ee))
+            session_dir = _make_session_dir()
+            res = can_write_eeprom(
+                args.port,
+                in_ee,
+                interface=args.interface,
+                session_dir=session_dir,
+                reporter=rep,
+            )
+            print(f"✓ EEPROM programmed & verified ({res['pages_changed']} pages) | Session: {res['session_dir']}")
         elif action == "write-cflash":
             if not args.input:
                 raise ValueError(tr("cli.main.write_cflash_requires_i_input_path_cflash"))
@@ -3858,7 +3874,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_can = _add("can", tr("cli.main.live_diagnosis_can_operations_500_kbit_s"))
     p_can.add_argument(
         "can_action",
-        choices=("ports", "scan", "verify", "backup", "read-mem", "read-eeprom", "read-opbt", "write-uflash", "write-dflash", "write-cflash", "zdc-upload", "learn-mfl", "health", "turnkey"),
+        choices=("ports", "scan", "verify", "backup", "read-mem", "read-eeprom", "read-opbt", "write-uflash", "write-dflash", "write-cflash", "write-eeprom", "zdc-upload", "learn-mfl", "health", "turnkey"),
     )
     p_can.add_argument("--port", help=tr("cli.main.adapter_port_e_g_com4_dev_cu"))
     p_can.add_argument("--interface", choices=iface_choices, default="slcan")

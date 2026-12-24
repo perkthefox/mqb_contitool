@@ -191,6 +191,7 @@ Core J533 read/write, Component Protection, and SWaP/RSA internals are documente
 - **Hardware Identity & SPI EEPROM Applets (`can/hw_applets.py`, `core/hw_extra.py`):**
   - `OPBT_READER_STUB` reads the 256-byte Extra Area (`0xFF300000` via `BFASELR = 0xFFC59008`): `OPBT0..OPBT8`, 16-byte `IDCODE`, OTP/Security flags, and 32-byte SCDS `Chip ID (0xFFCD00E0)`.
   - `EEPROM_M95640_READER_STUB` dumps the external 8 KB `ST M95640` SPI EEPROM via `CSIH1` (`P10.11 CS#`), decoding `RDSR`, the 96-entry NvM table, Long Coding, Verbauliste, stored DTCs, and `NvM 0x5E` (CP learned mask & engineering disable flags).
+  - `build_m95640_writer_payload` programs changed 32-byte pages of the same EEPROM (`WREN`, `WRITE`, `RDSR.WIP` polling); `can write-eeprom` checks the owner, saves the old image and reads everything back.
 - **ZDC Parameterization & ODIS XML Engine (`core/zdc.py`, `core/zdc_templates.py`):**
   - Dynamic UDS `0x34` map parsing from the gateway's own `Cflash.bin` (`parse_cflash_zdc_upload_map()`), full ODIS XML round-trip (`parse_odis_zdc_file` / `build_odis_zdc_file`), and structured editors for `ZDC #1` (MKE), `#2` (SSA), `#4` (FPA, including 4MOTION Active Control rotary knob, `Inst1` hybrid slots, and `FPA_SHARED_SECTIONS = 206` safety cap), and `#6` (BEM, 9 slots + 21 ROM records).
 - **Multi-FSC & Foreign VCRN Protection (`core/patcher.py`, `core/analyzer.py`):**

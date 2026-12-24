@@ -50,6 +50,12 @@
 - 🇬🇧 **17 Kombi — before a read the gateway diagnostic filter (`22 539B`) is checked, not just the bonnet.** The hint for an unanswered `27 03` now names this filter.
 - 🇷🇺 **19 J533 — страница «Диагностический фильтр».** Кнопка читает состояние (`22 539B`) и историю выключений фильтра (`22 539C`): дата, пробег, причина. Только чтение.
 - 🇬🇧 **19 J533 — "Diagnostic filter" page.** A button reads the status (`22 539B`) and the history of when the filter was switched off (`22 539C`): date, mileage, reason. Read-only.
+## Unreleased
+
+- 🇷🇺 **19 J533 — запись внешней EEPROM (`ST M95640`): `can write-eeprom -i Eeprom.bin --yes`.** Пишутся только отличающиеся 32-байтные страницы, затем вся EEPROM читается и сравнивается. До записи текущая EEPROM сохраняется, а файл принимается только от этого же шлюза (`FAZIT`/`VCRN` из `Cflash.bin`/`Dflash.bin` в той же папке), с тем же номером и версией ПО и с верными `CRC-16`. Проверено на эмуляторе и на реальном `3Q0907530AD` SW `6383`.
+- 🇬🇧 **19 J533 — writing the external EEPROM (`ST M95640`): `can write-eeprom -i Eeprom.bin --yes`.** Only the 32-byte pages that differ are written, then the whole EEPROM is read back and compared. The current EEPROM is saved first, and the file must come from this very gateway (`FAZIT`/`VCRN` from `Cflash.bin`/`Dflash.bin` in the same folder), with the same part number and software version and valid `CRC-16`. Tested on the emulator and on a real `3Q0907530AD` SW `6383`.
+- 🇷🇺 **19 J533 — кнопка «Записать файл EEPROM…» на странице «EEPROM и OPBT».** Делает то же, что `can write-eeprom`, после подтверждения.
+- 🇬🇧 **19 J533 — “Write EEPROM file…” button on the EEPROM & OPBT page.** Does the same as `can write-eeprom`, after a confirmation.
 
 ## 2.3.0-rc55 — 2026-12-23
 
