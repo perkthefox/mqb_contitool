@@ -435,6 +435,7 @@ class ClusterLearningDialog(Dialog):
         on_done: Callable[[dict[str, Any]], None],
         *,
         needs_level8: bool = True,
+        seed_coil_state: bool = True,
     ) -> None:
         services = self.services()
         if self.runner.is_busy or self._own_task:
@@ -448,6 +449,8 @@ class ClusterLearningDialog(Dialog):
         )
 
         def _seed_link_state(lnk: Any) -> None:
+            if not seed_coil_state:
+                return
             if saved_learn_mode is not None:
                 if getattr(lnk, "_active_coil_learn_mode", None) not in (None, saved_learn_mode):
                     raise RuntimeError(tr("can.coil.check_session"))
@@ -539,6 +542,11 @@ class ClusterLearningDialog(Dialog):
                     res = fpke_coil_poll_transponder(lnk, reporter=rep)
                     if res.get("ok"):
                         lnk._coil_attempt_uncertain = False
+                        if res.get("mode_family") == 2 and res.get("remaining_keys", 0) == 0:
+                            lnk._active_coil_learn_mode = None
+                            lnk._coil_progress = None
+                            lnk._active_coil_kc = None
+                            lnk._saved_coil_key_flags = None
                         res["_link_learn_mode"] = getattr(lnk, "_active_coil_learn_mode", None)
                     return res
         else:
@@ -558,6 +566,11 @@ class ClusterLearningDialog(Dialog):
                 res = fpke_coil_poll_transponder(lnk, reporter=rep)
                 if res.get("ok"):
                     lnk._coil_attempt_uncertain = False
+                    if res.get("mode_family") == 2 and res.get("remaining_keys", 0) == 0:
+                        lnk._active_coil_learn_mode = None
+                        lnk._coil_progress = None
+                        lnk._active_coil_kc = None
+                        lnk._saved_coil_key_flags = None
                     res["_link_learn_mode"] = getattr(lnk, "_active_coil_learn_mode", None)
                     if res.get("mode_family") in (2, 3) and res.get("remaining_keys", 0) > 0:
                         with contextlib.suppress(RuntimeError):
@@ -650,6 +663,7 @@ class ClusterLearningDialog(Dialog):
             tr("ui.dialog.cluster_learning.extracting_s0_s1_cluster_ram"),
             _extract_fn,
             done,
+            seed_coil_state=False,
         )
 
     def run_prepare_additive_mode4(self) -> None:

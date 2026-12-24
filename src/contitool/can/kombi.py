@@ -4847,9 +4847,10 @@ def _kombi_register_own_locked_0x9911_key_in_eel67(
     *,
     sl7_key: bytes | str | None = None,
     expected_fd11_id: str | None = None,
+    tp_var_ok: bool = True,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> bool:
-    """Register a cryptographically verified own-locked `0x9911` aftermarket key (`02EE` `0xBC`) in `EEL 0x0067` during `Mode 3` at `SL 7`."""
+    """Register a cryptographically verified own-locked key in `EEL 0x0067` during `Mode 3` at `SL 7` when `Job 8` fails."""
     from contitool.can.fpke import OwnLockedKeyMissingSyncError
 
     clean_id = "".join(coil_id.split()).upper()
@@ -4893,6 +4894,8 @@ def _kombi_register_own_locked_0x9911_key_in_eel67(
             r67_payload[cur_learned * 4 : (cur_learned + 1) * 4] = key_le
             new_learned = cur_learned + 1
             r67_payload[0x21] = (r67_payload[0x21] & 0xF0) | (new_learned & 0x0F)
+            if len(r67_payload) > 0x23:
+                r67_payload[0x23] = 0x00  # clear failed-UHF slot mask set by aborted Job 8 so B128B00 does not latch
             cur_mode = rec_68[0x4B] if len(rec_68) > 0x4B and rec_68[0x4B] in (2, 3, 4, 5) else 3
             full_records = dict(affected)
             for eid, sz in eel_ids.items():
@@ -4921,9 +4924,11 @@ def _kombi_register_own_locked_0x9911_key_in_eel67(
                 if prof.get("immo_mode0_unlock_method") != "fde3_sl7_restore":
                     slots_flag = fpke_read_memory_0x23(link, int(prof["ram_slots_flag_addr"]), 1)[0]
                     if (slots_flag & 0x03) != 0x03:
-                        raise OwnLockedKeyMissingSyncError(
-                            tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25_cs_only_no_sync", coil_id=clean_id)
-                        )
+                        if tp_var_ok:
+                            raise OwnLockedKeyMissingSyncError(
+                                tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25_cs_only_no_sync", coil_id=clean_id)
+                            )
+                        return False
                 slot_a_addr = int(prof["ram_slot_a_addr"])
                 slot_b_addr = int(prof["ram_slot_b_addr"])
                 job_status = b""
@@ -4931,10 +4936,14 @@ def _kombi_register_own_locked_0x9911_key_in_eel67(
                     job_status = fpke_read_memory_0x23(link, slot_a_addr + 0x30, 4, timeout=1.5)
                 job6_valid = False
                 std_valid = False
+                any_nonblank_decrypted = False
+                blank_16 = (b"\x00" * 16, b"\xff" * 16, b"\xaa" * 16)
                 with contextlib.suppress(Exception):
                     raw_j6_a = fpke_read_memory_0x23(link, slot_a_addr - 0x10, 16)
                     raw_j6_b = fpke_read_memory_0x23(link, slot_b_addr - 0x10, 16)
                     if len(raw_j6_a) == 16 and len(raw_j6_b) == 16:
+                        if raw_j6_a not in blank_16 or raw_j6_b not in blank_16:
+                            any_nonblank_decrypted = True
                         s0_j6, s1_j6 = fpke_s0_s1_from_slots(raw_j6_a, raw_j6_b)
                         job6_valid = bool(fpke_verify_s0_s1(s0_j6, s1_j6, exp_crc_a, exp_crc_b)["valid"])
                 if not job6_valid:
@@ -4942,6 +4951,8 @@ def _kombi_register_own_locked_0x9911_key_in_eel67(
                         raw_slot_a = fpke_read_memory_0x23(link, slot_a_addr, 16)
                         raw_slot_b = fpke_read_memory_0x23(link, slot_b_addr, 16)
                         if len(raw_slot_a) == 16 and len(raw_slot_b) == 16:
+                            if raw_slot_a not in blank_16 or raw_slot_b not in blank_16:
+                                any_nonblank_decrypted = True
                             s0_ab, s1_ab = fpke_s0_s1_from_slots(raw_slot_a, raw_slot_b)
                             std_valid = bool(fpke_verify_s0_s1(s0_ab, s1_ab, exp_crc_a, exp_crc_b)["valid"])
                 reporter.can_log(
@@ -4952,14 +4963,19 @@ def _kombi_register_own_locked_0x9911_key_in_eel67(
                     f"std_buf(0x{slot_a_addr:08X}/0x{slot_b_addr:08X})={std_valid}"
                 )
                 if not (job6_valid or std_valid):
-                    raise OwnLockedKeyMissingSyncError(
-                        tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25_cs_only_no_sync", coil_id=clean_id)
-                    )
+                    if tp_var_ok or any_nonblank_decrypted:
+                        raise OwnLockedKeyMissingSyncError(
+                            tr("can.fpke.key_learning_lf_coil_rejected_nrc_0x25_cs_only_no_sync", coil_id=clean_id)
+                        )
+                    return False
                 pending_fde3 = mode_state.get("pending_fde3_restore")
                 fpke_write_memory_0x3d(link, KOMBI_EEL_VIRTUAL_BASE | (0x0067 << 8) | 0x02, bytes(r67_payload), timeout=6.0)
                 kombi_nvm_reload_block(link, _kombi_nvm_block_for_eel(prof, 0x0067))
                 with contextlib.suppress(Exception):
                     fpke_write_memory_0x3d(link, r67_base, bytes(r67_payload), timeout=3.0)
+                for clr_addr in (slot_a_addr - 0x10, slot_b_addr - 0x10, slot_a_addr, slot_b_addr):
+                    with contextlib.suppress(Exception):
+                        fpke_write_memory_0x3d(link, clr_addr, b"\x00" * 16, timeout=2.0)
                 if isinstance(pending_fde3, set):
                     pending_fde3.discard(0x0067)
             reporter.warning(tr("can.fpke.own_locked_0x9911_key_registered_eel67", coil_id=clean_id))

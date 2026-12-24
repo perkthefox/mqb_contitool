@@ -572,3 +572,317 @@ def test_reenter_session_1060_after_dflash_commit_uses_restored_fd11_key_without
     assert established_l8_calls == [1]
     assert link._fpke_fd11_recovery is None
     assert link._fpke_fd11_elevated_l8 is False
+
+
+# ──────────────────── 8. Issue #435: Mode 3 Job 6 fallback when post-Job-8 02EE drops bit 7 (0x3C) ────────────────────
+
+
+def test_issue435_mode3_02ee_0x3c_verifies_job6_slots_and_clears_b128b00_and_rejects_foreign() -> None:
+    """Issue #435 (`5F0920750E SW 0310`, KESSY `key_over_can=0x80`):
+    - Immediately after `2E 02E1` (`01` or `40 01`) finishes `Job 6` (decrypting `Slot A/B` into `slot_a - 0x10` /
+      `slot_b - 0x10`) and aborts `Job 8` after 6.06 s with `7F 2E 25`, `22 02EE` frequently returns `0x3C`
+      (`tp_locked=True, tp_var_ok=False`) instead of `0xBC`.
+    - `Mode 3` must still verify `Job 6` `Slot A/B` `CRC-32` against `EEL 0x0068`, register own keys `0A046B5F` and
+      `0A0358E0` into `EEL 0x0067`, clear `r67[0x23]` (`B128B00` failed-UHF mask), and zero `Job 6` RAM buffers.
+    - Truly foreign keys (`DEADBEEF`, `02EE == 0x3C` + zeroed `Job 6` buffers) still raise `LOCKED to another vehicle`,
+      while CS-only keys (`90D59A27`, non-blank garbage in `Job 6` buffers) still raise `OwnLockedKeyMissingSyncError`."""
+    import zlib
+
+    from contitool.can.fpke import (
+        OwnLockedKeyMissingSyncError,
+        fpke_learn_next_key_on_coil,
+        fpke_start_relearn_existing_keys_mode3,
+    )
+    from contitool.core.fpke import build_fpke_02e1_request, fpke_slots_from_s0_s1
+    from contitool.core.kombi import (
+        KOMBI_0312_RAM_SLOT_A_ADDR,
+        KOMBI_0312_RAM_SLOT_B_ADDR,
+        KOMBI_0312_RAM_SLOTS_FLAG_ADDR,
+    )
+    from test_kombi import _FakeKombiCanLink, _build_synthetic_kombi_records
+
+    kc = bytes.fromhex("9f97b4750592cbefbe47f55f89591f3e")
+    s0_valid = bytes.fromhex("e57b643f7b92c4273a7372462864533c")
+    s1_valid = bytes.fromhex("1b7e9e407d18896394550d5859bd7caa")
+    valid_slot_a, valid_slot_b = fpke_slots_from_s0_s1(s0_valid, s1_valid)
+
+    class _Issue435KombiSim(_FakeKombiCanLink):
+        def __init__(self) -> None:
+            super().__init__(_build_synthetic_kombi_records())
+            self.ecu_kind = "kombi"
+            self.via_gateway = False
+            self.ident_part = b"5F0920750E "
+            self.ident_sw = b"0310"
+            self.immo_mode = 1
+            self.allowed_keys = 4
+            self.key_ids: list[str] = ["0A046B5F", "0A0358E0", "B886FEA2", "09021E1F"]
+            self.coil_key_id: str | None = "0A046B5F"
+            self.chip_kind = "own"  # "own", "foreign", "cs_only"
+            self.post_reject_02ee = 0x3C  # Exact PDUAPI_VW_#55.log byte 0 after 7F 2E 25!
+            self.challenge = bytearray(b"\x89\x3b\xd6\xd1")
+            r68 = bytearray(self.records[0x0068])
+            r68[0x38:0x3C] = struct.pack("<I", zlib.crc32(valid_slot_a) & 0xFFFFFFFF)
+            r68[0x3C:0x40] = struct.pack("<I", zlib.crc32(valid_slot_b) & 0xFFFFFFFF)
+            r68[0x4D] = 0x80  # KESSY key_over_can = True
+            self.records[0x0068] = bytes(r68)
+            self.job6_slot_a = bytearray(16)
+            self.job6_slot_b = bytearray(16)
+            self.std_slot_a = bytearray(16)
+            self.std_slot_b = bytearray(16)
+            self.job_status = bytearray(b"\xbd\x9d\x01\x00")
+            self.slots_flag = 0x03
+
+        def request_uds(self, req: bytes, expected_first_byte: int | None = None, *, timeout: float = 2.0) -> bytes:
+            resp = self.uds_request(req, timeout=timeout)
+            if len(resp) >= 3 and resp[0] == 0x7F:
+                raise UdsNegativeResponse(resp[1], resp[2], resp)
+            if expected_first_byte is not None and (not resp or resp[0] != expected_first_byte):
+                raise RuntimeError(f"Unexpected UDS response: {resp.hex()}")
+            return resp
+
+        def _simulate_job6_and_failed_job8(self) -> None:
+            # 0x001973D6 zeroes all four Slot A/B RAM buffers at Job 6 start
+            self.job6_slot_a[:] = b"\x00" * 16
+            self.job6_slot_b[:] = b"\x00" * 16
+            self.std_slot_a[:] = b"\x00" * 16
+            self.std_slot_b[:] = b"\x00" * 16
+            if self.chip_kind == "own":
+                self.job6_slot_a[:] = valid_slot_a
+                self.job6_slot_b[:] = valid_slot_b
+                self.slots_flag = 0x03
+                # Aborted Job 8 sets failed_uhf_slot_mask (rec_67[2 + 0x23]) as seen in PDUAPI_VW_#55.log!
+                r67 = bytearray(self.records[0x0067])
+                r67[2 + 0x23] |= 1 << len(self.key_ids)
+                self.records[0x0067] = bytes(r67)
+            elif self.chip_kind == "cs_only":
+                self.job6_slot_a[:] = b"\xba\xad\xf0\x0d" * 4
+                self.job6_slot_b[:] = b"\xde\xad\xbe\xef" * 4
+                self.slots_flag = 0x03
+            else:
+                # Foreign key fails K_c challenge in Job 6 before reading Slot A/B
+                self.slots_flag = 0x00
+
+        def uds_request(self, req: bytes, timeout: float = 2.0) -> bytes:
+            if req == b"\x22\xf1\x87":
+                return b"\x62\xf1\x87" + self.ident_part
+            if req == b"\x22\xf1\x89":
+                return b"\x62\xf1\x89" + self.ident_sw
+            if req[:2] == bytes.fromhex("2344") and len(req) == 10:
+                addr, size = struct.unpack(">II", req[2:10])
+                if addr == 0xFEDC8931 and size == 1:
+                    return bytes([0x63, self.ram_immo_mode])
+                if addr == KOMBI_0312_RAM_SLOTS_FLAG_ADDR and size == 1:
+                    if self.sl_level < 7 or self.ram_immo_mode != 0:
+                        return b"\x7f\x23\x33"
+                    return bytes([0x63, self.slots_flag])
+                if addr == KOMBI_0312_RAM_SLOT_A_ADDR - 0x10 and size == 16:
+                    return b"\x63" + bytes(self.job6_slot_a)
+                if addr == KOMBI_0312_RAM_SLOT_B_ADDR - 0x10 and size == 16:
+                    return b"\x63" + bytes(self.job6_slot_b)
+                if addr == KOMBI_0312_RAM_SLOT_A_ADDR and size == 16:
+                    return b"\x63" + bytes(self.std_slot_a)
+                if addr == KOMBI_0312_RAM_SLOT_B_ADDR and size == 16:
+                    return b"\x63" + bytes(self.std_slot_b)
+                if addr == KOMBI_0312_RAM_SLOT_A_ADDR + 0x30 and size == 4:
+                    return b"\x63" + bytes(self.job_status)
+                if addr == 0xFEDD6138 and size in (8, 20, 36):
+                    return super().uds_request(b"\x23\x44" + struct.pack(">II", 0xFEDD5508, size), timeout=timeout)
+            if req[:2] == bytes.fromhex("3d44") and len(req) >= 11:
+                addr, size = struct.unpack(">II", req[2:10])
+                data = req[10 : 10 + size]
+                if addr == 0xFEDC8936:
+                    return b"\x7d" + req[1:10]
+                if addr == KOMBI_0312_RAM_SLOT_A_ADDR - 0x10 and size == 16:
+                    self.job6_slot_a[:] = data
+                    return b"\x7d" + req[1:10]
+                if addr == KOMBI_0312_RAM_SLOT_B_ADDR - 0x10 and size == 16:
+                    self.job6_slot_b[:] = data
+                    return b"\x7d" + req[1:10]
+                if addr == KOMBI_0312_RAM_SLOT_A_ADDR and size == 16:
+                    self.std_slot_a[:] = data
+                    return b"\x7d" + req[1:10]
+                if addr == KOMBI_0312_RAM_SLOT_B_ADDR and size == 16:
+                    self.std_slot_b[:] = data
+                    return b"\x7d" + req[1:10]
+            if req == b"\x22\x02\xe0":
+                return b"\x62\x02\xe0" + bytes(self.challenge)
+            if req == b"\x22\x02\xed":
+                life = 3 if self.immo_mode == 3 else 2
+                rem = max(0, self.allowed_keys - len(self.key_ids)) if self.immo_mode == 3 else 0
+                return b"\x62\x02\xed" + bytes([life, 1, 3, 0x49, len(self.key_ids), 0, rem, 0, 1, 0])
+            if req == b"\x22\x02\xef":
+                return b"\x62\x02\xef" + b"\x00" * 6
+            if req == b"\x22\x02\xee":
+                if not self.coil_key_id:
+                    st = 0x1C
+                elif self.coil_key_id in self.key_ids:
+                    st = 0x7C  # Listed in 0x67, bit 7 dropped just like 19:36:01.981 in PDUAPI_VW_#55.log!
+                else:
+                    st = self.post_reject_02ee
+                return b"\x62\x02\xee" + bytes([st, 0x00, 0xC0, 0, 0, 0, 0, 0xC0, 0, 0])
+            if req == b"\x22\x02\xe4":
+                return (b"\x62\x02\xe4" + bytes.fromhex(self.coil_key_id)) if self.coil_key_id else b"\x7f\x22\x22"
+            if len(req) == 3 and req[0] == 0x22 and 0x02E5 <= int.from_bytes(req[1:3], "big") <= 0x02EC:
+                idx = int.from_bytes(req[1:3], "big") - 0x02E5
+                kid = bytes.fromhex(self.key_ids[idx]) if idx < len(self.key_ids) else b"\x00" * 4
+                return bytes([0x62, req[1], req[2]]) + kid
+            if req[:3] == b"\x2e\x02\xe1" and len(req) == 7:
+                cmd, param = req[5], req[6]
+                if cmd == 0x01:
+                    exp_mac = build_fpke_02e1_request(cmd, param, kc=kc, challenge_r=bytes(self.challenge))[3:5]
+                    if req[3:5] != exp_mac:
+                        return b"\x7f\x2e\x35"
+                    self.immo_mode = 3
+                    self.allowed_keys = param
+                    self.key_ids = []
+                    self.records[0x0067] = bytes(b"\x27\x00" + b"\xff" * 32 + bytes([param, 0, 0, 0, 0x80]))
+                    r68 = bytearray(self.records[0x0068])
+                    r68[0x4B] = 3
+                    self.records[0x0068] = bytes(r68)
+                    self._simulate_job6_and_failed_job8()
+                    return b"\x7f\x2e\x25"
+                if cmd == 0x40 and param == 0x01:
+                    self._simulate_job6_and_failed_job8()
+                    return b"\x7f\x2e\x25"
+            reply = super().uds_request(req, timeout=timeout)
+            if req[:2] == b"\x3d\x44" and self.coil_key_id:
+                key_le = bytes.fromhex(self.coil_key_id)[::-1]
+                lrn = self.records[0x0067][2 + 0x21] & 0x0F
+                if key_le in self.records[0x0067][2 : 2 + lrn * 4] and self.coil_key_id not in self.key_ids:
+                    self.key_ids.append(self.coil_key_id)
+            return reply
+
+    sim = _Issue435KombiSim()
+
+    # 1. Key #1 (0A046B5F) with post-rejection 02EE == 0x3C (tp_var_ok=False) succeeds via Job 6 Slot A/B CRC-32!
+    res1 = fpke_start_relearn_existing_keys_mode3(sim, kc_hex=kc.hex(), allowed_keys=4)  # type: ignore[arg-type]
+    assert res1["own_locked_0x9911_recovered"] is True
+    assert res1["learned_key_ids"] == ["0A046B5F"]
+    assert sim.records[0x0067][2 + 0x23] == 0x00  # B128B00 failed-UHF mask cleared!
+    assert sim.job6_slot_a == bytearray(16) and sim.job6_slot_b == bytearray(16)
+
+    # 2. Exact Issue #435 failure point: Key #2 (0A0358E0) on 2E 02E1 40 01 with 02EE == 0x3C succeeds!
+    sim.coil_key_id = "0A0358E0"
+    sim.chip_kind = "own"
+    res2 = fpke_learn_next_key_on_coil(sim, kc_hex=kc.hex())  # type: ignore[arg-type]
+    assert res2["own_locked_0x9911_recovered"] is True
+    assert res2["learned_key_ids"] == ["0A046B5F", "0A0358E0"]
+    assert sim.records[0x0067][2 + 0x23] == 0x00
+    assert sim.job6_slot_a == bytearray(16) and sim.job6_slot_b == bytearray(16)
+
+    # 3. Foreign locked key (DEADBEEF, 02EE == 0x3C + blank Job 6 buffers) STILL raises "LOCKED to another vehicle"!
+    sim.coil_key_id = "DEADBEEF"
+    sim.chip_kind = "foreign"
+    with pytest.raises(RuntimeError) as exc_foreign:
+        fpke_learn_next_key_on_coil(sim, kc_hex=kc.hex())  # type: ignore[arg-type]
+    assert not isinstance(exc_foreign.value, OwnLockedKeyMissingSyncError)
+    assert "DEADBEEF" in str(exc_foreign.value)
+    assert "DEADBEEF" not in sim.key_ids
+    # Clean rejection preserves Mode 3 retry readiness!
+    assert sim._coil_attempt_uncertain is False
+
+    # 4. CS-only locked key without Dealer Sync (90D59A27, non-blank garbage in Job 6 buffers) STILL raises OwnLockedKeyMissingSyncError even with 02EE == 0x3C!
+    sim.coil_key_id = "90D59A27"
+    sim.chip_kind = "cs_only"
+    with pytest.raises(OwnLockedKeyMissingSyncError):
+        fpke_learn_next_key_on_coil(sim, kc_hex=kc.hex())  # type: ignore[arg-type]
+    assert "90D59A27" not in sim.key_ids
+
+
+def test_issue435_dialog_poll_clears_stale_link_learn_mode_and_extract_s01_skips_coil_seed() -> None:
+    """ClusterLearningDialog: polling normal mode (`mode_family == 2, remaining_keys == 0`) must clear stale
+    `_active_coil_learn_mode` / `_coil_progress` on the persistent link so Step 1A never falsely fails with
+    `additive_already_active`, and `run_extract_s0_s1` must not trip `_seed_link_state` mismatches."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from PySide6.QtWidgets import QApplication
+
+    from contitool.coil_state import CoilProgress
+    from contitool.gui.connection import CanConnection
+    from contitool.gui.screens.fpke import FpkeCoilKeyLearnDialog
+    from contitool.gui.worker import OperationRunner
+
+    _app = QApplication.instance() or QApplication([])
+    conn = CanConnection()
+    conn.interface = "slcan"
+    conn.port = "/dev/cu.fake"
+    runner = OperationRunner()
+    fake_link = SimpleNamespace(
+        via_gateway=False,
+        ecu_kind="kombi",
+        _active_coil_learn_mode=3,
+        _coil_progress=CoilProgress((), 1),
+        _active_coil_kc=b"\x11" * 16,
+        _saved_coil_key_flags=(0xFEDC88E8 + 0x4B, 0x80),
+        _coil_attempt_uncertain=True,
+    )
+
+    dlg = FpkeCoilKeyLearnDialog(
+        conn,
+        runner,
+        dflash_info={
+            "items": [{"key_id": "kc", "hex": "9f97b4750592cbefbe47f55f89591f3e"}],
+            "metadata": {"vin": "VSSZZZ5FZJR135555"},
+            "immo_config": {"power_class": 0x49, "partners_mask": 0x21},
+            "slot_secrets": {"A_crc32_le": "86F5DBB5", "B_crc32_le": "937206FD"},
+            "transponder_records": {"learned_keys": 0, "key_ids": []},
+        },
+        part_number="5F0920750E",
+        kombi_mode=True,
+    )
+    try:
+        # Execute tasks synchronously for deterministic unit testing
+        def _sync_run_task(_title: str, task_fn: Any, *, on_success: Any = None, **_kw: Any) -> bool:
+            res = task_fn(SimpleNamespace(check_cancelled=lambda: None))
+            if on_success is not None:
+                on_success(res)
+            return True
+
+        import dataclasses
+
+        orig_svc = dlg.services()
+        custom_svc = dataclasses.replace(orig_svc, active_link=lambda *_a, **_kw: fake_link)
+        with (
+            patch.object(runner, "run_task", side_effect=_sync_run_task),
+            patch.object(FpkeCoilKeyLearnDialog, "services", staticmethod(lambda: custom_svc)),
+            patch(
+                "contitool.gui.dialogs.cluster_learning.fpke_coil_poll_transponder",
+                return_value={
+                    "ok": True,
+                    "mode_family": 2,
+                    "learned_keys": 0,
+                    "remaining_keys": 0,
+                    "learned_key_ids": [],
+                    "coil_key_id": "0A046B5F",
+                    "transponder_locked": True,
+                    "transponder_known": False,
+                    "summary": "Normal mode",
+                },
+            ),
+        ):
+            dlg.run_poll_coil()
+            assert fake_link._active_coil_learn_mode is None
+            assert fake_link._coil_progress is None
+            assert fake_link._active_coil_kc is None
+            assert fake_link._saved_coil_key_flags is None
+
+            # Even when dialog & link hold mismatched Mode 3 progress, Extract S0/S1 runs without _seed_link_state error!
+            dlg._active_coil_learn_mode = 3
+            dlg._progress = CoilProgress((), 4)
+            fake_link._active_coil_learn_mode = 3
+            fake_link._coil_progress = CoilProgress((), 1)
+            with patch(
+                "contitool.can.kombi.kombi_extract_live_s0_s1_from_coil",
+                return_value={
+                    "ok": True,
+                    "s0_hex": "E57B643F7B92C4273A7372462864533C",
+                    "s1_hex": "1B7E9E407D18896394550D5859BD7CAA",
+                    "summary": "Extracted S0/S1",
+                },
+            ):
+                dlg.run_extract_s0_s1()
+            assert dlg.ed_s0.text() == "E57B643F7B92C4273A7372462864533C"
+    finally:
+        dlg.close()
+

@@ -1,5 +1,24 @@
 # Changelog / История изменений
 
+## 2.3.0-rc58 — 2026-12-24
+
+> [!IMPORTANT]
+> **RC58** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC58** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC57
+
+- **17 Kombi VDD / FPK_E — переобучение родных залоченных ключей в `ODIS Mode 3` (`1C`) на панелях с KESSY (`#435`):**
+  - Исправлено ложное отклонение родных ключей автомобиля с ошибкой `"LOCKED to another vehicle"` при `2E 02E1 01` / `2E 02E1 40 01` в `Mode 3` (`#435`): сразу после 6-секундного таймаута `Job 8` (на стенде без KESSY / отклика UHF брелока, `7F 2E 25`) опрос `22 02EE` может сбрасывать бит 7 (`0x80`, возвращая `0x3C` вместо `0xBC`), хотя `Job 6` уже успешно расшифровал `Slot A / Slot B` в ОЗУ. Теперь `Mode 3` всегда криптографически проверяет расшифрованные буферы `Job 6` (`CRC-32(Slot A/B)` против `EEL 0x0068`) для любого залоченного не-в-списке чипа, обнуляет буферы `Slot A/B` после регистрации и сбрасывает маску `failed_uhf_slot_mask` (`EEL 0x0067+0x25`), чтобы в панели не оставалась активной ошибка `B128B00` (реально чужие ключи и CS-only чипы без `Dealer Sync` по-прежнему строго отклоняются).
+  - В мастере обучения ключей (`ClusterLearningDialog`) опрос катушки при возврате панели в штатный режим (`mode_family == 2, remaining_keys == 0`) очищает устаревший `_active_coil_learn_mode` / `_coil_progress` на открытом соединении (чтобы последующий запуск `1A` не блокировался ошибкой `"Key learning is already active"`), а чтение `S0 / S1` из ОЗУ не конфликтует с активным счётчиком сессии обучения.
+
+### 🇬🇧 Changes since RC57
+
+- **17 Kombi VDD / FPK_E — `ODIS Mode 3` (`1C`) re-learning of own locked keys on KESSY clusters (`#435`):**
+  - Fixed false `"LOCKED to another vehicle"` rejections of the cluster's own locked keys during `2E 02E1 01` / `2E 02E1 40 01` in `Mode 3` (`#435`): immediately after a 6-second `Job 8` LF/KESSY timeout (`7F 2E 25`), `22 02EE` can drop bit 7 (`0x80`, returning `0x3C` instead of `0xBC`) even though `Job 6` already decrypted valid `Slot A / Slot B` plaintext into RAM. `Mode 3` now always verifies live decrypted `Job 6` `Slot A / Slot B` `CRC-32` against `EEL 0x0068` for any unlisted locked transponder, zeroes the `Slot A / Slot B` RAM buffers after registration, and clears `failed_uhf_slot_mask` (`EEL 0x0067+0x25`) so `B128B00` does not remain latched (truly foreign keys and CS-only chips lacking `Dealer Sync` continue to be strictly rejected).
+  - In `ClusterLearningDialog`, polling the LF coil after the cluster returns to normal mode (`mode_family == 2, remaining_keys == 0`) now clears stale `_active_coil_learn_mode` / `_coil_progress` state on the persistent link (preventing false `"Key learning is already active"` blocks on `1A`), and `Extract S0 / S1` skips session-progress seeding.
+
 ## 2.3.0-rc57 — 2026-12-24
 
 > [!IMPORTANT]
