@@ -547,34 +547,8 @@ def _emit_spi_xfer_subroutine(b: _Rh850Builder, label_name: str = "SUB_SPI_XFER"
     b.jmp_lp()
 
 
-def build_m95640_reader_payload(length: int = 0x2000) -> bytes:
-    """Build RAM-loader applet that reads ST M95640 SPI EEPROM (`CSIH1`, `P10.11` `CS#`) into `0xFEDEA000`.
-
-    Result header at `0xFEDE9000` (512 bytes):
-      - `+0x000`: `status` (`1` = success, `0` = SPI timeout / restore mismatch)
-      - `+0x004`: `RDSR (0x05)` status register byte (`0x00..0xFF`)
-      - `+0x008`: `bytes_read` (`8192` on full read)
-      - `+0x010..+0x01F`: `PPR10` pin snapshots (initial, muxed, CS low, restored)
-      - `+0x100..+0x127`: initial `Port 10` registers (`10 x u32`)
-      - `+0x130..+0x14B`: initial `CSIH1` registers (`7 x u32`)
-      - `+0x180..+0x1A7`: restored `Port 10` registers (`10 x u32`)
-      - `+0x1B0..+0x1CB`: restored `CSIH1` registers (`7 x u32`)
-    EEPROM data buffer:
-      - `0xFEDEA000 .. 0xFEDEA000 + length - 1`
-    """
-    if not 1 <= length <= 0x2000:
-        raise ValueError(f"M95640 read length must be in 1..8192, got {length}")
-
-    b = _Rh850Builder()
-    b.save_context()
-
-    b.mov_imm(RESULT_BASE, 20)
-    b.mov_imm(RESULT_BASE + 0x100, 21)
-    b.st_w(0, 0x00, 20)
-    b.st_w(0, 0x04, 20)
-    b.st_w(0, 0x08, 20)
-    b.mov_imm(0, 23)  # bytes_read = 0
-
+def _emit_m95640_setup(b: _Rh850Builder) -> None:
+    """Save Port 10 / CSIH1 at `r21` and set them up for the EEPROM (`r20` = result header, `CS#` left high)."""
     # 1. Save initial Port 10 & CSIH1 state before touching any hardware pin/register
     _read_reg_to_word(b, PPR10, 16, 20, 0x10)
     for idx, addr in enumerate(PORT10_REGISTERS):
@@ -625,7 +599,75 @@ def build_m95640_reader_payload(length: int = 0x2000) -> bytes:
 
     _read_reg_to_word(b, PPR10, 16, 20, 0x14)
 
-    # 4. Read Status Register: RDSR (0x05)
+
+def _emit_m95640_cleanup(b: _Rh850Builder) -> None:
+    """`CLEANUP`: release `CS#`, put Port 10 / CSIH1 back and snapshot them again for the host."""
+    # Cleanup: deassert CS#, restore Port 10 & CSIH1 registers in safe hardware order
+    b.label("CLEANUP")
+    _mod_port16(b, P10, 0xF7FF, 0x0800)
+    for addr in PORT10_RESTORE_ORDER:
+        idx = PORT10_REGISTERS.index(addr)
+        b.ld_w(idx * 4, 21, 7)
+        b.mov_imm(addr, 6)
+        b.st_h(7, 0, 6)
+
+    # Clear PWR bit in CSIH1CTL0 before restoring configuration registers, then restore CSIH1CTL0 last
+    b.mov_imm(CSIH1CTL0, 6)
+    b.mov_imm(0x01, 7)
+    b.st_b(7, 0, 6)
+    for idx in range(1, len(CSIH1_SAVED_REGISTERS)):
+        addr, width = CSIH1_SAVED_REGISTERS[idx]
+        b.ld_w(0x30 + idx * 4, 21, 7)
+        b.mov_imm(addr, 6)
+        if width == 8:
+            b.st_b(7, 0, 6)
+        elif width == 16:
+            b.st_h(7, 0, 6)
+        else:
+            b.st_w(7, 0, 6)
+    b.ld_w(0x30, 21, 7)
+    b.mov_imm(CSIH1CTL0, 6)
+    b.st_b(7, 0, 6)
+
+    # Snapshot restored registers for host-side verification
+    _read_reg_to_word(b, PPR10, 16, 20, 0x1C)
+    for idx, addr in enumerate(PORT10_REGISTERS):
+        _read_reg_to_word(b, addr, 16, 21, 0x80 + idx * 4)
+    for idx, (addr, width) in enumerate(CSIH1_SAVED_REGISTERS):
+        _read_reg_to_word(b, addr, width, 21, 0xB0 + idx * 4)
+
+
+def build_m95640_reader_payload(length: int = 0x2000) -> bytes:
+    """Build RAM-loader applet that reads ST M95640 SPI EEPROM (`CSIH1`, `P10.11` `CS#`) into `0xFEDEA000`.
+
+    Result header at `0xFEDE9000` (512 bytes):
+      - `+0x000`: `status` (`1` = success, `0` = SPI timeout / restore mismatch)
+      - `+0x004`: `RDSR (0x05)` status register byte (`0x00..0xFF`)
+      - `+0x008`: `bytes_read` (`8192` on full read)
+      - `+0x010..+0x01F`: `PPR10` pin snapshots (initial, muxed, CS low, restored)
+      - `+0x100..+0x127`: initial `Port 10` registers (`10 x u32`)
+      - `+0x130..+0x14B`: initial `CSIH1` registers (`7 x u32`)
+      - `+0x180..+0x1A7`: restored `Port 10` registers (`10 x u32`)
+      - `+0x1B0..+0x1CB`: restored `CSIH1` registers (`7 x u32`)
+    EEPROM data buffer:
+      - `0xFEDEA000 .. 0xFEDEA000 + length - 1`
+    """
+    if not 1 <= length <= 0x2000:
+        raise ValueError(f"M95640 read length must be in 1..8192, got {length}")
+
+    b = _Rh850Builder()
+    b.save_context()
+
+    b.mov_imm(RESULT_BASE, 20)
+    b.mov_imm(RESULT_BASE + 0x100, 21)
+    b.st_w(0, 0x00, 20)
+    b.st_w(0, 0x04, 20)
+    b.st_w(0, 0x08, 20)
+    b.mov_imm(0, 23)  # bytes_read = 0
+
+    _emit_m95640_setup(b)
+
+    # 1. Read Status Register: RDSR (0x05)
     _mod_port16(b, P10, 0xF7FF, 0)  # CS# low
     _read_reg_to_word(b, PPR10, 16, 20, 0x18)
 
@@ -642,7 +684,7 @@ def build_m95640_reader_payload(length: int = 0x2000) -> bytes:
 
     _mod_port16(b, P10, 0xF7FF, 0x0800)  # CS# high
 
-    # 5. Sequential READ (0x03) from 0x0000 for `length` bytes into 0xFEDEA000
+    # 2. Sequential READ (0x03) from 0x0000 for `length` bytes into 0xFEDEA000
     b.mov_imm(0, 23)
     b.mov_imm(EEPROM_DATA_BASE, 24)
     b.mov_imm(length, 25)
@@ -682,40 +724,7 @@ def build_m95640_reader_payload(length: int = 0x2000) -> bytes:
     b.label("SPI_FAIL")
     b.mov_imm(0, 22)
 
-    # 6. Cleanup: deassert CS#, restore Port 10 & CSIH1 registers in safe hardware order
-    b.label("CLEANUP")
-    _mod_port16(b, P10, 0xF7FF, 0x0800)
-    for addr in PORT10_RESTORE_ORDER:
-        idx = PORT10_REGISTERS.index(addr)
-        b.ld_w(idx * 4, 21, 7)
-        b.mov_imm(addr, 6)
-        b.st_h(7, 0, 6)
-
-    # Clear PWR bit in CSIH1CTL0 before restoring configuration registers, then restore CSIH1CTL0 last
-    b.mov_imm(CSIH1CTL0, 6)
-    b.mov_imm(0x01, 7)
-    b.st_b(7, 0, 6)
-    for idx in range(1, len(CSIH1_SAVED_REGISTERS)):
-        addr, width = CSIH1_SAVED_REGISTERS[idx]
-        b.ld_w(0x30 + idx * 4, 21, 7)
-        b.mov_imm(addr, 6)
-        if width == 8:
-            b.st_b(7, 0, 6)
-        elif width == 16:
-            b.st_h(7, 0, 6)
-        else:
-            b.st_w(7, 0, 6)
-    b.ld_w(0x30, 21, 7)
-    b.mov_imm(CSIH1CTL0, 6)
-    b.st_b(7, 0, 6)
-
-    # Snapshot restored registers for host-side verification
-    _read_reg_to_word(b, PPR10, 16, 20, 0x1C)
-    for idx, addr in enumerate(PORT10_REGISTERS):
-        _read_reg_to_word(b, addr, 16, 21, 0x80 + idx * 4)
-    for idx, (addr, width) in enumerate(CSIH1_SAVED_REGISTERS):
-        _read_reg_to_word(b, addr, width, 21, 0xB0 + idx * 4)
-
+    _emit_m95640_cleanup(b)
     b.jarl("SUB_WDT")
     b.st_w(23, 0x08, 20)
     b.st_w(22, 0x00, 20)
