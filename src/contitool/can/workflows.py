@@ -52,7 +52,10 @@ from contitool.can.payloads import (
     build_uflash_faci_payloads,
     cflash_block_ranges,
     dflash_needs_full_program,
+    FBL_SA2_DEFAULT_ROUNDS,
     fbl_sa2,
+    fbl_sa2_rounds,
+    fbl_sa2_rounds_by_sw,
     verify_payload_self_tests,
 )
 from contitool.can.transport import (
@@ -3430,9 +3433,12 @@ def _program_application_uds(
     app_bytes: bytes,
     *,
     signature_128b: bytes | None = None,
+    sa2_rounds: int | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
     """Program 1,523,200-byte FD_0DATA (`0x0000C200..0x0017FFFF`) via standard VAG FBL UDS.
+
+    `sa2_rounds` comes from the ECU's own CodeFlash (`fbl_sa2_rounds`): it is not the same on every hardware.
 
     Over an adapter with its own ISO-TP (VNCI through D-PDU, J2534) the whole programming session runs on one
     link, as ODIS does: one primitive per request instead of one per CAN frame. The adapter's ISO-TP is proven
@@ -3465,7 +3471,7 @@ def _program_application_uds(
             raise RuntimeError(f"Unexpected FBL 27 11 seed response: {seed_resp.hex()}")
         seed = int.from_bytes(seed_resp[2:6], "big")
         if seed != 0:
-            key = fbl_sa2(seed)
+            key = fbl_sa2(seed, sa2_rounds or FBL_SA2_DEFAULT_ROUNDS)
             link.request_uds(b"\x27\x12" + key.to_bytes(4, "big"), 0x67, timeout=3.0)
         info["security_unlocked"] = True
 
@@ -3936,6 +3942,7 @@ def can_write_cflash(
                                 link,
                                 bytes(app),
                                 signature_128b=signature_128b,
+                                sa2_rounds=fbl_sa2_rounds(physical_before),
                                 reporter=reporter,
                             )
                         except FblEraseFailedError as erase_exc:
@@ -4328,7 +4335,13 @@ def _restore_app_over_uds(
         except LINK_ERRORS:
             # A RAM-loader left running (after the engineering bootloader went in) does not speak UDS: leave it.
             _reset_to_application(link, reporter=reporter, allow_fbl=True)
-        return _program_application_uds(link, bytes(app), signature_128b=signature_128b, reporter=reporter)
+        return _program_application_uds(
+            link,
+            bytes(app),
+            signature_128b=signature_128b,
+            sa2_rounds=fbl_sa2_rounds(image),
+            reporter=reporter,
+        )
 
 
 def can_cure_fbl_fingerprint(
@@ -4399,6 +4412,7 @@ def can_flash_frf(
     allow_unlisted: bool = False,
     fbl_modulus: bytes | None = None,
     fbl_open: bool = False,
+    sa2_rounds: int | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
     """Flash an ODIS FRF over UDS the way ODIS does: the application with the FRF's own signature, so the factory
@@ -4424,7 +4438,13 @@ def can_flash_frf(
                 raise RuntimeError(tr("can.workflows.kind_not_ecu", kind=frf.kind) + "; ".join(hard + soft))
             reporter.step(2, 3, tr("can.workflows.flashing_frf_name_over_uds_do_not", frf_name=frf.name))
             try:
-                result["uds"] = _program_application_uds(link, frf.app, signature_128b=frf.signature, reporter=reporter)
+                result["uds"] = _program_application_uds(
+                    link,
+                    frf.app,
+                    signature_128b=frf.signature,
+                    sa2_rounds=sa2_rounds or fbl_sa2_rounds_by_sw(str(ecu.get("F189", "")).strip()),
+                    reporter=reporter,
+                )
             except FblEraseFailedError as exc:
                 raise FblEraseFailedError(tr(
                     "can.workflows.fbl_bootloader_rejected_erasememory_exc_application",
