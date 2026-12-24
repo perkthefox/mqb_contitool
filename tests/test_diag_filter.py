@@ -1,0 +1,85 @@
+"""J533 diagnostic filter status (`DID 0x539B`) read from the gateway, with the BCM bonnet contact as fallback."""
+
+from __future__ import annotations
+
+import pytest
+
+from contitool.can.diag_filter import DiagFilterStatus, parse_diag_filter_status
+from contitool.can.ecus import _read_ident_dids
+from contitool.can.transport import UdsNegativeResponse
+from contitool.i18n import get_lang, set_lang
+from contitool.progress import OperationReporter
+
+GW, BCM = (0x710, 0x77A), (0x70E, 0x778)
+FILTER_ON = b"\x62\x53\x9b\x01\x01\x00\x00"
+FILTER_OFF_20KM = b"\x62\x53\x9b\x01\x00\x14\x01"
+NOT_ACTIVATED = b"\x62\x53\x9b\x00\x00\x00\x00"
+BONNET_CLOSED = b"\x62\x19\x61\xf0"
+
+
+@pytest.fixture(autouse=True)
+def _english():
+    prev = get_lang()
+    set_lang("en")
+    yield
+    set_lang(prev)
+
+
+def _reporter() -> tuple[OperationReporter, list[tuple[str, str]]]:
+    events: list[tuple[str, str]] = []
+    return OperationReporter(on_log=lambda ev: events.append((ev.level, ev.message))), events
+
+
+class _Link:
+    """Answers `22 539B` only as the gateway and `22 1961` only as the BCM."""
+
+    def __init__(self, ids: tuple[int, int], filter_reply: bytes | None) -> None:
+        self.UDS_TX_ID, self.UDS_RX_ID = ids
+        self.filter_reply = filter_reply
+        self.reqs: list[tuple[tuple[int, int], bytes]] = []
+
+    def request_uds(self, req: bytes, expected_sid: int | None = None, *, timeout: float = 2.0) -> bytes:
+        ids = (self.UDS_TX_ID, self.UDS_RX_ID)
+        self.reqs.append((ids, req))
+        if req == b"\x22\x53\x9b" and ids == GW:
+            if self.filter_reply is None:
+                raise UdsNegativeResponse(0x22, 0x31, b"\x7f\x22\x31")
+            return self.filter_reply
+        if req == b"\x22\x19\x61" and ids == BCM:
+            return BONNET_CLOSED
+        raise TimeoutError("not mocked")
+
+
+def _warnings(events: list[tuple[str, str]]) -> list[str]:
+    return [msg for lvl, msg in events if lvl == "warning"]
+
+
+def test_parse() -> None:
+    assert parse_diag_filter_status(FILTER_ON[3:]) == DiagFilterStatus(True, True, 0, 0)
+    assert parse_diag_filter_status(FILTER_OFF_20KM[3:]) == DiagFilterStatus(True, False, 20, 1)
+    for bad in (b"", b"\x01\x01\x00", b"\x01\x01\x00\x00\x00", b"\xff\xff\xff\xff"):
+        assert parse_diag_filter_status(bad) is None
+
+
+@pytest.mark.parametrize(
+    ("reply", "warning", "log"),
+    [
+        (FILTER_ON, "539B", None),
+        (FILTER_OFF_20KM, None, "off, 20 km left"),
+        (NOT_ACTIVATED, None, "539B Diagnostic filter: off"),
+        (None, "1961", None),  # gateway without the DID: the BCM bonnet contact decides
+    ],
+)
+def test_scan(reply: bytes | None, warning: str | None, log: str | None) -> None:
+    # Bus scan: the gateway first, then the BCM over the same link. The bonnet reads closed throughout.
+    rep, events = _reporter()
+    link = _Link(GW, reply)
+    _read_ident_dids(link, reporter=rep)  # type: ignore[arg-type]
+    link.UDS_TX_ID, link.UDS_RX_ID = BCM
+    _read_ident_dids(link, reporter=rep)  # type: ignore[arg-type]
+
+    warns = _warnings(events)
+    assert len(warns) == (1 if warning else 0)
+    assert warning is None or warning in warns[0]
+    assert log is None or any(log in msg for _lvl, msg in events)
+    assert ((BCM, b"\x22\x19\x61") in link.reqs) == (reply is None)

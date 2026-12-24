@@ -1,5 +1,10 @@
 # Changelog / История изменений
 
+## Unreleased
+
+- 🇷🇺 **Диагностический фильтр шлюза читается из самого шлюза (`19`, `22 539B`).** При сканировании шины ContiTool предупреждает, только если фильтр включён (шлюз отбрасывает `27`/`2E`/`31`), а не при каждом закрытом капоте. Контакт капота (`09 BCM`, `DID 0x1961`) остаётся запасным вариантом для шлюзов без `539B`.
+- 🇬🇧 **The gateway diagnostic filter is read from the gateway itself (`19`, `22 539B`).** During a bus scan ContiTool warns only when the filter is on (the gateway drops `27`/`2E`/`31`), not whenever the bonnet is closed. The bonnet contact (`09 BCM`, `DID 0x1961`) stays as the fallback for gateways without `539B`.
+
 ## 2.3.0-rc55 — 2026-12-23
 
 > [!IMPORTANT]
