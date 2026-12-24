@@ -72,8 +72,8 @@ from contitool.core import (
     populated_zdc_blocks,
     parse_bem_block,
     parse_mke_block,
+    parse_odis_zdc_blocks,
     parse_range_block,
-    parse_odis_zdc_file,
     parse_ssa_block,
     parse_zdc_passport,
     save_rsa1024_keypair_bundle,
@@ -1776,18 +1776,24 @@ class EcuScreen(UnitScreen):
         if not src:
             return
         try:
-            parsed = parse_odis_zdc_file(Path(src).read_bytes())
+            blocks = parse_odis_zdc_blocks(Path(src).read_bytes())
         except (OSError, ValueError) as exc:
             QMessageBox.critical(self, tr("ui.ecu.odis_file_import"), str(exc))
             return
+
+        def write_blocks(raw: bytes, rep: Any) -> bytes:
+            for block in blocks:
+                raw = apply_odis_zdc_file(raw, block, reporter=rep)
+            return raw
+
         self._edit(
             tr(
                 "ui.ecu.importing_odis_dataset_into_zdc_zdc_idx",
-                zdc_idx=parsed.zdc_idx,
-                dataset_pn=parsed.dataset_pn,
+                zdc_idx=", ".join(str(b.zdc_idx) for b in blocks),
+                dataset_pn=blocks[0].dataset_pn,
             ),
             "dflash",
-            lambda raw, rep: apply_odis_zdc_file(raw, parsed, reporter=rep),
+            write_blocks,
         )
 
     def _upload_zdc_over_can(self) -> None:

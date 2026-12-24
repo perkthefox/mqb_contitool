@@ -17,7 +17,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 import dataclasses
+import re
 import struct
+from xml.etree.ElementTree import Element
 from xml.sax.saxutils import escape
 import zlib
 
@@ -337,7 +339,14 @@ def build_odis_zdc_file(df: bytes, idx: int) -> bytes:
 
 
 def parse_odis_zdc_file(data: bytes | str) -> OdisZdcFile:
-    """Read an ODIS parameterization file (`GetParametrizeData`, the `arbeits_datei_*.xml` work file).
+    """The first dataset block of an ODIS parameterization file, see parse_odis_zdc_blocks."""
+    return parse_odis_zdc_blocks(data)[0]
+
+
+def parse_odis_zdc_blocks(data: bytes | str) -> list[OdisZdcFile]:
+    """Read every dataset block of an ODIS parameterization file (`GetParametrizeData`, the `arbeits_datei_*.xml`
+    work file). One file can carry several blocks; the payload is plain hex or ODIS's own `0x35,0x4A,...` list.
+    A file with any block that does not fit is refused as a whole.
 
     It is the vehicle's own dataset with its own identity: the block content, its part number (`ZDC_NAME` ->
     `DID 0xF1A0`) and its version (`ZDC_VERSION` -> `DID 0xF1A1`). The firmware does not compare the passport
@@ -361,12 +370,23 @@ def parse_odis_zdc_file(data: bytes | str) -> OdisZdcFile:
     except ET.ParseError as exc:
         raise ValueError(tr("core.zdc.not_odis_parameterization_xml_file_exc", exc=exc)) from exc
 
-    node = next((el for el in root.iter() if el.tag.rpartition("}")[2] == "PARAMETER_DATA"), None)
-    if node is None or not (node.text or "").strip():
+    nodes = [el for el in root.iter() if el.tag.rpartition("}")[2] == "PARAMETER_DATA"]
+    if not nodes or not all((node.text or "").strip() for node in nodes):
         raise ValueError(
             tr("core.zdc.file_has_no_parameter_data_element_carrying")
         )
-    hex_text = "".join((node.text or "").split())
+    return [_parse_odis_block(node) for node in nodes]
+
+
+def _parse_odis_block(node: Element) -> OdisZdcFile:
+    text = (node.text or "").strip()
+    if text[:2].lower() == "0x":  # ODIS: one 0x.. item per byte
+        items = [item for item in re.split(r"[\s,;]+", text) if item]
+        if not all(re.fullmatch(r"0[xX][0-9A-Fa-f]{1,2}", item) for item in items):
+            raise ValueError(tr("core.zdc.dataset_payload_not_hexadecimal_exc", exc=text[:24]))
+        hex_text = "".join(item[2:].zfill(2) for item in items)
+    else:
+        hex_text = "".join(text.split())
     try:
         payload = bytes.fromhex(hex_text)
     except ValueError as exc:
@@ -2544,6 +2564,7 @@ __all__ = [
     "parse_mke_block",
     "parse_range_block",
     "parse_ssa_block",
+    "parse_odis_zdc_blocks",
     "parse_odis_zdc_file",
     "parse_zdc_passport",
     "replace_bem_slot_from_rom",

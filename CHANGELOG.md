@@ -3,7 +3,9 @@
 ## Unreleased
 
 - 🇷🇺 **19 J533 — редактор прогноза запаса хода для электромобилей (ZDC #3, датасет `5J00`):** порог предупреждения о малом запасе хода, масса, сглаживание, ограничения мощности и источник данных маршрута.
+- 🇷🇺 **19 J533 — импорт файлов ODIS:** принимается запись байтов `0x35,0x4A,…`, импортируются все блоки файла, а не только первый.
 - 🇬🇧 **19 J533 — range prediction editor for electric cars (ZDC #3, dataset `5J00`):** low-range warning limits, vehicle mass, smoothing, power limits and route data source.
+- 🇬🇧 **19 J533 — ODIS file import:** accepts bytes written as `0x35,0x4A,…` and imports every block in the file, not just the first.
 
 ## 2.3.0-rc57 — 2026-12-24
 
