@@ -491,15 +491,40 @@ def build_service_loader_uds_steps() -> tuple[bytes, bytes, bytes]:
     return _did_req(stage1), _did_req(stage2), trigger
 
 
-def fbl_sa2(seed: int) -> int:
-    """Compute Continental J533 FBL SecurityAccess Level 0x11/0x12 key via exact VAG SA2 VM algorithm."""
+# The FBL's own SA2 script in CodeFlash. Everything but its loop count is the same on every unit seen so far:
+# 11 on 3Q0907530E (key accepted 2026-12-01), 12 on 3Q0907530D HW 621, which answers a key of 11 with `7F 27 35`.
+FBL_SA2_SCRIPT_OFFSET = 0x0000A377
+FBL_SA2_DEFAULT_ROUNDS = 11
+_SA2_STEP_CLEAR = bytes.fromhex("814a0a8400000001871edc6f41")
+_SA2_STEP_SET = bytes.fromhex("814a07871edc6f416b059300000001")
+_FBL_SA2_SCRIPT_HEAD = _SA2_STEP_CLEAR * 2 + _SA2_STEP_SET + _SA2_STEP_CLEAR * 4 + _SA2_STEP_SET + b"\x68"
+_FBL_SA2_SCRIPT_TAIL = bytes.fromhex("84803614234a058704000200494c")
+
+
+def fbl_sa2_rounds(cflash: bytes | None) -> int | None:
+    """Loop count of the SA2 script in this ECU's CodeFlash; `None` without a boot area or for an unknown script."""
+    if not cflash:
+        return None
+    pos = FBL_SA2_SCRIPT_OFFSET + len(_FBL_SA2_SCRIPT_HEAD)
+    if (
+        bytes(cflash[FBL_SA2_SCRIPT_OFFSET:pos]) != _FBL_SA2_SCRIPT_HEAD
+        or bytes(cflash[pos + 1 : pos + 1 + len(_FBL_SA2_SCRIPT_TAIL)]) != _FBL_SA2_SCRIPT_TAIL
+    ):
+        return None
+    return cflash[pos] or None
+
+
+def fbl_sa2(seed: int, rounds: int = FBL_SA2_DEFAULT_ROUNDS) -> int:
+    """Compute Continental J533 FBL SecurityAccess Level 0x11/0x12 key via exact VAG SA2 VM algorithm.
+
+    `rounds` is the loop count of the unit's own script (`fbl_sa2_rounds`)."""
     x = seed & 0xFFFFFFFF
     for step in range(8):
         msb = (x >> 31) & 1
         x = ((x << 1) | (1 if step in (2, 7) else 0)) & 0xFFFFFFFF
         if msb:
             x ^= 0x1EDC6F41
-    for _ in range(11):
+    for _ in range(rounds):
         borrow = x < 0x80361423
         x = (x - 0x80361423) & 0xFFFFFFFF
         if borrow:
