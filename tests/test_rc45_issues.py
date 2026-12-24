@@ -126,7 +126,7 @@ def test_issue393_bcm_rejects_virgin_ika_in_new_ika_cli_and_gui(tmp_path: Path, 
 def test_pr396_bonnet_contact_advisory_in_ecus_and_kombi(tmp_path: Path, monkeypatch) -> None:
     """PR #396: BCM DID 0x1961 closed-bonnet advisory during scan & in-car Kombi SL 7 preflight + 27 03 timeout hint."""
     from contitool.can.ecus import _read_ident_dids
-    from contitool.can.kombi import _preflight_warn_bonnet_closed, can_kombi_full_read
+    from contitool.can.kombi import _preflight_warn_diag_filter, can_kombi_full_read
     from contitool.can.transport import UdsNegativeResponse
 
     prev_lang = get_lang()
@@ -190,17 +190,17 @@ def test_pr396_bonnet_contact_advisory_in_ecus_and_kombi(tmp_path: Path, monkeyp
         _read_ident_dids(lnk_cluster, reporter=rep3)  # type: ignore[arg-type]
         assert not any(r[2] == b"\x22\x19\x61" for r in lnk_cluster.reqs)
 
-        # 4. kombi._preflight_warn_bonnet_closed skips direct bench (via_gateway=False) and uds_only=True
+        # 4. kombi._preflight_warn_diag_filter skips direct bench (via_gateway=False) and uds_only=True
         rep4, ev4 = _capture_reporter()
         lnk_bench = _StubLink(tx_id=0x714, rx_id=0x77E, via_gateway=False, uds_only=False)
-        _preflight_warn_bonnet_closed(lnk_bench, reporter=rep4)
+        _preflight_warn_diag_filter(lnk_bench, reporter=rep4)
         assert lnk_bench.reqs == [] and ev4 == []
 
         lnk_hw_uds = _StubLink(tx_id=0x714, rx_id=0x77E, via_gateway=True, uds_only=True)
-        _preflight_warn_bonnet_closed(lnk_hw_uds, reporter=rep4)
+        _preflight_warn_diag_filter(lnk_hw_uds, reporter=rep4)
         assert lnk_hw_uds.reqs == [] and ev4 == []
 
-        # 5. kombi._preflight_warn_bonnet_closed on via_gateway=True raw-CAN retries 10 03 on NRC, warns on 0xF0, restores addressing
+        # 5. kombi._preflight_warn_diag_filter on via_gateway=True raw-CAN retries 10 03 on NRC, warns on 0xF0, restores addressing
         rep5, ev5 = _capture_reporter()
         lnk_gw = _StubLink(
             tx_id=0x714,
@@ -210,7 +210,7 @@ def test_pr396_bonnet_contact_advisory_in_ecus_and_kombi(tmp_path: Path, monkeyp
             bonnet_reply=b"\x62\x19\x61\xf0",
             require_1003_for_bonnet=True,
         )
-        _preflight_warn_bonnet_closed(lnk_gw, reporter=rep5)
+        _preflight_warn_diag_filter(lnk_gw, reporter=rep5)
         assert any(tx == 0x70E and rx == 0x778 and req == b"\x22\x19\x61" for tx, rx, req in lnk_gw.reqs)
         assert any(lvl == "warning" and "1961" in msg for lvl, msg in ev5)
         assert (lnk_gw.UDS_TX_ID, lnk_gw.UDS_RX_ID, lnk_gw.UDS_FC_PAD) == (0x714, 0x77E, 0x55)
@@ -234,7 +234,7 @@ def test_pr396_bonnet_contact_advisory_in_ecus_and_kombi(tmp_path: Path, monkeyp
         rep6, ev6 = _capture_reporter()
         with pytest.raises(TimeoutError, match="2703"):
             can_kombi_full_read("fake", out_root=tmp_path, reporter=rep6)
-        assert any(lvl == "warning" and "1961" in msg and "27 03" in msg for lvl, msg in ev6)
+        assert any(lvl == "warning" and "539B" in msg and "27 03" in msg for lvl, msg in ev6)
     finally:
         set_lang(prev_lang)
 

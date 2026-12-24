@@ -36,8 +36,11 @@ from contitool.can import (
     can_sync_zdc_coding,
     can_write_cflash,
     can_write_dflash,
+    can_clear_diag_filter,
+    can_write_eeprom,
     can_write_uflash,
 )
+from contitool.can.diag_filter import can_read_diag_filter
 from contitool.cli.formatting import Style, format_eeprom_report, format_opbt_report
 from contitool.core import (
     CFLASH_SIZE,
@@ -118,7 +121,7 @@ from contitool.gui.workspace import CANDIDATES, KINDS, NAMES, OPTIONAL_KINDS, Wo
 from contitool.storage import AREA_FILES, changed_ranges, has_full_read, new_session, record_flashed, unit_of_cflash
 from contitool.i18n import localized, subscribe_lang_change, tr
 
-GROUPS = (("main", ("cp", "eng", "swap", "zdc", "dtc")), ("service", ("boot", "hw")))
+GROUPS = (("main", ("cp", "eng", "swap", "zdc", "dtc", "filter")), ("service", ("boot", "hw")))
 
 
 def _restart_note() -> str:
@@ -133,6 +136,7 @@ def _title(key: str) -> str:
         "swap": tr("ui.ecu.swap_fec_activation"),
         "zdc": tr("ui.ecu.parameterization"),
         "dtc": tr("common.fault_codes_dtc"),
+        "filter": tr("ui.ecu.diagnostic_filter"),
         "boot": tr("ui.ecu.bootloader_signing"),
         "hw": tr("ui.ecu.eeprom_opbt"),
     }[key]
@@ -161,6 +165,8 @@ class EcuScreen(UnitScreen):
         self._dtc: list[dict[str, Any]] | None = None
         self._show_untested = False
         self._dtc_at = ""
+        self._filter: dict[str, Any] | None = None  # last answer of can_read_diag_filter
+        self._filter_at = ""
         self._swap_live: list[dict[str, Any]] | None = None  # last UDS 22 3C 00 answer
         self._swap_at = ""
         self._key_file: Path | None = None  # last key generated or picked, offered again when signing
@@ -222,6 +228,7 @@ class EcuScreen(UnitScreen):
         if self.ws.folder != self._folder:  # another ECU (or none): forget what belonged to the last one
             self._folder = self.ws.folder
             self._dtc, self._key_file, self._swap_live = None, None, None
+            self._filter = None
         self.refresh()
 
     def _here(self, fn: Any) -> Any:
@@ -302,6 +309,12 @@ class EcuScreen(UnitScreen):
             return status.bootloader(self.ws)
         if key == "hw":
             return status.hardware_extras(self.ws)
+        if key == "filter":
+            if self._filter is None:
+                return State(tr("ui.ecu.request"), "muted")
+            if self._filter["status"].filter_on:
+                return State(tr("ui.ecu.filter_on"), "warn")
+            return State(tr("ui.ecu.filter_off"), "ok")
         if self._dtc is None:
             return State(tr("ui.ecu.request"), "muted")
         groups = self._dtc_groups()
@@ -342,6 +355,7 @@ class EcuScreen(UnitScreen):
             "swap": self._page_swap,
             "zdc": self._page_zdc,
             "dtc": self._page_dtc,
+            "filter": self._page_filter,
             "boot": self._page_boot,
             "hw": self._page_hw,
         }
@@ -1020,6 +1034,42 @@ class EcuScreen(UnitScreen):
         self._show_untested = not self._show_untested
         self._render_page()
 
+    def _page_filter(self, lay: QVBoxLayout) -> None:
+        self._head(lay, "filter")
+        read = State(tr("ui.ecu.read_dtc", dtc_at=self._filter_at), "info") if self._filter is not None else None
+        self._block(
+            lay,
+            tr("ui.ecu.gateway_diagnostic_filter"),
+            read,
+            tr("ui.ecu.diagnostic_filter_description"),
+            self._btn("filter_read", tr("ui.ecu.read_diagnostic_filter"), self._read_diag_filter, "PrimaryBtn"),
+            self._btn("filter_clear", tr("ui.ecu.filter_clear"), self._clear_diag_filter, "DangerBtn"),
+        )
+        if self._filter is None:
+            return
+
+        def reason(n: int) -> str:
+            names = {0: tr("ui.ecu.filter_reason_none"), 1: tr("ui.ecu.filter_reason_bonnet")}
+            return names.get(n, tr("ui.ecu.filter_reason_n", n=n))
+
+        st, history = self._filter["status"], self._filter["history"]
+        self._table(
+            lay,
+            tr("ui.ecu.filter_status"),
+            [
+                (tr("ui.ecu.filter_function"), tr("ui.ecu.filter_activated") if st.active else tr("ui.ecu.filter_not_activated")),
+                (tr("ui.ecu.filter_now"), tr("ui.ecu.filter_on") if st.filter_on else tr("ui.ecu.filter_off")),
+                (tr("ui.ecu.filter_km_left"), f"{st.km_left} km"),
+                (tr("ui.ecu.filter_reason"), reason(st.reason)),
+            ],
+        )
+        if history is None:
+            self._note(lay, tr("ui.ecu.filter_history_not_read"), "warn")
+        elif not history:
+            self._text(lay, tr("ui.ecu.filter_history_empty"))
+        else:
+            self._table(lay, tr("ui.ecu.filter_history"), [(ev.when, reason(ev.reason), f"{ev.km} km") for ev in history])
+
     def _page_boot(self, lay: QVBoxLayout) -> None:
         st = self._head(lay, "boot")
         uf_inf = self.ws.info("uflash")
@@ -1123,6 +1173,13 @@ class EcuScreen(UnitScreen):
                     self._show_eeprom_report,
                 )
             )
+        ee_btns.append(
+            self._btn(
+                "hw_write_eeprom",
+                tr("ui.ecu.write_eeprom_file"),
+                self._write_eeprom_live,
+            )
+        )
         self._block(
             lay,
             tr("ui.ecu.external_spi_eeprom_st_m95640_8_kb"),
@@ -1351,6 +1408,40 @@ class EcuScreen(UnitScreen):
                 reporter=rep,
             ),
             on_success=self._here(lambda _res: self._adopt_optional_read("eeprom", out_file)),
+        )
+
+    def _write_eeprom_live(self) -> None:
+        if not ensure_ready(self.conn, self):
+            return
+        title = tr("ui.ecu.write_eeprom_file")
+        chosen, _ = QFileDialog.getOpenFileName(
+            self,
+            title,
+            str(self.ws.path("eeprom") or self.ws.folder or Path.cwd()),
+            "Binary (*.bin *.raw);;All Files (*)",
+        )
+        if not chosen:
+            return
+        if QMessageBox.question(
+            self,
+            title,
+            tr("ui.ecu.write_eeprom_confirm", file=chosen),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        port, iface = self.conn.port, self.conn.interface
+        sdir = self._session("write_eeprom")
+
+        def done(_res: dict[str, Any]) -> None:
+            readback = sdir / "Eeprom_readback.bin"  # absent when the ECU already held this image
+            # Not _adopt_optional_read: that would overwrite Eeprom.bin of the open dump, which may be the backup
+            self.ws.replace("eeprom", readback if readback.is_file() else sdir / "backup" / "Eeprom_before.bin")
+
+        self.runner.run_task(
+            tr("ui.ecu.writing_eeprom"),
+            lambda rep: can_write_eeprom(port, Path(chosen), interface=iface, session_dir=sdir, reporter=rep),
+            on_success=self._here(done),
         )
 
     def _read_opbt_live(self) -> None:
@@ -2073,6 +2164,48 @@ class EcuScreen(UnitScreen):
         self.runner.run_task(
             tr("ui.ecu.clearing_trouble_codes") if clear else tr("ui.ecu.reading_trouble_codes"),
             lambda rep: can_health_check(port, interface=iface, session_dir=sdir, clear_dtc=clear, reporter=rep),
+            on_success=self._here(done),
+        )
+
+    def _read_diag_filter(self) -> None:
+        if not ensure_ready(self.conn, self):
+            return
+        port, iface = self.conn.port, self.conn.interface
+
+        def done(res: dict[str, Any]) -> None:
+            self._filter, self._filter_at = res, time.strftime("%H:%M")
+            self._key = "filter"
+            self.refresh()
+
+        self.runner.run_task(
+            tr("ui.ecu.reading_diagnostic_filter"),
+            lambda rep: can_read_diag_filter(port, interface=iface, reporter=rep),
+            on_success=self._here(done),
+        )
+
+    def _clear_diag_filter(self) -> None:
+        if not ensure_ready(self.conn, self):
+            return
+        if QMessageBox.question(
+            self,
+            tr("ui.ecu.filter_clear"),
+            tr("ui.ecu.filter_clear_confirm"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        port, iface = self.conn.port, self.conn.interface
+        sdir = self._session("clear_diag_filter")
+
+        def done(_res: dict[str, Any]) -> None:
+            self._filter = None  # what was read before no longer applies
+            self._key = "filter"
+            self.refresh()
+            self.note.emit(tr("ui.ecu.filter_cleared", folder=sdir / "backup"))
+
+        self.runner.run_task(
+            tr("ui.ecu.filter_clearing"),
+            lambda rep: can_clear_diag_filter(port, interface=iface, session_dir=sdir, reporter=rep),
             on_success=self._here(done),
         )
 

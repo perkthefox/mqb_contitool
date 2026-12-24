@@ -13,6 +13,7 @@ import datetime
 import functools
 import hashlib
 import json
+import struct
 import time
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from contitool.can.fpke import (
     FPKE_UDS_RX_ID,
     FPKE_UDS_TX_ID,
 )
+from contitool.can.hw_applets import EEPROM_PAGE_SIZE
 from contitool.can.payloads import (
     BEACON_ASCII,
     BEACON_PAYLOAD,
@@ -46,6 +48,7 @@ from contitool.can.payloads import (
     build_dflash_faci_payloads,
     build_dflash_reader_payload,
     build_fed_reader_payload,
+    build_m95640_writer_payload,
     build_reader_payload,
     build_rsa_probe_payload,
     build_service_loader_uds_steps,
@@ -129,7 +132,10 @@ from contitool.core.frf import FrfImage, frf_ident_problems, frf_signature_probl
 from contitool.core.hw_extra import (
     OPBT_EXTRA_AREA_OFFSET,
     analyze_eeprom,
+    clear_diag_filter_records,
     analyze_opbt,
+    decode_m95640_rdsr,
+    is_plausible_eeprom_bytes,
     is_plausible_opbt_bytes,
 )
 from contitool.core.mrr import mrr_support_info
@@ -4123,6 +4129,235 @@ def backup_owner_problems(ecu: dict[str, str], backup: dict[str, str | None], wr
     return problems
 
 
+def _eeprom_bad_records(raw: bytes, cflash_bytes: bytes | None) -> set[int]:
+    """Offsets of EEPROM records whose CRC-16 does not match, by their own headers and by the CodeFlash NvM table."""
+    images = [analyze_eeprom(raw)] + ([analyze_eeprom(raw, cflash_bytes)] if cflash_bytes else [])
+    return {rec.offset for info in images for rec in info.records if rec.crc_ok is False}
+
+
+def _read_owner_in_loader(link: J533CanLink, own_dir: Path, *, reporter: OperationReporter) -> dict[str, str]:
+    """The ECU's own FAZIT (CodeFlash) and VCRN (DataFlash), read through the active RAM-loader."""
+    cf_chunk = FAZIT_OFFSET & ~(READ_CHUNK_BYTES - 1)
+    df_chunk = DFLASH_SWAP_NVM_OFF & ~(READ_CHUNK_BYTES - 1)
+    cf_path, df_path = own_dir / "Cflash_fazit.bin", own_dir / "Dflash_vcrn.bin"
+    read_memory_area(link, CFLASH_ADDR_START + cf_chunk, CFLASH_ADDR_START + cf_chunk + READ_CHUNK_BYTES, cf_path, label="FAZIT", reporter=reporter)
+    read_memory_area(link, DFLASH_ADDR_START + df_chunk, DFLASH_ADDR_START + df_chunk + READ_CHUNK_BYTES, df_path, label="VCRN", reporter=reporter)
+    at = FAZIT_OFFSET - cf_chunk
+    df = bytearray(b"\xff" * DFLASH_SIZE)
+    df[df_chunk : df_chunk + READ_CHUNK_BYTES] = df_path.read_bytes()
+    return {"fazit": _fazit(cf_path.read_bytes()[at : at + FAZIT_SIZE]), "vcrn": _vcrn(bytes(df))}
+
+
+def _program_eeprom_changes(
+    link: J533CanLink,
+    cand: bytes,
+    before_path: Path,
+    out_dir: Path,
+    result: dict[str, Any],
+    *,
+    cflash_bytes: bytes | None,
+    step: tuple[int, int],
+    reporter: OperationReporter,
+) -> None:
+    """Write the 32-byte pages in which `cand` differs from the EEPROM just saved as `before_path`, then read back."""
+    current = before_path.read_bytes()
+    rdsr = int(result["before"]["rdsr"], 16)
+    if decode_m95640_rdsr(rdsr).bp_bits:
+        raise RuntimeError(tr("can.workflows.eeprom_write_protected", rdsr=f"{rdsr:02X}"))
+
+    pages = [
+        (off, cand[off : off + EEPROM_PAGE_SIZE])
+        for off in range(0, EEPROM_SIZE, EEPROM_PAGE_SIZE)
+        if cand[off : off + EEPROM_PAGE_SIZE] != current[off : off + EEPROM_PAGE_SIZE]
+    ]
+    result["pages_changed"] = len(pages)
+    result["page_offsets"] = [f"0x{off:04X}" for off, _ in pages]
+    reporter.step(*step, tr("can.workflows.eeprom_writing_pages", pages=len(pages)))
+    if not pages:
+        result["already_matching"] = True
+        reporter.success(tr("can.workflows.eeprom_already_matches"))
+    else:
+        with reporter.uninterruptible():
+            result["eeprom_write_sent"] = True
+            link.send_loader_payload(build_m95640_writer_payload(pages), reporter=reporter)
+            _consume_loader_end_frame(link, timeout=15.0, label="M95640 EEPROM writer")
+            hdr = read_memory_bytes(link, 0xFEDE9000, 512)
+            status, last_rdsr, sent = struct.unpack_from("<3I", hdr)
+            result.update(status=status, rdsr=f"0x{last_rdsr & 0xFF:02X}", pages_sent=sent)
+            result["port10_restored"] = hdr[0x100:0x128] == hdr[0x180:0x1A8]
+            if status != 1 or sent != len(pages):
+                raise RuntimeError(tr(
+                    "can.workflows.eeprom_write_failed",
+                    status=status, rdsr=f"{last_rdsr & 0xFF:02X}", sent=sent, pages=len(pages), backup=before_path,
+                ))
+            result["write_performed"] = True
+            rb_path = out_dir / "Eeprom_readback.bin"
+            result["readback"] = read_eeprom_in_loader(link, rb_path, cflash_bytes=cflash_bytes, reporter=reporter)
+            readback = rb_path.read_bytes()
+            if readback != cand:
+                at = next(i for i in range(EEPROM_SIZE) if readback[i] != cand[i])
+                raise RuntimeError(tr(
+                    "can.workflows.eeprom_readback_mismatch", address=f"{at:04X}", backup=before_path
+                ))
+        reporter.success(tr("can.workflows.eeprom_written_verified", pages=len(pages)))
+
+
+def can_write_eeprom(
+    port: str,
+    candidate_eeprom: Path,
+    *,
+    owner_cflash: Path | None = None,
+    owner_dflash: Path | None = None,
+    interface: str = "slcan",
+    session_dir: Path | None = None,
+    no_enter: bool = False,
+    return_to_app: bool = True,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, Any]:
+    """Program the external 8 KB ST M95640 SPI EEPROM over CAN: only the 32-byte pages that differ, then read back.
+
+    An EEPROM image names neither its ECU nor always a VIN, so the CodeFlash / DataFlash of the same dump say whose it
+    is (`owner_*`; by default `Cflash.bin` / `Dflash.bin` next to the file). Before any write the ECU's own FAZIT and
+    VCRN must match, its current EEPROM is saved, and part number and software version must be the same."""
+    verify_payload_self_tests()
+    out_dir = session_dir or default_session_dir(None, "write_eeprom")
+    backup_dir = out_dir / "backup"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+
+    cand = candidate_eeprom.read_bytes()
+    cand_info = analyze_eeprom(cand)  # refuses any other size
+    if cand_info.blank or not is_plausible_eeprom_bytes(cand):
+        raise ValueError(tr("can.workflows.eeprom_file_not_a_gateway_eeprom"))
+    if owner_cflash is None and owner_dflash is None:
+        owner_cflash, owner_dflash = (candidate_eeprom.parent / n for n in ("Cflash.bin", "Dflash.bin"))
+    owner_cf = owner_cflash.read_bytes() if owner_cflash is not None and owner_cflash.is_file() else None
+    owner_df = owner_dflash.read_bytes() if owner_dflash is not None and owner_dflash.is_file() else None
+    if owner_cf is None and owner_df is None:
+        raise ValueError(tr("can.workflows.eeprom_owner_dumps_missing"))
+    backup = backup_identity(owner_cf, owner_df)
+
+    result: dict[str, Any] = {
+        "complete": False,
+        "session_dir": str(out_dir),
+        "candidate_path": str(candidate_eeprom),
+        "candidate_sha256": _digest(cand),
+        "write_performed": False,
+        "eeprom_write_sent": False,
+    }
+    total_steps = 5 if return_to_app else 4
+    with J533CanLink(port, interface=interface, log_path=out_dir / "can.jsonl") as link:
+        try:
+            if not no_enter:
+                reporter.step(1, total_steps, tr("can.workflows.entering_factory_ram_loader_over_can_m95640"))
+                result["loader_session"] = enter_ram_loader(link, reporter=reporter)
+            else:
+                reporter.step(1, total_steps, tr("can.workflows.checking_active_ram_loader_0x6f0"))
+                result["beacon"] = _probe_beacon_in_loader(link, reporter)
+
+            reporter.step(2, total_steps, tr("can.workflows.checking_backup_was_taken_ecu_fazit_vcrn"))
+            ecu = _read_owner_in_loader(link, backup_dir, reporter=reporter)
+            result["ecu"], result["backup"] = ecu, backup
+            problems = backup_owner_problems(ecu, backup, set())
+            if problems:
+                raise RuntimeError(tr("can.workflows.backup_was_not_written") + "; ".join(problems))
+
+            reporter.step(3, total_steps, tr("can.workflows.reading_external_st_m95640_spi_eeprom_8"))
+            before_path = backup_dir / "Eeprom_before.bin"
+            result["before"] = read_eeprom_in_loader(link, before_path, cflash_bytes=owner_cf, reporter=reporter)
+            current = before_path.read_bytes()
+            cur_info = analyze_eeprom(current)
+            theirs = f"{cand_info.part_number} / {cand_info.sw_version}"
+            mine = f"{cur_info.part_number} / {cur_info.sw_version}"
+            if not cur_info.blank and theirs != mine:
+                raise RuntimeError(tr("can.workflows.eeprom_file_other_software", theirs=theirs, mine=mine))
+            bad = _eeprom_bad_records(cand, owner_cf) - _eeprom_bad_records(current, owner_cf)
+            if bad:
+                raise RuntimeError(tr(
+                    "can.workflows.eeprom_file_bad_crc", items=", ".join(f"0x{off:04X}" for off in sorted(bad))
+                ))
+            _program_eeprom_changes(
+                link, cand, before_path, out_dir, result, cflash_bytes=owner_cf, step=(4, total_steps), reporter=reporter
+            )
+
+            if return_to_app:
+                reporter.step(5, total_steps, tr("can.workflows.returning_gateway_normal_application_mode_10_03_2"))
+                result["return_to_app"] = _return_to_application(link, result.get("loader_session"), reporter=reporter)
+            result["complete"] = True
+            reporter.progress(100, 100)
+            return result
+        except OperationCancelledError:
+            _hand_back_after_cancel(link, reporter)
+            raise
+        except Exception as exc:
+            result["error"] = str(exc)
+            # After a failed write the gateway stays in the RAM-loader: its application must not start on a half
+            # written EEPROM, and running the write again sends only the pages that still differ.
+            if not result["eeprom_write_sent"]:
+                _hand_back_after_read_error(
+                    link,
+                    reporter,
+                    active_loader=bool(result.get("loader_session") or result.get("beacon")),
+                    return_to_app=return_to_app,
+                )
+            raise
+        finally:
+            _write_json(out_dir / "eeprom_write_result.json", result)
+
+
+def can_clear_diag_filter(
+    port: str,
+    *,
+    interface: str = "slcan",
+    session_dir: Path | None = None,
+    return_to_app: bool = True,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, Any]:
+    """Set the gateway diagnostic filter to "never activated" and empty its history, both in the external EEPROM.
+
+    Reads, changes and writes the ECU's own EEPROM in one RAM-loader session, so no file from another ECU or an older
+    read can get in. The complete EEPROM is saved to `backup/Eeprom_before.bin` before anything is written."""
+    verify_payload_self_tests()
+    out_dir = session_dir or default_session_dir(None, "clear_diag_filter")
+    backup_dir = out_dir / "backup"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    result: dict[str, Any] = {
+        "complete": False, "session_dir": str(out_dir), "write_performed": False, "eeprom_write_sent": False,
+    }
+    total_steps = 4 if return_to_app else 3
+    with J533CanLink(port, interface=interface, log_path=out_dir / "can.jsonl") as link:
+        try:
+            reporter.step(1, total_steps, tr("can.workflows.entering_factory_ram_loader_over_can_m95640"))
+            result["loader_session"] = enter_ram_loader(link, reporter=reporter)
+
+            reporter.step(2, total_steps, tr("can.workflows.reading_external_st_m95640_spi_eeprom_8"))
+            result["ecu"] = _read_owner_in_loader(link, backup_dir, reporter=reporter)
+            before_path = backup_dir / "Eeprom_before.bin"
+            result["before"] = read_eeprom_in_loader(link, before_path, reporter=reporter)
+            cand = clear_diag_filter_records(before_path.read_bytes())
+            _program_eeprom_changes(
+                link, cand, before_path, out_dir, result, cflash_bytes=None, step=(3, total_steps), reporter=reporter
+            )
+
+            if return_to_app:
+                reporter.step(4, total_steps, tr("can.workflows.returning_gateway_normal_application_mode_10_03_2"))
+                result["return_to_app"] = _return_to_application(link, result.get("loader_session"), reporter=reporter)
+            result["complete"] = True
+            reporter.progress(100, 100)
+            return result
+        except OperationCancelledError:
+            _hand_back_after_cancel(link, reporter)
+            raise
+        except Exception as exc:
+            result["error"] = str(exc)
+            if not result["eeprom_write_sent"]:  # as in can_write_eeprom: never start on a half written EEPROM
+                _hand_back_after_read_error(
+                    link, reporter, active_loader=bool(result.get("loader_session")), return_to_app=return_to_app
+                )
+            raise
+        finally:
+            _write_json(out_dir / "clear_diag_filter_result.json", result)
+
+
 def can_restore_backup(
     port: str,
     files: dict[str, Path],
@@ -4148,8 +4383,6 @@ def can_restore_backup(
         files["cflash"].read_bytes() if "cflash" in files else None,
         files["dflash"].read_bytes() if "dflash" in files else None,
     )
-    cf_chunk = FAZIT_OFFSET & ~(READ_CHUNK_BYTES - 1)
-    df_chunk = DFLASH_SWAP_NVM_OFF & ~(READ_CHUNK_BYTES - 1)
     with J533CanLink(port, interface=interface, log_path=own_dir / "can.jsonl") as link:
         reporter.step(1, 1, tr("can.workflows.checking_backup_was_taken_ecu_fazit_vcrn"))
         # FAZIT comes over UDS: `22 F17C` is in the bootloader's own DID table too, so this works on a gateway
@@ -4171,13 +4404,7 @@ def can_restore_backup(
             entry = enter_ram_loader(link, reporter=reporter)
             if not entry.get("already_in_loader"):
                 app_was_down = bool(entry.get("already_in_fbl"))
-            cf_path, df_path = own_dir / "Cflash_fazit.bin", own_dir / "Dflash_vcrn.bin"
-            read_memory_area(link, CFLASH_ADDR_START + cf_chunk, CFLASH_ADDR_START + cf_chunk + READ_CHUNK_BYTES, cf_path, label="FAZIT", reporter=reporter)
-            read_memory_area(link, DFLASH_ADDR_START + df_chunk, DFLASH_ADDR_START + df_chunk + READ_CHUNK_BYTES, df_path, label="VCRN", reporter=reporter)
-            at = FAZIT_OFFSET - cf_chunk
-            df = bytearray(b"\xff" * DFLASH_SIZE)
-            df[df_chunk : df_chunk + READ_CHUNK_BYTES] = df_path.read_bytes()
-            ecu = {"fazit": _fazit(cf_path.read_bytes()[at : at + FAZIT_SIZE]), "vcrn": _vcrn(bytes(df))}
+            ecu = _read_owner_in_loader(link, own_dir, reporter=reporter)
         result = {"session_dir": str(out_dir), "ecu": ecu, "backup": backup, "writes": list(writes),
                   "app_was_down": app_was_down}
         _write_json(own_dir / "owner.json", result)

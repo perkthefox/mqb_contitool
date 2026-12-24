@@ -20,6 +20,7 @@ from contitool.can.bridge import (
     bridge_bus_label,
     bridge_bus_ok,
 )
+from contitool.can.diag_filter import read_diag_filter_status, report_diag_filter_status
 from contitool.can.transport import J533CanLink, UnexpectedUdsResponse
 from contitool.i18n import localized, source_text, tr
 from contitool.progress import NULL_REPORTER, OperationReporter
@@ -518,13 +519,18 @@ def _read_ident_dids(
         ident.append({"did": f"{did:04X}", "label_ru": ru, "label_en": en, "value": value})
         reporter.can_log(f"  {did:04X} {localized(ru, en)}: {value}")
 
-    # Best-effort engine-bonnet (hood) contact check on BCM (09, UDS rx 0x778).
-    # On MQB the cluster can withhold the SL 7 SecurityAccess seed (27 03) while the bonnet
-    # is closed, causing a Kombi DataFlash read to time out without an NRC. Opening the bonnet
-    # latches the tamper-unlock for the session, so this is an advisory hint, never a hard block.
+    # Gateway (19): its own diagnostic filter decides whether 27/2E/31 reach the ECUs behind it (DID 0x539B).
+    # Remembered on the link for the BCM scan below. Advisory only, never a hard block.
+    rx_id = getattr(link, "UDS_RX_ID", None)
+    if rx_id == 0x77A:
+        status = read_diag_filter_status(link)
+        link.diag_filter_status = status  # type: ignore[attr-defined]
+        if status is not None:
+            report_diag_filter_status(status, reporter=reporter)
+    # Fallback for a gateway that does not report its filter: the bonnet contact on BCM (09, UDS rx 0x778).
     # DID 0x1961 Bonnet_Contact_Switch (verified live on 565920790F): open = 0xF1 (bit 0 = 1),
     # closed = 0xF0 (bit 0 = 0). No reply / NRC / any error -> ignore silently.
-    if getattr(link, "UDS_RX_ID", None) == 0x778:
+    elif rx_id == 0x778 and getattr(link, "diag_filter_status", None) is None:
         from contitool.can.transport import UdsNegativeResponse
 
         with contextlib.suppress(*LINK_ERRORS, UdsNegativeResponse):
