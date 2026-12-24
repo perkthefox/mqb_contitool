@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from collections import Counter
 from collections.abc import Callable, Iterator
 import contextlib
 from datetime import datetime, timezone
@@ -11,6 +12,7 @@ import hashlib
 import inspect
 import json
 from pathlib import Path
+import re
 import struct
 import tempfile
 import threading
@@ -1864,6 +1866,9 @@ class FpkeCanLink:
 
         def _loop() -> None:
             tick = 0
+            raw_bus_ka = getattr(self.bus, "_bus", None) or self.bus
+            ka_gap = 0.012 if getattr(raw_bus_ka, "serialPortOrig", None) is not None else 0.002
+            ka_cycle_wait = 0.15 if ka_gap > 0.005 else 0.19
             while not stop.is_set():
                 if getattr(self.bus, "spent", False):
                     break
@@ -1874,7 +1879,7 @@ class FpkeCanLink:
                 if tick % 2 == 0:
                     with contextlib.suppress(Exception):
                         self.send_frame(FPKE_NM_WAKE_ID, FPKE_NM_WAKE_DATA, extended=True)
-                    if stop.wait(0.002):
+                    if stop.wait(ka_gap):
                         break
                 for can_id, payload in FPKE_KEEPALIVE_PATTERN:
                     if stop.is_set() or getattr(self.bus, "spent", False):
@@ -1886,10 +1891,10 @@ class FpkeCanLink:
                             self.send_kl15_frame(kl15=True)
                         else:
                             self.send_frame(can_id, payload, extended=False)
-                    if stop.wait(0.002):
+                    if stop.wait(ka_gap):
                         break
                 tick += 1
-                stop.wait(0.19)
+                stop.wait(ka_cycle_wait)
 
         t = threading.Thread(target=_loop, name="fpke-keepalive", daemon=True)
         self._keepalive_thread = t
@@ -2247,7 +2252,9 @@ class FpkeCanLink:
                 total = isotp_response_length(raw0, self.UDS_RX_ID)
                 output = bytearray(raw0[2:])
                 seq = 1
-                st_min = 0x01 if (total > 48 and getattr(self.bus, "serialPortOrig", None) is not None) else 0x00
+                raw_bus = getattr(self.bus, "_bus", None) or self.bus
+                is_slcan = getattr(raw_bus, "serialPortOrig", None) is not None
+                st_min = 0x04 if (is_slcan and total > 192) else (0x01 if (is_slcan and total > 48) else 0x00)
                 self.send_frame(self.UDS_TX_ID, bytes([0x30, 0x00, st_min]), extended=False, pad=0xAA)
                 try:
                     while len(output) < total:
@@ -2256,7 +2263,12 @@ class FpkeCanLink:
                             raise TimeoutError(
                                 f"ISO-TP ConsecutiveFrame timeout on 0x{self.UDS_RX_ID:03X} ({len(output)}/{total} B)"
                             )
-                        msg = self.receive_frame(self.UDS_RX_ID, extended=False, timeout=rem_cf)
+                        try:
+                            msg = self.receive_frame(self.UDS_RX_ID, extended=False, timeout=min(rem_cf, 0.85))
+                        except TimeoutError as cf_exc:
+                            raise TimeoutError(
+                                f"ISO-TP ConsecutiveFrame timeout on 0x{self.UDS_RX_ID:03X} ({len(output)}/{total} B)"
+                            ) from cf_exc
                         cf = bytes(msg.data)
                         validate_consecutive_frame(cf, total - len(output), self.UDS_RX_ID)
                         if (cf[0] & 0x0F) != (seq & 0x0F):
@@ -2888,9 +2900,19 @@ def can_fpke_run_level8_action(
 
 
 def _reenter_session_1060(link: FpkeCanLink) -> None:
-    """Re-enter diagnostic session `10 60` after an `S3` timeout, re-authenticating cached `FD11` session state."""
-    link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
-    link.request_uds(b"\x10\x60", 0x50, timeout=1.5)
+    """Re-enter diagnostic session `10 60` after an `S3` timeout or MCU watchdog reset, restoring FD11, IDAUTH, and active applet."""
+    has_fd11_rec = getattr(link, "_fpke_fd11_recovery", None) is not None
+    max_s_tries = 6 if has_fd11_rec else 3
+    for _s_try in range(max_s_tries):
+        try:
+            with (link.paused_keepalive() if has_fd11_rec else contextlib.nullcontext()):
+                link.request_uds(b"\x10\x03", 0x50, timeout=0.8)
+                link.request_uds(b"\x10\x60", 0x50, timeout=1.0)
+            break
+        except Exception:
+            if _s_try == max_s_tries - 1:
+                raise
+            time.sleep(0.12)
     if getattr(link, "ecu_kind", "") == "kombi":
         sl7_key = getattr(link, "_kombi_sl7_key", None)
         if isinstance(sl7_key, bytes) and len(sl7_key) == 16:
@@ -2898,20 +2920,102 @@ def _reenter_session_1060(link: FpkeCanLink) -> None:
                 from contitool.can.kombi import kombi_authenticate_fd11
 
                 kombi_authenticate_fd11(link, sl7_key, level=7, allow_virgin_fallback=True)
-    else:
-        fd11_rec = getattr(link, "_fpke_fd11_recovery", None)
-        if isinstance(fd11_rec, tuple) and len(fd11_rec) == 2:
-            rec_lvl, rec_key = fd11_rec
-            if isinstance(rec_lvl, int) and isinstance(rec_key, bytes) and len(rec_key) == 16:
-                with contextlib.suppress(Exception):
-                    _fpke_auth_fd11_level(link, rec_key, level=rec_lvl)
-                    if getattr(link, "_fpke_fd11_elevated_l8", False):
-                        prof_r = _resolve_link_profile(link)
-                        link.request_uds(
-                            b"\x3d\x44" + int(prof_r["level_address"]).to_bytes(4, "big") + b"\x00\x00\x00\x01\x08",
-                            0x7D,
-                            timeout=1.5,
-                        )
+        return
+
+    fd11_rec = getattr(link, "_fpke_fd11_recovery", None)
+    if isinstance(fd11_rec, tuple) and len(fd11_rec) == 2:
+        rec_lvl, rec_key = fd11_rec
+        if isinstance(rec_lvl, int) and isinstance(rec_key, bytes) and len(rec_key) == 16:
+            from contitool.core.kombi import KOMBI_VIRGIN_ROM_FD11_ID, KOMBI_VIRGIN_ROM_SL6_KEY, KOMBI_VIRGIN_ROM_SL7_KEY
+
+            fd11_bundle_saved = getattr(link, "_fpke_fd11_bundle", None) or {}
+            b_fid = str(fd11_bundle_saved.get("fd11_id") or "").strip().lower()
+            b_key = fd11_bundle_saved.get("l7" if rec_lvl == 7 else "l6")
+            for _fd_try in range(2):
+                try:
+                    with link.paused_keepalive():
+                        if _fd_try > 0:
+                            with contextlib.suppress(Exception):
+                                link.request_uds(b"\x10\x03", 0x50, timeout=0.8)
+                            link.request_uds(b"\x10\x60", 0x50, timeout=1.0)
+                        t16 = bytes(range(16))
+                        t8 = bytes(range(0x10, 0x18))
+                        ch_r = link.request_uds(b"\x2e\xfd\x11\x03" + t16 + t8 + bytes([rec_lvl]), 0x6E, timeout=1.8)
+                        key_use = rec_key
+                        if len(ch_r) == 26 and ch_r[:3] == b"\x6e\xfd\x11":
+                            id_r = bytes(ch_r[11:26])
+                            if id_r == FPKE_VIRGIN_ROM_FD11_ID:
+                                key_use = FPKE_VIRGIN_ROM_SL7_KEY if rec_lvl == 7 else FPKE_VIRGIN_ROM_SL6_KEY
+                            elif id_r == KOMBI_VIRGIN_ROM_FD11_ID:
+                                key_use = KOMBI_VIRGIN_ROM_SL7_KEY if rec_lvl == 7 else KOMBI_VIRGIN_ROM_SL6_KEY
+                            elif id_r == b"\xff" * 15:
+                                key_use = b"\xff" * 16
+                            elif id_r == b"\x00" * 15:
+                                key_use = b"\x00" * 16
+                            elif b_fid and id_r.hex().lower() == b_fid and isinstance(b_key, bytes) and len(b_key) == 16:
+                                key_use = b_key
+                        _fpke_auth_fd11_level(link, key_use, level=rec_lvl, challenge=ch_r)
+                        link._fpke_fd11_recovery = (rec_lvl, key_use)
+                        if getattr(link, "_fpke_fd11_elevated_l8", False):
+                            prof_r = _resolve_link_profile(link)
+                            lvl_req = (
+                                b"\x3d\x44"
+                                + int(prof_r["level_address"]).to_bytes(4, "big")
+                                + b"\x00\x00\x00\x01\x08"
+                            )
+                            try:
+                                link.request_uds(lvl_req, 0x7D, timeout=1.2)
+                            except UdsNegativeResponse as exc_l8:
+                                if exc_l8.sid == 0x3D and exc_l8.nrc == 0x33 and rec_lvl == 7:
+                                    with contextlib.suppress(Exception):
+                                        link.request_uds(
+                                            b"\x2e\xfd\xe3",
+                                            0x6E,
+                                            timeout=1.6,
+                                            allow_pending=True,
+                                            max_pending=1.6,
+                                        )
+                                    link.request_uds(lvl_req, 0x7D, timeout=1.2)
+                                else:
+                                    raise
+                    break
+                except Exception:
+                    if _fd_try == 0:
+                        time.sleep(0.12)
+                        continue
+
+    if getattr(link, "_in_reenter_1060", False):
+        return
+    link._in_reenter_1060 = True
+    try:
+        saved_app = getattr(link, "_active_applet_image", None)
+        active_idcode = getattr(link, "_active_idauth_idcode", None)
+        if isinstance(active_idcode, bytes) and len(active_idcode) == 16:
+            with contextlib.suppress(Exception):
+                idst_now = link.request_uds(
+                    b"\x23\x44" + IDST_ADDR.to_bytes(4, "big") + b"\x00\x00\x00\x04",
+                    0x63,
+                    timeout=1.2,
+                )[1:]
+                if idst_now != b"\x00\x00\x00\x00":
+                    link._active_applet_image = None
+                    try:
+                        fpke_idauth(link, active_idcode)
+                    finally:
+                        link._active_applet_image = saved_app
+        if isinstance(saved_app, tuple) and len(saved_app) == 2:
+            app_addr, app_bytes = saved_app
+            with contextlib.suppress(Exception):
+                link.request_uds(
+                    b"\x3d\x44"
+                    + int(app_addr).to_bytes(4, "big")
+                    + len(app_bytes).to_bytes(4, "big")
+                    + bytes(app_bytes),
+                    0x7D,
+                    timeout=2.0,
+                )
+    finally:
+        link._in_reenter_1060 = False
 
 
 def _link_uses_hw_uds(link: Any) -> bool:
@@ -2958,7 +3062,7 @@ def fpke_read_memory_0x23(link: FpkeCanLink, address: int, size: int, *, timeout
                 continue
             raise
         except (TimeoutError, can.CanOperationError, UnexpectedUdsResponse, RuntimeError) as exc:
-            if getattr(link.bus, "spent", False) or io_retries >= 3:
+            if getattr(getattr(link, "bus", None), "spent", False) or io_retries >= 3:
                 raise
             is_isotp_err = isinstance(exc, UnexpectedUdsResponse) or (
                 isinstance(exc, (RuntimeError, TimeoutError))
@@ -2967,19 +3071,28 @@ def fpke_read_memory_0x23(link: FpkeCanLink, address: int, size: int, *, timeout
                     for tok in ("iso-tp", "consecutiveframe", "short uds 0x23", "flowcontrol")
                 )
             )
+            if isinstance(exc, RuntimeError) and not is_isotp_err:
+                raise
             with contextlib.suppress(Exception):
                 link.drain_until_quiet(link.UDS_RX_ID, quiet_window=0.03, max_wait=0.35)
             if not is_isotp_err:
                 # Plain no-frame TimeoutError / CanOperationError: verify ECU is still reachable via quick 3E 00
                 # so genuinely disconnected targets fail fast instead of multiplying full timeouts.
+                # On FD11 recovery targets in a ~1.5s watchdog reboot cycle (~0.47s dark gap), poll across the gap.
                 alive = False
-                with contextlib.suppress(Exception):
-                    tp = link.request_uds(b"\x3e\x00", 0x7E, timeout=0.5)
-                    alive = bool(tp and tp[0] == 0x7E)
+                probe_rounds = 4 if getattr(link, "_fpke_fd11_recovery", None) is not None else 1
+                for _pr in range(probe_rounds):
+                    with contextlib.suppress(Exception):
+                        tp = link.request_uds(b"\x3e\x00", 0x7E, timeout=0.45)
+                        alive = bool(tp and tp[0] == 0x7E)
+                    if alive:
+                        break
+                    if _pr + 1 < probe_rounds:
+                        time.sleep(0.12)
                 if not alive:
                     raise
             io_retries += 1
-            if io_retries >= 2 and not reauthed:
+            if (io_retries >= 2 or getattr(link, "_fpke_fd11_recovery", None) is not None) and not reauthed:
                 with contextlib.suppress(Exception):
                     _reenter_session_1060(link)
                     reauthed = True
@@ -2996,6 +3109,7 @@ def fpke_write_memory_0x3d(link: FpkeCanLink, address: int, data: bytes, *, time
     )
     reauthed = False
     busy_retries = 0
+    io_retries = 0
     while True:
         try:
             link.request_uds(req, 0x7D, timeout=eff_timeout)
@@ -3016,6 +3130,19 @@ def fpke_write_memory_0x3d(link: FpkeCanLink, address: int, data: bytes, *, time
                     raise exc from None
                 continue
             raise
+        except (TimeoutError, can.CanOperationError, UnexpectedUdsResponse) as exc:
+            if (
+                getattr(getattr(link, "bus", None), "spent", False)
+                or getattr(link, "_fpke_fd11_recovery", None) is None
+                or io_retries >= 3
+            ):
+                raise
+            io_retries += 1
+            with contextlib.suppress(Exception):
+                link.drain_until_quiet(link.UDS_RX_ID, quiet_window=0.03, max_wait=0.30)
+                _reenter_session_1060(link)
+                reauthed = True
+            continue
 
 
 def fpke_idauth(link: FpkeCanLink, idcode_16b: bytes) -> bytes:
@@ -3043,9 +3170,20 @@ def fpke_idauth(link: FpkeCanLink, idcode_16b: bytes) -> bytes:
         src_param = int(prof["source_param"])
         res_addr = int(prof["result_addr"])
         saved_ret_addr = int(prof["saved_return"])
-        fpke_write_memory_0x3d(link, src_param, idcode_16b)
-        fpke_write_memory_0x3d(link, saved_ret_addr, app_entry.to_bytes(4, "little"))
-        raw = fpke_read_memory_0x23(link, res_addr, FPKE_RESULT_SIZE)
+        raw = b""
+        for _id_att in range(3):
+            try:
+                fpke_write_memory_0x3d(link, src_param, idcode_16b)
+                fpke_write_memory_0x3d(link, saved_ret_addr, app_entry.to_bytes(4, "little"))
+                raw = fpke_read_memory_0x23(link, res_addr, FPKE_RESULT_SIZE)
+                if raw[256:260] == b"SCAN":
+                    break
+            except (TimeoutError, can.CanOperationError, UnexpectedUdsResponse, UdsNegativeResponse):
+                if _id_att == 2 or getattr(link, "_fpke_fd11_recovery", None) is None:
+                    raise
+            if _id_att < 2 and getattr(link, "_fpke_fd11_recovery", None) is not None:
+                with contextlib.suppress(Exception):
+                    _reenter_session_1060(link)
         if raw[256:260] != b"SCAN":
             raise RuntimeError(f"IDAUTH helper marker mismatch: {raw[256:260].hex()}")
         idst_val = bytes(raw[:4])
@@ -4023,90 +4161,88 @@ def _fpke_fd11_prepare_eel_restore(
     cand_l7 = fd11_bundle.get("l7")
     allow_foreign = bool(fd11_bundle.get("allow_foreign"))
     link._fpke_fd11_recovery = (7, working_key)
-
-    if getattr(link, "_pre_recovery_dflash_raw", None) is None:
-        pre_raw, _ = _read_verified_dflash(
-            link,
-            use_stream=False,
-            label="DataFlash (pre-recovery)",
-            reporter=reporter,
-        )
-        eff_cf_pre = _probe_live_cflash_eel_layout(link)
-        pre_clean, _ = normalize_fpke_dflash_for_faci(pre_raw, eff_cf_pre)
-        link._pre_recovery_dflash_raw = pre_clean
-        pre_info = analyze_fpke_dflash(pre_clean, eff_cf_pre)
-        pre_fd11 = str(pre_info.get("fd11_identifier") or "").strip().lower()
-        if pre_fd11 and pre_fd11 not in ("ff" * 15, "00" * 15) and (not cand_fid or pre_fd11 != cand_fid) and not allow_foreign:
-            raise RuntimeError(
-                tr(
-                    "can.fpke.refusing_write_foreign_cluster_dataflash_dump",
-                    cand_fd11=(cand_fid.upper() or tr("can.fpke.missing")),
-                    live_fd11=pre_fd11.upper(),
-                )
-            )
+    link._fpke_fd11_bundle = dict(fd11_bundle)
 
     t16 = bytes(range(16))
     t8 = bytes(range(0x10, 0x18))
     cur_key = working_key
     cur_ident = ident_hex
+    cycling_detected = False
 
     def _reauth_sl7() -> bool:
         nonlocal cur_key, cur_ident
-        with contextlib.suppress(Exception):
-            resp01_cur = link.request_uds(b"\x2e\xfd\x11\x01", 0x6E, timeout=1.5)
-            if len(resp01_cur) >= 4 and resp01_cur[:3] == b"\x6e\xfd\x11" and resp01_cur[3] >= 7:
-                return True
-        try:
-            with contextlib.suppress(Exception):
-                link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
-            link.request_uds(b"\x10\x60", 0x50, timeout=2.5)
-            req03 = b"\x2e\xfd\x11\x03" + t16 + t8 + b"\x07"
-            try:
-                ch_now = link.request_uds(req03, 0x6E, timeout=2.5)
-            except UdsNegativeResponse as exc_c:
-                if exc_c.sid == 0x2E and exc_c.nrc in (0x21, 0x22, 0x24, 0x33):
+        reset_done = False
+        for _att in range(3):
+            if cycling_detected:
+                _sync_boot_boundary(max_wait=1.75)
+            with link.paused_keepalive():
+                if not cycling_detected:
                     with contextlib.suppress(Exception):
-                        link.request_uds(b"\x2e\xfd\x11\x04" + bytes(32), 0x6E, timeout=1.2)
-                        link.request_uds(b"\x10\x01", 0x50, timeout=0.8)
-                        link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
-                        link.request_uds(b"\x10\x60", 0x50, timeout=2.5)
-                    ch_now = link.request_uds(req03, 0x6E, timeout=2.5)
-                else:
-                    return False
-        except Exception:
-            return False
-        if len(ch_now) != 26 or ch_now[:3] != b"\x6e\xfd\x11":
-            return False
-        id_now = bytes(ch_now[11:26])
-        keys_try: list[bytes] = []
-
-        def _push(k_opt: Any) -> None:
-            if isinstance(k_opt, bytes) and len(k_opt) == 16 and k_opt not in keys_try:
-                keys_try.append(k_opt)
-
-        if id_now == FPKE_VIRGIN_ROM_FD11_ID:
-            _push(FPKE_VIRGIN_ROM_SL7_KEY)
-        elif id_now == KOMBI_VIRGIN_ROM_FD11_ID:
-            _push(KOMBI_VIRGIN_ROM_SL7_KEY)
-        elif id_now == b"\xff" * 15:
-            _push(b"\xff" * 16)
-        elif id_now == b"\x00" * 15:
-            _push(b"\x00" * 16)
-        if cand_fid and id_now.hex().lower() == cand_fid:
-            _push(cand_l7)
-        _push(cur_key)
-        _push(FPKE_VIRGIN_ROM_SL7_KEY)
-        _push(cand_l7)
-        _push(b"\xff" * 16)
-        _push(KOMBI_VIRGIN_ROM_SL7_KEY)
-        for i_k, k_cand in enumerate(keys_try[:2]):
-            try:
-                cur_ident = _fpke_auth_fd11_level(link, k_cand, level=7, challenge=ch_now if i_k == 0 else None)
-                cur_key = k_cand
-                link._fpke_fd11_recovery = (7, cur_key)
-                return True
-            except Exception:
+                        resp01_cur = link.request_uds(b"\x2e\xfd\x11\x01", 0x6E, timeout=1.2)
+                        if len(resp01_cur) >= 4 and resp01_cur[:3] == b"\x6e\xfd\x11" and resp01_cur[3] >= 7:
+                            return True
+                try:
+                    if not cycling_detected:
+                        with contextlib.suppress(Exception):
+                            link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
+                    link.request_uds(b"\x10\x60", 0x50, timeout=1.2 if cycling_detected else 2.5)
+                    req03 = b"\x2e\xfd\x11\x03" + t16 + t8 + b"\x07"
+                    try:
+                        ch_now = link.request_uds(req03, 0x6E, timeout=1.2 if cycling_detected else 2.5)
+                    except UdsNegativeResponse as exc_c:
+                        if exc_c.sid == 0x2E and exc_c.nrc in (0x21, 0x22, 0x24, 0x33):
+                            with contextlib.suppress(Exception):
+                                link.request_uds(b"\x2e\xfd\x11\x04" + bytes(32), 0x6E, timeout=1.2)
+                                link.request_uds(b"\x10\x01", 0x50, timeout=0.8)
+                                link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
+                                link.request_uds(b"\x10\x60", 0x50, timeout=2.5)
+                            ch_now = link.request_uds(req03, 0x6E, timeout=2.5)
+                        else:
+                            continue
+                except Exception as exc_ra:
+                    reporter.can_log(f"FD11 SL7 re-auth attempt #{_att + 1}/3 failed: {exc_ra}")
+                    time.sleep(0.02 if is_test_bus else 0.15)
+                    continue
+            if len(ch_now) != 26 or ch_now[:3] != b"\x6e\xfd\x11":
                 continue
+            if bytes(ch_now[3:11]) in (b"\xff" * 8, b"\x00" * 8):
+                if not reset_done:
+                    reset_done = True
+                    with contextlib.suppress(Exception):
+                        link.request_uds(b"\x11\x02", 0x51, timeout=2.5)
+                    _wait_reboot_and_wake()
+                continue
+            id_now = bytes(ch_now[11:26])
+            keys_try: list[bytes] = []
+
+            def _push(k_opt: Any) -> None:
+                if isinstance(k_opt, bytes) and len(k_opt) == 16 and k_opt not in keys_try:
+                    keys_try.append(k_opt)
+
+            if id_now == FPKE_VIRGIN_ROM_FD11_ID:
+                _push(FPKE_VIRGIN_ROM_SL7_KEY)
+            elif id_now == KOMBI_VIRGIN_ROM_FD11_ID:
+                _push(KOMBI_VIRGIN_ROM_SL7_KEY)
+            elif id_now == b"\xff" * 15:
+                _push(b"\xff" * 16)
+            elif id_now == b"\x00" * 15:
+                _push(b"\x00" * 16)
+            if cand_fid and id_now.hex().lower() == cand_fid:
+                _push(cand_l7)
+            _push(cur_key)
+            _push(FPKE_VIRGIN_ROM_SL7_KEY)
+            _push(cand_l7)
+            _push(b"\xff" * 16)
+            _push(KOMBI_VIRGIN_ROM_SL7_KEY)
+            with link.paused_keepalive():
+                for i_k, k_cand in enumerate(keys_try[:2]):
+                    try:
+                        cur_ident = _fpke_auth_fd11_level(link, k_cand, level=7, challenge=ch_now if i_k == 0 else None)
+                        cur_key = k_cand
+                        link._fpke_fd11_recovery = (7, cur_key)
+                        return True
+                    except Exception:
+                        continue
         return False
 
     def _wait_reboot_and_wake() -> None:
@@ -4124,6 +4260,26 @@ def _fpke_fd11_prepare_eel_restore(
             except Exception:
                 time.sleep(0.02 if is_test_bus else 0.25)
 
+    def _sync_boot_boundary(max_wait: float = 1.75) -> bool:
+        if is_test_bus or link._needs_hw_uds():
+            return False
+        deadline = time.monotonic() + max_wait
+        while time.monotonic() < deadline:
+            rem = max(0.005, min(0.05, deadline - time.monotonic()))
+            msg = None
+            with contextlib.suppress(Exception):
+                msg = link.bus.recv(timeout=rem)
+            if msg is None:
+                continue
+            arb = int(getattr(msg, "arbitration_id", -1))
+            is_ext = bool(getattr(msg, "is_extended_id", False))
+            raw = bytes(getattr(msg, "data", b"") or b"")
+            link.rx_frames += 1
+            link._record_frame("rx", arb, is_ext, raw)
+            if is_ext and arb == 0x1B000014 and len(raw) >= 4 and raw[0] == 0x14 and (raw[2] & 0x40) == 0:
+                return True
+        return False
+
     def _probe_ram_write() -> bool:
         if not _reauth_sl7():
             return False
@@ -4131,36 +4287,288 @@ def _fpke_fd11_prepare_eel_restore(
             prof_now = _refine_link_profile_from_stack(link, force=True)
             p_addr = int(prof_now["source_param"])
             orig_4 = fpke_read_memory_0x23(link, p_addr, 4, timeout=1.5)
-            fpke_write_memory_0x3d(link, p_addr, orig_4, timeout=2.0)
+            link.request_uds(
+                b"\x3d\x44" + p_addr.to_bytes(4, "big") + b"\x00\x00\x00\x04" + orig_4,
+                0x7D,
+                timeout=1.5,
+            )
             return True
         except Exception as exc_p:
             reporter.can_log(f"FD11 SL7 UDS 0x3D probe after DID step: {exc_p}")
             return False
 
-    # Format wedged EEL pool and immediately reboot onto the freshly formatted pool (2E FD30 00).
-    # Note: R_EEL_CMD_FORMAT stops the EEL library ([0xFEDF6424] = 0x55555558) until reboot, so calling
-    # 2E FDE3 without a reboot would hang NvM in 0x78; rebooting directly onto the formatted pool starts
-    # R_EEL_Startup cleanly in IDLE/UNLOCKED with immo_mode = 0 and UDS 0x3D unlocked at Level 7.
+    def _log_recovery_state_snapshot(eel_ram_opt: int | None = None) -> None:
+        if is_test_bus or not _reauth_sl7():
+            return
+        eel_st_addr = (eel_ram_opt + 0x13C) if eel_ram_opt is not None else 0xFEDF63B4
+        eel_p7_addr = (eel_ram_opt + 0x58) if eel_ram_opt is not None else 0xFEDF62D0
+        snap_parts: list[str] = []
+        for label_s, addr_s, len_s in (
+            ("fee", 0xFEDE14C0, 20),
+            ("fee_st", 0xFEDF330C, 8),
+            ("eel", eel_st_addr, 28),
+            ("eel_p7", eel_p7_addr, 4),
+            ("wdm", 0xFEDE1592, 26),
+            ("rram_rst", 0x3FCE4030, 28),
+            ("rram_exea", 0x3FCE4408, 12),
+        ):
+            with contextlib.suppress(Exception):
+                raw_s = fpke_read_memory_0x23(link, addr_s, len_s, timeout=1.0)
+                snap_parts.append(f"{label_s}={raw_s.hex()}")
+        if snap_parts:
+            reporter.can_log("FD11 SL7 state snapshot: " + " ".join(snap_parts))
+
     link.start_keepalive()
-    formatted = False
-    if _reauth_sl7():
-        reporter.info(tr("can.fpke.fd11_lv7_formatting_corrupted_eel_pool"))
-        reporter.can_log("FD11 SL7 running 2E FD30 00 (R_EEL_CMD_FORMAT + reset)")
+    did_prepare_cmd = struct.pack(">BH", 0x2E, 0xFDE3)
+    did_format_no_reset_cmd = struct.pack(">BHB", 0x2E, 0xFD30, 0x42)
+    did_format_reset_cmd = struct.pack(">BHB", 0x2E, 0xFD30, 0x00)
+    did_reset_cmd = struct.pack(">BB", 0x11, 0x02)
+
+    boot_synced_init = _sync_boot_boundary(max_wait=1.75)
+    if boot_synced_init:
+        cycling_detected = True
+
+    fee_meta: dict[str, int | None] = {"ev_fee_timeout": None, "ev_fee_main": None, "eel_ram_base": None}
+    if not is_test_bus or bool(getattr(link.bus, "_has_cflash_fee_text", False)):
+        if cycling_detected:
+            _reauth_sl7()
+        fee_meta = _probe_live_cflash_fee_events(link, reauth_fn=_reauth_sl7, reporter=reporter)
+    ev_fee_timeout = fee_meta.get("ev_fee_timeout")
+    ev_fee_main = fee_meta.get("ev_fee_main")
+    eel_ram_base = fee_meta.get("eel_ram_base")
+
+    def _read_eel_runtime_state() -> tuple[int | None, int | None, int | None]:
+        if eel_ram_base is None:
+            return None, None, None
+        with contextlib.suppress(Exception):
+            raw_eel = fpke_read_memory_0x23(link, eel_ram_base + 0x13C, 28, timeout=0.8)
+            n_prep, n_inv, _free_sp, op_st = struct.unpack_from("<HHIB", raw_eel, 0x10)
+            return int(n_prep), int(n_inv), int(op_st)
+        return None, None, None
+
+    def _pulse_fee_events(*, include_main: bool = True) -> bool:
+        if ev_fee_timeout is None:
+            return False
         try:
-            link.request_uds(b"\x2e\xfd\x30\x00", 0x6E, timeout=35.0, allow_pending=True, max_pending=35.0)
+            link.request_uds(struct.pack(">BHH", 0x2E, 0xFDF7, ev_fee_timeout), 0x6E, timeout=0.45, allow_pending=False)
+        except Exception:
+            return False
+        if include_main and ev_fee_main is not None:
+            with contextlib.suppress(Exception):
+                link.request_uds(struct.pack(">BHH", 0x2E, 0xFDF7, ev_fee_main), 0x6E, timeout=0.45, allow_pending=False)
+        return True
+
+    def _freeze_eed_and_fee() -> None:
+        with contextlib.suppress(Exception):
+            link.request_uds(b"\x2e\xfd\x0e\x01", 0x6E, timeout=0.6, allow_pending=False)
+        with contextlib.suppress(Exception):
+            link.request_uds(b"\x2e\xfd\x31\x01", 0x6E, timeout=0.8, allow_pending=False)
+
+    def _stabilize_fee_queue(*, min_duration_s: float = 1.6, max_duration_s: float = 3.5) -> tuple[bool, int | None, int | None]:
+        if ev_fee_timeout is None:
+            return False, None, None
+        _freeze_eed_and_fee()
+        t_start_st = time.monotonic()
+        last_poll = 0.0
+        n_prep_cur: int | None = None
+        op_st_cur: int | None = None
+        stayed_alive = True
+        pulse_count = 0
+        while True:
+            reporter.check_cancelled()
+            if not _pulse_fee_events(include_main=True):
+                stayed_alive = False
+                break
+            pulse_count += 1
+            now_st = time.monotonic()
+            elapsed = now_st - t_start_st
+            if eel_ram_base is not None and (now_st - last_poll >= 0.25 or elapsed >= max_duration_s):
+                last_poll = now_st
+                n_prep_cur, _n_inv_cur, op_st_cur = _read_eel_runtime_state()
+                if op_st_cur is not None and op_st_cur <= 1 and elapsed >= (0.05 if is_test_bus else 0.40):
+                    break
+            if elapsed >= max_duration_s:
+                break
+            if elapsed >= min_duration_s and n_prep_cur is not None and n_prep_cur >= 2:
+                break
+            time.sleep(0.005 if is_test_bus else 0.025)
+        reporter.can_log(
+            f"FD11 SL7 FEE stabilize done ({time.monotonic() - t_start_st:.2f}s, alive={stayed_alive}, "
+            f"pulses={pulse_count}, ev_to=0x{ev_fee_timeout:04X}, "
+            f"ev_main={f'0x{ev_fee_main:04X}' if ev_fee_main is not None else 'none'}, "
+            f"n_prep={n_prep_cur}, op_status={op_st_cur})"
+        )
+        return stayed_alive and pulse_count > 0, n_prep_cur, op_st_cur
+
+    if boot_synced_init:
+        if _reauth_sl7() and ev_fee_timeout is not None:
+            st_ok, _, _ = _stabilize_fee_queue(
+                min_duration_s=0.10 if is_test_bus else 1.7,
+                max_duration_s=0.25 if is_test_bus else 3.5,
+            )
+            if not st_ok and _sync_boot_boundary(max_wait=1.75) and _reauth_sl7():
+                _stabilize_fee_queue(
+                    min_duration_s=0.10 if is_test_bus else 1.7,
+                    max_duration_s=0.25 if is_test_bus else 3.5,
+                )
+
+    if getattr(link, "_pre_recovery_dflash_raw", None) is None:
+        if cycling_detected and ev_fee_timeout is not None:
+            pre_buf = bytearray()
+            raw_bus_pre = getattr(getattr(link, "bus", None), "_bus", None) or getattr(link, "bus", None)
+            pre_chunk = 256 if getattr(raw_bus_pre, "serialPortOrig", None) is not None else 500
+            for slice_off in range(0, FPKE_DFLASH_SIZE, 8192):
+                reporter.check_cancelled()
+                if not _pulse_fee_events(include_main=False):
+                    if _reauth_sl7():
+                        _freeze_eed_and_fee()
+                        _pulse_fee_events(include_main=False)
+                part_raw, _ = fpke_read_region_in_session(
+                    link,
+                    mode="direct",
+                    source=FPKE_DFLASH_ADDR + slice_off,
+                    length=min(8192, FPKE_DFLASH_SIZE - slice_off),
+                    chunk_size=pre_chunk,
+                    use_stream=False,
+                    label="DataFlash (pre-recovery)",
+                    reporter=reporter,
+                )
+                pre_buf.extend(part_raw)
+            pre_raw = bytes(pre_buf)
+        else:
+            pre_raw, _ = _read_verified_dflash(
+                link,
+                use_stream=False,
+                attempts=1,
+                label="DataFlash (pre-recovery)",
+                reporter=reporter,
+            )
+        eff_cf_pre = _probe_live_cflash_eel_layout(link)
+        pre_clean, _ = normalize_fpke_dflash_for_faci(pre_raw, eff_cf_pre)
+        link._pre_recovery_dflash_raw = pre_clean
+        pre_info = analyze_fpke_dflash(pre_clean, eff_cf_pre)
+        pre_fd11 = str(pre_info.get("fd11_identifier") or "").strip().lower()
+        if pre_fd11 and pre_fd11 not in ("ff" * 15, "00" * 15) and (not cand_fid or pre_fd11 != cand_fid) and not allow_foreign:
+            raise RuntimeError(
+                tr(
+                    "can.fpke.refusing_write_foreign_cluster_dataflash_dump",
+                    cand_fd11=(cand_fid.upper() or tr("can.fpke.missing")),
+                    live_fd11=pre_fd11.upper(),
+                )
+            )
+
+    for _prep_att in range(3):
+        boot_synced = (
+            _sync_boot_boundary(max_wait=1.75)
+            if (cycling_detected and ev_fee_timeout is None)
+            else False
+        )
+        if boot_synced:
+            cycling_detected = True
+        if not _reauth_sl7():
+            continue
+        if cycling_detected and ev_fee_timeout is not None:
+            if not _pulse_fee_events(include_main=True):
+                if _reauth_sl7():
+                    _freeze_eed_and_fee()
+                    _pulse_fee_events(include_main=True)
+        prep_to = 1.35 if (cycling_detected and ev_fee_timeout is None) else 3.5
+        reporter.can_log(
+            f"FD11 SL7 running FDE3 state-prepare (attempt #{_prep_att + 1}/3, boot_synced={boot_synced or boot_synced_init})"
+        )
+        stop_prep_retries = False
+        try:
+            link.request_uds(did_prepare_cmd, 0x6E, timeout=prep_to, allow_pending=True, max_pending=prep_to)
+        except UdsNegativeResponse as exc_prep_nrc:
+            reporter.can_log(f"FD11 SL7 FDE3 attempt #{_prep_att + 1}/3: {exc_prep_nrc}")
+            if exc_prep_nrc.nrc in (0x31, 0x72):
+                stop_prep_retries = True
+        except Exception as exc_prep:
+            reporter.can_log(f"FD11 SL7 FDE3 attempt #{_prep_att + 1}/3: {exc_prep}")
+        if cycling_detected and ev_fee_timeout is None:
+            _sync_boot_boundary(max_wait=1.75)
+        if _probe_ram_write():
+            return True, cur_key, cur_ident, True, False
+        if stop_prep_retries or (cycling_detected and ev_fee_timeout is not None):
+            break
+
+    _log_recovery_state_snapshot(eel_ram_base)
+
+    formatted = False
+    for _fmt_att in range(2):
+        if cycling_detected and (_fmt_att > 0 or ev_fee_timeout is None):
+            if _sync_boot_boundary(max_wait=1.75):
+                cycling_detected = True
+        if not _reauth_sl7():
+            continue
+        if ev_fee_timeout is not None:
+            st_ok, _, _ = _stabilize_fee_queue(
+                min_duration_s=0.10 if is_test_bus else (1.7 if cycling_detected else 0.8),
+                max_duration_s=0.25 if is_test_bus else 3.5,
+            )
+            if not st_ok:
+                if _sync_boot_boundary(max_wait=1.75):
+                    cycling_detected = True
+                if not _reauth_sl7():
+                    continue
+                _stabilize_fee_queue(
+                    min_duration_s=0.10 if is_test_bus else 1.7,
+                    max_duration_s=0.25 if is_test_bus else 3.5,
+                )
+        if not _reauth_sl7():
+            continue
+        if _fmt_att == 0:
+            reporter.info(tr("can.fpke.fd11_lv7_formatting_corrupted_eel_pool"))
+
+        # Stage A: `2E FD30 42` ('B') formats all EEL VBs cleanly via non-blocking `R_EEL_CMD_FORMAT`
+        # without arming premature `FUN_ram_000a4e8a(5, 0)` halt/reset.
+        fmt42_ok = False
+        reporter.can_log(f"FD11 SL7 running FD30 42 (R_EEL_CMD_FORMAT non-reset, attempt #{_fmt_att + 1}/2)")
+        try:
+            link.request_uds(did_format_no_reset_cmd, 0x6E, timeout=35.0, allow_pending=True, max_pending=35.0)
+            fmt42_ok = True
             formatted = True
+        except UdsNegativeResponse as exc_f42_nrc:
+            reporter.can_log(f"FD11 SL7 FD30 42: {exc_f42_nrc}")
+            if exc_f42_nrc.nrc in (0x31, 0x33) and not _reauth_sl7():
+                continue
+        except Exception as exc_f42:
+            reporter.can_log(f"FD11 SL7 FD30 42: {exc_f42}")
+            if _is_uds_pending_hang(exc_f42):
+                _wait_reboot_and_wake()
+                if _probe_ram_write():
+                    return True, cur_key, cur_ident, True, True
+                if ev_fee_timeout is not None and _sync_boot_boundary(max_wait=1.75):
+                    cycling_detected = True
+                continue
+
+        if not _reauth_sl7():
+            continue
+        # Stage B: `2E FD30 00` arms immediate hardware `SWRESA` reset (`FUN_ram_000a4e8a(5, 0)`) right after
+        # `6E FD30` TX confirmation without hanging inside `11 02`'s `NvM_WriteAll` on a passive EEL pool.
+        reporter.can_log(
+            f"FD11 SL7 running FD30 00 ({'SWRESA reset after FD30 42' if fmt42_ok else 'R_EEL_CMD_FORMAT + reset'}, attempt #{_fmt_att + 1}/2)"
+        )
+        try:
+            link.request_uds(did_format_reset_cmd, 0x6E, timeout=35.0, allow_pending=True, max_pending=35.0)
+            formatted = True
+            break
         except Exception as exc_f00:
-            reporter.can_log(f"FD11 SL7 2E FD30 00: {exc_f00}")
-            if _is_uds_pending_hang(exc_f00):
+            reporter.can_log(f"FD11 SL7 FD30 00: {exc_f00}")
+            if fmt42_ok or _is_uds_pending_hang(exc_f00):
+                _wait_reboot_and_wake()
+                if _probe_ram_write():
+                    return True, cur_key, cur_ident, True, True
                 formatted = True
+                if fmt42_ok:
+                    break
 
     if formatted:
         _wait_reboot_and_wake()
         if _probe_ram_write():
             return True, cur_key, cur_ident, True, True
-        # Fallback if firmware variant did not self-reset after 6E FD30: UDS 11 02 (KeyOffOnReset, sec=0)
         with contextlib.suppress(Exception):
-            link.request_uds(b"\x11\x02", 0x51, timeout=2.5)
+            link.request_uds(did_reset_cmd, 0x51, timeout=2.5)
         _wait_reboot_and_wake()
         if _probe_ram_write():
             return True, cur_key, cur_ident, True, True
@@ -4186,10 +4594,13 @@ def fpke_try_fd11_recovery(
     cand_l7 = (fd11_bundle or {}).get("l7")
     cand_l6 = (fd11_bundle or {}).get("l6")
 
-    levels_to_try = (7, 6)
+    levels_to_try = (7,) if (needs_write and bool((fd11_bundle or {}).get("allow_eel_unlock"))) else (7, 6)
+    link._fpke_fd11_bundle = dict(fd11_bundle or {})
     reporter.info(tr("can.fpke.level8_unavailable_trying_fd11_lv7_recovery"))
     raw_bus = getattr(getattr(link, "bus", None), "_bus", None) or getattr(link, "bus", None)
-    is_test_bus = str(getattr(getattr(raw_bus, "__class__", None), "__module__", "") or "").startswith("test")
+    raw_mod = str(getattr(getattr(raw_bus, "__class__", None), "__module__", "") or "")
+    is_test_bus = raw_mod.startswith(("test", "unittest"))
+    link.start_keepalive()
     if getattr(link, "_eel_nvm_busy", False):
         _wait_fpke_dcm_idle(link, max_wait=0.1 if is_test_bus else 6.0, reporter=reporter)
 
@@ -4218,14 +4629,35 @@ def fpke_try_fd11_recovery(
             reporter.can_log(f"FD11 lockout UDS 11 02 reset failed: {exc_rst}")
             return False
 
+    def _sync_cold_boot_once(max_wait: float = 1.65) -> bool:
+        if is_test_bus or link._needs_hw_uds():
+            return False
+        dl = time.monotonic() + max_wait
+        while time.monotonic() < dl:
+            rem = max(0.005, min(0.05, dl - time.monotonic()))
+            msg = None
+            with contextlib.suppress(Exception):
+                msg = link.bus.recv(timeout=rem)
+            if msg is None:
+                continue
+            arb = int(getattr(msg, "arbitration_id", -1))
+            is_ext = bool(getattr(msg, "is_extended_id", False))
+            raw = bytes(getattr(msg, "data", b"") or b"")
+            link.rx_frames += 1
+            link._record_frame("rx", arb, is_ext, raw)
+            if is_ext and arb == 0x1B000014 and len(raw) >= 4 and raw[0] == 0x14 and (raw[2] & 0x40) == 0:
+                return True
+        return False
+
     for req_level in levels_to_try:
         try:
+            _sync_cold_boot_once(max_wait=1.65)
             with contextlib.suppress(Exception):
-                link.request_uds(b"\x10\x03", 0x50, timeout=1.5)
-            link.request_uds(b"\x10\x60", 0x50, timeout=2.5)
+                link.request_uds(b"\x10\x03", 0x50, timeout=0.6)
+            link.request_uds(b"\x10\x60", 0x50, timeout=1.5)
             req03 = b"\x2e\xfd\x11\x03" + t16 + t8 + bytes([req_level])
             try:
-                ch = link.request_uds(req03, 0x6E, timeout=2.5)
+                ch = link.request_uds(req03, 0x6E, timeout=2.0)
             except UdsNegativeResponse as exc03:
                 if exc03.sid == 0x2E and exc03.nrc in (0x21, 0x22, 0x24, 0x33):
                     with contextlib.suppress(Exception):
@@ -4307,12 +4739,12 @@ def fpke_try_fd11_recovery(
             try:
                 cflash_16 = fpke_read_memory_0x23(link, FPKE_CFLASH_ADDR, 16, timeout=2.0)
                 if cflash_16[:4] != FPKE_CFLASH_CONTROL_PREFIX:
-                    continue
+                    break
             except Exception as rd_exc:
                 reporter.can_log(f"FD11 SL{req_level} UDS 0x23 verify failed: {rd_exc}")
-                continue
+                break
 
-            prof = _refine_link_profile_from_stack(link, force=True)
+            prof = _resolve_link_profile(link)
             can_write_0x3d = False
             src_param = int(prof["source_param"])
             try:
@@ -4326,6 +4758,10 @@ def fpke_try_fd11_recovery(
             except Exception as wr_exc:
                 can_write_0x3d = False
                 reporter.can_log(f"FD11 SL{req_level} UDS 0x3D RAM probe failed: {wr_exc}")
+
+            if can_write_0x3d or not needs_write:
+                prof = _refine_link_profile_from_stack(link, force=True)
+                src_param = int(prof["source_param"])
 
             if (
                 not can_write_0x3d
@@ -4374,7 +4810,7 @@ def fpke_try_fd11_recovery(
                 prof = _resolve_link_profile(link)
 
             if needs_write and not can_write_0x3d:
-                continue
+                break
 
             if can_write_0x3d:
                 with contextlib.suppress(Exception):
@@ -4503,28 +4939,40 @@ def _applet_ram_guard(
             raise RuntimeError(f"Unexpected initial BFASELR: {init_bfaselr.hex()}")
 
     fpke_write_memory_0x3d(link, app_entry, payload)
+    prev_applet = getattr(link, "_active_applet_image", None)
+    link._active_applet_image = (app_entry, payload)
     state: dict[str, Any] = {"ram_restored": False, "payload": payload}
     try:
         yield state
     finally:
-        with contextlib.suppress(Exception):
-            fpke_write_memory_0x3d(link, app_entry, orig_entry)
-            fpke_write_memory_0x3d(link, src_param, orig_param)
-            if save_result:
-                fpke_write_memory_0x3d(link, res_addr, orig_result)
-            else:
-                fpke_write_memory_0x3d(link, mark_addr, orig_result)
-            restored = (
-                fpke_read_memory_0x23(link, app_entry, len(payload)) == orig_entry
-                and fpke_read_memory_0x23(link, src_param, param_size) == orig_param
-                and (
-                    fpke_read_memory_0x23(link, res_addr, FPKE_RESULT_SIZE) == orig_result
-                    if save_result
-                    else fpke_read_memory_0x23(link, mark_addr, 32) == orig_result
+        link._active_applet_image = prev_applet
+        for _rst_try in range(2):
+            try:
+                fpke_write_memory_0x3d(link, app_entry, orig_entry)
+                fpke_write_memory_0x3d(link, src_param, orig_param)
+                if save_result:
+                    fpke_write_memory_0x3d(link, res_addr, orig_result)
+                else:
+                    fpke_write_memory_0x3d(link, mark_addr, orig_result)
+                restored = (
+                    fpke_read_memory_0x23(link, app_entry, len(payload)) == orig_entry
+                    and fpke_read_memory_0x23(link, src_param, param_size) == orig_param
+                    and (
+                        fpke_read_memory_0x23(link, res_addr, FPKE_RESULT_SIZE) == orig_result
+                        if save_result
+                        else fpke_read_memory_0x23(link, mark_addr, 32) == orig_result
+                    )
+                    and (not check_bfaselr or fpke_read_memory_0x23(link, BFASELR_ADDR, 1) == bytes(1))
                 )
-                and (not check_bfaselr or fpke_read_memory_0x23(link, BFASELR_ADDR, 1) == b"\x00")
-            )
-            state["ram_restored"] = restored
+                state["ram_restored"] = restored
+                if restored:
+                    break
+            except Exception:
+                if _rst_try == 0 and getattr(link, "_fpke_fd11_recovery", None) is not None:
+                    with contextlib.suppress(Exception):
+                        _reenter_session_1060(link)
+                    continue
+                break
 
 
 def _stream_chunk_via_rscan(
@@ -4717,7 +5165,9 @@ def fpke_read_region_in_session(
     # 2. Verified UDS 0x23 (`direct`) or 256-byte `result_addr` RAM-buffer applet (`bflash` / `uflash`)
     data = bytearray()
     if mode == "direct":
-        eff_chunk = max(1, min(chunk_size, 500))
+        raw_bus_r = getattr(getattr(link, "bus", None), "_bus", None) or getattr(link, "bus", None)
+        max_direct_chunk = 256 if getattr(raw_bus_r, "serialPortOrig", None) is not None else 500
+        eff_chunk = max(1, min(chunk_size, max_direct_chunk))
         chunks = partition_chunks(length, eff_chunk)
         for idx, sz in enumerate(chunks):
             reporter.check_cancelled()
@@ -4773,9 +5223,20 @@ def fpke_read_region_in_session(
             reporter.check_cancelled()
             sz = min(256, length - offset)
             addr = source + offset
-            fpke_write_memory_0x3d(link, src_param, addr.to_bytes(4, "little"))
-            fpke_write_memory_0x3d(link, saved_ret_addr, app_entry.to_bytes(4, "little"))
-            raw = fpke_read_memory_0x23(link, res_addr, FPKE_RESULT_SIZE)
+            raw = b""
+            for _bf_att in range(4):
+                try:
+                    fpke_write_memory_0x3d(link, src_param, addr.to_bytes(4, "little"))
+                    fpke_write_memory_0x3d(link, saved_ret_addr, app_entry.to_bytes(4, "little"))
+                    raw = fpke_read_memory_0x23(link, res_addr, FPKE_RESULT_SIZE)
+                    if raw[256:260] == b"SCAN":
+                        break
+                except (TimeoutError, can.CanOperationError, UnexpectedUdsResponse, UdsNegativeResponse):
+                    if _bf_att == 3 or getattr(link, "_fpke_fd11_recovery", None) is None:
+                        raise
+                if _bf_att < 3 and getattr(link, "_fpke_fd11_recovery", None) is not None:
+                    with contextlib.suppress(Exception):
+                        _reenter_session_1060(link)
             if raw[256:260] != b"SCAN":
                 raise RuntimeError(f"Applet SCAN marker mismatch at 0x{addr:08X}: {raw[256:260].hex()}")
             data.extend(raw[:sz])
@@ -5004,7 +5465,14 @@ def _apply_dflash_hardware_blank_check(
 
 def _probe_live_cflash_eel_layout(link: FpkeCanLink) -> dict[str, Any] | None:
     """Read the 24-byte FDL/EEL descriptor and `ID-L` table directly from live CodeFlash via `UDS 0x23`."""
-    for known_off in (0x19F150, 0x1B87C0, 0x1EAB60):
+    cand_offs: list[int] = []
+    disc_off = getattr(link, "_discovered_eel_desc_off", None)
+    if isinstance(disc_off, int) and 0 <= disc_off <= FPKE_CFLASH_SIZE - 0x18:
+        cand_offs.append(disc_off)
+    for k_off in (0x19F150, 0x1B87C0, 0x1B8990, 0x1EAB60):
+        if k_off not in cand_offs:
+            cand_offs.append(k_off)
+    for known_off in cand_offs:
         with contextlib.suppress(Exception):
             desc = fpke_read_memory_0x23(link, FPKE_CFLASH_ADDR + known_off, 0x18, timeout=0.8)
             if len(desc) != 0x18 or desc[0x10:0x18] not in (FDL_POOL_MAGIC_120MHZ, FDL_POOL_MAGIC):
@@ -5027,14 +5495,181 @@ def _probe_live_cflash_eel_layout(link: FpkeCanLink) -> dict[str, Any] | None:
             if len(idl_buf) == total_idl:
                 ids = dict(struct.unpack_from("<HH", idl_buf, 4 * i) for i in range(n_ids))
                 vb = vblk_blocks * 64
-                return {
+                layout_out: dict[str, Any] = {
                     "vb": vb,
                     "n_vb": (eel_blocks * 64) // vb,
                     "base": eel_start * 64,
                     "threshold": threshold,
                     "ids": ids,
                 }
+                if (_ram & 0xFFF00000) == 0xFED00000:
+                    layout_out["eel_ram_base"] = int(_ram + 2 * n_ids)
+                return layout_out
     return None
+
+
+_RH850_FEE_TIMEOUT_EV_RE = re.compile(
+    rb"\x20\x36(..)(?:\xb8\xff..|\xbf\xff..)(?:..){0,6}\x20\x3e(?:\xc8\x00|\xe8\x03)",
+    re.DOTALL,
+)
+_RH850_FEE_MAIN_EV_RE = re.compile(
+    rb"\x20\x36..\x00\x3a(?:\xb8\xff..|\xbf\xff..)\x20\x36(..)(?:\xb8\xff..|\xa8\xff..|\xbf\xff..)",
+    re.DOTALL,
+)
+
+
+def _probe_live_cflash_fee_events(
+    link: FpkeCanLink,
+    *,
+    reauth_fn: Callable[[], bool] | None = None,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> dict[str, int | None]:
+    """Scan live RH850 `.FEE_Text` via `UDS 0x23` to locate `TIMER[0]` EVHD Send Event (`<ev_fee_timeout>`), `<ev_fee_main>`, and `eel_ram_base`.
+
+    Note: `2E FDF7 <u16>` calls `EVHD_vSendEvent(enSendEvent)` (valid `0x0001..0x0D24`), NOT `EVHD_boReadEvent(enReceiveEvent)`.
+    Following `.FEE_Text`'s `jarl TIMER_vStart(0, 200|1000)` -> `TIMER_TABLE[0]` yields the exact Send Event ID
+    (`0x0C3F` on 1703, `0x0C42` on 83A, exact live ID on 1691/4xxx) that sets Receive Event `0x0FFB`.
+    """
+    cached = getattr(link, "_fee_eel_live_meta", None)
+    if isinstance(cached, dict) and cached.get("ev_fee_timeout") is not None:
+        return dict(cached)
+
+    out: dict[str, int | None] = {
+        "ev_fee_timeout": None,
+        "ev_fee_main": None,
+        "eel_ram_base": None,
+    }
+    raw_bus = getattr(getattr(link, "bus", None), "_bus", None) or getattr(link, "bus", None)
+    chunk_sz = 256 if getattr(raw_bus, "serialPortOrig", None) is not None else 500
+
+    def _read_cf_slice(cf_off: int, length: int) -> bytes | None:
+        buf = bytearray()
+        for rel in range(0, length, chunk_sz):
+            reporter.check_cancelled()
+            sz = min(chunk_sz, length - rel)
+            addr = FPKE_CFLASH_ADDR + cf_off + rel
+            try:
+                buf.extend(fpke_read_memory_0x23(link, addr, sz, timeout=0.8))
+            except Exception:
+                if reauth_fn is None or not reauth_fn():
+                    return None
+                try:
+                    buf.extend(fpke_read_memory_0x23(link, addr, sz, timeout=0.8))
+                except Exception:
+                    return None
+        return bytes(buf) if len(buf) == length else None
+
+    # Scan outward in fast 1 KiB steps from typical `.FEE_Text` start (`0x14EC00`) and stop on the first match!
+    step_sz = 0x0400
+    scan_starts: list[int] = []
+    for base_w, end_w in (
+        (0x0014EC00, 0x00150800),
+        (0x0014E000, 0x0014EC00),
+        (0x00150800, 0x00152800),
+        (0x00148000, 0x0014E000),
+        (0x00152800, 0x00158000),
+        (0x00138000, 0x00148000),
+        (0x00158000, 0x00168000),
+    ):
+        scan_starts.extend(range(base_w, end_w, step_sz))
+
+    first_match_off: int | None = None
+    first_match_end: int | None = None
+    for st_off in scan_starts:
+        # 32-byte overlap so a match straddling a 1 KiB boundary is never missed
+        rd_len = min(step_sz + 32, FPKE_CFLASH_SIZE - st_off)
+        blob = _read_cf_slice(st_off, rd_len)
+        if blob is None:
+            continue
+        m = _RH850_FEE_TIMEOUT_EV_RE.search(blob)
+        if m is None:
+            continue
+        first_match_off = st_off + m.start()
+        first_match_end = st_off + m.end()
+        break
+
+    if first_match_off is not None and first_match_end is not None:
+        # 1. Resolve `TIMER_TABLE[0]` Send Event ID by following `jarl disp22, r31` right after `20 3e (c800|e803)`
+        tail_ctx = _read_cf_slice(max(0, first_match_end - 4), 20)
+        if tail_ctx is not None:
+            base_tail = max(0, first_match_end - 4)
+            for j_rel in range(0, len(tail_ctx) - 4, 2):
+                hw0, hw1 = struct.unpack_from("<HH", tail_ctx, j_rel)
+                if (hw0 & 0xFFC0) != 0xFF80:
+                    continue
+                disp22 = ((hw0 & 0x3F) << 16) | (hw1 & 0xFFFE)
+                if disp22 & (1 << 21):
+                    disp22 -= 1 << 22
+                target_off = base_tail + j_rel + disp22
+                if not (0x00020000 <= target_off <= FPKE_CFLASH_SIZE - 0x100):
+                    continue
+                fn_base = max(0, target_off - 0x100)
+                fn_win = _read_cf_slice(fn_base, 0x200)
+                if fn_win is None:
+                    continue
+                seen_ptrs: set[int] = set()
+                for k_rel in range(0, len(fn_win) - 6, 2):
+                    op = struct.unpack_from("<H", fn_win, k_rel)[0]
+                    if (op & 0xFFE0) != 0x0620:
+                        continue
+                    val = struct.unpack_from("<I", fn_win, k_rel + 2)[0]
+                    if val in seen_ptrs or not (0x00140000 <= val <= FPKE_CFLASH_SIZE - 16) or (val & 3) != 0:
+                        continue
+                    seen_ptrs.add(val)
+                    t16 = _read_cf_slice(val, 16)
+                    if t16 is None:
+                        continue
+                    ev0, z0, tick0, ev1, z1, tick1 = struct.unpack_from("<HHIHHI", t16, 0)
+                    if z0 == 0 and z1 == 0 and tick0 == 1 and tick1 == 1 and 0x0001 <= ev0 <= 0x0D24 and 0x0001 <= ev1 <= 0x0D24:
+                        out["ev_fee_timeout"] = int(ev0)
+                        break
+                if out["ev_fee_timeout"] is not None:
+                    break
+
+        # 2. Resolve live `&_EEL_Descriptor` (`eel_ram_base = idx_ram + 2 * n_ids`) loaded right before `first_match_off`
+        pre_base = max(0, first_match_off - 0x80)
+        pre_ctx = _read_cf_slice(pre_base, first_match_off - pre_base)
+        if pre_ctx is not None:
+            for k_rel in range(0, len(pre_ctx) - 6, 2):
+                op = struct.unpack_from("<H", pre_ctx, k_rel)[0]
+                if (op & 0xFFE0) != 0x0620:
+                    continue
+                val = struct.unpack_from("<I", pre_ctx, k_rel + 2)[0]
+                if not (0x00140000 <= val <= FPKE_CFLASH_SIZE - 0x18):
+                    continue
+                desc = _read_cf_slice(val, 0x18)
+                if desc is not None and desc[0x10:0x18] in (FDL_POOL_MAGIC_120MHZ, FDL_POOL_MAGIC):
+                    _vblk, _thr, _idl, idx_ram, n_ids = struct.unpack_from("<HHIIH", desc, 0)
+                    if 0 < n_ids < 512 and (idx_ram & 0xFFF00000) == 0xFED00000:
+                        link._discovered_eel_desc_off = int(val)
+                        out["eel_ram_base"] = int(idx_ram + 2 * n_ids)
+                        break
+
+        # 3. Resolve `<ev_fee_main>` Send Event ID (`<= 0x0D24`) near end of `.FEE_Text` (~+0x2C00..+0x3200 past first_match_off)
+        main_base = min(FPKE_CFLASH_SIZE - 0x1000, first_match_off + 0x2600)
+        main_win = _read_cf_slice(main_base, 0x1000)
+        if main_win is not None:
+            main_matches = [
+                struct.unpack("<H", mm.group(1))[0]
+                for mm in _RH850_FEE_MAIN_EV_RE.finditer(main_win)
+                if 0x0001 <= struct.unpack("<H", mm.group(1))[0] <= 0x0D24
+            ]
+            if main_matches:
+                out["ev_fee_main"] = int(main_matches[-1])
+
+    if out["eel_ram_base"] is None:
+        lay = _probe_live_cflash_eel_layout(link)
+        if isinstance(lay, dict) and isinstance(lay.get("eel_ram_base"), int):
+            out["eel_ram_base"] = int(lay["eel_ram_base"])
+
+    ev_to_lbl = f"0x{out['ev_fee_timeout']:04X}" if out["ev_fee_timeout"] is not None else "none"
+    ev_main_lbl = f"0x{out['ev_fee_main']:04X}" if out["ev_fee_main"] is not None else "none"
+    eel_ram_lbl = f"0x{out['eel_ram_base']:08X}" if out["eel_ram_base"] is not None else "none"
+    reporter.can_log(
+        f"Live CodeFlash FEE scan: ev_timeout={ev_to_lbl}, ev_main={ev_main_lbl}, eel_ram={eel_ram_lbl}"
+    )
+    link._fee_eel_live_meta = dict(out)
+    return out
 
 
 def _fallback_profile_candidate_order(link: FpkeCanLink) -> list[str]:
@@ -7705,9 +8340,16 @@ def fpke_read_dflash_blank_checked(
             raw_res = b""
             max_bc_attempts = max(48, attempts) if attempts == 8 else max(1, attempts)
             for attempt in range(1, max_bc_attempts + 1):
-                fpke_write_memory_0x3d(link, src_param, struct.pack("<II", cur_off, groups))
-                fpke_write_memory_0x3d(link, saved_ret_addr, app_entry.to_bytes(4, "little"))
-                raw_res = fpke_read_memory_0x23(link, res_addr, FPKE_RESULT_SIZE)
+                try:
+                    fpke_write_memory_0x3d(link, src_param, struct.pack("<II", cur_off, groups))
+                    fpke_write_memory_0x3d(link, saved_ret_addr, app_entry.to_bytes(4, "little"))
+                    raw_res = fpke_read_memory_0x23(link, res_addr, FPKE_RESULT_SIZE)
+                except (TimeoutError, can.CanOperationError, UnexpectedUdsResponse, UdsNegativeResponse):
+                    if attempt < max_bc_attempts and getattr(link, "_fpke_fd11_recovery", None) is not None:
+                        with contextlib.suppress(Exception):
+                            _reenter_session_1060(link)
+                        continue
+                    raise
                 mark = raw_res[256:260]
                 if mark == b"SCAN":
                     break
@@ -7720,6 +8362,10 @@ def fpke_read_dflash_blank_checked(
                     raise RuntimeError(
                         f"DataFlash blank-check FACI BUSY timeout (FENTRYR != 0, marker={mark.hex()}) at 0x{cur_off:04X}"
                     )
+                if attempt < max_bc_attempts:
+                    with contextlib.suppress(Exception):
+                        _reenter_session_1060(link)
+                    continue
                 raise RuntimeError(f"DataFlash blank-check applet marker mismatch at 0x{cur_off:04X}: {mark.hex()}")
 
             for grp in range(groups):
@@ -7977,10 +8623,53 @@ def fpke_write_dflash_blocks_in_session(
             fstatr = 0
             max_wr_attempts = max(48, attempts) if attempts == 8 else max(1, attempts)
             for attempt in range(1, max_wr_attempts + 1):
-                fpke_write_memory_0x3d(link, src_param, param)
-                fpke_write_memory_0x3d(link, saved_ret_addr, app_entry.to_bytes(4, "little"))
-                raw_res = fpke_read_memory_0x23(link, res_addr, FPKE_RESULT_SIZE)
+                try:
+                    fpke_write_memory_0x3d(link, src_param, param)
+                    fpke_write_memory_0x3d(link, saved_ret_addr, app_entry.to_bytes(4, "little"))
+                    raw_res = fpke_read_memory_0x23(link, res_addr, FPKE_RESULT_SIZE)
+                except (TimeoutError, can.CanOperationError, UnexpectedUdsResponse, UdsNegativeResponse):
+                    if attempt < max_wr_attempts and getattr(link, "_fpke_fd11_recovery", None) is not None:
+                        with contextlib.suppress(Exception):
+                            _reenter_session_1060(link)
+                        if not do_erase:
+                            do_erase = True
+                            prog_mask = (
+                                int(
+                                    job.get(
+                                        "target_mask16",
+                                        sum(
+                                            (1 << w)
+                                            for w in range(16)
+                                            if blk_data[w * 4 : (w + 1) * 4] != bytes([255, 255, 255, 255])
+                                        ),
+                                    )
+                                )
+                                | prog_mask
+                            ) & 0xFFFF
+                            param = struct.pack("<HHI", blk_off, 1, prog_mask << 16) + blk_data
+                        continue
+                    raise
                 if raw_res[256:260] != b"SCAN":
+                    if attempt < max_wr_attempts:
+                        with contextlib.suppress(Exception):
+                            _reenter_session_1060(link)
+                        if not do_erase:
+                            do_erase = True
+                            prog_mask = (
+                                int(
+                                    job.get(
+                                        "target_mask16",
+                                        sum(
+                                            (1 << w)
+                                            for w in range(16)
+                                            if blk_data[w * 4 : (w + 1) * 4] != b"\xff\xff\xff\xff"
+                                        ),
+                                    )
+                                )
+                                | prog_mask
+                            ) & 0xFFFF
+                            param = struct.pack("<HHI", blk_off, 1, prog_mask << 16) + blk_data
+                        continue
                     raise RuntimeError(
                         f"DataFlash write applet marker mismatch at 0x{blk_off:04X}: {raw_res[256:260].hex()}"
                     )
@@ -8340,19 +9029,22 @@ def can_fpke_write_dflash(
         try:
             # Step 1: Level 8 access (with automatic FD11 Supplier Level 7 recovery fallback)
             reporter.step(1, total_steps, tr("can.fpke.checking_level_8_can_access"))
-            access_info = _ensure_session_with_profile_fallback(
-                link,
-                frame_delay=frame_delay,
-                wake_seconds=eff_wake,
-                allow_fd11_recovery=True,
-                fd11_bundle=cand_fd11_bundle,
-                needs_write=True,
-                reporter=reporter,
-            )
-            pre_rec_df = getattr(link, "_pre_recovery_dflash_raw", None)
-            if isinstance(pre_rec_df, bytes) and len(pre_rec_df) == FPKE_DFLASH_SIZE:
-                atomic_write(out_dir / "Dflash_pre_recovery.bin", pre_rec_df)
-            if access_info.get("fde3_unlocked") or access_info.get("eel_formatted"):
+            try:
+                access_info = _ensure_session_with_profile_fallback(
+                    link,
+                    frame_delay=frame_delay,
+                    wake_seconds=eff_wake,
+                    allow_fd11_recovery=True,
+                    fd11_bundle=cand_fd11_bundle,
+                    needs_write=True,
+                    reporter=reporter,
+                )
+            finally:
+                pre_rec_df = getattr(link, "_pre_recovery_dflash_raw", None)
+                if isinstance(pre_rec_df, bytes) and len(pre_rec_df) == FPKE_DFLASH_SIZE:
+                    with contextlib.suppress(OSError):
+                        atomic_write(out_dir / "Dflash_pre_recovery.bin", pre_rec_df)
+            if access_info.get("eel_formatted") or (access_info.get("fde3_unlocked") and base_bytes is None):
                 full_rewrite = True
             _check_fpke_link_support(link, reporter=reporter)
 
@@ -8374,13 +9066,24 @@ def can_fpke_write_dflash(
                     tr("can.fpke.hardware_idauth_rejected_cluster_idcode_idst_idst", idst_after=idst_after.hex())
                 )
             idauth_unlocked = True
+            link._active_idauth_idcode = candidate_idcode
 
-            dflash_before_raw, before_meta = _read_verified_dflash(
-                link,
-                use_stream=False,
-                label="DataFlash (backup)",
-                reporter=reporter,
-            )
+            pre_rec_saved = getattr(link, "_pre_recovery_dflash_raw", None)
+            if (
+                isinstance(pre_rec_saved, bytes)
+                and len(pre_rec_saved) == FPKE_DFLASH_SIZE
+                and not bool(access_info.get("eel_formatted"))
+            ):
+                dflash_before_raw = pre_rec_saved
+                before_meta = {"mode": "direct", "protocol": "uds_0x23", "reused_pre_recovery": True}
+            else:
+                dflash_before_raw, before_meta = _read_verified_dflash(
+                    link,
+                    use_stream=False,
+                    attempts=1 if bool(access_info.get("eel_formatted")) else 4,
+                    label="DataFlash (backup)",
+                    reporter=reporter,
+                )
             eff_cflash: bytes | dict[str, Any] | None = (
                 cflash_bytes if cflash_bytes is not None else _probe_live_cflash_eel_layout(link)
             )
@@ -8431,12 +9134,18 @@ def can_fpke_write_dflash(
             eel_updates = extract_fpke_eel_updates(ref_base, cand_bytes, eff_cflash)
             ref_clean_df, ref_mask = normalize_fpke_dflash_for_faci(ref_base, eff_cflash)
             cand_clean_df, cand_mask = normalize_fpke_dflash_for_faci(cand_bytes, eff_cflash)
+            if access_info.get("fde3_unlocked") and base_bytes is not None and 0x68 not in eel_updates:
+                with contextlib.suppress(KeyError, ValueError):
+                    cand_lay_68 = fpke_eel_layout(eff_cflash, cand_bytes)
+                    rec_68, _ = eel_read_record_any(cand_lay_68, cand_clean_df, 0x68)
+                    eel_updates = dict(eel_updates)
+                    eel_updates[0x68] = rec_68
             live_est_df, live_est_mask = normalize_fpke_dflash_for_faci(dflash_before, eff_cflash)
             deg_ref_df = cand_clean_df if base_bytes is None else ref_clean_df
             deg_ref_mask = cand_mask if base_bytes is None else ref_mask
             live_pool_degraded = (
                 bool(getattr(link, "_eel_nvm_busy", False))
-                or bool(access_info.get("fde3_unlocked"))
+                or (bool(access_info.get("fde3_unlocked")) and base_bytes is None)
                 or bool(access_info.get("eel_formatted"))
                 or _is_live_eel_pool_degraded(
                     lay,
@@ -8477,21 +9186,22 @@ def can_fpke_write_dflash(
                 or (link.interface not in FPKE_NATIVE_INTERFACES and can_smart_restore_pool)
             )
             can_smart_append_without_base = can_smart_restore_pool and bool(eel_updates)
+            ref_pool_same = (
+                ref_clean_df[:pool_end] == cand_clean_df[:pool_end] and ref_mask[:pool_end] == cand_mask[:pool_end]
+            )
             has_eel_append = (
                 allow_smart_mode
                 and bool(eel_updates)
                 and (
                     bool(change_summary.get("eel_pool_append_only") or change_summary.get("is_pure_eel_update"))
+                    or ref_pool_same
                     or can_smart_append_without_base
                 )
             )
             eel_pool_unchanged = (
                 allow_smart_mode
                 and (not eel_updates)
-                and (
-                    (ref_clean_df[:pool_end] == cand_clean_df[:pool_end] and ref_mask[:pool_end] == cand_mask[:pool_end])
-                    or can_smart_restore_pool
-                )
+                and (ref_pool_same or can_smart_restore_pool)
             )
             tail_diff_128_offsets = [
                 off
@@ -8782,15 +9492,37 @@ def can_fpke_write_dflash(
                     if bool(access_info.get("eel_formatted")):
                         # After `2E FD 30 00` reboot, firmware starts R_EEL and writes runtime records in background.
                         # `2E FD 30 42` formats `0x0000..0xDFFF` in-session without reboot and stops R_EEL until SWRESA.
-                        with contextlib.suppress(Exception):
-                            link.request_uds(
-                                b"\x2e\xfd\x30\x42",
-                                0x6E,
-                                timeout=6.0,
-                                allow_pending=True,
-                                max_pending=28.0,
-                            )
-                            fd30_stopped_eel = True
+                        # Note: DID `FD30` checks Supplier Level 7 (`[level_addr] == 7`) and returns `7F 2E 33` at Level 8.
+                        lvl_addr_fd30 = int(_resolve_link_profile(link)["level_address"])
+                        lowered_to_7 = False
+                        try:
+                            try:
+                                link.request_uds(
+                                    b"\x2e\xfd\x30\x42",
+                                    0x6E,
+                                    timeout=6.0,
+                                    allow_pending=True,
+                                    max_pending=28.0,
+                                )
+                                fd30_stopped_eel = True
+                            except UdsNegativeResponse as exc_fd30_s3:
+                                if exc_fd30_s3.sid == 0x2E and exc_fd30_s3.nrc == 0x33:
+                                    fpke_write_memory_0x3d(link, lvl_addr_fd30, b"\x07", timeout=1.5)
+                                    lowered_to_7 = True
+                                    link.request_uds(
+                                        b"\x2e\xfd\x30\x42",
+                                        0x6E,
+                                        timeout=6.0,
+                                        allow_pending=True,
+                                        max_pending=28.0,
+                                    )
+                                    fd30_stopped_eel = True
+                        except Exception:
+                            pass
+                        finally:
+                            if lowered_to_7:
+                                with contextlib.suppress(Exception):
+                                    fpke_write_memory_0x3d(link, lvl_addr_fd30, b"\x08", timeout=1.5)
                     live_clean_df, live_mask = fpke_read_dflash_blank_checked(
                         link,
                         offset=0,
@@ -8886,55 +9618,66 @@ def can_fpke_write_dflash(
                     final_jobs_by_off[bo_j] = j
             verified_pages: set[int] = {bo & ~0x7F for bo in final_jobs_by_off}
             verified_page_masks: dict[int, bytes] = {}
-            for page_off in sorted(verified_pages):
-                rb_slice, rb_mask = fpke_read_dflash_blank_checked(
+            sorted_vpages = sorted(verified_pages)
+            vpage_runs: list[tuple[int, int]] = []
+            for p_off in sorted_vpages:
+                if vpage_runs and p_off == vpage_runs[-1][0] + vpage_runs[-1][1] and vpage_runs[-1][1] < 4096:
+                    vpage_runs[-1] = (vpage_runs[-1][0], vpage_runs[-1][1] + 128)
+                else:
+                    vpage_runs.append((p_off, 128))
+            for run_off, run_len in vpage_runs:
+                run_slice, run_mask = fpke_read_dflash_blank_checked(
                     link,
-                    offset=page_off,
-                    length=128,
+                    offset=run_off,
+                    length=run_len,
                     cpu_dflash=None,
                     reporter=reporter,
                 )
-                verified_page_masks[page_off] = bytes(rb_mask)
-                for bo, j in sorted(final_jobs_by_off.items()):
-                    if not (page_off <= bo < page_off + 128):
-                        continue
-                    rel_bo = bo - page_off
-                    got_64 = rb_slice[rel_bo : rel_bo + 64]
-                    exp_64 = bytes(j["data"])
-                    got_m16 = sum((1 << w) for w in range(16) if any(rb_mask[rel_bo + w * 4 : rel_bo + w * 4 + 4]))
-                    exp_m16 = int(j["target_mask16"])
-                    if got_64 != exp_64 or got_m16 != exp_m16:
-                        heal_job = {
-                            "blk_off": bo,
-                            "do_erase": True,
-                            "prog_mask": exp_m16,
-                            "target_mask16": exp_m16,
-                            "data": exp_64,
-                        }
-                        with reporter.uninterruptible():
-                            heal_stats = fpke_write_dflash_blocks_in_session(link, [heal_job], reporter=reporter)
-                        write_stats["blocks_erased"] = int(write_stats.get("blocks_erased", 0)) + int(
-                            heal_stats.get("blocks_erased", 0)
-                        )
-                        rb_slice, rb_mask = fpke_read_dflash_blank_checked(
-                            link,
-                            offset=page_off,
-                            length=128,
-                            cpu_dflash=None,
-                            reporter=reporter,
-                        )
-                        verified_page_masks[page_off] = bytes(rb_mask)
+                for page_off in range(run_off, run_off + run_len, 128):
+                    rel_p = page_off - run_off
+                    rb_slice = run_slice[rel_p : rel_p + 128]
+                    rb_mask = run_mask[rel_p : rel_p + 128]
+                    verified_page_masks[page_off] = bytes(rb_mask)
+                    for bo, j in sorted(final_jobs_by_off.items()):
+                        if not (page_off <= bo < page_off + 128):
+                            continue
+                        rel_bo = bo - page_off
                         got_64 = rb_slice[rel_bo : rel_bo + 64]
+                        exp_64 = bytes(j["data"])
                         got_m16 = sum((1 << w) for w in range(16) if any(rb_mask[rel_bo + w * 4 : rel_bo + w * 4 + 4]))
-                    if got_64 != exp_64 or got_m16 != exp_m16:
-                        raise RuntimeError(
-                            tr(
-                                "can.fpke.dataflash_block_verification_failed_0x_bo_bcst",
-                                bo=f'{bo:04X}',
-                                got_m16=f'{got_m16:04X}',
-                                exp_m16=f'{exp_m16:04X}',
+                        exp_m16 = int(j["target_mask16"])
+                        if got_64 != exp_64 or got_m16 != exp_m16:
+                            heal_job = {
+                                "blk_off": bo,
+                                "do_erase": True,
+                                "prog_mask": exp_m16,
+                                "target_mask16": exp_m16,
+                                "data": exp_64,
+                            }
+                            with reporter.uninterruptible():
+                                heal_stats = fpke_write_dflash_blocks_in_session(link, [heal_job], reporter=reporter)
+                            write_stats["blocks_erased"] = int(write_stats.get("blocks_erased", 0)) + int(
+                                heal_stats.get("blocks_erased", 0)
                             )
-                        )
+                            rb_slice, rb_mask = fpke_read_dflash_blank_checked(
+                                link,
+                                offset=page_off,
+                                length=128,
+                                cpu_dflash=None,
+                                reporter=reporter,
+                            )
+                            verified_page_masks[page_off] = bytes(rb_mask)
+                            got_64 = rb_slice[rel_bo : rel_bo + 64]
+                            got_m16 = sum((1 << w) for w in range(16) if any(rb_mask[rel_bo + w * 4 : rel_bo + w * 4 + 4]))
+                        if got_64 != exp_64 or got_m16 != exp_m16:
+                            raise RuntimeError(
+                                tr(
+                                    "can.fpke.dataflash_block_verification_failed_0x_bo_bcst",
+                                    bo=f'{bo:04X}',
+                                    got_m16=f'{got_m16:04X}',
+                                    exp_m16=f'{exp_m16:04X}',
+                                )
+                            )
 
             dflash_readback_raw, readback_meta = _read_verified_dflash(
                 link,
@@ -9061,6 +9804,7 @@ def can_fpke_write_dflash(
                         tr("can.fpke.post_write_verification_failed_eel_record_0x", ident=f'{ident:02X}')
                     )
 
+            link._active_idauth_idcode = None
             idst_relock = fpke_idauth(link, b"\x00" * 16)
             idauth_unlocked = False
 
@@ -9129,6 +9873,7 @@ def can_fpke_write_dflash(
             )
             return report
         finally:
+            link._active_idauth_idcode = None
             if idauth_unlocked:
                 with contextlib.suppress(Exception):
                     fpke_idauth(link, b"\x00" * 16)

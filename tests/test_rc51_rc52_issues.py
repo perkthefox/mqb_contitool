@@ -775,15 +775,48 @@ def test_issue_427_corrupted_did_echo_and_fd11_lv7_backup_recovery(tmp_path: Pat
             self.fd11_locked_c8 = False
             self.drop_session_once_at_9c4 = False
             self.eel_running_after_boot = False
+            self.drop_pre_fd30_uds_count = 0
+            self.wrong_fd11_key_attempts = 0
+            self.max_0x23_read_size = 0
+            self.fc_st_mins: list[int] = []
+            self.periodic_wdta_every = 0
+            self._uds_since_boot = 0
+            self.wdta_reset_count = 0
+            self.hang_first_fde3_pending = False
+            self.drop_first_0x3d_write_timeout = False
 
         def send(self, msg: Any, timeout: float | None = None) -> None:
             if msg.is_extended_id and msg.arbitration_id == FPKE_ARM_ID:
                 self.ec_arm_frames += 1
                 return
+            raw = bytes(msg.data)
+            if not msg.is_extended_id and msg.arbitration_id == 0x714 and len(raw) >= 3 and (raw[0] >> 4) == 3:
+                self.fc_st_mins.append(raw[2])
             super().send(msg, timeout=timeout)
 
         def _handle_uds(self, req: bytes) -> None:
             from contitool.core.fpke import FPKE_VIRGIN_ROM_FD11_ID, FPKE_VIRGIN_ROM_SL7_KEY
+
+            if self.periodic_wdta_every > 0:
+                self._uds_since_boot += 1
+                if self._uds_since_boot >= self.periodic_wdta_every:
+                    self._uds_since_boot = 0
+                    self.wdta_reset_count += 1
+                    self.vendor_level = 0
+                    self.diag_session = 0x01
+                    self.idst = b"\x01\x00\x00\x00"
+                    self.ram.pop(int(self.prof["applet_entry"]), None)
+                    self.ram.pop(int(self.prof["result_addr"]), None)
+            if self.drop_pre_fd30_uds_count > 0 and getattr(self, "_saw_cflash_1eab60", False):
+                self.drop_pre_fd30_uds_count -= 1
+                return
+            if req[:1] == b"\x23" and len(req) >= 10:
+                r_addr = int.from_bytes(req[2:6], "big")
+                r_sz = int.from_bytes(req[6:10], "big")
+                if r_sz > self.max_0x23_read_size:
+                    self.max_0x23_read_size = r_sz
+                if r_addr == 0x001EAB60:
+                    self._saw_cflash_1eab60 = True
 
             if req[:1] == b"\x10" and len(req) >= 2:
                 self.diag_session = req[1]
@@ -811,16 +844,22 @@ def test_issue_427_corrupted_did_echo_and_fd11_lv7_backup_recovery(tmp_path: Pat
             if req == b"\x2e\x05\x14\x01":
                 self._push_uds_reply(b"\x6e\x05\x14")
                 return
-            if req == b"\x2e\xfd\xe3":
+            if req == struct.pack(">BH", 0x2E, 0xFDE3):
                 self.fde3_calls += 1
                 if self.vendor_level < 7 or self.diag_session != 0x60:
-                    self._push_uds_reply(b"\x7f\x2e\x33")
+                    self._push_uds_reply(struct.pack(">BBB", 0x7F, 0x2E, 0x33))
+                    return
+                if self.hang_first_fde3_pending:
+                    self.hang_first_fde3_pending = False
+                    self.vendor_level = 0
+                    self.diag_session = 0x01
+                    self._push_uds_reply(struct.pack(">BBB", 0x7F, 0x2E, 0x78))
                     return
                 if self.eel_wedged or self.require_reboot_after_format:
-                    self._push_uds_reply(b"\x7f\x2e\x72")
+                    self._push_uds_reply(struct.pack(">BBB", 0x7F, 0x2E, 0x72))
                     return
                 self.immo_mode = 0
-                self._push_uds_reply(b"\x6e\xfd\xe3")
+                self._push_uds_reply(struct.pack(">BH", 0x6E, 0xFDE3))
                 return
             if len(req) == 4 and req[:3] == b"\x2e\xfd\x30":
                 self.fd30_calls.append(bytes(req))
@@ -876,7 +915,10 @@ def test_issue_427_corrupted_did_echo_and_fd11_lv7_backup_recovery(tmp_path: Pat
                         self.vendor_level = 7
                         self._push_uds_reply(b"\x6e\xfd\x11")
                     else:
-                        self._push_uds_reply(b"\x7f\x2e\x35")
+                        self.wrong_fd11_key_attempts += 1
+                        self.vendor_level = 2
+                        self.fd11_locked_c8 = True
+                        self._push_uds_reply(b"\x6e\xfd\x11")
                     return
                 if sub == 0x01:
                     self._push_uds_reply(bytes([0x6E, 0xFD, 0x11, self.vendor_level or 1]))
@@ -891,6 +933,15 @@ def test_issue_427_corrupted_did_echo_and_fd11_lv7_backup_recovery(tmp_path: Pat
                     return
             if req[:1] == b"\x3d":
                 w_addr = int.from_bytes(req[2:6], "big")
+                if self.drop_first_0x3d_write_timeout and w_addr == int(self.prof["saved_return"]):
+                    self.drop_first_0x3d_write_timeout = False
+                    self.wdta_reset_count += 1
+                    self.vendor_level = 0
+                    self.diag_session = 0x01
+                    self.idst = struct.pack("<I", 1)
+                    self.ram.pop(int(self.prof["applet_entry"]), None)
+                    self.ram.pop(int(self.prof["result_addr"]), None)
+                    return
                 # Real RH850 MPU faults on non-mapped 0xFEBC0000..0xFEBFFFFF; WR_tbl requires level 8 while immo_mode != 0
                 if 0xFEBC0000 <= w_addr <= 0xFEBFFFFF:
                     self.vendor_level = 0
@@ -1006,7 +1057,310 @@ def test_issue_427_corrupted_did_echo_and_fd11_lv7_backup_recovery(tmp_path: Pat
         bus=vitalik_bus,
     )
     assert rep_v["ok"] is True
-    assert vitalik_bus.fd30_calls == [b"\x2e\xfd\x30\x00", b"\x2e\xfd\x30\x42"]
+    assert vitalik_bus.fd30_calls == [b"\x2e\xfd\x30\x42", b"\x2e\xfd\x30\x00", b"\x2e\xfd\x30\x42"]
     assert analyze_fpke_dflash(vitalik_bus.dflash)["metadata"]["part_number"] == "17A920790"
+
+    # 5. CANable `slcan` (`report_080848` SW 0620): 256B UDS 0x23 chunks + STmin=4ms (`30 00 04`), retries transient
+    #    pre-FD30 UDS TX drops (`2E FD11 01 / 10 03 / 10 60`) without falling through to a wrong key #2 or SL6
+    close_active_fpke_link()
+    slcan_bus = _BrickedKombi0620Bus(fd11_state="wiped_ff", require_reboot_after_format=True)
+    slcan_bus.serialPortOrig = object()  # type: ignore[attr-defined]
+    slcan_bus.drop_pre_fd30_uds_count = 3
+    rep_slcan = can_fpke_write_dflash(
+        "COM7",
+        bak_path,
+        interface="slcan",
+        session_dir=tmp_path / "unbrick_slcan_080848",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        full_rewrite=False,
+        keep_open=False,
+        bus=slcan_bus,
+    )
+    assert rep_slcan["ok"] is True
+    assert slcan_bus.max_0x23_read_size == 260  # <=256 B DataFlash chunks (260 B only for single-shot result_addr)
+    assert 0x04 in slcan_bus.fc_st_mins
+    assert slcan_bus.wrong_fd11_key_attempts == 0
+    assert slcan_bus.fd30_calls == [b"\x2e\xfd\x30\x42", b"\x2e\xfd\x30\x00", b"\x2e\xfd\x30\x42"]
+    assert analyze_fpke_dflash(slcan_bus.dflash)["metadata"]["part_number"] == "17A920790"
+
+    # 6. `report_080848` 1.48s WDTA1 bootlooping cluster (mounted FEE=5 pool where `2E FD E3` unlocks `0x3D` in ~170ms
+    #    without risking a 2.8s `2E FD 30` format, and periodic MCU resets wipe session, IDAUTH, and applet RAM mid-write)
+    close_active_fpke_link()
+    wdta_bus = _BrickedKombi0620Bus(fd11_state="wiped_ff", require_reboot_after_format=False)
+    wdta_bus.eel_wedged = False
+    wdta_bus.periodic_wdta_every = 45
+    rep_wdta = can_fpke_write_dflash(
+        "COM7",
+        bak_path,
+        interface="slcan",
+        session_dir=tmp_path / "unbrick_wdta_080848",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        full_rewrite=True,
+        keep_open=False,
+        bus=wdta_bus,
+    )
+    assert rep_wdta["ok"] is True
+    assert wdta_bus.fde3_calls >= 1
+    assert wdta_bus.fd30_calls == []
+    assert wdta_bus.wdta_reset_count >= 10
+    assert analyze_fpke_dflash(wdta_bus.dflash)["metadata"]["part_number"] == "17A920790"
+
+    # 7. `report_085522`: first FDE3 hits end of 1.01s boot window (pending 0x78 timeout), retry on next boot succeeds
+    #    without falling into interrupted FD30, and silent mid-write 0x3D watchdog drop recovers via _reenter_session_1060
+    close_active_fpke_link()
+    r0855_bus = _BrickedKombi0620Bus(fd11_state="wiped_ff", require_reboot_after_format=False)
+    r0855_bus.eel_wedged = False
+    r0855_bus.hang_first_fde3_pending = True
+    r0855_bus.drop_first_0x3d_write_timeout = True
+    r0855_bus.periodic_wdta_every = 35
+    rep_0855 = can_fpke_write_dflash(
+        "COM7",
+        bak_path,
+        interface="slcan",
+        session_dir=tmp_path / "unbrick_wdta_085522",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        full_rewrite=False,
+        keep_open=False,
+        bus=r0855_bus,
+    )
+    assert rep_0855["ok"] is True
+    assert r0855_bus.fde3_calls >= 2
+    assert r0855_bus.fd30_calls == []
+    assert analyze_fpke_dflash(r0855_bus.dflash)["metadata"]["part_number"] == "17A920790"
+
+    # 8. `contitool_report_20261223_154955`: dynamic CodeFlash `.FEE_Text` scanner resolves `TIMER_TABLE[0]` EVHD
+    #    Send Event ID (`0x0C3F`, NOT Receive Event `0x0FFB` which exceeds max Send Event `0x0D24`), discovers live
+    #    `&_EEL_Descriptor` + `eel_ram_base`, sends `2E FD0E 01` + `2E FD31 01` + `2E FDF7 <send_ev>`, and runs `FD30 42 -> FD30 00`
+    close_active_fpke_link()
+    c2_bus = _BrickedKombi0620Bus(fd11_state="wiped_ff", require_reboot_after_format=True)
+    c2_bus._has_cflash_fee_text = True  # type: ignore[attr-defined]
+    c2_bus.fd0e_calls: list[bytes] = []  # type: ignore[attr-defined]
+    c2_bus.fd31_calls: list[bytes] = []  # type: ignore[attr-defined]
+    c2_bus.fdf7_events: list[int] = []  # type: ignore[attr-defined]
+    # Populate synthetic RH850 CodeFlash regions matching real 1703/83A/1691 layout:
+    # - 0x0014EF10: mov 0x001B87C0, r6 (`&_EEL_Descriptor` loaded right before first 0x0FFB spinloop)
+    # - 0x0014EF42: movea 0x0FFB, r0, r6; jarl EVHD_boReadEvent; mov 0, r6; movea 200, r0, r7; jarl 0x0DAA4A (`TIMER_vStart`)
+    # - 0x000DA9E6: mov 0x00162B30, r6 (`TIMER_TABLE`) -> `[0x00162B30] = {ev0=0x0C3F, 0, tick=1, ev1=0x0C0D, 0, tick=1}`
+    # - 0x00151D30: `<ev_fee_main> = 0x0ACA`
+    fee_img = bytearray(0x4000)
+    # `mov 0x001B87C0, r6` = 26 06 c0 87 1b 00 at 0x14EF10 (rel 0x710 from 0x14E800)
+    fee_img[0x710:0x716] = struct.pack("<HI", 0x0626, 0x001B87C0)
+    # `0x14EF42` (rel 0x742): movea 0x0FFB + jarl + mov 0,r6 + movea 200,r7 + jarl 0x0DAA4A (disp = 0x0DAA4A - 0x14EF50 = -0x74506)
+    disp22 = (0x0DAA4A - 0x14EF50) & 0x3FFFFF
+    jarl_timer = struct.pack("<HH", 0xFF80 | ((disp22 >> 16) & 0x3F), disp22 & 0xFFFE)
+    to_seq = b"\x20\x36\xfb\x0f\xb8\xff\x3e\x90\x00\x32\x20\x3e\xc8\x00" + jarl_timer
+    fee_img[0x742 : 0x742 + len(to_seq)] = to_seq
+    main_seq = b"\x20\x36\x29\x09\x00\x3a\xb8\xff\x8c\x5d\x20\x36\xca\x0a\xb8\xff\xf2\x5b"
+    fee_img[0x3530 : 0x3530 + len(main_seq)] = main_seq
+    timer_fn_img = bytearray(0x200)
+    timer_fn_img[0x9C:0xA2] = struct.pack("<HI", 0x0626, 0x00162B30)
+    timer_tbl_16 = struct.pack("<HHIHHI", 0x0C3F, 0, 1, 0x0C0D, 0, 1)
+    c2_bus.cflash_fee_slice = bytes(fee_img)  # type: ignore[attr-defined]
+    c2_bus.eel_op_status = 2  # type: ignore[attr-defined]
+    orig_c2_handle = c2_bus._handle_uds
+
+    def _c2_handle_uds(req: bytes) -> None:
+        if req[:1] == b"\x23" and len(req) >= 10:
+            addr = int.from_bytes(req[2:6], "big")
+            sz = int.from_bytes(req[6:10], "big")
+            if 0x0014E800 <= addr and addr + sz <= 0x00152800:
+                off = addr - 0x0014E800
+                c2_bus._push_uds_reply(b"\x63" + c2_bus.cflash_fee_slice[off : off + sz])
+                return
+            if 0x000DA94A <= addr and addr + sz <= 0x000DAB4A:
+                off = addr - 0x000DA94A
+                c2_bus._push_uds_reply(b"\x63" + timer_fn_img[off : off + sz])
+                return
+            if addr == 0x00162B30 and sz == 16:
+                c2_bus._push_uds_reply(b"\x63" + timer_tbl_16)
+                return
+            if addr == 0x001B87C0 and sz == 0x18:
+                n_tbl = len(EEL_83A_IDS)
+                desc = struct.pack("<HHIIHHHHHH", 32, 8, 0x001B87D8, 0xFEDF6134, n_tbl, 0, 0x0078, 0x03E0, 0, 0x0380)
+                c2_bus._push_uds_reply(b"\x63" + desc)
+                return
+            if 0x001B87D8 <= addr and addr + sz <= 0x001B87D8 + len(EEL_83A_IDS) * 4:
+                tbl = b"".join(struct.pack("<HH", k, v) for k, v in sorted(EEL_83A_IDS.items()))
+                off = addr - 0x001B87D8
+                c2_bus._push_uds_reply(b"\x63" + tbl[off : off + sz])
+                return
+            if addr == (0xFEDF6134 + 2 * len(EEL_83A_IDS) + 0x13C) and sz == 28:
+                raw_eel = bytearray(28)
+                struct.pack_into("<HHIBBB", raw_eel, 0x10, 8 if c2_bus.eel_op_status <= 1 else 0, 0, 1024, c2_bus.eel_op_status, 3, 0)
+                c2_bus._push_uds_reply(b"\x63" + bytes(raw_eel))
+                return
+        if len(req) == 4 and req[:3] == b"\x2e\xfd\x0e":
+            c2_bus.fd0e_calls.append(bytes(req))
+            c2_bus._push_uds_reply(b"\x6e\xfd\x0e")
+            return
+        if len(req) == 4 and req[:3] == b"\x2e\xfd\x31":
+            c2_bus.fd31_calls.append(bytes(req))
+            c2_bus._push_uds_reply(b"\x6e\xfd\x31" + req[3:4])
+            return
+        if len(req) == 5 and req[:3] == b"\x2e\xfd\xf7":
+            ev = struct.unpack_from(">H", req, 3)[0]
+            c2_bus.fdf7_events.append(ev)
+            if ev == 0x0C3F:
+                c2_bus.eel_op_status = 1
+            c2_bus._push_uds_reply(b"\x6e\xfd\xf7\x01")
+            return
+        orig_c2_handle(req)
+
+    c2_bus._handle_uds = _c2_handle_uds  # type: ignore[method-assign]
+    rep_c2 = can_fpke_write_dflash(
+        "COM7",
+        bak_path,
+        interface="slcan",
+        session_dir=tmp_path / "unbrick_c2_102726",
+        frame_delay=0.0,
+        wake_seconds=0.0,
+        full_rewrite=True,
+        keep_open=False,
+        bus=c2_bus,
+    )
+    assert rep_c2["ok"] is True
+    assert b"\x2e\xfd\x0e\x01" in c2_bus.fd0e_calls
+    assert b"\x2e\xfd\x31\x01" in c2_bus.fd31_calls
+    assert 0x0C3F in c2_bus.fdf7_events
+    assert 0x0ACA in c2_bus.fdf7_events
+    assert 0x0FFB not in c2_bus.fdf7_events
+    assert 0x01C8 not in c2_bus.fdf7_events
+    assert c2_bus.fd30_calls == [b"\x2e\xfd\x30\x42", b"\x2e\xfd\x30\x00", b"\x2e\xfd\x30\x42"]
+    assert analyze_fpke_dflash(c2_bus.dflash)["metadata"]["part_number"] == "17A920790"
+
+
+def test_rc56_fee_scan_reauths_across_boot_cycle_and_skips_pre_unlock_stack_scan(tmp_path: Path) -> None:
+    """Verify `_probe_live_cflash_fee_events` recovers via `reauth_fn` across 1.45s resets (SW 1691-like),
+    `fpke_try_fd11_recovery` does not hang scanning stack pages while `0x3D` is still locked (`7F 3D 33`),
+    and post-format `_read_verified_dflash` runs a single attempt instead of retrying 4x on blank EEL."""
+    import struct
+
+    from contitool.can.fpke import (
+        FpkeCanLink,
+        _probe_live_cflash_fee_events,
+        fpke_try_fd11_recovery,
+    )
+    from contitool.core.fpke import EEL_83A_IDS, build_fd11_proof
+    from test_fpke import FakeFpkeBus, build_synthetic_fpke_dflash
+
+    backup_df = build_synthetic_fpke_dflash()
+
+    # 1. `_probe_live_cflash_fee_events` survives mid-scan session resets via `reauth_fn`
+    bus = FakeFpkeBus(sw_profile="1703")
+    bus.vendor_level = 7
+    bus.diag_session = 0x60
+
+    fee_img = bytearray(0x4000)
+    fee_img[0x710:0x716] = struct.pack("<HI", 0x0626, 0x001B87C0)
+    disp22 = (0x0DAA4A - 0x14EF50) & 0x3FFFFF
+    jarl_timer = struct.pack("<HH", 0xFF80 | ((disp22 >> 16) & 0x3F), disp22 & 0xFFFE)
+    to_seq = b"\x20\x36\xfb\x0f\xb8\xff\x3e\x90\x00\x32\x20\x3e\xc8\x00" + jarl_timer
+    fee_img[0x742 : 0x742 + len(to_seq)] = to_seq
+    main_seq = b"\x20\x36\x29\x09\x00\x3a\xb8\xff\x8c\x5d\x20\x36\xcb\x0a\xb8\xff\xf2\x5b"
+    fee_img[0x3530 : 0x3530 + len(main_seq)] = main_seq
+    timer_fn_img = bytearray(0x200)
+    timer_fn_img[0x9C:0xA2] = struct.pack("<HI", 0x0626, 0x00162B30)
+    timer_tbl_16 = struct.pack("<HHIHHI", 0x0C40, 0, 1, 0x0C0D, 0, 1)
+
+    reads_seen = 0
+    reauth_calls = 0
+    orig_handle = bus._handle_uds
+
+    def _resetting_handle(req: bytes) -> None:
+        nonlocal reads_seen
+        if req[:1] == b"\x23" and len(req) >= 10:
+            reads_seen += 1
+            if reads_seen in (2, 5):
+                bus.vendor_level = 0
+                bus.diag_session = 0x01
+                bus._push_uds_reply(b"\x7f\x23\x33")
+                return
+            if bus.vendor_level < 7:
+                bus._push_uds_reply(b"\x7f\x23\x33")
+                return
+            addr = int.from_bytes(req[2:6], "big")
+            sz = int.from_bytes(req[6:10], "big")
+            if 0x0014E800 <= addr and addr + sz <= 0x00152800:
+                off = addr - 0x0014E800
+                bus._push_uds_reply(b"\x63" + bytes(fee_img[off : off + sz]))
+                return
+            if 0x000DA94A <= addr and addr + sz <= 0x000DAB4A:
+                off = addr - 0x000DA94A
+                bus._push_uds_reply(b"\x63" + bytes(timer_fn_img[off : off + sz]))
+                return
+            if addr == 0x00162B30 and sz == 16:
+                bus._push_uds_reply(b"\x63" + timer_tbl_16)
+                return
+            if addr == 0x001B87C0 and sz == 0x18:
+                n_tbl = len(EEL_83A_IDS)
+                desc = struct.pack("<HHIIHHHHHH", 32, 8, 0x001B87D8, 0xFEDF6134, n_tbl, 0, 0x0078, 0x03E0, 0, 0x0380)
+                bus._push_uds_reply(b"\x63" + desc)
+                return
+        orig_handle(req)
+
+    bus._handle_uds = _resetting_handle  # type: ignore[method-assign]
+    link = FpkeCanLink(port="fake", bus=bus)
+
+    def _reauth() -> bool:
+        nonlocal reauth_calls
+        reauth_calls += 1
+        bus.vendor_level = 7
+        bus.diag_session = 0x60
+        return True
+
+    meta = _probe_live_cflash_fee_events(link, reauth_fn=_reauth)
+    assert reauth_calls >= 2
+    assert meta["ev_fee_timeout"] == 0x0C40
+    assert meta["ev_fee_main"] == 0x0ACB
+    assert meta["eel_ram_base"] == 0xFEDF6134 + 2 * len(EEL_83A_IDS)
+
+    # 2. `fpke_try_fd11_recovery` must NOT run `_scan_live_saved_return` (0xFEDC2A00.. reads) while `0x3D` returns 7F 3D 33
+    bus2 = FakeFpkeBus(sw_profile="1691")
+    stack_reads: list[int] = []
+    orig_h2 = bus2._handle_uds
+
+    def _locked_3d_handle(req: bytes) -> None:
+        if len(req) >= 4 and req[:3] == b"\x2e\xfd\x11":
+            sub = req[3]
+            if sub == 0x03:
+                bus2._last_ch = b"\x6e\xfd\x11" + bytes.fromhex("0102030405060708") + (b"\xff" * 15)
+                bus2._push_uds_reply(bus2._last_ch)
+                return
+            if sub == 0x04:
+                if req[4:] == build_fd11_proof(bus2._last_ch, b"\xff" * 16):
+                    bus2.vendor_level = 7
+                    bus2._push_uds_reply(b"\x6e\xfd\x11")
+                else:
+                    bus2._push_uds_reply(b"\x7f\x2e\x35")
+                return
+            if sub == 0x01:
+                bus2._push_uds_reply(bytes([0x6E, 0xFD, 0x11, bus2.vendor_level]))
+                return
+        if req[:1] == b"\x23" and len(req) >= 10:
+            addr = int.from_bytes(req[2:6], "big")
+            if 0xFEDC0000 <= addr <= 0xFEDCFFFF:
+                stack_reads.append(addr)
+        if req[:1] == b"\x3d":
+            bus2._push_uds_reply(b"\x7f\x3d\x33")
+            return
+        orig_h2(req)
+
+    bus2._handle_uds = _locked_3d_handle  # type: ignore[method-assign]
+    link2 = FpkeCanLink(port="fake", bus=bus2)
+    link2.sw_profile = "1691"
+    link2._ec_arm_silent = True
+    res = fpke_try_fd11_recovery(
+        link2,
+        fd11_bundle={"allow_eel_unlock": False},
+        needs_write=True,
+    )
+    assert res is None
+    assert stack_reads == []
+    assert len(backup_df) == 65536
+
+
 
 
