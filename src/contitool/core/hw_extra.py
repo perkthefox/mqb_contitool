@@ -647,6 +647,46 @@ def _walk_standalone_tlv_records(raw: bytes) -> list[EepromNvmRecord]:
     return records
 
 
+_FILTER_LEN, _FILTER_HISTORY_LEN, _FILTER_SLOT = 18, 55, 11
+_FILTER_HISTORY_EMPTY = b"\x00\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00" * 5  # as in a gateway never activated
+
+
+def _is_filter_history(pay: bytes) -> bool:
+    """Five slots `<km u32> <YY MM DD hh mm ss> <reason>` with a possible date and time."""
+    slots = [pay[i : i + _FILTER_SLOT] for i in range(0, _FILTER_HISTORY_LEN, _FILTER_SLOT)]
+    return all(1 <= s[5] <= 12 and 1 <= s[6] <= 31 and s[7] < 24 and s[8] < 60 and s[9] < 60 for s in slots)
+
+
+def clear_diag_filter_records(raw: bytes) -> bytes:
+    """An EEPROM image with the diagnostic filter "never activated" and its history empty; every other byte is kept.
+
+    The filter record (18 bytes: state, filter on, function active, -, production km, reason, km left, odometer,
+    service km, 3 unknown) is directly followed by its history (55 bytes). Their address differs between software
+    versions, so they are found by their headers, CRC-16 and contents. Anything but exactly one such pair is refused.
+    The two distance limits stay as they are; the rest is zero, as in a gateway that never had its filter activated."""
+    if len(raw) != EEPROM_SIZE:
+        raise ValueError(tr("core.hw_extra.expected_8_192_byte_8_kb_m95640", raw_count=len(raw)))
+    recs = [r for r in _walk_standalone_tlv_records(raw) if r.nvm_id is None and r.crc_ok]
+    pairs = [
+        (a, b)
+        for a, b in zip(recs, recs[1:])
+        if (a.length, b.length) == (_FILTER_LEN, _FILTER_HISTORY_LEN)
+        and b.offset == a.offset + 6 + _FILTER_LEN
+        and a.payload[0] <= 5 and a.payload[1] <= 1 and a.payload[2] <= 1
+        and _is_filter_history(b.payload)
+    ]
+    if len(pairs) != 1:
+        raise ValueError(tr("core.hw_extra.diag_filter_records_not_found"))
+    flt, hist = pairs[0]
+    new = bytearray(_FILTER_LEN)
+    new[4], new[14] = flt.payload[4], flt.payload[14]
+    out = bytearray(raw)
+    for rec, pay in ((flt, bytes(new)), (hist, _FILTER_HISTORY_EMPTY)):
+        out[rec.offset + 4 : rec.offset + 6] = crc16_ccitt_false(pay).to_bytes(2, "little")
+        out[rec.offset + 6 : rec.offset + 6 + rec.length] = pay
+    return bytes(out)
+
+
 def is_plausible_eeprom_bytes(raw: bytes, *, filename: str = "") -> bool:
     """True when an 8 KB file looks like a Continental J533 ST M95640 dump (or an erased 8 KB EEPROM named accordingly)."""
     if len(raw) != EEPROM_SIZE:

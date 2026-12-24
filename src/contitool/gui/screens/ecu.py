@@ -36,6 +36,7 @@ from contitool.can import (
     can_sync_zdc_coding,
     can_write_cflash,
     can_write_dflash,
+    can_clear_diag_filter,
     can_write_eeprom,
     can_write_uflash,
 )
@@ -1042,6 +1043,7 @@ class EcuScreen(UnitScreen):
             read,
             tr("ui.ecu.diagnostic_filter_description"),
             self._btn("filter_read", tr("ui.ecu.read_diagnostic_filter"), self._read_diag_filter, "PrimaryBtn"),
+            self._btn("filter_clear", tr("ui.ecu.filter_clear"), self._clear_diag_filter, "DangerBtn"),
         )
         if self._filter is None:
             return
@@ -2178,6 +2180,32 @@ class EcuScreen(UnitScreen):
         self.runner.run_task(
             tr("ui.ecu.reading_diagnostic_filter"),
             lambda rep: can_read_diag_filter(port, interface=iface, reporter=rep),
+            on_success=self._here(done),
+        )
+
+    def _clear_diag_filter(self) -> None:
+        if not ensure_ready(self.conn, self):
+            return
+        if QMessageBox.question(
+            self,
+            tr("ui.ecu.filter_clear"),
+            tr("ui.ecu.filter_clear_confirm"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        port, iface = self.conn.port, self.conn.interface
+        sdir = self._session("clear_diag_filter")
+
+        def done(_res: dict[str, Any]) -> None:
+            self._filter = None  # what was read before no longer applies
+            self._key = "filter"
+            self.refresh()
+            self.note.emit(tr("ui.ecu.filter_cleared", folder=sdir / "backup"))
+
+        self.runner.run_task(
+            tr("ui.ecu.filter_clearing"),
+            lambda rep: can_clear_diag_filter(port, interface=iface, session_dir=sdir, reporter=rep),
             on_success=self._here(done),
         )
 
