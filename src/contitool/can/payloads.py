@@ -14,6 +14,7 @@ from contitool.can.hw_applets import (
     EEPROM_M95640_READER_STUB,
     EXPECTED_CFLASH_FACI_STUB_SHA256,
     EXPECTED_EEPROM_READER_STUB_SHA256,
+    EXPECTED_EEPROM_WRITER_SHA256,
     EXPECTED_OPBT_READER_STUB_SHA256,
     EXPECTED_UFLASH_FACI_STUB_SHA256,
     OPBT_READER_STUB,
@@ -21,6 +22,7 @@ from contitool.can.hw_applets import (
     UFLASH_STUB_PAGES_IMM_OFFSET,
     build_cflash_faci_stub,
     build_m95640_reader_payload,
+    build_m95640_writer_payload,
     build_opbt_reader_payload,
     build_uflash_faci_stub,
 )
@@ -536,6 +538,8 @@ def verify_payload_self_tests() -> None:
         raise RuntimeError("Embedded OPBT_READER_STUB SHA-256 self-test failed")
     if hashlib.sha256(EEPROM_M95640_READER_STUB).hexdigest() != EXPECTED_EEPROM_READER_STUB_SHA256:
         raise RuntimeError("Embedded EEPROM_M95640_READER_STUB SHA-256 self-test failed")
+    if hashlib.sha256(build_m95640_writer_payload([(0, bytes(32))])).hexdigest() != EXPECTED_EEPROM_WRITER_SHA256:
+        raise RuntimeError("M95640 writer SHA-256 self-test failed")
     sa2_vectors = {
         0x00000001: 0x7DAD27A0,
         0x12345678: 0x7CA16271,
