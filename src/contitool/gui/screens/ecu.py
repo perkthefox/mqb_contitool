@@ -72,6 +72,7 @@ from contitool.core import (
     populated_zdc_blocks,
     parse_bem_block,
     parse_mke_block,
+    parse_range_block,
     parse_odis_zdc_file,
     parse_ssa_block,
     parse_zdc_passport,
@@ -89,6 +90,7 @@ from contitool.gui.dialogs.zdc import (
     BemEditorDialog,
     FpaEditorDialog,
     MkeEditorDialog,
+    RangeEditorDialog,
     SsaEditorDialog,
     ZdcPassportBlocksDialog,
 )
@@ -875,6 +877,14 @@ class EcuScreen(UnitScreen):
             else:
                 ssa_st = State(tr("ui.ecu.not_set_2"), "muted", key="off")
 
+            rng = parse_range_block(raw_df)
+            if not rng.supported:
+                rng_st = State(tr("ui.ecu.not_set"), "muted", key="off")
+            elif rng.warn_enabled:
+                rng_st = State(tr("ui.ecu.range_warning_from_km", km=rng.warn_on_km), "ok", key="on")
+            else:
+                rng_st = State(tr("ui.ecu.range_warning_off"), "ok", key="on")
+
             bem = parse_bem_block(raw_df)
             bem_pop = sum(1 for s in bem.slots if not s.empty)
             bem_st = (
@@ -888,7 +898,7 @@ class EcuScreen(UnitScreen):
                 else State(tr("ui.ecu.not_set_3"), "muted", key="off")
             )
         else:
-            fpa_st = mke_st = ssa_st = bem_st = pp_st = status.parameterization(self.ws)
+            fpa_st = mke_st = ssa_st = rng_st = bem_st = pp_st = status.parameterization(self.ws)
             fpa_desc = tr("ui.ecu.load_dataflash_dump_configure_driving_profiles")
 
         settings = QFrame()
@@ -905,6 +915,9 @@ class EcuScreen(UnitScreen):
             ("zdc_ssa", "refresh", tr("common.start_stop_messages"),
              tr("ui.ecu.choose_which_engine_stop_restart_messages_appear"),
              ssa_st, self._open_ssa_editor),
+            ("zdc_range", "route", tr("common.electric_range"),
+             tr("ui.ecu.range_warning_and_calculation"),
+             rng_st, self._open_range_editor),
             ("zdc_bem", "plug", tr("common.alternator_charging_bem"),
              tr("ui.ecu.select_14_v_bosch_valeo_denso_alternator"),
              bem_st, self._open_bem_editor),
@@ -1686,6 +1699,19 @@ class EcuScreen(UnitScreen):
             new_df = dlg.result_dflash()
             self._edit(
                 tr("ui.ecu.saving_start_stop_hmi_parameters_zdc_2"),
+                "dflash",
+                lambda _r, _rep: new_df,
+            )
+
+    def _open_range_editor(self) -> None:
+        src = self.ws.path("dflash")
+        if src is None:
+            return
+        dlg = RangeEditorDialog(src.read_bytes(), self)
+        if run_dialog(dlg):
+            new_df = dlg.result_dflash()
+            self._edit(
+                tr("ui.ecu.saving_range_parameters_zdc_3"),
                 "dflash",
                 lambda _r, _rep: new_df,
             )

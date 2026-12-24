@@ -1,5 +1,10 @@
 # Changelog / История изменений
 
+## Unreleased
+
+- 🇷🇺 **19 J533 — редактор прогноза запаса хода для электромобилей (ZDC #3, датасет `5J00`):** порог предупреждения о малом запасе хода, масса, сглаживание, ограничения мощности и источник данных маршрута.
+- 🇬🇧 **19 J533 — range prediction editor for electric cars (ZDC #3, dataset `5J00`):** low-range warning limits, vehicle mass, smoothing, power limits and route data source.
+
 ## 2.3.0-rc57 — 2026-12-24
 
 > [!IMPORTANT]
