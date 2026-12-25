@@ -886,3 +886,298 @@ def test_issue435_dialog_poll_clears_stale_link_learn_mode_and_extract_s01_skips
     finally:
         dlg.close()
 
+
+# ────────────────────────────── #455: gs_usb MRR fast-stream pacing & echo filtering ──────────────────────────────
+
+
+def test_issue_455_gs_usb_suppresses_tx_echoes_and_mrr_uses_acked_sram_staging_plus_paced_stream(
+    tmp_path: Any,
+) -> None:
+    """#455: CANable Pro / candleLight (gs_usb) must not leak is_rx=False TX echoes through recv(), must stage
+    SRAM flash drivers via ACKed XCP DOWNLOAD + BUILD_CHECKSUM (avoiding flash_sector_drv / restore_drv_low DTO ff03),
+    and must pace 8-frame 0x1BFEBA00 sector-stream batches without issuing blocking 1 ms recv(0.0) polls."""
+    import time
+    from contitool.can.mrr import MRR_FAST_CAN_ID, MRR_XCP_RX_ID, MRR_XCP_TX_ID, MrrCanLink, can_mrr_deactivate_cp
+    from test_mrr import FakeMrrBus
+
+    # 1. _tune_gs_usb_bus swallows is_rx=False echoes on recv() and tracks stashed RX frames accurately
+    class EchoGsUsbBus:
+        def __init__(self) -> None:
+            self.gs_usb = object()
+            self.usb_in: deque[can.Message] = deque()
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            _ = timeout
+            self.usb_in.append(
+                can.Message(
+                    arbitration_id=msg.arbitration_id,
+                    is_extended_id=msg.is_extended_id,
+                    data=bytes(msg.data),
+                    is_rx=False,
+                )
+            )
+
+        def _recv_internal(self, timeout: float | None = None) -> tuple[can.Message | None, bool]:
+            _ = timeout
+            if not self.usb_in:
+                return None, False
+            return self.usb_in.popleft(), False
+
+        def recv(self, timeout: float | None = None) -> can.Message | None:
+            msg, _ = self._recv_internal(timeout)
+            return msg
+
+    ebus = EchoGsUsbBus()
+    _tune_gs_usb_bus(ebus)
+    assert ebus._gs_usb_has_stashed_rx() is False
+    ebus.send(can.Message(arbitration_id=MRR_XCP_TX_ID, is_extended_id=True, data=b"\xf4\x04\x00\x00\x40\x06\x00\x00"))
+    ebus.usb_in.append(
+        can.Message(arbitration_id=MRR_XCP_RX_ID, is_extended_id=True, data=b"\xff\x11\x22\x33\x44", is_rx=True)
+    )
+    got = ebus.recv(timeout=0.05)
+    assert got is not None and got.is_rx is True and got.arbitration_id == MRR_XCP_RX_ID
+    assert ebus.recv(timeout=0.0) is None
+
+    # 2. Full SW 0771 CP deactivation on interface="gs_usb" uses ACKed SRAM staging (zero fast_write_ram_driver FC 00)
+    class GsUsbMrrGuardBus(FakeMrrBus):
+        def __init__(self) -> None:
+            super().__init__(sw_profile="0771", xcp_gate_open=True, cp_counter=0)
+            self.gs_usb = object()
+            self.fast_write_synch_calls = 0
+
+        def _emulate_synch_dispatch(self) -> None:
+            synch_slot = int(self.profile["xcp_synch_slot"])
+            fn = int.from_bytes(self._read_mem(synch_slot, 4), "big")
+            if fn == int(self.profile["driver_address"]):
+                self.fast_write_synch_calls += 1
+            super()._emulate_synch_dispatch()
+
+    bus_0771 = GsUsbMrrGuardBus()
+    _tune_gs_usb_bus(bus_0771)
+    res = can_mrr_deactivate_cp(
+        "0",
+        interface="gs_usb",
+        bus=bus_0771,
+        session_dir=tmp_path / "mrr_0771_gs_usb",
+    )
+    assert res["cp_patch_state"] == "cp_disabled"
+    assert bus_0771.fast_write_synch_calls == 0
+
+    # 3. Live-like non-fake GsUsbBus paces 8-frame _stream_on_ready bursts (>= 1 ms gap) & skips blocking recv(0.0)
+    class LiveLikeGsUsbStreamBus:
+        __module__ = "can.interfaces.gs_usb"
+
+        def __init__(self) -> None:
+            self.gs_usb = object()
+            self.usb_in: deque[can.Message] = deque()
+            self.zero_timeout_polls = 0
+            self.tx_times: list[float] = []
+            self.stream_rx_count = 0
+
+        def send(self, msg: can.Message, timeout: float | None = None) -> None:
+            _ = timeout
+            self.usb_in.append(
+                can.Message(
+                    arbitration_id=msg.arbitration_id,
+                    is_extended_id=msg.is_extended_id,
+                    data=bytes(msg.data),
+                    is_rx=False,
+                )
+            )
+            data = bytes(msg.data)
+            if msg.arbitration_id == MRR_XCP_TX_ID and data[:2] == b"\xfc\x00":
+                self.zero_timeout_polls = 0
+                ready = (0x00180000).to_bytes(4, "big") + (128).to_bytes(4, "big")
+                self.usb_in.append(can.Message(arbitration_id=MRR_FAST_CAN_ID, is_extended_id=False, data=ready, is_rx=True))
+                return
+            if msg.arbitration_id == MRR_XCP_TX_ID:
+                now = time.monotonic()
+                if self.tx_times and (self.stream_rx_count % 8) != 0 and (now - self.tx_times[-1]) < 0.0005:
+                    # Simulate candleLight / FlexCAN MB[30] dropping unpaced <0.5 ms back-to-back burst frames (#455)
+                    return
+                self.tx_times.append(now)
+                self.stream_rx_count += 1
+                if self.stream_rx_count == 8:
+                    ready2 = (0x00180040).to_bytes(4, "big") + (64).to_bytes(4, "big")
+                    self.usb_in.append(
+                        can.Message(arbitration_id=MRR_FAST_CAN_ID, is_extended_id=False, data=ready2, is_rx=True)
+                    )
+                elif self.stream_rx_count == 16:
+                    self.usb_in.append(
+                        can.Message(arbitration_id=MRR_XCP_RX_ID, is_extended_id=True, data=b"\xff\x00" + bytes(6), is_rx=True)
+                    )
+
+        def _recv_internal(self, timeout: float | None = None) -> tuple[can.Message | None, bool]:
+            if timeout == 0.0 and not self.usb_in:
+                self.zero_timeout_polls += 1
+            if not self.usb_in:
+                return None, False
+            return self.usb_in.popleft(), False
+
+        def recv(self, timeout: float | None = None) -> can.Message | None:
+            msg, _ = self._recv_internal(timeout)
+            return msg
+
+        def shutdown(self) -> None:
+            pass
+
+    live_gs = LiveLikeGsUsbStreamBus()
+    _tune_gs_usb_bus(live_gs)
+    with MrrCanLink("0", interface="gs_usb", bus=live_gs, sw_profile="0771") as gs_link:
+        dto, batches, _elapsed = gs_link._stream_on_ready(
+            bytes(range(128)),
+            0x00180000,
+            count_in_bytes=True,
+            first_ready_timeout=2.0,
+            batch_timeout=2.0,
+            label="flash_0x180000",
+        )
+    assert dto[:2] == b"\xff\x00"
+    assert batches == 2
+    assert len(live_gs.tx_times) == 16
+    assert live_gs.zero_timeout_polls == 0
+
+
+# ────────────────────────────── 3VD920790A SW 5210 FPK_E routing & Level-8 profile fallback ──────────────────────────────
+
+
+def test_fpke_non_audi_5xxx_routes_to_4197_and_iterates_all_level8_templates_including_dpdu_bridge(
+    monkeypatch: Any,
+    tmp_path: Any,
+) -> None:
+    """SAIC-Škoda 3VD920790A SW 5210 (EV_DashBoardVDDMQBA0) routes to CanTp-ch9 profile 4197 first instead of Audi 5400,
+    and unverified SW versions automatically iterate all 9 distinct Level-8 .bss stream templates both on direct CAN
+    and over J533 gateway_burst (dpdu)."""
+    from contitool.can import dpdu, fpke as fpke_can
+    from contitool.i18n import set_lang
+    from contitool.progress import OperationReporter
+    from test_fpke import FakeFpkeBus
+
+    # 1. Profile routing: non-Audi 10.25" FPK_E 5xxx -> 4197; Audi 5xxx & *920320* -> 5400 / 5320
+    assert fpke_can.fpke_detect_sw_profile(f189="5210", f187="3VD920790A") == "4197"
+    assert fpke_can.fpke_detect_sw_profile(f189="5180", f187="3V0920790D") == "4197"
+    assert fpke_can.fpke_detect_sw_profile(f189="5210", f187="6F0920790A") == "4197"
+    assert fpke_can.fpke_detect_sw_profile(f189="5400", f187="83A920700D") == "5400"
+    assert fpke_can.fpke_detect_sw_profile(f189="5310", f187="83A920700D") == "5400"
+    assert fpke_can.fpke_detect_sw_profile(f189="5320", f187="83A920700D") == "5320"
+    assert fpke_can.fpke_detect_sw_profile(f189="5176", f187="3G0920320B") == "5400"
+
+    def _setup_mock_dpdu_gateway(target_bus: FakeFpkeBus) -> dict[str, Any]:
+        monkeypatch.setattr(dpdu, "open_session", lambda *a, **k: target_bus)
+        monkeypatch.setattr(dpdu, "release_session", lambda *a, **k: None)
+        state: dict[str, Any] = {"enters": 0, "exits": 0, "tables": [], "fired": 0}
+
+        class ReloadableGatewayBridge:
+            def __init__(self, *a: Any, burst_frames: Any = None, **kw: Any) -> None:
+                _ = (a, kw)
+                self.bus = target_bus
+                self._table = burst_frames
+                state["tables"].append(burst_frames)
+
+            def __enter__(self) -> ReloadableGatewayBridge:
+                state["enters"] += 1
+                return self
+
+            def __exit__(self, *a: Any) -> None:
+                _ = a
+                state["exits"] += 1
+
+            def fire_burst(self, frames: Any) -> None:
+                assert frames == self._table
+                state["fired"] += 1
+                for can_id, data in frames:
+                    target_bus.send(can.Message(arbitration_id=can_id, data=data, is_extended_id=True))
+
+        monkeypatch.setattr("contitool.can.bridge.j533_can_bridge", lambda *a, **kw: ReloadableGatewayBridge(*a, **kw))
+        return state
+
+    # 2. 3VD920790A SW 5210 matching 4197 .bss layout (with novel stack saved_return) succeeds on first J533 burst
+    set_lang("ru")
+    fake_3vd_4197 = FakeFpkeBus(sw_profile="4197")
+    fake_3vd_4197.ident_map[0xF187] = b"3VD920790A "
+    fake_3vd_4197.ident_map[0xF191] = b"3VD920790A "
+    fake_3vd_4197.ident_map[0xF189] = b"5210"
+    fake_3vd_4197.ident_map[0xF19E] = b"EV_DashBoardVDDMQBA0"
+    fake_3vd_4197.ram[int(fake_3vd_4197.prof["saved_return"])] = b"\xde\xad\x09\x00"
+    st_first = _setup_mock_dpdu_gateway(fake_3vd_4197)
+
+    res_first = fpke_can.can_fpke_full_read(
+        "VAS6154",
+        interface="dpdu",
+        session_dir=tmp_path / "3vd_4197_dpdu",
+        wake_seconds=0.0,
+        via_gateway=True,
+        gateway_bridge=True,
+        gateway_channel=0,
+    )
+    assert res_first["gateway_bridged"] is True
+    assert res_first["officially_supported"] is False
+    assert st_first["enters"] == 1 and st_first["exits"] == 1 and st_first["fired"] == 1
+    assert st_first["tables"][0] == fpke_can.fpke_level8_frames("4197")
+    assert (tmp_path / "3vd_4197_dpdu" / "Dflash.bin").read_bytes() == bytes(fake_3vd_4197.dflash)
+
+    # 3. Unverified 3VD920790A SW 5210 whose .bss matches another template ("83a") rotates J533 bridge bursts & succeeds
+    fake_3vd_alt = FakeFpkeBus(sw_profile="83a")
+    fake_3vd_alt.ident_map[0xF187] = b"3VD920790A "
+    fake_3vd_alt.ident_map[0xF191] = b"3VD920790A "
+    fake_3vd_alt.ident_map[0xF189] = b"5210"
+    fake_3vd_alt.ident_map[0xF19E] = b"EV_DashBoardVDDMQBA0"
+    fake_3vd_alt.ram[int(fake_3vd_alt.prof["saved_return"])] = b"\xbe\xef\x09\x00"
+    st_rot = _setup_mock_dpdu_gateway(fake_3vd_alt)
+    info_logs: list[str] = []
+
+    class InfoRecorder(OperationReporter):
+        def info(self, message: str) -> None:
+            info_logs.append(message)
+
+    res_rot = fpke_can.can_fpke_full_read(
+        "VAS6154",
+        interface="dpdu",
+        session_dir=tmp_path / "3vd_rot_dpdu",
+        wake_seconds=0.0,
+        via_gateway=True,
+        gateway_bridge=True,
+        gateway_channel=0,
+        reporter=InfoRecorder(),
+    )
+    assert res_rot["gateway_bridged"] is True
+    # Order for 5xxx non-Audi: 4197 -> 5400 -> 4320 -> 83a (4 bridge enters, all 4 cleanly exited)
+    assert st_rot["enters"] == 4 and st_rot["exits"] == 4 and st_rot["fired"] == 4
+    assert st_rot["tables"] == [
+        fpke_can.fpke_level8_frames("4197"),
+        fpke_can.fpke_level8_frames("5400"),
+        fpke_can.fpke_level8_frames("4320"),
+        fpke_can.fpke_level8_frames("83a"),
+    ]
+    assert any("5210" in m and "83A" in m for m in info_logs)
+    assert (tmp_path / "3vd_rot_dpdu" / "Dflash.bin").read_bytes() == bytes(fake_3vd_alt.dflash)
+
+    # 4. When no existing template unlocks UDS 0x23, all 9 distinct templates are tried once (no duplicate SHAs)
+    class LockedUnverifiedBus(FakeFpkeBus):
+        def _handle_uds(self, req: bytes) -> None:
+            if req[0] == 0x23:
+                self._push_uds_reply(b"\x7f\x23\x33")
+                return
+            super()._handle_uds(req)
+
+    set_lang("en")
+    locked_bus = LockedUnverifiedBus(sw_profile="4197")
+    locked_bus.ident_map[0xF187] = b"3VD920790A "
+    locked_bus.ident_map[0xF189] = b"5999"
+    with pytest.raises(RuntimeError) as exc_info:
+        fpke_can.can_fpke_full_read(
+            "fake",
+            interface="slcan",
+            bus=locked_bus,
+            session_dir=tmp_path / "3vd_locked",
+            frame_delay=0.0,
+            wake_seconds=0.0,
+        )
+    msg_err = str(exc_info.value)
+    assert "3VD920790A" in msg_err and "5999" in msg_err
+    assert locked_bus.ec_Count == 9 * 4  # 9 distinct templates x (3 EC arm + 1 disarm 0x06 frame)
+    for expected_tpl in ("4197", "4320", "5400", "83A", "1703", "1701", "1651", "0640", "0510"):
+        assert expected_tpl in msg_err
+
+
+

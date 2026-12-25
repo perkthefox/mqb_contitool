@@ -1068,7 +1068,12 @@ def fpke_try_detect_sw_profile(
         return "4320"
     if sw.startswith("5320"):
         return "5320"
-    if sw.startswith("5400") or sw.startswith(("50", "51", "52", "53", "54", "55", "5")):
+    if sw.startswith("5400"):
+        return "5400"
+    if sw.startswith(("50", "51", "52", "53", "54", "55", "5")):
+        is_fpk_320 = len(pn) >= 9 and pn[3:9] == "920320"
+        if _is_non_audi_fpke_pn(pn) and not is_fpk_320:
+            return "4197"
         return "5400"
     if sw.startswith("6"):
         return "83a"
@@ -2832,7 +2837,7 @@ def _managed_fpke_session(
             tr("can.fpke.keyless_level_8_access_fpk_e_instrument")
         )
 
-    from contitool.can.bridge import j533_can_bridge
+    import contitool.can.bridge as _bridge_mod
 
     fpke_rx_filter = (
         (FPKE_UDS_RX_ID, False),
@@ -2845,16 +2850,19 @@ def _managed_fpke_session(
         if (burst_profile and norm_sw is None)
         else burst_profile
     )
-    with j533_can_bridge(
-        port,
-        interface=interface,
-        target_channel=gateway_channel,
-        log_path=None,
-        bus=bus,
-        burst_frames=fpke_level8_frames(burst_tpl_profile) if burst_tpl_profile else None,
-        target_rx_filter=fpke_rx_filter,
-        reporter=reporter,
-    ) as bridge:
+    with contextlib.ExitStack() as bridge_stack:
+        bridge = bridge_stack.enter_context(
+            _bridge_mod.j533_can_bridge(
+                port,
+                interface=interface,
+                target_channel=gateway_channel,
+                log_path=None,
+                bus=bus,
+                burst_frames=fpke_level8_frames(burst_tpl_profile) if burst_tpl_profile else None,
+                target_rx_filter=fpke_rx_filter,
+                reporter=reporter,
+            )
+        )
         with FpkeCanLink(
             port,
             interface=interface,
@@ -2868,6 +2876,45 @@ def _managed_fpke_session(
             if burst_profile:
                 br_link.gateway_burst = bridge.fire_burst
                 br_link.gateway_burst_profile = burst_profile
+                br_link._gateway_burst_tpl_profile = burst_tpl_profile  # type: ignore[attr-defined]
+
+                def _reload_gateway_burst(cand_name: str) -> None:
+                    br_link.stop_drive_simulation()
+                    br_link.stop_keepalive()
+                    if getattr(br_link, "_attached_bus_trace", False) and getattr(br_link, "bus", None) is not None:
+                        _session_log.detach_bus_trace(br_link.bus)
+                        br_link._attached_bus_trace = False
+                    br_link.gateway_burst = None
+                    bridge_stack.close()
+                    new_bridge = bridge_stack.enter_context(
+                        _bridge_mod.j533_can_bridge(
+                            port,
+                            interface=interface,
+                            target_channel=gateway_channel,
+                            log_path=None,
+                            bus=bus,
+                            burst_frames=fpke_level8_frames(cand_name),
+                            target_rx_filter=fpke_rx_filter,
+                            reporter=reporter,
+                        )
+                    )
+                    br_link.bus = new_bridge.bus
+                    if (
+                        _session_log.active_session() is not None
+                        and not getattr(br_link.bus, "_contitool_native_trace", False)
+                        and not getattr(br_link.bus, "_contitool_session_traced", False)
+                    ):
+                        _session_log.attach_bus_trace(
+                            br_link.bus,
+                            f"{interface or 'bus'}:{port or 'injected'}",
+                            emit_open=False,
+                        )
+                        br_link._attached_bus_trace = bool(getattr(br_link.bus, "_contitool_session_traced", False))
+                    br_link.gateway_burst = new_bridge.fire_burst
+                    br_link.gateway_burst_profile = cand_name
+                    br_link._gateway_burst_tpl_profile = cand_name  # type: ignore[attr-defined]
+
+                br_link._reload_gateway_burst = _reload_gateway_burst  # type: ignore[attr-defined]
             yield br_link, True
 
 
@@ -3604,11 +3651,12 @@ def fpke_establish_level8(
     else:
         attempt_delays = (frame_delay,)
 
-    primary_tpl_prof = (
-        _fpke_stream_template_profile(prof_name, getattr(link, "_last_ident_pn", ""))
-        if (link.gateway_burst is None and getattr(link, "_explicit_sw_profile", None) is None)
-        else prof_name
-    )
+    if link.gateway_burst is not None:
+        primary_tpl_prof = str(getattr(link, "_gateway_burst_tpl_profile", None) or prof_name)
+    elif getattr(link, "_explicit_sw_profile", None) is None:
+        primary_tpl_prof = _fpke_stream_template_profile(prof_name, getattr(link, "_last_ident_pn", ""))
+    else:
+        primary_tpl_prof = prof_name
     attempt_specs: list[tuple[str, float]] = [(primary_tpl_prof, d) for d in attempt_delays]
     if (
         prof_name in ("4192", "4320", "4193", "4197")
@@ -3627,6 +3675,8 @@ def fpke_establish_level8(
 
     cflash_control = b""
     stream_elapsed = 0.0
+    tried_template_shas: set[str] = set()
+    tried_template_profiles: list[str] = []
     for stream_attempt, (attempt_prof_name, eff_delay) in enumerate(attempt_specs):
         if attempt_prof_name != prof_name:
             link.sw_profile = attempt_prof_name
@@ -3875,6 +3925,10 @@ def fpke_establish_level8(
             )
         )
 
+        tpl_sha = str(prof["template_sha256"])
+        if tpl_sha not in tried_template_shas:
+            tried_template_shas.add(tpl_sha)
+            tried_template_profiles.append(prof_name)
         link.stop_keepalive()
         try:
             t_start = time.monotonic()
@@ -3959,6 +4013,8 @@ def fpke_establish_level8(
                     )
                 )
                 post_exc._level8_stream_attempted = True  # type: ignore[attr-defined]
+                post_exc._tried_template_shas = set(tried_template_shas)  # type: ignore[attr-defined]
+                post_exc._tried_template_profiles = list(tried_template_profiles)  # type: ignore[attr-defined]
                 raise post_exc from exc
             if post_err_raw is not None:
                 code_hex = post_err_raw[:2].hex(" ").upper()
@@ -3971,6 +4027,8 @@ def fpke_establish_level8(
                     )
                 )
                 post_exc._level8_stream_attempted = True  # type: ignore[attr-defined]
+                post_exc._tried_template_shas = set(tried_template_shas)  # type: ignore[attr-defined]
+                post_exc._tried_template_profiles = list(tried_template_profiles)  # type: ignore[attr-defined]
                 raise post_exc from exc
             if is_nrc33:
                 post_exc = RuntimeError(
@@ -3981,8 +4039,12 @@ def fpke_establish_level8(
                     )
                 )
                 post_exc._level8_stream_attempted = True  # type: ignore[attr-defined]
+                post_exc._tried_template_shas = set(tried_template_shas)  # type: ignore[attr-defined]
+                post_exc._tried_template_profiles = list(tried_template_profiles)  # type: ignore[attr-defined]
                 raise post_exc from exc
             exc._level8_stream_attempted = True  # type: ignore[attr-defined]
+            exc._tried_template_shas = set(tried_template_shas)  # type: ignore[attr-defined]
+            exc._tried_template_profiles = list(tried_template_profiles)  # type: ignore[attr-defined]
             raise
     prof = _resolve_link_profile(link)
     reporter.can_log(
@@ -5727,12 +5789,15 @@ def _probe_live_cflash_fee_events(
 
 
 def _fallback_profile_candidate_order(link: FpkeCanLink) -> list[str]:
-    """Order unique profile candidates sensibly by brand when live `F189` is missing/unrecognized."""
+    """Order unique profile candidates sensibly by brand and SW generation when live `F189` is missing or unverified."""
     pn = _clean_fpke_did_token(getattr(link, "_last_ident_pn", ""))
+    live_sw = _clean_fpke_did_token(getattr(link, "_last_ident_sw", ""))
     if _is_audi_fpke_pn(pn):
-        preferred = ("83a", "5400", "4320", "1701", "1703", "4193", "1651", "0640", "0510")
+        preferred: tuple[str, ...] = ("83a", "5400", "4320", "1701", "1703", "4197", "1651", "0640", "0510")
+    elif live_sw.startswith(("4", "5", "6")):
+        preferred = ("4197", "5400", "4320", "83a", "1703", "1701", "1651", "0640", "0510")
     else:
-        preferred = ("1703", "4193", "4320", "1701", "1651", "0640", "0510", "5400", "83a")
+        preferred = ("1703", "4197", "4320", "1701", "1651", "0640", "0510", "5400", "83a")
     out = [p for p in preferred if p in FPKE_PROFILES]
     for p in FPKE_PROFILES:
         if p not in out:
@@ -5751,70 +5816,133 @@ def _ensure_session_with_profile_fallback(
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
     """Establish diagnostic memory access, iterating SW profiles after stream rejection and falling back to FD11 recovery when requested."""
-    if (
+    user_explicit_prof = getattr(link, "_explicit_sw_profile", None)
+    proven_stream_prof = getattr(link, "_verified_stream_profile", None)
+    reload_burst = getattr(link, "_reload_gateway_burst", None)
+    if user_explicit_prof is None and proven_stream_prof in FPKE_PROFILES:
+        if (
+            link.gateway_burst is not None
+            and link.gateway_burst_profile != proven_stream_prof
+            and callable(reload_burst)
+        ):
+            reload_burst(str(proven_stream_prof))
+        link.sw_profile = str(proven_stream_prof)
+        link._explicit_sw_profile = str(proven_stream_prof)
+    elif (
         getattr(link, "sw_profile", None) is None
-        and getattr(link, "_explicit_sw_profile", None) is None
+        and user_explicit_prof is None
         and getattr(link, "_fallback_sw_profile", None) is None
         and link.gateway_burst is None
     ):
         link.sw_profile = _fallback_profile_candidate_order(link)[0]
     try:
-        return fpke_ensure_level8(
+        info0 = fpke_ensure_level8(
             link,
             frame_delay=frame_delay,
             wake_seconds=wake_seconds,
             reporter=reporter,
         )
+        if user_explicit_prof is None and proven_stream_prof is not None:
+            link._explicit_sw_profile = None
+        return info0
     except (RuntimeError, TimeoutError, UdsNegativeResponse) as first_err:
+        if user_explicit_prof is None:
+            link._explicit_sw_profile = None
         live_sw = _clean_fpke_did_token(getattr(link, "_last_ident_sw", ""))
         live_pn = _clean_fpke_did_token(getattr(link, "_last_ident_pn", ""))
-        sw_identified = bool(live_sw) and fpke_try_detect_sw_profile(f189=live_sw) is not None
+        sup_now = fpke_support_info(f189=live_sw, f187=live_pn)
+        sw_identified = bool(live_sw) and fpke_try_detect_sw_profile(f189=live_sw, f187=live_pn) is not None
+        sw_verified = sw_identified and bool(sup_now.get("verified", False))
         stream_attempted = bool(getattr(first_err, "_level8_stream_attempted", False))
         last_err: BaseException = first_err
         if (
             isinstance(first_err, RuntimeError)
             and stream_attempted
-            and getattr(link, "_explicit_sw_profile", None) is None
-            and not sw_identified
-            and link.gateway_burst is None
+            and user_explicit_prof is None
+            and not sw_verified
+            and not sup_now.get("non_continental")
+            and not sup_now.get("fpk_basic_entry")
+            and (link.gateway_burst is None or callable(reload_burst))
         ):
+            bus_mod = str(getattr(getattr(getattr(link, "bus", None), "__class__", None), "__module__", "") or "")
+            link_mod = str(getattr(getattr(link, "__class__", None), "__module__", "") or "")
+            is_test_bus = bus_mod.startswith("test") or link_mod.startswith("test")
             cur_tried = str(getattr(link, "sw_profile", "") or _resolve_link_profile(link)["name"])
-            tried: set[str] = {cur_tried}
-            seen_sha: set[str] = set()
+            tried_order: list[str] = list(getattr(first_err, "_tried_template_profiles", ())) or [cur_tried]
+            tried: set[str] = set(tried_order) | {cur_tried}
+            seen_sha: set[str] = set(getattr(first_err, "_tried_template_shas", ()))
             if cur_tried in FPKE_PROFILES:
                 seen_sha.add(str(FPKE_PROFILES[cur_tried]["template_sha256"]))
-            for cand_name in _fallback_profile_candidate_order(link):
-                cand_prof = FPKE_PROFILES[cand_name]
-                reporter.check_cancelled()
-                sha = str(cand_prof["template_sha256"])
-                if cand_name in tried or sha in seen_sha:
-                    continue
-                tried.add(cand_name)
-                seen_sha.add(sha)
-                reporter.info(
-                    tr("can.fpke.missing_f189_identification_trying_sw_profile_cand", cand_name=cand_name)
-                )
-                link._explicit_sw_profile = cand_name
-                link.sw_profile = cand_name
-                retry_wake = max(3.5, wake_seconds) if wake_seconds > 0 else 0.0
-                try:
-                    info = fpke_ensure_level8(
-                        link,
-                        frame_delay=frame_delay,
-                        wake_seconds=retry_wake,
-                        reporter=reporter,
+            try:
+                for cand_name in _fallback_profile_candidate_order(link):
+                    cand_prof = FPKE_PROFILES[cand_name]
+                    reporter.check_cancelled()
+                    sha = str(cand_prof["template_sha256"])
+                    if cand_name in tried or sha in seen_sha:
+                        continue
+                    tried.add(cand_name)
+                    tried_order.append(cand_name)
+                    seen_sha.add(sha)
+                    if live_sw:
+                        reporter.info(
+                            tr(
+                                "can.fpke.unverified_sw_trying_sw_profile_cand",
+                                sw=live_sw,
+                                cand_name=cand_name.upper(),
+                            )
+                        )
+                    else:
+                        reporter.info(
+                            tr("can.fpke.missing_f189_identification_trying_sw_profile_cand", cand_name=cand_name)
+                        )
+                    if link.gateway_burst is not None and callable(reload_burst):
+                        reload_burst(cand_name)
+                    link._explicit_sw_profile = cand_name
+                    link.sw_profile = cand_name
+                    retry_wake = (
+                        (min(2.0, max(1.5, wake_seconds)) if link.gateway_burst is not None else max(3.5, wake_seconds))
+                        if wake_seconds > 0
+                        else 0.0
                     )
-                    link._explicit_sw_profile = None
-                    _refine_link_profile_from_stack(link, force=True)
-                    return info
-                except RuntimeError as exc:
-                    last_err = exc
-                    if not getattr(exc, "_level8_stream_attempted", False):
-                        break
-                    continue
-            link._explicit_sw_profile = None
+                    retry_sleep = 0.0 if (is_test_bus and wake_seconds <= 0) else 1.0
+                    try:
+                        info = fpke_ensure_level8(
+                            link,
+                            frame_delay=frame_delay,
+                            wake_seconds=retry_wake,
+                            post_exploit_sleep=retry_sleep,
+                            reporter=reporter,
+                        )
+                        link._verified_stream_profile = cand_name  # type: ignore[attr-defined]
+                        _refine_link_profile_from_stack(link, force=True)
+                        return info
+                    except RuntimeError as exc:
+                        last_err = exc
+                        if not getattr(exc, "_level8_stream_attempted", False):
+                            break
+                        continue
+            finally:
+                link._explicit_sw_profile = None
+            if (
+                live_sw
+                and len(tried_order) > 1
+                and isinstance(last_err, RuntimeError)
+                and isinstance(last_err.__cause__, UdsNegativeResponse)
+                and last_err.__cause__.sid == 0x23
+                and last_err.__cause__.nrc == 0x33
+            ):
+                pn_lbl = live_pn or "17"
+                unit = tr("common.part_with_version", pn=pn_lbl, sw=live_sw)
+                summary_err = RuntimeError(
+                    tr(
+                        "can.fpke.unverified_sw_level8_refused",
+                        unit=unit,
+                        prof_name=", ".join(p.upper() for p in tried_order),
+                    )
+                )
+                summary_err.__cause__ = last_err.__cause__
+                last_err = summary_err
 
-        sup_now = fpke_support_info(f189=live_sw, f187=live_pn)
         should_try_fd11 = (
             not sup_now.get("non_continental")
             and not sup_now.get("fpk_basic_entry")

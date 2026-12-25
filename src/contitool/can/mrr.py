@@ -315,6 +315,14 @@ class MrrCanLink(J533CanLink):
             or getattr(getattr(self.bus, "__class__", None), "__name__", "") in ("DPduBus", "OpenPduBus")
         )
 
+    def _is_gs_usb_bus(self) -> bool:
+        raw_bus = getattr(self.bus, "_bus", None) or self.bus
+        return (
+            self.interface == "gs_usb"
+            or getattr(raw_bus, "gs_usb", None) is not None
+            or getattr(getattr(raw_bus, "__class__", None), "__name__", "") == "GsUsbBus"
+        )
+
     def _is_fake_bus(self) -> bool:
         mod = getattr(getattr(self.bus, "__class__", None), "__module__", "") or ""
         return mod.startswith("tests") or mod.startswith("test_")
@@ -420,6 +428,12 @@ class MrrCanLink(J533CanLink):
             msg = self.bus.recv(timeout=min(0.05, max(0.002, deadline - time.monotonic())))
             if msg is None:
                 continue
+            if (
+                not getattr(msg, "is_rx", True)
+                or getattr(msg, "is_error_frame", False)
+                or getattr(msg, "is_remote_frame", False)
+            ):
+                continue
             raw = bytes(msg.data)
             self.rx_frames += 1
             self._write_trace("rx", msg.arbitration_id, msg.dlc, raw)
@@ -428,10 +442,15 @@ class MrrCanLink(J533CanLink):
         return None
 
     def _recv_matching_nonblocking(self, identifiers: set[int]) -> Any:
-        slcan_port = getattr(self.bus, "serialPortOrig", None)
-        parsed = getattr(self.bus, "_queue", None)
-        raw_buf = getattr(self.bus, "_buffer", None)
+        raw_bus = getattr(self.bus, "_bus", None) or self.bus
+        slcan_port = getattr(raw_bus, "serialPortOrig", None)
+        parsed = getattr(raw_bus, "_queue", None)
+        raw_buf = getattr(raw_bus, "_buffer", None)
+        gs_has_stashed = getattr(raw_bus, "_gs_usb_has_stashed_rx", None)
         for _ in range(32):
+            if callable(gs_has_stashed) and not self._is_fake_bus() and not gs_has_stashed():
+                # `GsUsbBus._recv_internal(0.0)` turns `0.0` into a blocking 1 ms WinUSB read (#455).
+                return None
             has_buf_line = isinstance(raw_buf, bytearray) and (13 in raw_buf or 7 in raw_buf)
             if slcan_port is not None:
                 try:
@@ -446,6 +465,12 @@ class MrrCanLink(J533CanLink):
                 return None
             if msg is None:
                 return None
+            if (
+                not getattr(msg, "is_rx", True)
+                or getattr(msg, "is_error_frame", False)
+                or getattr(msg, "is_remote_frame", False)
+            ):
+                continue
             raw = bytes(msg.data)
             self.rx_frames += 1
             self._write_trace("rx", msg.arbitration_id, msg.dlc, raw)
@@ -1708,7 +1733,13 @@ class MrrCanLink(J533CanLink):
         watch_ids = {self.fast_can_id, self.xcp_rx_id}
         pending_msgs: deque[Any] = deque()
         fake_bus = self._is_fake_bus()
-        pace_dpdu = self._is_dpdu_bus() and not fake_bus
+        # Pace 8-frame 0x1BFEBA00 batches on D-PDU (#236) and gs_usb / candleLight (#455) so single-mailbox
+        # FlexCAN MB[30] never overruns during DSPI2 SBC watchdog kicks and double-buffered EP 0x02 never drops frames.
+        stream_frame_gap = (
+            0.0
+            if fake_bus
+            else (0.0015 if self._is_dpdu_bus() else (0.0012 if self._is_gs_usb_bus() else 0.0))
+        )
 
         while True:
             wait_sec = first_ready_timeout if next_offset == 0 else batch_timeout
@@ -1769,8 +1800,8 @@ class MrrCanLink(J533CanLink):
                     batch = data[offset:offset + MRR_FLASH_STREAM_BATCH_BYTES]
                     for f_off in range(0, len(batch), 8):
                         self.send_frame(self.xcp_tx_id, batch[f_off:f_off + 8], pad=0x00)
-                        if pace_dpdu and f_off + 8 < len(batch):
-                            time.sleep(0.0015)
+                        if stream_frame_gap > 0.0 and f_off + 8 < len(batch):
+                            time.sleep(stream_frame_gap)
                     last_sent_offset = offset
                     last_send_time = time.monotonic()
                     if offset == next_offset:
@@ -1846,7 +1877,7 @@ class MrrCanLink(J533CanLink):
         dto_buf = int(profile.get("xcp_dto_buffer") or 0x4003A26C)
         ctrl_addr = int(profile.get("driver_control_addr") or MRR_DRIVER_CONTROL)
         drv_addr = int(profile.get("driver_address") or MRR_DRIVER_ADDRESS)
-        if self._is_dpdu_bus():
+        if self._is_dpdu_bus() or self._is_gs_usb_bus():
             results: list[tuple[str, int, float]] = []
             for name, address, data in regions:
                 if not data:

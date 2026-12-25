@@ -1,5 +1,28 @@
 # Changelog / История изменений
 
+## 2.3.0-rc59 — 2026-12-25
+
+> [!IMPORTANT]
+> **RC59** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC59** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC58
+
+- **13 ACC Radar (`MRR`) & адаптеры `gs_usb` (`CANable Pro` / `candleLight`) (`#455`):**
+  - Исправлена ошибка `flash_sector_drv terminated early at +0x4C0: DTO ff03` при деактивации CP и записи сектора `CodeFlash` на адаптерах `gs_usb` под Windows (`#455`): загрузка flash-драйверов в SRAM переведена на подтверждаемый `XCP DOWNLOAD + BUILD_CHECKSUM` (аналогично `dpdu`), добавлено межфреймовое пакетирование `1.2 мс` для 8-кадровых пачек `0x1BFEBA00`, убраны блокирующие `1 мс` опросы `GsUsbBus.recv(0.0)` при пустой очереди RX, а локальные TX-эхо (`msg.is_rx == False`) фильтруются внутри `_tuned_recv_internal` с пониженным порогом дренирования USB Bulk IN (`12 -> 4`).
+- **17 FPK_E — выбор профиля `4197` для не-Audi панелей `SW 5xxx` и автоперебор шаблонов `Level 8` (включая `dpdu` через `J533`):**
+  - Панели Škoda / VW / SEAT 10.25" (`3VD`, `3V0`, `5E0`, `6F0`, `2G0` и др., кроме `*920320*`) на прошивках `5xxx` (например, `3VD 920 790 A` `SW 5210` `EV_DashBoardVDDMQBA0`) теперь в первую очередь используют CanTp-ch9 профиль `4197` вместо Audi `5400`.
+  - Для непроверенных версий ПО при отказе `UDS 0x23` (`7F 23 33`) добавлен автоматический перебор всех 9 уникальных `.bss`-шаблонов `Level 8` как при прямом подключении к панели, так и через прозрачный RAM-мост `19 J533` на адаптерах `VAS 6154` / `VNCI` (`dpdu`, с автоматической перезагрузкой `burst_frames` в ОЗУ гейтвея).
+
+### 🇬🇧 Changes since RC58
+
+- **13 ACC Radar (`MRR`) & `gs_usb` adapters (`CANable Pro` / `candleLight`) (`#455`):**
+  - Fixed `flash_sector_drv terminated early at +0x4C0: DTO ff03` during CP deactivation and `CodeFlash` sector streaming over `gs_usb` on Windows (`#455`): SRAM flash drivers now stage via synchronous ACKed `XCP DOWNLOAD + BUILD_CHECKSUM` (matching `dpdu`), 8-frame `0x1BFEBA00` stream batches are paced at `1.2 ms` per frame without blocking `1 ms` `GsUsbBus.recv(0.0)` polls when the RX stash is empty, and local `msg.is_rx == False` TX echoes are filtered inside `_tuned_recv_internal` with an earlier USB Bulk IN drain threshold (`12 -> 4`).
+- **17 FPK_E — `4197` routing for non-Audi `SW 5xxx` clusters and multi-template `Level 8` fallback (including `dpdu` via `J533`):**
+  - Non-Audi 10.25" `FPK_E` clusters (`3VD`, `3V0`, `5E0`, `6F0`, `2G0`, etc., excluding `*920320*`) running `5xxx` firmware (such as `3VD 920 790 A` `SW 5210` `EV_DashBoardVDDMQBA0`) now route to CanTp-ch9 profile `4197` first instead of Audi `5400`.
+  - Unverified firmware revisions that remain locked (`7F 23 33`) after the primary `Level 8` stream now automatically iterate across all 9 distinct `.bss` stream templates both on direct CAN and over the `19 J533` RAM bridge on `VAS 6154` / `VNCI` (`dpdu`, automatically reloading the gateway bridge applet with the next candidate's `burst_frames`).
+
 ## 2.3.0-rc58 — 2026-12-24
 
 > [!IMPORTANT]

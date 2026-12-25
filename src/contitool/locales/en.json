@@ -690,6 +690,7 @@
     "can.fpke.uds_10_03_securityaccess_27_03_04": "UDS 10 03 + SecurityAccess 27 03/04 (+0xB80B) + DID 0514 arming",
     "can.fpke.unlocking_idauth_backing_up_live_dataflash_64": "Unlocking IDAUTH & backing up live DataFlash (64 KB)",
     "can.fpke.unverified_sw_level8_refused": "Instrument cluster {unit} is not yet in the verified FPK_E RAM profile table (tried closest profile {prof_name}; UDS 0x23 remained locked with 7F 23 33).",
+    "can.fpke.unverified_sw_trying_sw_profile_cand": "Firmware {sw} is not yet in the verified profile table — trying RAM profile {cand_name}…",
     "can.fpke.vas_6154_vnci": "a VAS 6154 / VNCI",
     "can.fpke.vendor_level_8_already_active_open_session": "Vendor level 8 is already active in the open session (CFlash[0:16] = {cflash_16} …)",
     "can.fpke.vendor_level_8_already_active_running_directly": "Vendor level 8 is already active — running directly over J533 UDS without starting the bridge.",

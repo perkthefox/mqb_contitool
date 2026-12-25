@@ -690,6 +690,7 @@
     "can.fpke.uds_10_03_securityaccess_27_03_04": "UDS 10 03 + SecurityAccess 27 03/04（+0xB80B）+ 启用 DID 0514",
     "can.fpke.unlocking_idauth_backing_up_live_dataflash_64": "正在解锁 IDAUTH 并备份当前 DataFlash（64 KB）",
     "can.fpke.unverified_sw_level8_refused": "仪表盘 {unit} 尚未收录于已验证的 FPK_E RAM 配置表中（已尝试最接近的配置 {prof_name}；UDS 0x23 仍返回 7F 23 33 锁定）。",
+    "can.fpke.unverified_sw_trying_sw_profile_cand": "固件 {sw} 尚未收录于已验证配置表，正在尝试 RAM 配置 {cand_name}…",
     "can.fpke.vas_6154_vnci": "VAS 6154 / VNCI",
     "can.fpke.vendor_level_8_already_active_open_session": "当前会话中已启用供应商级别 8（CFlash[0:16] = {cflash_16} …）",
     "can.fpke.vendor_level_8_already_active_running_directly": "供应商级别 8 已启用，直接通过 J533 UDS 执行，无需启动桥接。",

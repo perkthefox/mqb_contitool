@@ -690,6 +690,7 @@
     "can.fpke.uds_10_03_securityaccess_27_03_04": "UDS 10 03 + SecurityAccess 27 03/04 (+0xB80B) + DID 0514 etkinleştirme",
     "can.fpke.unlocking_idauth_backing_up_live_dataflash_64": "IDAUTH kilidi açılıyor ve mevcut DataFlash yedekleniyor (64 KB)",
     "can.fpke.unverified_sw_level8_refused": "Gösterge paneli {unit} henüz doğrulanmış FPK_E RAM profil tablosunda yer almıyor (en yakın profil {prof_name} denendi; UDS 0x23 7F 23 33 ile kilitli kaldı).",
+    "can.fpke.unverified_sw_trying_sw_profile_cand": "Yazılım {sw} henüz doğrulanmış profil tablosunda yer almıyor. {cand_name} RAM profili deneniyor…",
     "can.fpke.vas_6154_vnci": "VAS 6154 / VNCI",
     "can.fpke.vendor_level_8_already_active_open_session": "Açık oturumda tedarikçi erişim seviyesi 8 zaten etkin (CFlash[0:16] = {cflash_16} …)",
     "can.fpke.vendor_level_8_already_active_running_directly": "Tedarikçi erişim seviyesi 8 zaten etkin. Köprü başlatılmadan doğrudan J533 UDS üzerinden çalışılıyor.",

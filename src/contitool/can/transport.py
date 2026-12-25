@@ -169,19 +169,19 @@ def _normalize_gs_usb_open_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-GS_USB_ECHO_DRAIN_TRIGGER = 24
-GS_USB_ECHO_DRAIN_TARGET = 8
+GS_USB_ECHO_DRAIN_TRIGGER = 12
+GS_USB_ECHO_DRAIN_TARGET = 4
 
 
 def _tune_gs_usb_bus(bus: Any) -> None:
-    """Drain `gs_usb` USB Bulk IN TX-echo frames during TX bursts so 64-slot candleLight pools never stall (#432).
+    """Drain `gs_usb` USB Bulk IN TX-echo frames and suppress local `is_rx=False` echoes on `recv()` (#432, #455).
 
     `candleLight` / `gs_usb` STM32 firmware queues one `GsUsbFrame` TX echo (`msg.is_rx == False`) on USB Bulk IN `0x81`
-    for every transmitted frame and shares a 64-slot `gs_host_frame` pool between Bulk OUT and Bulk IN. Because
-    `python-can`'s `GsUsbBus` only reads `0x81` inside `recv()`, sending >64 frames back-to-back (e.g. J533 RAM-loader
-    reader applets, CAN-bridge uploads, or 512-byte UDS `0x36` blocks) exhausts all 64 slots and stalls frame #65 with
-    `USBTimeoutError` (`The message could not be sent`). Draining ready echoes in bounded batches while preserving any
-    real `msg.is_rx == True` frames in a FIFO stash keeps device pool occupancy <= 24 frames.
+    for every transmitted frame and shares a 64-slot `gs_host_frame` pool between Bulk OUT, Bulk IN echoes, and live
+    CAN RX frames. Because `python-can`'s `GsUsbBus` only reads `0x81` inside `recv()` (and turns `timeout=0.0` into a
+    1 ms blocking WinUSB read), draining ready echoes in tight batches while stashing `msg.is_rx == True` frames in
+    FIFO order and filtering `is_rx == False` echoes inside `_recv_internal` keeps device pool occupancy bounded and
+    prevents local TX echoes from polluting callers or trace logs.
     """
     if getattr(bus, "_contitool_gs_usb_tuned", False) or getattr(bus, "gs_usb", None) is None:
         return
@@ -198,7 +198,7 @@ def _tune_gs_usb_bus(bus: Any) -> None:
 
     def _drain_ready_echoes_locked() -> None:
         nonlocal pending_echoes
-        budget = GS_USB_ECHO_DRAIN_TRIGGER
+        budget = GS_USB_ECHO_DRAIN_TRIGGER * 2
         while budget > 0:
             with echo_lock:
                 if pending_echoes <= GS_USB_ECHO_DRAIN_TARGET:
@@ -232,22 +232,33 @@ def _tune_gs_usb_bus(bus: Any) -> None:
 
     def _tuned_recv_internal(timeout: float | None) -> tuple[Any, bool]:
         nonlocal pending_echoes
+        has_deadline = timeout is not None and timeout > 0
+        deadline = (time.monotonic() + float(timeout)) if has_deadline else 0.0
         with rx_lock:
             if rx_stash:
                 return rx_stash.popleft(), False
-            msg, filtered = orig_recv_internal(timeout)
-            if msg is None:
-                with echo_lock:
-                    pending_echoes = 0
-                return None, filtered
-            if not getattr(msg, "is_rx", True):
-                with echo_lock:
-                    if pending_echoes > 0:
-                        pending_echoes -= 1
-            return msg, filtered
+            echo_budget = 64
+            while echo_budget > 0:
+                rem = max(0.001, deadline - time.monotonic()) if has_deadline else 0.0
+                msg, filtered = orig_recv_internal(rem)
+                if msg is None:
+                    with echo_lock:
+                        pending_echoes = 0
+                    return None, filtered
+                if not getattr(msg, "is_rx", True):
+                    with echo_lock:
+                        if pending_echoes > 0:
+                            pending_echoes -= 1
+                    echo_budget -= 1
+                    if has_deadline and time.monotonic() >= deadline:
+                        return None, filtered
+                    continue
+                return msg, filtered
+            return None, False
 
     bus.send = _tuned_send
     bus._recv_internal = _tuned_recv_internal
+    bus._gs_usb_has_stashed_rx = lambda: bool(rx_stash)
     bus._contitool_gs_usb_tuned = True
 
 

@@ -690,6 +690,7 @@
     "can.fpke.uds_10_03_securityaccess_27_03_04": "UDS 10 03 + SecurityAccess 27 03/04 (+0xB80B) + DID 0514 arming",
     "can.fpke.unlocking_idauth_backing_up_live_dataflash_64": "Разблокировка IDAUTH и резервное чтение текущего DataFlash (64 КБ)",
     "can.fpke.unverified_sw_level8_refused": "Приборная панель {unit} пока не добавлена в таблицу проверенных ОЗУ-профилей FPK_E (проверен ближайший профиль {prof_name}; чтение UDS 0x23 закрыто: 7F 23 33).",
+    "can.fpke.unverified_sw_trying_sw_profile_cand": "Прошивка {sw} пока не в таблице проверенных профилей — пробуем профиль ОЗУ {cand_name}…",
     "can.fpke.vas_6154_vnci": "VAS 6154 / VNCI",
     "can.fpke.vendor_level_8_already_active_open_session": "Уровень доступа 8 уже активен в открытой сессии (CFlash[0:16] = {cflash_16} …)",
     "can.fpke.vendor_level_8_already_active_running_directly": "Уровень доступа 8 уже открыт — работаем напрямую по UDS через шлюз J533 без запуска моста.",
