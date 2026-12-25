@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import os
 import re
 import sys
@@ -17,6 +18,7 @@ from contitool.core.analyzer import (
     UflashSummary,
     check_fec_dataset_support,
 )
+from contitool.core.fpke_image import FpkeUnlockLayout
 from contitool.core.hw_extra import EepromSummary, OpbtSummary, format_chip_id, format_idcode
 from contitool.core.constants import (
     AUTHOR_CREDIT,
@@ -604,6 +606,57 @@ def format_eeprom_report(summary: EepromSummary, style: Style | None = None, pat
             )
     else:
         lines.append(f"  NvM 0x5E:            {st.dim(tr("cli.formatting.not_found_erased"))}")
+    return "\n".join(lines)
+
+
+def format_fpke_derive_profile(
+    layout: FpkeUnlockLayout,
+    *,
+    source: str,
+    size: int,
+    known: Sequence[tuple[str, int, int]],
+) -> str:
+    """Render the FPK_E Level-8 addresses derived from a CodeFlash image.
+
+    `known` lists `(profile name, block_buffer, level_address)` of every bundled profile.
+    """
+    lines = [tr("cli.main.fpke_derive_profile_header", source=source, size=size)]
+    buffer = layout.block_buffer
+    if buffer is None:
+        lines.append(tr("cli.main.fpke_derive_profile_block_buffer_not_found"))
+    else:
+        lines.append(
+            tr(
+                "cli.main.fpke_derive_profile_block_buffer",
+                address=f"0x{buffer.address:08X}",
+                code_address=f"0x{buffer.code_addr:06X}",
+            )
+        )
+    candidates = layout.level_candidates
+    if not candidates:
+        lines.append(tr("cli.main.fpke_derive_profile_level_not_found"))
+    else:
+        best = candidates[0]
+        lines.append(
+            tr(
+                "cli.main.fpke_derive_profile_level_address",
+                address=f"0x{best.address:08X}",
+                references=best.references,
+                hot_address=f"0x{best.hot_address:08X}",
+                hot_references=best.hot_references,
+            )
+        )
+        if len(candidates) > 1:
+            others = ", ".join(f"0x{c.address:08X}" for c in candidates[1:])
+            lines.append(tr("cli.main.fpke_derive_profile_other_candidates", addresses=others))
+    if buffer is not None:
+        same = [(name, level) for name, buf, level in known if buf == buffer.address]
+        if same:
+            profiles = ", ".join(f"{name} (0x{level:08X})" for name, level in same)
+            lines.append(tr("cli.main.fpke_derive_profile_known_profiles", profiles=profiles))
+        else:
+            lines.append(tr("cli.main.fpke_derive_profile_no_known_profiles"))
+    lines.append(tr("cli.main.fpke_derive_profile_template_note"))
     return "\n".join(lines)
 
 

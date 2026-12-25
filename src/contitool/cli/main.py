@@ -95,6 +95,7 @@ from contitool.cli.formatting import (
     format_cflash_report,
     format_dflash_report,
     format_eeprom_report,
+    format_fpke_derive_profile,
     format_guide_text,
     format_opbt_report,
     format_startup_banner,
@@ -102,6 +103,7 @@ from contitool.cli.formatting import (
 )
 from contitool.cli.help import ArgumentParser
 from contitool.can.fpke import atomic_write
+from contitool.core.fpke_image import derive_fpke_unlock_layout
 from contitool.cluster_files import read_immo_passport, require_separate_output
 from contitool.core import (
     DEFAULT_CAVE_VADDR,
@@ -1535,6 +1537,19 @@ def cmd_fpke(args: argparse.Namespace) -> int:
         df_info = analyze_fpke_dflash(clean_user_path(args.dflash).read_bytes(), cf_bytes) if args.dflash else None
         ex_info = analyze_fpke_extra_area(clean_user_path(args.extra).read_bytes()) if args.extra else None
         print(format_fpke_report(dflash_info=df_info, extra_info=ex_info))
+        return 0
+
+    if action == "derive-profile":
+        if not args.cflash:
+            raise ValueError(tr("cli.main.fpke_derive_profile_requires_cflash"))
+        cflash_path = clean_user_path(args.cflash)
+        image = cflash_path.read_bytes()
+        layout = derive_fpke_unlock_layout(image)
+        known = [
+            (name, int(prof["block_buffer"]), int(prof["level_address"]))
+            for name, prof in FPKE_PROFILES.items()
+        ]
+        print(format_fpke_derive_profile(layout, source=str(cflash_path), size=len(image), known=known))
         return 0
 
     if action == "export-immo":
@@ -3944,6 +3959,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         choices=(
             "check",
             "inspect",
+            "derive-profile",
             "read",
             "write-dflash",
             "reset-b2000",
