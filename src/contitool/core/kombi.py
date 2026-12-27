@@ -309,6 +309,7 @@ KOMBI_FD11_STAGED_SUBBLOCKS: tuple[tuple[str, bytes, int, int, int], ...] = (
 KOMBI_VERIFIED_SW_VERSIONS: tuple[str, ...] = (
     "0310",
     "0312",
+    "0480",
     "2180",
     "2210",
     "2220",

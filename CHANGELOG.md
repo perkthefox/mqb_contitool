@@ -1,5 +1,10 @@
 # Changelog / История изменений
 
+## Unreleased
+
+- 🇷🇺 **17 Kombi (V850E2) — больше приборок:** адреса буферов известны сразу, без поиска по RAM: `3G0920798A` SW `0480`. `3G0920798A` SW `0480` добавлена в проверенные (чтение `SL 7`, сброс `B2000`).
+- 🇬🇧 **17 Kombi (V850E2) — more clusters:** staging buffers known without a RAM search: `3G0920798A` SW `0480`. `3G0920798A` SW `0480` is added to the verified versions (`SL 7` read, `B2000` reset).
+
 ## 2.3.0-rc61 — 2026-12-27
 
 > [!IMPORTANT]
