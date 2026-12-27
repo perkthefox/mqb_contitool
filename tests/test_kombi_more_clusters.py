@@ -12,6 +12,7 @@ from contitool.core.kombi import kombi_support_info
     "staging",
     [
         0xFEDDC1D4,  # 3G0920798A SW 0480
+        0xFEDCD7B8,  # 5GE920870 SW 2300
     ],
 )
 def test_the_staging_buffer_is_known(staging: int) -> None:
