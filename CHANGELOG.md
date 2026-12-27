@@ -1,5 +1,28 @@
 # Changelog / История изменений
 
+## 2.3.0-rc61 — 2026-12-27
+
+> [!IMPORTANT]
+> **RC61** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC61** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC60
+
+- **17 FPK_E — прямое подключение через `CANable / SLCAN` (`slcan` / `canhacker`) и повторные попытки `Level 8` (`#467`, `#468`):**
+  - Расширена сетка межкадровых интервалов прямого потока `Level 8` на последовательных USB-адаптерах `slcan` / `canhacker` до `(1.25, 2.40, 3.50)` мс без догоняющего сжатия интервала после задержек записи Windows `usbser.sys`, чтобы периодические 6–8-кадровые пачки приборки (`~2.2–2.3 мс` на `500 кбит/с` CAN) и `1 мс` кадрирование USB Full-Speed не переполняли и не переставляли очередь в 3 аппаратных TX-mailbox `STM32 bxCAN` (при межфреймовом таймауте приёмника панели `~100 мс`).
+  - Для финальных 4 чередующихся кадров потока (`0x1BFCA2ED` / `0x17FA0E14`) на последовательных адаптерах увеличен минимальный зазор до `7.5 мс`, что исключает обгон `0x1BFCA2ED` более приоритетным по CAN ID кадром `0x17FA0E14` внутри `bxCAN` и выдерживает `STmin = 5 мс` из ответа `FlowControl` (`0x17F8140E = 30 0F 05`, `#468`).
+  - В `_tune_slcan_bus` добавлены неблокирующий опрос RX (`_slcan_poll_rx`) во время паузы после потока (предотвращает переполнение малых буферов VCP `stmcdc.sys`, `#467`) и учёт одиночных отказов отправки `\x07` (`BEL`).
+  - Исправлен преждевременный сброс `prof_name = initial_prof_name` до завершения `fpke_verify_level8_control`, из-за которого на панелях MQBA0 с `SW 1703` (`6F0 920 790`, `EV_DashBoardVDDMQBA0`) между повторными попытками одного и того же шаблона `1701` отправлялся лишний `11 02` (`KeyOffOnReset`), а при реальной смене шаблона `1701 -> 1703` сброс `11 02` пропускался (`#467`).
+
+### 🇬🇧 Changes since RC60
+
+- **17 FPK_E — Direct `CANable / SLCAN` (`slcan` / `canhacker`) `Level 8` pacing and template-switch handling (`#467`, `#468`):**
+  - Widened direct host-paced `Level 8` stream intervals on USB-serial `slcan` / `canhacker` adapters to `(1.25, 2.40, 3.50)` ms with strict post-write spacing (no catch-up compression after Windows `usbser.sys` write stalls), preventing periodic 6–8-frame cluster broadcast bursts (`~2.2–2.3 ms` at `500 kbit/s`) and `1 ms` USB Full-Speed SOF framing from overflowing or reordering frames across the 3 `STM32 bxCAN` TX mailboxes (well within the cluster's `~100 ms` inter-frame inactivity budget).
+  - Enforced a `7.5 ms` minimum tail gap across the final 4 alternating-ID channel frames (`0x1BFCA2ED` / `0x17FA0E14`) on serial CAN adapters so higher-priority `0x17FA0E14` frames cannot overtake a pending `0x1BFCA2ED` frame in `bxCAN` and `STmin = 5 ms` advertised on `0x17F8140E` (`30 0F 05`) is respected (`#468`).
+  - Added active non-blocking RX polling (`_slcan_poll_rx`) during the post-stream wait so small VCP driver FIFOs (`stmcdc.sys`, `#467`) do not overflow, plus standalone `\x07` (`BEL`) TX-rejection counting in `_tune_slcan_bus`.
+  - Fixed premature restoration of `prof_name = initial_prof_name` before `fpke_verify_level8_control` completed, ensuring `11 02` (`KeyOffOnReset`) is no longer sent between consecutive `1701 -> 1701` pacing retries on MQBA0 `SW 1703` clusters (`6F0 920 790`, `EV_DashBoardVDDMQBA0`) and is properly sent when switching `1701 -> 1703` (`#467`).
+
 ## 2.3.0-rc60 — 2026-12-27
 
 > [!IMPORTANT]

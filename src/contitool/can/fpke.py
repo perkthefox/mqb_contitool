@@ -1018,6 +1018,28 @@ def _fpke_stream_template_profile(prof_name: str, pn: str, odx: str = "") -> str
     return prof_name
 
 
+# Direct USB-serial SLCAN / CanHacker pacing (#463, #465, #467, #468):
+# - Every 50 ms the cluster emits a 6-8 frame periodic burst (~2.1-2.3 ms on 500 kbit/s CAN) whose IDs all win
+#   arbitration over 0x1BFCA2ED; with 1 ms USB Full-Speed SOF framing, <= 1.6 ms pacing stacks multiple frames in
+#   STM32 bxCAN's 3 TX mailboxes (causing BEL drops or TXFP=0 mailbox-index reordering), while the cluster's
+#   0x1BFCA2ED inactivity timeout is ~100 ms per frame (no 1 s total stream cap).
+# - Across the final 4 alternating-ID channel frames (0x1BFCA2ED / 0x17FA0E14), 0x17FA0E14 has higher CAN priority
+#   than 0x1BFCA2ED and the cluster's 0x17F8140E FlowControl advertises STmin = 5 ms, so serial adapters need >= 7.5 ms
+#   between those 4 frames so 0x1BFCA2ED is completely off bxCAN before 0x17FA0E14 is queued.
+FPKE_SERIAL_STREAM_DELAYS: tuple[float, ...] = (0.00125, 0.00240, 0.00350)
+FPKE_SERIAL_TAIL_MIN_DELAY: float = 0.00750
+FPKE_NATIVE_TAIL_MIN_DELAY: float = 0.00120
+
+
+def _fpke_direct_stream_pacing(interface: str, *, has_serial_port: bool = False) -> tuple[tuple[float, ...], float, bool]:
+    """Return `(attempt_delays, tail_min_delay, strict_post_write_gap)` for direct host-paced Level-8 streams."""
+    iface_norm = (interface or "").strip().lower()
+    is_serial = has_serial_port or iface_norm in ("slcan", "canhacker")
+    if is_serial:
+        return FPKE_SERIAL_STREAM_DELAYS, FPKE_SERIAL_TAIL_MIN_DELAY, True
+    return (FPKE_DEFAULT_FRAME_DELAY, 0.00060), FPKE_NATIVE_TAIL_MIN_DELAY, False
+
+
 def _is_audi_fpke_pn(pn: str) -> bool:
     return bool(pn) and pn.startswith(_FPKE_AUDI_PN_PREFIXES)
 
@@ -3687,13 +3709,15 @@ def fpke_establish_level8(
     bus_mod = str(getattr(getattr(getattr(link, "bus", None), "__class__", None), "__module__", "") or "")
     link_mod = str(getattr(getattr(link, "__class__", None), "__module__", "") or "")
     is_test_bus = bus_mod.startswith("test") or link_mod.startswith("test")
+    raw_bus_obj = getattr(getattr(link, "bus", None), "_bus", None) or getattr(link, "bus", None)
+    has_serial_port = getattr(raw_bus_obj, "serialPortOrig", None) is not None
     iface_norm = str(getattr(link, "interface", "") or "").strip().lower()
+    default_delays, tail_min_delay, strict_post_write_gap = _fpke_direct_stream_pacing(
+        iface_norm,
+        has_serial_port=has_serial_port,
+    )
     if link.gateway_burst is None and not is_test_bus and frame_delay == FPKE_DEFAULT_FRAME_DELAY:
-        attempt_delays: tuple[float, ...] = (
-            (0.00055, 0.00105, 0.00160)
-            if iface_norm in ("slcan", "canhacker")
-            else (FPKE_DEFAULT_FRAME_DELAY, 0.00060)
-        )
+        attempt_delays: tuple[float, ...] = default_delays
     elif link.gateway_burst is not None and not is_test_bus:
         attempt_delays = (frame_delay, frame_delay)
     else:
@@ -3729,8 +3753,9 @@ def fpke_establish_level8(
     stream_elapsed = 0.0
     tried_template_shas: set[str] = set()
     tried_template_profiles: list[str] = []
+    last_sent_tpl_prof: str | None = None
     for stream_attempt, (attempt_prof_name, eff_delay) in enumerate(attempt_specs):
-        switched_template = stream_attempt > 0 and attempt_prof_name != prof_name
+        switched_template = last_sent_tpl_prof is not None and attempt_prof_name != last_sent_tpl_prof
         if attempt_prof_name != prof_name:
             link.sw_profile = attempt_prof_name
             link._stack_profile_verified = False
@@ -3997,6 +4022,12 @@ def fpke_establish_level8(
         if tpl_sha not in tried_template_shas:
             tried_template_shas.add(tpl_sha)
             tried_template_profiles.append(prof_name)
+        stream_prof_name = prof_name
+        last_sent_tpl_prof = stream_prof_name
+        poll_rx_pre = getattr(raw_bus_obj, "_slcan_poll_rx", None)
+        if not is_test_bus and callable(poll_rx_pre):
+            poll_rx_pre()
+        bel_before = int(getattr(raw_bus_obj, "_slcan_bel_count", 0) or 0)
         link.stop_keepalive()
         try:
             t_start = time.monotonic()
@@ -4005,15 +4036,17 @@ def fpke_establish_level8(
             else:
                 next_frame = time.perf_counter()
                 n_frames = len(frames)
+                gap_floor_ratio = 1.0 if strict_post_write_gap else 0.80
                 for idx, (arb_id, frame_bytes) in enumerate(frames):
                     link.send_frame(arb_id, frame_bytes, extended=True)
                     if eff_delay > 0 and idx + 1 < n_frames:
-                        # Enforce a 1.2 ms minimum gap around the final 4 channel frames
-                        # and prevent Windows sleep quantization from bursting 3-4 frames at 0 ms gap into slcan.
-                        step_delay = max(eff_delay, 0.0012) if idx >= n_frames - 4 else eff_delay
+                        # Enforce a wider minimum gap around the final 4 alternating-ID channel frames
+                        # (7.5 ms on serial slcan/canhacker so 0x17FA0E14 cannot overtake 0x1BFCA2ED in bxCAN
+                        # and STmin = 5 ms on 0x17F8140E is respected; 1.2 ms on native CAN controllers).
+                        step_delay = max(eff_delay, tail_min_delay) if idx >= n_frames - 4 else eff_delay
                         now = time.perf_counter()
                         next_frame += step_delay
-                        min_target = now + (step_delay * 0.80 if not is_test_bus else 0.0)
+                        min_target = now + (step_delay * gap_floor_ratio if not is_test_bus else 0.0)
                         if next_frame < min_target:
                             next_frame = min_target
                         delay = next_frame - now
@@ -4021,8 +4054,8 @@ def fpke_establish_level8(
                             if is_test_bus:
                                 time.sleep(delay)
                             else:
-                                if delay > 0.003:
-                                    time.sleep(delay - 0.0015)
+                                if delay > 0.0045:
+                                    time.sleep(delay - 0.0020)
                                 while time.perf_counter() < next_frame:
                                     pass
             stream_elapsed = round(time.monotonic() - t_start, 3)
@@ -4031,7 +4064,18 @@ def fpke_establish_level8(
             raise
 
         if post_exploit_sleep > 0:
-            time.sleep(post_exploit_sleep)
+            poll_rx_fn = getattr(raw_bus_obj, "_slcan_poll_rx", None)
+            if not is_test_bus and callable(poll_rx_fn):
+                end_post_sleep = time.monotonic() + post_exploit_sleep
+                while time.monotonic() < end_post_sleep:
+                    poll_rx_fn()
+                    rem_post = end_post_sleep - time.monotonic()
+                    if rem_post > 0:
+                        time.sleep(min(0.025, rem_post))
+                poll_rx_fn()
+            else:
+                time.sleep(post_exploit_sleep)
+        bel_dropped = max(0, int(getattr(raw_bus_obj, "_slcan_bel_count", 0) or 0) - bel_before)
         post_err_raw: bytes | None = None
         while True:
             try:
@@ -4056,7 +4100,13 @@ def fpke_establish_level8(
             with contextlib.suppress(Exception):
                 link.send_frame(FPKE_ARM_ID, bytes.fromhex("0600000000000000"), extended=True)
             is_nrc33 = isinstance(exc, UdsNegativeResponse) and exc.sid == 0x23 and exc.nrc == 0x33
-            if stream_attempt + 1 < len(attempt_specs) and (is_nrc33 or post_err_raw is not None):
+            if stream_attempt + 1 < len(attempt_specs) and (is_nrc33 or post_err_raw is not None or bel_dropped > 0):
+                if prof_name != stream_prof_name:
+                    link.sw_profile = stream_prof_name
+                    link._stack_profile_verified = False
+                    link._resolved_saved_return = None
+                    prof = _resolve_link_profile(link)
+                    prof_name = str(prof["name"])
                 time.sleep(0.08)
                 continue
             if prof_name != initial_prof_name:

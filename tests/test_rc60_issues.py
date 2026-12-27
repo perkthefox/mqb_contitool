@@ -14,7 +14,7 @@ import can
 import pytest
 
 from contitool.can import ars4b, ecus, fpke as fpke_can, j2534, kombi as kombi_can, ports
-from contitool.can.transport import UdsNegativeResponse, _tune_gs_usb_bus
+from contitool.can.transport import UdsNegativeResponse, _tune_gs_usb_bus, _tune_slcan_bus
 from contitool.core.kombi import EEL_KOMBI_0310_IDS, kombi_support_info
 from contitool.i18n import set_lang, tr
 
@@ -664,3 +664,229 @@ def test_elv_spc560d_reports_64kb_access_summary_and_kombi_sw2501_warns_sa1_0x23
     )
     assert sup_2501["verified"] is False
     assert "SA1" in str(sup_2501["warning"]) and "0x23" in str(sup_2501["warning"])
+
+
+# ────────────────────────────── #467 & #468: Direct slcan Level-8 pacing, tail gap & template-switch reset ──────────────────────────────
+
+
+def test_slcan_bel_counter_and_direct_fpke_serial_pacing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#467 & #468: Direct slcan Level-8 pacing must exceed cluster 8-frame bursts (~2.3 ms) and STmin=5 ms
+    on the final 4 alternating-ID frames, poll serial RX during post-stream wait, and only send 11 02 when
+    actually switching stream templates (1701 -> 1703), not between same-template 1701 pacing retries."""
+    from queue import SimpleQueue
+    from can.interfaces.slcan import slcanBus
+
+    delays_slcan, tail_slcan, strict_slcan = fpke_can._fpke_direct_stream_pacing("slcan")
+    assert delays_slcan == (0.00125, 0.00240, 0.00350)
+    assert tail_slcan >= 0.0075
+    assert strict_slcan is True
+
+    delays_gs, tail_gs, strict_gs = fpke_can._fpke_direct_stream_pacing("gs_usb")
+    assert delays_gs == (fpke_can.FPKE_DEFAULT_FRAME_DELAY, 0.00060)
+    assert tail_gs == pytest.approx(0.0012)
+    assert strict_gs is False
+
+    # Verify _tune_slcan_bus counts standalone TX-reject BELs (\x07) without counting RX line-abort `bad\x07`
+    rx_wire = bytearray(b"Z\r\x07t30B80011223344556677\rbad\x07\x07")
+
+    class _FakeSlcanSerial:
+        port = ""
+        write_timeout = 3.5
+
+        @property
+        def in_waiting(self) -> int:
+            return len(rx_wire)
+
+        def read(self, n: int = 1) -> bytes:
+            chunk = bytes(rx_wire[:n])
+            del rx_wire[:n]
+            return chunk
+
+        def write(self, data: bytes) -> int:
+            return len(data)
+
+    s_bus = slcanBus.__new__(slcanBus)
+    s_bus.serialPortOrig = _FakeSlcanSerial()
+    s_bus._buffer = bytearray()
+    s_bus._queue = SimpleQueue()
+    _tune_slcan_bus(s_bus)
+    assert callable(getattr(s_bus, "_slcan_poll_rx", None))
+    s_bus._slcan_poll_rx()
+    assert s_bus._slcan_bel_count == 2
+
+    # Simulate real (non-test-module) direct slcan timing on 6F0920790 SW 1703 (EV_DashBoardVDDMQBA0)
+    fake_clock = [100.0]
+    perf_spin_polls = [0]
+
+    def _fake_perf_counter() -> float:
+        if perf_spin_polls[0] > 0:
+            fake_clock[0] += 0.00005
+        perf_spin_polls[0] += 1
+        return fake_clock[0]
+
+    def _fake_monotonic() -> float:
+        return fake_clock[0]
+
+    def _fake_sleep(dt: float) -> None:
+        perf_spin_polls[0] = 0
+        if dt > 0:
+            fake_clock[0] += dt
+
+    monkeypatch.setattr(fpke_can.time, "perf_counter", _fake_perf_counter)
+    monkeypatch.setattr(fpke_can.time, "monotonic", _fake_monotonic)
+    monkeypatch.setattr(fpke_can.time, "sleep", _fake_sleep)
+
+    poll_calls = [0]
+    resets_1102: list[int] = []
+    attempt_gaps: list[list[float]] = []
+    attempt_profiles_seen: list[str] = []
+    desc_1701 = fpke_can.fpke_level8_frames("1701")[0x1DDC // 8][1]
+
+    RealBusCls = type("SlcanRuntimeBus", (), {"__module__": "can.interfaces.slcan"})
+    real_bus = RealBusCls()
+    real_bus.serialPortOrig = object()  # type: ignore[attr-defined]
+    real_bus._slcan_bel_count = 0  # type: ignore[attr-defined]
+
+    def _poll_stub() -> int:
+        poll_calls[0] += 1
+        return 0
+
+    real_bus._slcan_poll_rx = _poll_stub  # type: ignore[attr-defined]
+
+    def _init_link(self: Any) -> None:
+        self.interface = "slcan"
+        self.via_gateway = False
+        self.ecu_kind = "fpke"
+        self.gateway_burst = None
+        self.gateway_burst_profile = None
+        self.bus = real_bus
+        self.sw_profile = None
+        self._explicit_sw_profile = None
+        self._fallback_sw_profile = "1703"
+        self._stack_profile_verified = False
+        self._resolved_saved_return = None
+        self._ident_probed = False
+        self._eel_nvm_busy = False
+        self._last_ident_pn = ""
+        self._last_ident_sw = ""
+        self._last_ident_odx = ""
+        self.level8_active = False
+        self._cur_ed: list[bytes] = []
+        self._cur_post_write_t: list[float] = []
+        self._attempt_idx = 0
+
+    def _send_frame(self: Any, arb_id: int, data: bytes, *, extended: bool = False, pad: int | None = None) -> None:
+        _ = extended, pad
+        perf_spin_polls[0] = 0
+        if arb_id in (0x1BFCA2ED, 0x17FA0E14):
+            if self._cur_post_write_t:
+                attempt_gaps[-1].append(fake_clock[0] - self._cur_post_write_t[-1])
+            # Simulate a 2.6 ms Windows usbser.sys write stall on frame 964 (CanTp FF) like #468
+            write_cost = 0.0026 if (arb_id == 0x17FA0E14 and data[0] == 0x10) else 0.0002
+            fake_clock[0] += write_cost
+            self._cur_post_write_t.append(fake_clock[0])
+            if arb_id == 0x1BFCA2ED:
+                self._cur_ed.append(bytes(data))
+            elif arb_id == 0x17FA0E14 and data[0] == 0x21:
+                used_prof = "1701" if self._cur_ed[0x1DDC // 8] == desc_1701 else "1703"
+                attempt_profiles_seen.append(used_prof)
+        elif arb_id == 0x1BFCA2EC and data[0] == 0x01:
+            self._cur_ed = []
+            self._cur_post_write_t = []
+            attempt_gaps.append([])
+            self._attempt_idx += 1
+
+    def _receive_frame(self: Any, arb_id: int, *, extended: bool = False, timeout: float = 1.0) -> can.Message:
+        _ = extended
+        if arb_id == 0x1BFCA2EE and len(self._cur_ed) == 0:
+            return can.Message(arbitration_id=arb_id, is_extended_id=True, data=b"\x14\x02" + bytes(6))
+        fake_clock[0] += timeout
+        raise TimeoutError("quiet")
+
+    def _request_uds(self: Any, req: bytes, expected_sid: int | None = None, **kwargs: Any) -> bytes:
+        _ = expected_sid, kwargs
+        if req == b"\x11\x02":
+            resets_1102.append(self._attempt_idx)
+            return b"\x51\x02"
+        if req[:1] == b"\x11":
+            raise UdsNegativeResponse(0x11, 0x12, b"\x7f\x11\x12")
+        if req[:1] == b"\x10":
+            return bytes([0x50, req[1], 0x00, 0x32, 0x01, 0xF4])
+        if req == b"\x22\xf1\x89":
+            return b"\x62\xf1\x891703"
+        if req == b"\x22\xf1\x87":
+            return b"\x62\xf1\x876F0920790  "
+        if req == b"\x22\xf1\x9e":
+            return b"\x62\xf1\x9eEV_DashBoardVDDMQBA0"
+        if req[:2] == b"\x22\xf1":
+            raise UdsNegativeResponse(0x22, 0x31, b"\x7f\x22\x31")
+        if req == b"\x27\x03":
+            return b"\x67\x03\x00\x00\x00\x01"
+        if req[:2] == b"\x27\x04":
+            return b"\x67\x04"
+        if req == b"\x22\x05\x14":
+            return b"\x62\x05\x14\x01"
+        if req == b"\x3e\x00":
+            return b"\x7e\x00"
+        if req[:2] == b"\x23\x44":
+            # Simulate cluster unlocking only when body pacing >= 2.4 ms AND tail gaps >= 7.5 ms (#468)
+            gaps_now = attempt_gaps[-1]
+            if min(gaps_now[:-3]) >= 0.00239 and min(gaps_now[-3:]) >= 0.00749:
+                addr = int.from_bytes(req[2:6], "big")
+                sz = int.from_bytes(req[6:10], "big")
+                if addr == 0x00000000:
+                    return b"\x63" + fpke_can.FPKE_CFLASH_CONTROL_PREFIX + bytes(sz - 4)
+                if addr == 0xFEDC3978 and sz == 4:
+                    return b"\x63" + int(fpke_can.FPKE_PROFILES["1703"]["caller_return"]).to_bytes(4, "little")
+                return b"\x63" + bytes(sz)
+            raise UdsNegativeResponse(0x23, 0x33, b"\x7f\x23\x33")
+        raise AssertionError(f"Unexpected UDS request: {req.hex()}")
+
+    RealLinkCls = type(
+        "SlcanRuntimeLink",
+        (),
+        {
+            "__module__": "contitool.can.fpke",
+            "__init__": _init_link,
+            "start_keepalive": lambda self: None,
+            "stop_keepalive": lambda self: None,
+            "drain_rx": lambda self, *, quick=False: None,
+            "send_frame": _send_frame,
+            "receive_frame": _receive_frame,
+            "request_uds": _request_uds,
+        },
+    )
+
+    rt_link = RealLinkCls()
+    info = fpke_can.fpke_establish_level8(rt_link, wake_seconds=0.0, post_exploit_sleep=1.0)  # type: ignore[arg-type]
+    assert info["sw_profile"] == "1703"
+    assert attempt_profiles_seen == ["1701", "1701"]
+    # No 11 02 reset must be fired between two consecutive '1701' pacing retries (#467)
+    assert resets_1102 == []
+    # Post-stream wait must actively poll _slcan_poll_rx so small VCP RX FIFOs never overflow (#467)
+    assert poll_calls[0] >= 30
+    # Even after a 2.6 ms write stall on CanTp FF, all 3 tail transitions kept >= 7.5 ms post-write spacing (#468)
+    assert min(attempt_gaps[0][-3:]) >= 0.00749
+    assert min(attempt_gaps[1][-3:]) >= 0.00749
+
+    # Also verify that if all 3 '1701' pacing attempts fail, switching to '1703' on Attempt 4 DOES fire 11 02
+    resets_1102.clear()
+    attempt_gaps.clear()
+    attempt_profiles_seen.clear()
+
+    def _always_locked_uds(self: Any, req: bytes, expected_sid: int | None = None, **kwargs: Any) -> bytes:
+        if req[:2] == b"\x23\x44":
+            raise UdsNegativeResponse(0x23, 0x33, b"\x7f\x23\x33")
+        return _request_uds(self, req, expected_sid, **kwargs)
+
+    RealLinkLockedCls = type(
+        "SlcanRuntimeLockedLink",
+        (RealLinkCls,),
+        {"__module__": "contitool.can.fpke", "request_uds": _always_locked_uds},
+    )
+    locked_link = RealLinkLockedCls()
+    with pytest.raises(RuntimeError):
+        fpke_can.fpke_establish_level8(locked_link, wake_seconds=0.1, post_exploit_sleep=0.1)  # type: ignore[arg-type]
+    assert attempt_profiles_seen == ["1701", "1701", "1701", "1703"]
+    # 11 02 fired once before Attempt 4 (when _attempt_idx was 3, switching 1701 -> 1703) and once in final cleanup (idx 4)
+    assert resets_1102 == [3, 4]

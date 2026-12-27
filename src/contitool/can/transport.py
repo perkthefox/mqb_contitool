@@ -445,6 +445,39 @@ def _tune_slcan_bus(bus: Any) -> None:
     tx_lock = threading.Lock()
     bus._slcan_rx_lock = rx_lock
     bus._slcan_tx_lock = tx_lock
+    bus._slcan_bel_count = 0
+    last_rx_byte = 13
+
+    def _extend_rx_buf(chunk: bytes) -> None:
+        nonlocal last_rx_byte
+        if not chunk:
+            return
+        # Count standalone BEL (0x07) NACKs emitted by SLCAN when all hardware TX mailboxes are full.
+        prev = last_rx_byte
+        bel_hits = 0
+        for b in chunk:
+            if b == 7 and prev in (13, 7):
+                bel_hits += 1
+            prev = b
+        last_rx_byte = prev
+        if bel_hits:
+            bus._slcan_bel_count = int(getattr(bus, "_slcan_bel_count", 0)) + bel_hits
+        buf.extend(chunk)
+
+    def _poll_rx_nonblocking() -> int:
+        if not rx_lock.acquire(blocking=False):
+            return 0
+        try:
+            waiting = getattr(ser, "in_waiting", 0)
+            if isinstance(waiting, int) and waiting > 0:
+                chunk = ser.read(waiting)
+                _extend_rx_buf(chunk)
+                return len(chunk)
+            return 0
+        finally:
+            rx_lock.release()
+
+    bus._slcan_poll_rx = _poll_rx_nonblocking
 
     # Clear latched Lawicel CAN RX FIFO / Data Overrun flags (`F\r`) and purge startup ACKs on real serial ports.
     if isinstance(getattr(ser, "port", None), str) and ser.port and callable(getattr(ser, "reset_input_buffer", None)):
@@ -454,6 +487,8 @@ def _tune_slcan_bus(bus: Any) -> None:
                 time.sleep(0.01)
             ser.reset_input_buffer()
             buf.clear()
+            bus._slcan_bel_count = 0
+            last_rx_byte = 13
 
     def _bulk_read(timeout: float | None) -> str | None:
         with rx_lock:
@@ -466,11 +501,11 @@ def _tune_slcan_bus(bus: Any) -> None:
                     waiting = ser.in_waiting
                     chunk = ser.read(waiting if waiting > 0 else 1)
                     if chunk:
-                        buf.extend(chunk)
+                        _extend_rx_buf(chunk)
                         if waiting == 0:
                             more = ser.in_waiting
                             if more > 0:
-                                buf.extend(ser.read(more))
+                                _extend_rx_buf(ser.read(more))
                         line = _pop_slcan_line(buf)
                         if line is not None:
                             return line
@@ -493,21 +528,9 @@ def _tune_slcan_bus(bus: Any) -> None:
         def _direct_write(string: str) -> None:
             raw = string.encode("ascii") + term
             with tx_lock, error_check("Could not write to serial device"):
-                if rx_lock.acquire(blocking=False):
-                    try:
-                        waiting_pre = getattr(ser, "in_waiting", 0)
-                        if isinstance(waiting_pre, int) and waiting_pre > 0:
-                            buf.extend(ser.read(waiting_pre))
-                    finally:
-                        rx_lock.release()
+                _poll_rx_nonblocking()
                 written = ser.write(raw)
-                if rx_lock.acquire(blocking=False):
-                    try:
-                        waiting_post = getattr(ser, "in_waiting", 0)
-                        if isinstance(waiting_post, int) and waiting_post > 0:
-                            buf.extend(ser.read(waiting_post))
-                    finally:
-                        rx_lock.release()
+                _poll_rx_nonblocking()
             if isinstance(written, int) and written != len(raw):
                 err = can.CanOperationError(f"Incomplete SLCAN serial write ({written}/{len(raw)} B)")
                 err.delivery_uncertain = True  # type: ignore[attr-defined]
