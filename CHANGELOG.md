@@ -3,7 +3,9 @@
 ## Unreleased
 
 - 🇷🇺 **17 Kombi (V850E2) — больше приборок:** адреса буферов известны сразу, без поиска по RAM: `3G0920798A` SW `0480`, `5GE920870` (e-Golf) SW `2300`, `5E0920751D` (Škoda) SW `8311`. `3G0920798A` SW `0480` добавлена в проверенные (чтение `SL 7`, сброс `B2000`).
+- 🇷🇺 **17 Kombi (V850E2) — повторное чтение после перезапуска ContiTool:** если `SL 7` ещё открыт, а адрес буфера этой версии неизвестен, он теперь ищется в RAM. Раньше чтение прерывалось ошибкой `FD11 ID … CRC-32`.
 - 🇬🇧 **17 Kombi (V850E2) — more clusters:** staging buffers known without a RAM search: `3G0920798A` SW `0480`, `5GE920870` (e-Golf) SW `2300`, `5E0920751D` (Škoda) SW `8311`. `3G0920798A` SW `0480` is added to the verified versions (`SL 7` read, `B2000` reset).
+- 🇬🇧 **17 Kombi (V850E2) — reading again after a restart of ContiTool:** when `SL 7` is still open and the staging buffer of the software is unknown, it is now searched in RAM. Before, the read stopped with `FD11 ID … CRC-32 mismatch`.
 
 ## 2.3.0-rc61 — 2026-12-27
 

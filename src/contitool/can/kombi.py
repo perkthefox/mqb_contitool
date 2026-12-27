@@ -2007,6 +2007,16 @@ def kombi_read_all_eel_in_session(
                             )
                             verified_id = getattr(link, "_kombi_fd11_id_15b", None)
                             break
+        if verified_id is None and not saw_blank_20_ff:
+            # SL 7 can still be open from before a restart of this program. Then nobody has searched the staging
+            # buffer of unknown firmware yet. Search for the SL 7 record staged above, then stage the ID there:
+            # only an ID record with a valid CRC proves the address.
+            hit = _scan_ram_for_sl7_key(link, reporter=reporter)
+            for cand_stg in (hit[2], hit[2] - 0x28) if hit is not None else ():
+                with contextlib.suppress(UdsNegativeResponse, RuntimeError, OSError):
+                    link.request_uds(b"\x2e\xfd\x11\x0a\x00", 0x6E, timeout=1.5)
+                    if _accept_staged_id20(fpke_read_memory_0x23(link, cand_stg, 20, timeout=1.5), cand_stg):
+                        break
         if isinstance(verified_id, bytes) and len(verified_id) == 15:
             if verified_id == b"\xff" * 15:
                 blank_fd11_id = True
