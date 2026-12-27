@@ -748,6 +748,12 @@ class Ars4bCanLink(J533CanLink):
 
         out = bytearray()
         done = 0
+        last_tp_done = 0
+        refresh_fbl_s3 = bool(
+            use_fbl
+            and length > 8192
+            and not (callable(getattr(self, "_is_fake_bus", None)) and self._is_fake_bus())
+        )
         suspend_ctx = (
             self.suspend_rx_trace()
             if (
@@ -760,6 +766,9 @@ class Ars4bCanLink(J533CanLink):
         with suspend_ctx:
             while done < length:
                 reporter.check_cancelled()
+                if refresh_fbl_s3 and (done - last_tp_done) >= 8192:
+                    self.tester_present()
+                    last_tp_done = done
                 size = min(eff_chunk, length - done)
                 if block_mode:
                     try:
@@ -841,10 +850,20 @@ class Ars4bCanLink(J533CanLink):
         try:
             hdr = self.read_memory(ARS4B_VFBL_BASE + 0x400, 16, chunk=16, in_fbl=True)
         except Exception:  # noqa: BLE001
+            self._recover_interrupted_vfbl_probe()
             return False
         present = len(hdr) == 16 and (hdr.startswith(b"GRMST") or b"\xaa\x5a\xa5\x55" in hdr)
         self._vfbl_header_present = present
         return present
+
+    def _recover_interrupted_vfbl_probe(self) -> None:
+        if not getattr(self, "_untagged_read_interrupted", False):
+            return
+        drain_q = getattr(self, "drain_until_quiet", None)
+        if callable(drain_q):
+            with contextlib.suppress(Exception):
+                drain_q(self.xcp_rx_id, quiet_window=0.05, max_wait=0.35)
+        self._untagged_read_interrupted = False
 
     def _resolve_vfbl_nvm_job_fields(self) -> dict[str, int]:
         cached = getattr(self, "_vfbl_nvm_job_fields", None)
@@ -858,7 +877,8 @@ class Ars4bCanLink(J533CanLink):
                     chunk = self._read_vfbl_slice_with_keepalive(start, span)
                 except Exception:  # noqa: BLE001
                     had_read_error = True
-                    continue
+                    self._recover_interrupted_vfbl_probe()
+                    break
                 base = resolve_ars4b_vfbl_ram_layout(chunk).get("nvm_job_base")
                 if base is not None:
                     fields = ars4b_nvm_job_fields(base)
@@ -882,7 +902,8 @@ class Ars4bCanLink(J533CanLink):
                     chunk = self._read_vfbl_slice_with_keepalive(start, span)
                 except Exception:  # noqa: BLE001
                     had_read_error = True
-                    continue
+                    self._recover_interrupted_vfbl_probe()
+                    break
                 found = resolve_ars4b_vfbl_ram_layout(chunk).get("erase_cache_addr")
                 if found is not None:
                     addr = found
@@ -1156,6 +1177,8 @@ class Ars4bCanLink(J533CanLink):
                         state_path.write_text(json.dumps({"off": offset, "frames": frames, "dirty": True}), encoding="utf-8")
                 raise
             offset += size
+            if self.in_fbl and not (callable(getattr(self, "_is_fake_bus", None)) and self._is_fake_bus()):
+                self.tester_present()
             if state_path is not None:
                 state_path.write_text(json.dumps({"off": offset, "frames": frames, "dirty": False}), encoding="utf-8")
             reporter.progress(offset, total, unit="B", detail=f"0x{base + offset:08X}")
@@ -1837,18 +1860,19 @@ def _enter_vfbl_xcp_session(
     gate_err: str | None = None,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> bool:
-    """Switch to VFBL Default Session (`10 02` -> `10 01`) and open 240-byte VFBL XCP.
+    """Enter VFBL Programming Session (`10 02`) and open 240-byte VFBL XCP.
+
+    NOTE: VFBL `fn_00fb598a` (`UDS 0x10`) triggers a full MCU reset if `10 01` is sent while `10 02` is active (#460),
+    so VFBL must stay in `10 02` (kept alive via periodic `3E 00` TesterPresent) until `_leave_vfbl_to_app` sends `11 01`.
 
     Returns `True` if the radar transitioned from Application into VFBL (caller should `11 01` reboot when done),
     or `False` if the radar was already in VFBL before this call.
     """
     was_in_vfbl = _is_radar_in_vfbl(link)
     link.enter_vfbl(reporter=reporter)
-    sess_fn = getattr(link, "session", None)
-    if callable(sess_fn):
-        with contextlib.suppress(Exception):
-            sess_fn(0x01, timeout=5.0)
-        time.sleep(0.2)
+    tp_fn = getattr(link, "tester_present", None)
+    if callable(tp_fn):
+        tp_fn()
     link.in_fbl = True
     try:
         link.xcp_connect()
@@ -1869,9 +1893,6 @@ def _leave_vfbl_to_app(link: Any, *, reporter: OperationReporter = NULL_REPORTER
         tr("can.ars4b.returning_radar_vfbl_bootloader_application_uds_11"),
     )
     sess_fn = getattr(link, "session", None)
-    if callable(sess_fn):
-        with contextlib.suppress(Exception):
-            sess_fn(0x01, timeout=2.0)
     with contextlib.suppress(Exception):
         link.uds(b"\x11\x01", 0x51, timeout=4.0, resend=False)
     with contextlib.suppress(AttributeError):
@@ -2708,7 +2729,32 @@ def can_ars4b_read_memory(
                 )
                 _rep_call(reporter, "reset_stage_timer")
                 started = time.monotonic()
-                data = link.read_memory(address, length, reporter=reporter)
+                try:
+                    data = link.read_memory(address, length, reporter=reporter)
+                except (TimeoutError, can.CanOperationError) as exc:
+                    if (
+                        using_vfbl
+                        or str(interface or "").strip().lower() not in ("slcan", "canhacker")
+                        or not _can_use_vfbl_xcp(link)
+                        or getattr(exc, "delivery_uncertain", False)
+                        or getattr(getattr(link, "bus", None), "spent", False)
+                    ):
+                        raise
+                    rec_fn = getattr(link, "_recover_interrupted_vfbl_probe", None)
+                    if callable(rec_fn):
+                        rec_fn()
+                    else:
+                        with contextlib.suppress(AttributeError):
+                            link._untagged_read_interrupted = False
+                    _rep_call(
+                        reporter,
+                        "warning",
+                        tr("can.ars4b.app_xcp_overrun_switching_vfbl"),
+                    )
+                    entered_from_app = _enter_vfbl_xcp_session(link, reporter=reporter)
+                    using_vfbl = True
+                    started = time.monotonic()
+                    data = link.read_memory(address, length, reporter=reporter)
                 elapsed = time.monotonic() - started
                 kbps = (length / 1024.0) / max(elapsed, 0.001)
                 _rep_call(
@@ -3461,6 +3507,9 @@ def can_ars4b_flash_app(
                 else:
                     link.prepare_erase()
             except TimeoutError as exc:
+                rec_fn = getattr(link, "_recover_interrupted_vfbl_probe", None)
+                if callable(rec_fn):
+                    rec_fn()
                 raise Ars4bXcpLockedError(
                     getattr(link, "_sw_version", None),
                     tr("can.ars4b.no_vfbl_xcp_0x1bfeba01_response"),
@@ -3555,12 +3604,10 @@ def can_ars4b_flash_app(
                 if callable(uds_prog):
                     result["program"] = uds_prog(image, state_path=state_path, reporter=reporter)
                 else:
-                    # XCP 0xD0 takes >5 s without UDS frames: drop from 10 02 back to 10 01 first so S3_Server cannot reset VFBL mid-write.
-                    sess_fn = getattr(link, "session", None)
-                    if callable(sess_fn):
-                        with contextlib.suppress(Exception):
-                            sess_fn(0x01, timeout=5.0)
-                        time.sleep(0.3)
+                    # Keep VFBL in 10 02 (sending 10 01 from 10 02 resets the MCU in fn_00fb598a, #460);
+                    # program_image refreshes 3E 00 TesterPresent after every 6 KiB chunk.
+                    if callable(tp):
+                        tp()
                     _rep_call(reporter, "reset_stage_timer")
                     result["program"] = link.program_image(image, state_path=state_path, reporter=reporter)
             _rep_call(
@@ -3571,12 +3618,9 @@ def can_ars4b_flash_app(
                 tr("can.ars4b.opening_launch_gate_rebooting_radar_uds_11"),
             )
             if ensure_launch_gate:
-                # Return cleanly to VFBL Default Session 10 01 before queuing NvM block 6 (proven nvm6_reset sequence).
-                sess_fn = getattr(link, "session", None)
-                if callable(sess_fn):
-                    with contextlib.suppress(Exception):
-                        sess_fn(0x01, timeout=5.0)
-                    time.sleep(0.25)
+                # Stay in VFBL 10 02 while queuing NvM block 6 (sending 10 01 in 10 02 triggers an immediate MCU reset, #460).
+                if callable(tp):
+                    tp()
                 _rep_call(reporter, "info", tr("can.ars4b.opening_application_launch_gate_queuing_nvm_block"))
                 link.xcp_connect()
                 link.forge_launch_gate()
@@ -3587,10 +3631,6 @@ def can_ars4b_flash_app(
                 link.in_fbl = False
         except BaseException:
             if not flash_erased:
-                sess_fn = getattr(link, "session", None)
-                if callable(sess_fn):
-                    with contextlib.suppress(Exception):
-                        sess_fn(0x01, timeout=2.0)
                 with contextlib.suppress(Exception):
                     link.uds(b"\x11\x01", 0x51, timeout=2.0, resend=False)
             raise
@@ -3930,6 +3970,12 @@ def _read_resumable(
             handle.write(data)
             handle.flush()
             offset += size
+            if (
+                bool(getattr(link, "in_fbl", False))
+                and callable(getattr(link, "tester_present", None))
+                and not (callable(getattr(link, "_is_fake_bus", None)) and link._is_fake_bus())
+            ):
+                link.tester_present()
             # A failed checkpoint must leave the preceding offset available for the next run.
             checkpoint = {"address": address, "length": length, "off": offset}
             atomic_write(state_path, json.dumps(checkpoint).encode("utf-8"))
@@ -4040,6 +4086,57 @@ def can_ars4b_read_app(
                         mode_note=mode_note,
                     )
                 )
+            def _read_region_with_vfbl_fallback(
+                reg_addr: int,
+                reg_len: int,
+                out_file: Path,
+                st_file: Path,
+                reg_label: str,
+            ) -> dict[str, Any]:
+                nonlocal using_vfbl, entered_from_app
+                try:
+                    return _read_resumable(
+                        link,
+                        reg_addr,
+                        reg_len,
+                        out_file,
+                        st_file,
+                        label=reg_label,
+                        reporter=reporter,
+                    )
+                except (TimeoutError, can.CanOperationError) as exc:
+                    if (
+                        using_vfbl
+                        or str(interface or "").strip().lower() not in ("slcan", "canhacker")
+                        or not _can_use_vfbl_xcp(link)
+                        or getattr(exc, "delivery_uncertain", False)
+                        or getattr(getattr(link, "bus", None), "spent", False)
+                    ):
+                        raise
+                    rec_fn = getattr(link, "_recover_interrupted_vfbl_probe", None)
+                    if callable(rec_fn):
+                        rec_fn()
+                    else:
+                        with contextlib.suppress(AttributeError):
+                            link._untagged_read_interrupted = False
+                    _rep_call(
+                        reporter,
+                        "warning",
+                        tr("can.ars4b.app_xcp_overrun_switching_vfbl"),
+                    )
+                    entered_from_app = _enter_vfbl_xcp_session(link, reporter=reporter)
+                    using_vfbl = True
+                    result["read_mode"] = "vfbl"
+                    return _read_resumable(
+                        link,
+                        reg_addr,
+                        reg_len,
+                        out_file,
+                        st_file,
+                        label=reg_label,
+                        reporter=reporter,
+                    )
+
             total_steps = 2 if with_dflash else 1
             _rep_call(
                 reporter,
@@ -4052,14 +4149,12 @@ def can_ars4b_read_app(
                     length=f'{descriptor.length / 1024:.1f}',
                 ),
             )
-            result["app"] = _read_resumable(
-                link,
+            result["app"] = _read_region_with_vfbl_fallback(
                 descriptor.base,
                 descriptor.length,
                 session_dir / "app.bin",
                 session_dir / "app_state.json",
-                label="Application",
-                reporter=reporter,
+                "Application",
             )
             if with_dflash:
                 _rep_call(
@@ -4073,14 +4168,12 @@ def can_ars4b_read_app(
                         ars4b_dflash_size=ARS4B_DFLASH_SIZE // 1024,
                     ),
                 )
-                result["dflash"] = _read_resumable(
-                    link,
+                result["dflash"] = _read_region_with_vfbl_fallback(
                     ARS4B_DFLASH_ADDR,
                     ARS4B_DFLASH_SIZE,
                     session_dir / "dflash.bin",
                     session_dir / "dflash_state.json",
-                    label="DataFlash",
-                    reporter=reporter,
+                    "DataFlash",
                 )
         finally:
             if entered_from_app:
@@ -4211,8 +4304,10 @@ def can_ars4b_read_patch_flash(
                         }
     if read is None:
         read_rep: Any = _StepOffsetReporter(reporter, 0, total_steps)
+        prefer_vfbl_read = str(interface or "").strip().lower() in ("slcan", "canhacker")
         read = can_ars4b_read_app(
             port,
+            via_vfbl=prefer_vfbl_read,
             interface=interface,
             bus=bus,
             log_path=log_path,

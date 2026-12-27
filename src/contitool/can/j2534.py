@@ -11,7 +11,9 @@ from collections.abc import Iterator
 import contextlib
 import ctypes
 import dataclasses
+import os
 from pathlib import Path
+import re
 import struct
 import sys
 import threading
@@ -93,13 +95,28 @@ class J2534Device:
     vendor: str
     dll: str
     bits: int | None  # 32 / 64 from the DLL header, None if unreadable
+    missing: bool = False
 
     @property
     def usable(self) -> bool:
-        return self.bits in (None, _PY_BITS)
+        return not self.missing and self.bits in (None, _PY_BITS)
 
 
 _PY_BITS = struct.calcsize("P") * 8
+_SYSTEM32_RE = re.compile(r"([\\/])system32([\\/])", re.IGNORECASE)
+_PYINSTALLER_FROZEN_HINT = "Most likely this dynlib/dll was not found when the application was frozen."
+
+
+def _resolve_wow64_dll_path(path: str, *, wow64_32: bool = False) -> str:
+    """Resolve 32-bit `System32\\*.dll` J2534 registry paths redirected to `SysWOW64` on 64-bit Windows (#458)."""
+    expanded = os.path.expandvars(path.strip().strip('"')) if path else ""
+    if not expanded:
+        return path
+    if _SYSTEM32_RE.search(expanded):
+        syswow = _SYSTEM32_RE.sub(r"\1SysWOW64\2", expanded, count=1)
+        if (wow64_32 or not os.path.isfile(expanded)) and os.path.isfile(syswow):
+            return syswow
+    return expanded
 
 
 def dll_bits(path: str) -> int | None:
@@ -124,6 +141,7 @@ def discover_j2534() -> list[J2534Device]:
 
     found: dict[str, J2534Device] = {}
     for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+        is_wow64_32 = view == winreg.KEY_WOW64_32KEY
         try:
             root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\PassThruSupport.04.04", 0, winreg.KEY_READ | view)
         except OSError:
@@ -141,24 +159,36 @@ def discover_j2534() -> list[J2534Device]:
                             vals[name] = winreg.QueryValueEx(key, name)[0]
                         except OSError:
                             pass
-                dll = str(vals.get("FunctionLibrary") or "")
-                if not dll or vals.get("CAN") == 0 or dll.lower() in found:
+                raw_dll = str(vals.get("FunctionLibrary") or "").strip()
+                if not raw_dll or vals.get("CAN") == 0:
                     continue
-                found[dll.lower()] = J2534Device(str(vals.get("Name") or sub), str(vals.get("Vendor") or ""), dll, dll_bits(dll))
+                dll = _resolve_wow64_dll_path(raw_dll, wow64_32=is_wow64_32)
+                dedup_key = dll.lower()
+                if dedup_key in found or raw_dll.lower() in found:
+                    continue
+                exists = os.path.isfile(dll)
+                bits = dll_bits(dll) if exists else None
+                found[dedup_key] = J2534Device(
+                    str(vals.get("Name") or sub),
+                    str(vals.get("Vendor") or ""),
+                    dll,
+                    bits,
+                    missing=not exists,
+                )
     return list(found.values())
 
 
 def resolve_device(port: str) -> str:
     """DLL path for `port`: a .dll path, a device name (or part of it), or empty for the only usable device."""
     if port.lower().endswith(".dll"):
-        return port
+        return _resolve_wow64_dll_path(port)
     devices = [d for d in discover_j2534() if not port or port.lower() in d.name.lower()]
     devices.sort(key=lambda d: d.name.lower() != port.lower())  # an exact name wins over a partial one
     usable = [d for d in devices if d.usable]
     if usable:
         return usable[0].dll
     if devices:
-        raise RuntimeError(_bitness_message(devices[0]))
+        raise RuntimeError(_device_unusable_message(devices[0]))
     raise RuntimeError(
         tr("can.j2534.no_j2534_adapter_found_install_passthru_driver")
     )
@@ -173,6 +203,37 @@ def _bitness_message(dev: J2534Device) -> str:
     )
 
 
+def _device_unusable_message(dev: J2534Device) -> str:
+    if dev.missing or dev.bits is None:
+        return tr("can.j2534.driver_dll_not_found", dev_name=dev.name, dll=dev.dll)
+    return _bitness_message(dev)
+
+
+def _load_j2534_win_dll(path: str) -> Any:
+    """Load a J2534 PassThru DLL with actionable diagnostics on WOW64 / missing-DLL / PyInstaller errors (#458)."""
+    resolved = _resolve_wow64_dll_path(path)
+    bits = dll_bits(resolved)
+    if bits not in (None, _PY_BITS):
+        raise RuntimeError(_bitness_message(J2534Device(Path(resolved).name or resolved, "", resolved, bits)))
+    try:
+        return ctypes.WinDLL(resolved)  # type: ignore[attr-defined]  # J2534 functions are __stdcall
+    except Exception as exc:  # PyInstallerImportError inherits from Exception, not OSError
+        winerr = getattr(exc, "winerror", None)
+        msg = str(exc).replace(_PYINSTALLER_FROZEN_HINT, "").strip()
+        if winerr == 193 or "not a valid Win32 application" in msg:
+            other_bits = 32 if _PY_BITS == 64 else 64
+            raise RuntimeError(
+                _bitness_message(J2534Device(Path(resolved).name or resolved, "", resolved, other_bits))
+            ) from exc
+        if not os.path.isfile(resolved):
+            raise RuntimeError(
+                tr("can.j2534.driver_dll_not_found", dev_name=Path(resolved).name or resolved, dll=resolved)
+            ) from exc
+        raise RuntimeError(
+            tr("can.j2534.driver_dll_load_failed", dll=resolved, detail=msg or type(exc).__name__)
+        ) from exc
+
+
 class J2534Bus(can.BusABC):
     """Raw CAN over a J2534 PassThru device. `channel` is the driver DLL path (or a device name, see resolve_device)."""
 
@@ -181,10 +242,8 @@ class J2534Bus(can.BusABC):
     def __init__(self, channel: str = "", bitrate: int = 500_000, *, dll: Any = None, **kwargs: Any) -> None:
         path = channel if dll is not None else resolve_device(channel or "")
         if dll is None:
-            bits = dll_bits(path)
-            if bits not in (None, _PY_BITS):
-                raise RuntimeError(_bitness_message(J2534Device(path, "", path, bits)))
-            dll = ctypes.WinDLL(path)  # type: ignore[attr-defined]  # J2534 functions are __stdcall
+            path = _resolve_wow64_dll_path(path)
+            dll = _load_j2534_win_dll(path)
         self._dll = dll
         self._bitrate = bitrate
         self._io_lock = threading.RLock()

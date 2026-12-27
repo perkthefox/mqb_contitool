@@ -381,6 +381,9 @@ class DiscoveredEcu:
                 return tr("can.ecus.direct_extended_can_full_access_xcp_memory_2")
             return tr("common.direct_can_uds_only")
         if self.kind == "elv":
+            from contitool.core.elv_spc import ELV_VARIANT_SPC560D, elv_spc_detect_variant
+
+            is_spc64k = elv_spc_detect_variant(self.ident).get("variant") == ELV_VARIANT_SPC560D
             if self.via_gateway:
                 if self.bridge_available:
                     ch = 0 if self.gateway_channel is None else self.gateway_channel
@@ -389,7 +392,12 @@ class DiscoveredEcu:
                             "can.ecus.cluster_memory_unverified",
                             route=tr("can.ecus.via_j533_gateway_ram_bridge_ch_ch", ch=ch),
                         )
-                    return tr("can.ecus.via_j533_gateway_ram_bridge_ch_ch_5", ch=ch)
+                    return tr(
+                        "can.ecus.via_j533_gateway_ram_bridge_ch_ch_5_64k"
+                        if is_spc64k
+                        else "can.ecus.via_j533_gateway_ram_bridge_ch_ch_5",
+                        ch=ch,
+                    )
                 return tr("can.ecus.via_gateway_uds_passport_status_02e2_adaptation")
             if self.can_read_memory:
                 if not self.officially_supported:
@@ -397,7 +405,11 @@ class DiscoveredEcu:
                         "can.ecus.cluster_memory_unverified",
                         route=tr("common.direct_can"),
                     )
-                return tr("can.ecus.direct_komfort_can_full_access_32_kb")
+                return tr(
+                    "can.ecus.direct_komfort_can_full_access_64_kb"
+                    if is_spc64k
+                    else "can.ecus.direct_komfort_can_full_access_32_kb"
+                )
             return tr("common.direct_can_uds_only")
         return tr("common.uds")
 
@@ -919,13 +931,20 @@ def _build_slave_ecu_raw(
         )
 
     if spec.kind == "elv":
+        from contitool.core.elv_spc import ELV_VARIANT_SPC560D, elv_spc_detect_variant
+
+        is_spc_elv = elv_spc_detect_variant(ident).get("variant") == ELV_VARIANT_SPC560D
         if via_gateway:
             if gateway_bridge_capable:
                 elv_caps: tuple[str, ...] = ("uds", "memory", "bridge_memory", "dtc", "terminal")
                 elv_mem_err: str | None = None
             else:
                 elv_caps = ("uds", "dtc", "terminal")
-                elv_mem_err = tr("can.ecus.reading_32_kb_elv_data_flash_29")
+                elv_mem_err = tr(
+                    "can.ecus.reading_64_kb_elv_data_flash_29"
+                    if is_spc_elv
+                    else "can.ecus.reading_32_kb_elv_data_flash_29"
+                )
             return DiscoveredEcu(
                 kind="elv",
                 diag_addr=spec.diag_addr,
@@ -962,7 +981,11 @@ def _build_slave_ecu_raw(
             gateway_channel=None,
             bridge_available=False,
             in_fbl=in_fbl,
-            memory_unavailable_reason=tr("can.ecus.reading_32_kb_elv_data_flash_29_2"),
+            memory_unavailable_reason=tr(
+                "can.ecus.reading_64_kb_elv_data_flash_29_2"
+                if is_spc_elv
+                else "can.ecus.reading_32_kb_elv_data_flash_29_2"
+            ),
             capabilities=("uds", "dtc", "terminal"),
         )
 

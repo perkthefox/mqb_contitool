@@ -905,6 +905,16 @@ def kombi_support_info(
         verified = pn_norm in KOMBI_VERIFIED_PART_NUMBERS
 
     warning: str | None = None
+    sa1_0x23_blocked = (
+        not non_conti
+        and "VDD" in odx
+        and len(sw_norm) == 4
+        and sw_norm.isdigit()
+        and (
+            2500 <= int(sw_norm) < 3000
+            or ("VDDMQBA0" in odx and 450 <= int(sw_norm) < 1000)
+        )
+    )
     if not verified:
         unit_id = (
             tr("common.part_with_version", pn=pn, sw=sw)
@@ -912,7 +922,9 @@ def kombi_support_info(
             else pn or tr("common.software_with_version", sw=sw)
         )
         warning = tr(
-            "core.kombi.kombi_unit_unit_id_not_officially_verified",
+            "core.kombi.kombi_unit_sa1_0x23_blocked_warning"
+            if sa1_0x23_blocked
+            else "core.kombi.kombi_unit_unit_id_not_officially_verified",
             unit_id=unit_id,
         )
 

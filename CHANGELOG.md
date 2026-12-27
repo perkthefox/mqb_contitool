@@ -1,5 +1,46 @@
 # Changelog / История изменений
 
+## 2.3.0-rc60 — 2026-12-27
+
+> [!IMPORTANT]
+> **RC60** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC60** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC59
+
+- **13 ARS4B Radar — сессия VFBL `10 02`, пакетирование ISO-TP `gs_usb` и автопереход в тихий VFBL XCP на `slcan` (`#456`, `#460`, `#461`):**
+  - По декомпиляции загрузчика VFBL (`fn_00fb598a` @ `0x00FB598A`) убран вызов `10 01` (`DefaultSession`) из активной `10 02` (`ProgrammingSession`), который вызывал аппаратный сброс MCU прямо перед открытием `launch_gate` (NvM Block 6) на шаге `[5/5]` (`No CAN frame from 0x1BFEBA01 within 1.5s`, `#460`). Теперь VFBL остаётся в `10 02` с периодическим `3E 00` (`TesterPresent`) вплоть до финального `11 01`.
+  - Исправлен сбой `No CAN frame from 0x7C1 within 2.0s` при передаче `36 01` (`TransferData`) через `gs_usb` (`#456`): добавлена пауза `0.45 мс` после `FlowControl` (`30 0F 00`, `STmin = 0`) для завершения перевооружения приёмника CAN-TP VFBL (`FUN_00fb7eac`) и шаг `0.35 мс` между `ConsecutiveFrame`, а `_tune_gs_usb_bus` больше не сбрасывает счётчик `pending_echoes` при `1 мс` опросе до возврата эхо-кадра с шины CAN.
+  - На последовательных адаптерах `slcan` / `canhacker` операция «Чтение, патч и прошивка» сразу читает дамп в тихом режиме `VFBL` (без ~1400 кадров/с фонового вещания радара), а отдельное чтение `Application` / `DataFlash` автоматически переключается в `VFBL` и продолжает чтение с контрольной точки при потере пакета `XCP UPLOAD (240 Б)` (`#461`). Исправлено защёлкивание `_untagged_read_interrupted` (`Предыдущее чтение прервано`), скрывавшее `Ars4bXcpLockedError` на стоковых прошивках с закрытым XCP (`0396`, `#461`).
+- **CAN-адаптеры J2534 PassThru на 64-битной Windows (`#458`):**
+  - Добавлено разрешение WOW64-путей `System32\*.dll -> SysWOW64\*.dll` при чтении 32-битной ветки реестра `PassThruSupport.04.04`, фильтрация отсутствующих на диске DLL при поиске адаптеров и перехват `PyInstallerImportError` / `WinError 193` с понятным сообщением о несовпадении разрядности драйвера (32-бит против 64-бит) или отсутствии файла DLL (`#458`).
+- **17 FPK_E & 17 Kombi VDD — `Level 8` на `slcan` / MQBA0, опрос катушки на столе и финализация ключей (`#457`, `#459`, `#462`, `#463`, `#465`, `#466`):**
+  - На панелях MQBA0 с ПО `SW 17xx / 16xx` (например, `6F0 920 790` `SW 1703`, `EV_DashBoardVDDMQBA0`) исправлен пропуск `22 F187` и перезапись `_last_ident_pn`, приводившие к отправке шаблона `1703` (MQBAB) вместо `1701` (MQBA0) (`#465`); при смене шаблона `.bss` добавлен сброс `11 02` (`KeyOffOnReset`).
+  - При подключении к `17 FPK_E` через шлюз `19 J533` аппаратная отправка потока `Level 8` (`BURST-GO` из ОЗУ шлюза) теперь включается и для `slcan` / `gs_usb` / `canhacker`, а на прямом `slcan` расширена сетка таймингов `(0.55, 1.05, 1.60)` мс для предотвращения потери кадров в 3 аппаратных TX-mailbox `bxCAN` во время арбитража с 11-битными кадрами приборки (`#463`, `#465`).
+  - Исправлена ошибка `CRC-32 mismatch in EEL 0x0063 sub-block slot 3 key (+0x3E)` при завершении обучения ключей на `17 Kombi` `SW 4191` (`#459`): профили с прямой записью `0xEF00684B` больше не вычитывают `EEL 0x0063` без необходимости, а живое резервирование перед `2E FD E3` проверяет ключевые субблоки `FD11` (`+0x02`, `+0x16`, `+0x2A`) без отказа на вспомогательном слоте `+0x3E`.
+  - Для операций со штатной LF-катушкой на столе добавлено автоматическое пробуждение уснувшей панели (`NM` + `0x3C0 KL15=ON`) и повтор `10 03` при таймауте `0x77E`, а сообщения fallback-регистрации в `ODIS Mode 3` уточнены для заводских ключей на стенде без `09 BCM` / радиоканала UHF (`#462`).
+  - Для панелей `Kombi VDD` 2018+ с заблокированным чтением ОЗУ `UDS 0x23` после `SA1` (`SW 25xx` `VDDMQBAB`, `SW 046x` `VDDMQBA0`) добавлено предупреждение уже на этапе сканирования шины (`#457`, `#466`), а в CLI добавлена команда `fpke derive-profile --cflash PATH` для офлайн-извлечения адресов `Level 8` из дампа `CodeFlash`.
+- **2B ELV (`ST SPC560D`, Marquardt `EV_ELVMarqMQBA0`) (`#464`):**
+  - Исправлено отображение объёма памяти `64 KB DFLASH` (вместо `32 KB DFLASH`) при сканировании шины и скорректирован стартовый интервал опроса ОЗУ после `11 02` на прямом стендовом подключении через `slcan` (`#464`).
+
+### 🇬🇧 Changes since RC59
+
+- **13 ARS4B Radar — VFBL `10 02` session handling, `gs_usb` ISO-TP pacing, and `slcan` silent VFBL XCP fallback (`#456`, `#460`, `#461`):**
+  - Removed the `10 02 -> 10 01` (`DefaultSession`) transition while staying in VFBL: firmware analysis of `fn_00fb598a` (`0x00FB598A`) confirmed that sending `10 01` in `10 02` triggers an immediate MCU reset, causing `No CAN frame from 0x1BFEBA01 within 1.5s` right before `forge_launch_gate()` at Step `[5/5]` (`#460`). VFBL now stays in `10 02` with periodic `3E 00` keepalives until `11 01`.
+  - Fixed `No CAN frame from 0x7C1 within 2.0s` during `36 01` (`TransferData`) over `gs_usb` (`#456`): added a `0.45 ms` post-`FlowControl` turnaround (`STmin = 0`) so VFBL's periodic CAN-TP handler (`FUN_00fb7eac`) rearms RX before `CF #1`, added `0.35 ms` inter-CF pacing on `gs_usb`, and stopped `_tune_gs_usb_bus` from zeroing `pending_echoes` on a `1 ms` poll before wire echoes return.
+  - On serial `slcan` / `canhacker` adapters, `Read, patch & flash` now reads directly in silent `VFBL` mode (avoiding ~1,400 frames/s Application radar broadcast traffic), standalone `Application` / `DataFlash` reads automatically switch to `VFBL` and resume from the last checkpoint if an `XCP UPLOAD (240 B)` block drops a frame, and `_vfbl_codeflash_present` clears `_untagged_read_interrupted` on timeout so locked stock `0396` units cleanly raise `Ars4bXcpLockedError` (`#461`).
+- **J2534 PassThru adapters on 64-bit Windows (`#458`):**
+  - Added WOW64 `System32\*.dll -> SysWOW64\*.dll` resolution for 32-bit `PassThruSupport.04.04` registry entries, flagged missing driver DLLs during adapter discovery, and wrapped `ctypes.WinDLL` to translate `PyInstallerImportError` / `WinError 193` into clear 32/64-bit mismatch and missing-DLL diagnostics (`#458`).
+- **17 FPK_E & 17 Kombi VDD — MQBA0 / `slcan` `Level 8` reliability, bench LF coil wake, and key-learning finalization (`#457`, `#459`, `#462`, `#463`, `#465`, `#466`):**
+  - Fixed `_read_sw_profile` skipping `22 F187` and clearing pre-seeded `_last_ident_pn` on `SW 17xx / 16xx` (which caused MQBA0 `6F0 920 790` `SW 1703` `EV_DashBoardVDDMQBA0` to send the MQBAB `1703` template instead of `1701`, `#465`), and added a `11 02` (`KeyOffOnReset`) reset when switching `.bss` stream templates.
+  - Enabled hardware `J533` RAM-bridge `BURST-GO` streaming behind a gateway across all raw-CAN interfaces (including `slcan`), and widened direct `slcan` `Level 8` frame pacing to `(0.55, 1.05, 1.60)` ms so 11-bit cluster broadcast bursts cannot overflow the 3 STM32 `bxCAN` TX mailboxes (`#463`, `#465`).
+  - Fixed `CRC-32 mismatch in EEL 0x0063 sub-block slot 3 key (+0x3E)` when finishing key learning on `17 Kombi` `SW 4191` (`#459`) by reading only the required EEL records on direct-`0xEF00684B` profiles and keeping live `2E FD E3` backup validation focused on the core `FD11` sub-blocks (`+0x02`, `+0x16`, `+0x2A`).
+  - Added automatic solo-bench `NM + 0x3C0 (KL15=ON)` wake-and-retry on `10 03` `TimeoutError` across LF coil operations, and clarified `ODIS Mode 3` no-UHF fallback messages so genuine OEM keys on a bench without `09 BCM` / UHF feedback are not mislabeled as aftermarket (`#462`).
+  - Added an upfront bus-scan warning for 2018+ `Kombi VDD` firmware that locks `UDS 0x23` RAM reads after `SA1` (`SW 25xx` `VDDMQBAB`, `SW 046x` `VDDMQBA0`, `#457`, `#466`), plus `fpke derive-profile --cflash PATH` for offline `Level 8` RAM address derivation from a `CodeFlash` dump.
+- **2B ELV (`ST SPC560D`, Marquardt `EV_ELVMarqMQBA0`) (`#464`):**
+  - Updated bus-scan summaries to display `64 KB DFLASH` (instead of `32 KB DFLASH`) on `SPC560D` units and tuned post-`11 02` initial poll guard/pacing on direct solo-bench `slcan` links (`#464`).
+
 ## 2.3.0-rc59 — 2026-12-25
 
 > [!IMPORTANT]

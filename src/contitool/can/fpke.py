@@ -1007,10 +1007,13 @@ def _decode_clean_ascii_did(raw_val: bytes, *, did: int = 0) -> str:
 _FPKE_MQBA0_17XX_PN_PREFIXES: tuple[str, ...] = ("6F0", "5F0", "2G0", "2GD", "83A", "82A", "81A")
 
 
-def _fpke_stream_template_profile(prof_name: str, pn: str) -> str:
-    """Select the matching MQBA0 vs MQBAB `.bss` stream template profile for `SW 17xx / 1691` (#418, #430)."""
+def _fpke_stream_template_profile(prof_name: str, pn: str, odx: str = "") -> str:
+    """Select the matching MQBA0 vs MQBAB `.bss` stream template profile for `SW 17xx / 1691` (#418, #430, #465)."""
     clean_pn = _clean_fpke_did_token(pn)
-    if prof_name in ("1703", "1711", "1691") and clean_pn.startswith(_FPKE_MQBA0_17XX_PN_PREFIXES):
+    clean_odx = (odx or "").strip().upper()
+    if prof_name in ("1703", "1711", "1691") and (
+        clean_pn.startswith(_FPKE_MQBA0_17XX_PN_PREFIXES) or "MQBA0" in clean_odx
+    ):
         return "1701"
     return prof_name
 
@@ -2713,6 +2716,7 @@ def _managed_fpke_session(
     needs_level8: bool = True,
     sw_profile: str | None = None,
     fallback_sw_profile: str | None = None,
+    backup_dflash_fallback: bool = False,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> Iterator[tuple[FpkeCanLink, bool]]:
     """Open an FPK_E CAN session over either direct CAN or a J533 gateway (with automatic Level-2 RAM-Bridge).
@@ -2754,6 +2758,8 @@ def _managed_fpke_session(
             sw_profile=norm_sw,
             fallback_sw_profile=norm_fb,
         ) as link:
+            if backup_dflash_fallback:
+                link._backup_dflash_fallback = True  # type: ignore[attr-defined]
             yield link, False
         return
 
@@ -2768,15 +2774,19 @@ def _managed_fpke_session(
             sw_profile=norm_sw,
             fallback_sw_profile=norm_fb,
         ) as link:
+            if backup_dflash_fallback:
+                link._backup_dflash_fallback = True  # type: ignore[attr-defined]
             yield link, False
         return
 
     # Probe whether vendor level 8 is already active over normal J533 UDS before disrupting the gateway
     close_active_fpke_link()
-    gateway_sends_stream = gateway_bridge and bus is None and interface not in FPKE_NATIVE_INTERFACES
+    gateway_sends_stream = bool(gateway_bridge and bus is None)
     burst_profile: str | None = None
     probe = FpkeCanLink(port, interface=interface, log_path=log_path, bus=bus, via_gateway=True, sw_profile=norm_sw)
     probe._fallback_sw_profile = norm_fb
+    if backup_dflash_fallback:
+        probe._backup_dflash_fallback = True  # type: ignore[attr-defined]
     keep_probe_open = False
     try:
         # On a fresh D-PDU session (e.g. CLI without a prior bus scan), probe the gateway (0x710 -> 0x77A)
@@ -2846,7 +2856,11 @@ def _managed_fpke_session(
         (FPKE_CF_CH9_ID, True),
     )
     burst_tpl_profile = (
-        _fpke_stream_template_profile(burst_profile, probe_pn)
+        _fpke_stream_template_profile(
+            burst_profile,
+            probe_pn,
+            getattr(probe, "_last_ident_odx", ""),
+        )
         if (burst_profile and norm_sw is None)
         else burst_profile
     )
@@ -2873,6 +2887,8 @@ def _managed_fpke_session(
         ) as br_link:
             br_link._explicit_sw_profile = norm_sw
             br_link._fallback_sw_profile = norm_fb
+            if backup_dflash_fallback:
+                br_link._backup_dflash_fallback = True  # type: ignore[attr-defined]
             if burst_profile:
                 br_link.gateway_burst = bridge.fire_burst
                 br_link.gateway_burst_profile = burst_profile
@@ -3359,9 +3375,22 @@ def _read_sw_profile(link: FpkeCanLink) -> str | None:
             link._eel_nvm_busy = True
             _wait_fpke_dcm_idle(link, max_wait=6.5)
     fallback = getattr(link, "_fallback_sw_profile", None)
-    pn_independent_match = bool(f189_str) and fallback in FPKE_PROFILES and all(
-        fpke_try_detect_sw_profile(f189=f189_str, f187=probe_pn) == fallback
-        for probe_pn in ("", "83A920700", "17A920790", "3G0920791", "5NA920790")
+    # Read F187 on SW 16xx / 17xx when PN/ODX is not yet known (MQBA0 vs MQBAB stream template, #465),
+    # while skipping on-demand EEL F187 during wedged-EEL backup restore (_backup_dflash_fallback=True).
+    needs_pn_for_template = (
+        f189_str[:2] in ("16", "17")
+        and not bool(getattr(link, "_last_ident_pn", ""))
+        and not bool(getattr(link, "_last_ident_odx", ""))
+        and not bool(getattr(link, "_backup_dflash_fallback", False))
+    )
+    pn_independent_match = (
+        bool(f189_str)
+        and not needs_pn_for_template
+        and fallback in FPKE_PROFILES
+        and all(
+            fpke_try_detect_sw_profile(f189=f189_str, f187=probe_pn) == fallback
+            for probe_pn in ("", "83A920700", "17A920790", "3G0920791", "5NA920790")
+        )
     )
     skip_f187 = bool(getattr(link, "_eel_nvm_busy", False)) or pn_independent_match
     if not skip_f187:
@@ -3372,8 +3401,14 @@ def _read_sw_profile(link: FpkeCanLink) -> str | None:
             if _is_uds_pending_hang(exc87):
                 link._eel_nvm_busy = True
                 _wait_fpke_dcm_idle(link, max_wait=6.5)
-    link._last_ident_sw = f189_str
-    link._last_ident_pn = f187_str
+    elif getattr(link, "_last_ident_pn", ""):
+        f187_str = str(getattr(link, "_last_ident_pn", ""))
+    if f189_str:
+        link._last_ident_sw = f189_str
+    elif not getattr(link, "_last_ident_sw", ""):
+        link._last_ident_sw = ""
+    if f187_str or not skip_f187:
+        link._last_ident_pn = f187_str
     if f189_str or f187_str:
         return fpke_try_detect_sw_profile(f189=f189_str, f187=f187_str)
     return None
@@ -3387,6 +3422,17 @@ def _check_fpke_link_support(
 ) -> dict[str, Any]:
     """Check whether the connected FPK_E `(PN + SW)` is officially verified and log a non-blocking warning if not."""
     if ident:
+        for item in ident:
+            did_k = str(item.get("did") or "").strip().upper().removeprefix("0X")
+            val_v = str(item.get("value") or "").strip()
+            if not val_v:
+                continue
+            if did_k in ("F187", "F191") and not getattr(link, "_last_ident_pn", ""):
+                link._last_ident_pn = _clean_fpke_did_token(val_v)
+            elif did_k == "F189" and not getattr(link, "_last_ident_sw", ""):
+                link._last_ident_sw = _clean_fpke_did_token(val_v)
+            elif did_k == "F19E" and not getattr(link, "_last_ident_odx", ""):
+                link._last_ident_odx = val_v
         sup = fpke_support_info(ident)
     else:
         if (
@@ -3418,6 +3464,8 @@ def _check_fpke_link_support(
                     )
                     val_str = _decode_clean_ascii_did(r_did[3:], did=int(did_hex, 16))
                     if val_str:
+                        if did_hex == "F19E":
+                            link._last_ident_odx = val_str
                         extra_ident.append({"did": did_hex, "value": val_str})
                 except Exception as exc_did:
                     if _is_uds_pending_hang(exc_did):
@@ -3642,7 +3690,7 @@ def fpke_establish_level8(
     iface_norm = str(getattr(link, "interface", "") or "").strip().lower()
     if link.gateway_burst is None and not is_test_bus and frame_delay == FPKE_DEFAULT_FRAME_DELAY:
         attempt_delays: tuple[float, ...] = (
-            (0.00050, 0.00075, 0.00105)
+            (0.00055, 0.00105, 0.00160)
             if iface_norm in ("slcan", "canhacker")
             else (FPKE_DEFAULT_FRAME_DELAY, 0.00060)
         )
@@ -3654,7 +3702,11 @@ def fpke_establish_level8(
     if link.gateway_burst is not None:
         primary_tpl_prof = str(getattr(link, "_gateway_burst_tpl_profile", None) or prof_name)
     elif getattr(link, "_explicit_sw_profile", None) is None:
-        primary_tpl_prof = _fpke_stream_template_profile(prof_name, getattr(link, "_last_ident_pn", ""))
+        primary_tpl_prof = _fpke_stream_template_profile(
+            prof_name,
+            getattr(link, "_last_ident_pn", ""),
+            getattr(link, "_last_ident_odx", ""),
+        )
     else:
         primary_tpl_prof = prof_name
     attempt_specs: list[tuple[str, float]] = [(primary_tpl_prof, d) for d in attempt_delays]
@@ -3678,6 +3730,7 @@ def fpke_establish_level8(
     tried_template_shas: set[str] = set()
     tried_template_profiles: list[str] = []
     for stream_attempt, (attempt_prof_name, eff_delay) in enumerate(attempt_specs):
+        switched_template = stream_attempt > 0 and attempt_prof_name != prof_name
         if attempt_prof_name != prof_name:
             link.sw_profile = attempt_prof_name
             link._stack_profile_verified = False
@@ -3695,6 +3748,21 @@ def fpke_establish_level8(
                     delay_ms=f"{eff_delay * 1000.0:.2f}",
                 )
             )
+            if switched_template:
+                # Reset CAN-TP state with UDS 11 02 KeyOffOnReset before trying an alternate template (#465).
+                reset_sent = False
+                for rst_cmd in (b"\x11\x02", b"\x11\x01"):
+                    try:
+                        link.request_uds(rst_cmd, 0x51, timeout=0.8)
+                        reset_sent = True
+                        break
+                    except Exception:
+                        continue
+                if reset_sent and not is_test_bus and wake_seconds > 0:
+                    end_rst_wake = time.monotonic() + 1.6
+                    while time.monotonic() < end_rst_wake:
+                        reporter.check_cancelled()
+                        time.sleep(min(0.1, max(0.01, end_rst_wake - time.monotonic())))
             with contextlib.suppress(Exception):
                 link.request_uds(b"\x10\x01", 0x50, timeout=0.8)
             if not is_test_bus:
@@ -3996,10 +4064,16 @@ def fpke_establish_level8(
                 link._stack_profile_verified = False
                 link._resolved_saved_return = None
                 prof_name = initial_prof_name
-            with contextlib.suppress(Exception):
-                link.request_uds(b"\x11\x01", 0x51, timeout=0.6)
-            with contextlib.suppress(Exception):
-                link.request_uds(b"\x11\x03", 0x51, timeout=0.6)
+            reset_cleanup_ok = False
+            for rst_cmd in (b"\x11\x01", b"\x11\x03"):
+                try:
+                    link.request_uds(rst_cmd, 0x51, timeout=0.6)
+                    reset_cleanup_ok = True
+                except Exception:
+                    continue
+            if not reset_cleanup_ok:
+                with contextlib.suppress(Exception):
+                    link.request_uds(b"\x11\x02", 0x51, timeout=0.6)
             pn_lbl = getattr(link, "_last_ident_pn", "") or "17"
             sw_lbl = getattr(link, "_last_ident_sw", "") or ""
             unit = (tr("common.part_with_version", pn=pn_lbl, sw=sw_lbl) if sw_lbl else pn_lbl)
@@ -6968,6 +7042,39 @@ def _read_coil_status(link: FpkeCanLink) -> dict[str, Any]:
     return status
 
 
+def _enter_coil_session_1003(link: FpkeCanLink, *, timeout: float = 2.0) -> None:
+    """Enter UDS `10 03` for LF coil operations, waking a sleeping solo-bench cluster on `TimeoutError` (#462)."""
+    if not getattr(link, "via_gateway", False):
+        start_ka = getattr(link, "start_keepalive", None)
+        if callable(start_ka):
+            start_ka()
+    try:
+        link.request_uds(b"\x10\x03", 0x50, timeout=timeout)
+    except TimeoutError:
+        if getattr(link, "via_gateway", False):
+            raise
+        bus_mod = str(getattr(getattr(getattr(link, "bus", None), "__class__", None), "__module__", "") or "")
+        link_mod = str(getattr(getattr(link, "__class__", None), "__module__", "") or "")
+        is_test_bus = bus_mod.startswith("test") or link_mod.startswith("test")
+        send_fn = getattr(link, "send_frame", None)
+        kl15_fn = getattr(link, "send_kl15_frame", None)
+        for _ in range(3):
+            with contextlib.suppress(Exception):
+                if callable(send_fn):
+                    send_fn(FPKE_NM_WAKE_ID, FPKE_NM_WAKE_DATA, extended=True)
+                if callable(kl15_fn):
+                    kl15_fn(kl15=True)
+            if not is_test_bus:
+                time.sleep(0.05)
+        if not is_test_bus:
+            time.sleep(0.55)
+        drain_fn = getattr(link, "drain_rx", None)
+        if callable(drain_fn):
+            with contextlib.suppress(Exception):
+                drain_fn(quick=True)
+        link.request_uds(b"\x10\x03", 0x50, timeout=timeout)
+
+
 def fpke_coil_poll_transponder(
     link: FpkeCanLink,
     *,
@@ -6990,8 +7097,7 @@ def fpke_coil_poll_transponder(
             unavailable.append(f"{did:04X} ({reason})")
             return None
 
-    link.start_keepalive()
-    link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+    _enter_coil_session_1003(link, timeout=2.0)
     d_02ed = _read_coil_status(link)
     st_02ef = _read_coil_did(link, 0x02EF, 6)
     st_02e0 = _read_coil_did(link, 0x02E0, 4)
@@ -7555,8 +7661,7 @@ def fpke_start_coil_key_learning(
             )
         )
 
-    link.start_keepalive()
-    link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+    _enter_coil_session_1003(link, timeout=2.0)
     st_02ef = _read_coil_did(link, 0x02EF, 6)
     if st_02ef[0] > 0:
         raise RuntimeError(
@@ -7878,9 +7983,7 @@ def fpke_start_relearn_existing_keys_mode3(
     if kc in (b"\xff" * 16, b"\x00" * 16, b"\xaa" * 16):
         raise ValueError(tr("core.fpke.refusing_build_02f7_blank_erased_sentinel_current"))
 
-    if not getattr(link, "via_gateway", False):
-        link.start_keepalive()
-    link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+    _enter_coil_session_1003(link, timeout=2.0)
     st_02ef = _read_coil_did(link, 0x02EF, 6)
     if st_02ef[1] > 0:
         raise RuntimeError(tr("can.fpke.class_1_02e1_01_lockout_timer_active", minutes=st_02ef[1]))
@@ -8042,9 +8145,7 @@ def fpke_learn_next_key_on_coil(
         raise RuntimeError(tr("can.coil.check_session"))
     # Keep the last confirmed list for the final comparison even on a timeout.
     link._coil_attempt_uncertain = True
-    if not getattr(link, "via_gateway", False):
-        link.start_keepalive()
-    link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+    _enter_coil_session_1003(link, timeout=2.0)
     req = build_fpke_02e1_request(0x40, param & 0xFF)
     reporter.info(
         tr("can.fpke.starting_key_learning_stock_lf_coil_2e")
@@ -8294,7 +8395,7 @@ def fpke_finish_coil_key_learning(
                     with contextlib.suppress(Exception):
                         link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
 
-    link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+    _enter_coil_session_1003(link, timeout=2.0)
     param = 0x01 if sync_channel3 else 0x00
     req = build_fpke_02e1_request(0x80, param)
     used_fallback_80_00 = False
@@ -9239,8 +9340,15 @@ def can_fpke_write_dflash(
         needs_level8=True,
         sw_profile=sw_profile,
         fallback_sw_profile=inferred_sw,
+        backup_dflash_fallback=True,
         reporter=reporter,
     ) as (link, bridged):
+        if not getattr(link, "_last_ident_pn", ""):
+            with contextlib.suppress(Exception):
+                bkp_an = analyze_fpke_dflash(cand_bytes, cflash_bytes)
+                bkp_pn = _clean_fpke_did_token(str((bkp_an.get("ident") or {}).get("part_number") or ""))
+                if bkp_pn:
+                    link._last_ident_pn = bkp_pn
         eff_wake = min(wake_seconds, 2.0) if bridged else wake_seconds
         idauth_unlocked = False
         link._dflash_write_committed = False

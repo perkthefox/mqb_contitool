@@ -3189,8 +3189,16 @@ def _try_recover_encrypted_eeh_from_ram(
         diag["resets_tried"] = reset_idx
         reset_t0 = time.perf_counter()
 
+        is_solo_serial_bench = not bool(getattr(link, "via_gateway", False)) and str(
+            getattr(link, "interface", "") or ""
+        ).strip().lower() in ("slcan", "canhacker")
         if not in_mem:
-            init_guard_s = 0.0045 + ((reset_idx - 1) % 5) * 0.00017
+            if is_solo_serial_bench:
+                # On a 2-node direct bench bus (slcan/canhacker + ELV), nobody ACKs CAN frames while SPC560D FlexCAN is
+                # in hardware reset; step guard across 6.0..14.5 ms so all 3 bxCAN TX mailboxes do not clog early (#464).
+                init_guard_s = 0.0060 + ((reset_idx - 1) % 6) * 0.0017
+            else:
+                init_guard_s = 0.0045 + ((reset_idx - 1) % 5) * 0.00017
             guard_end = reset_t0 + init_guard_s
             while time.perf_counter() < guard_end:
                 pass
@@ -3241,7 +3249,10 @@ def _try_recover_encrypted_eeh_from_ram(
                             was_live = False
                         if not saw_post_enc:
                             if not flexcan_live:
-                                gap = 0.0018 if tx_sent < 3 else 0.0022
+                                if is_solo_serial_bench and rx_seen == 0:
+                                    gap = 0.0034
+                                else:
+                                    gap = 0.0018 if tx_sent < 3 else 0.0022
                             else:
                                 active_inflight = (tx_sent - active_tx_base) - (rx_seen - active_rx_base)
                                 gap = pace_s if active_inflight < 4 else (0.0014 if active_inflight < 8 else 0.0028)

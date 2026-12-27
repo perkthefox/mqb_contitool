@@ -2774,8 +2774,11 @@ _KOMBI_EEL63_CRC_SUBBLOCKS: tuple[tuple[int, int, str], ...] = (
 )
 
 
-def _validate_eel63_subblock_crcs(rec_63: bytes) -> None:
-    """Verify CRC-32 checksums on all required `EEL 0x0063` sub-blocks (`+0x02`, `+0x16`, `+0x2A`, `+0x3E`, `+0x76`)."""
+_KOMBI_EEL63_CORE_SUBBLOCKS: frozenset[int] = frozenset({0x02, 0x16, 0x2A})
+
+
+def _validate_eel63_subblock_crcs(rec_63: bytes, *, allow_unverified_aux: bool = False) -> None:
+    """Verify CRC-32 checksums on `EEL 0x0063` sub-blocks (`+0x02`, `+0x16`, `+0x2A`, and optionally `+0x3E`, `+0x76`)."""
     for off, sz, label in _KOMBI_EEL63_CRC_SUBBLOCKS:
         if len(rec_63) < off + sz:
             raise RuntimeError(
@@ -2785,6 +2788,8 @@ def _validate_eel63_subblock_crcs(rec_63: bytes) -> None:
         crc_stored = int.from_bytes(sub[-4:], "little")
         crc_calc = zlib.crc32(sub[:-4]) & 0xFFFFFFFF
         if crc_stored != crc_calc:
+            if allow_unverified_aux and off not in _KOMBI_EEL63_CORE_SUBBLOCKS:
+                continue
             raise RuntimeError(
                 tr(
                     "can.kombi.cannot_safely_execute_2e_fd_e3_crc",
@@ -2798,6 +2803,37 @@ def _validate_eel63_subblock_crcs(rec_63: bytes) -> None:
         raise RuntimeError(
             tr("can.kombi.cannot_safely_execute_2e_fd_e3_sl")
         )
+
+
+def _read_single_kombi_eel_record_in_session(
+    link: FpkeCanLink,
+    prof: dict[str, Any],
+    afeid: int,
+    *,
+    reporter: OperationReporter = NULL_REPORTER,
+) -> bytes:
+    """Read a single Kombi EEL record (`2-byte length header + payload`) via `0x23` or `2E FD 3A` staging."""
+    eel_ids: dict[int, int] = dict(prof["eel_ids"])
+    eel_size = int(eel_ids[afeid])
+    staging_addr = int(prof["ram_staging_addr"])
+    vaddr0 = KOMBI_EEL_VIRTUAL_BASE | (afeid << 8) | 0x00
+    try:
+        raw_rec = _read_chunked_0x23(link, vaddr0, eel_size, chunk_size=128)
+        return struct.pack("<H", eel_size) + bytes(raw_rec[2:])
+    except Exception:
+        vaddr2 = KOMBI_EEL_VIRTUAL_BASE | (afeid << 8) | 0x02
+        try:
+            payload = _read_chunked_0x23(link, vaddr2, eel_size - 2, chunk_size=128)
+            return struct.pack("<H", eel_size) + payload
+        except Exception:
+            if "nvm_block_delta" not in prof:
+                _discover_kombi_nvm_block_delta(link, prof, reporter=reporter)
+            nvm_blk = _kombi_nvm_block_for_eel(prof, afeid)
+            nvm_len = _kombi_staged_eel_payload_len(afeid, eel_ids)
+            kombi_nvm_reload_block(link, nvm_blk, strict=True)
+            staged_payload = _read_chunked_0x23(link, staging_addr, nvm_len, chunk_size=128)
+            padded_payload = bytes(staged_payload).ljust(eel_size - 2, b"\xff")[: eel_size - 2]
+            return struct.pack("<H", eel_size) + padded_payload
 
 
 def _read_fde3_affected_records_in_session(
@@ -2873,32 +2909,14 @@ def _read_fde3_affected_records_in_session(
         staged = fpke_read_memory_0x23(link, staging_addr, sz, timeout=2.0)
         eel_0063[eoff : eoff + sz] = staged
 
-    _validate_eel63_subblock_crcs(bytes(eel_0063))
+    _validate_eel63_subblock_crcs(bytes(eel_0063), allow_unverified_aux=True)
 
     records: dict[int, bytes] = {0x0063: bytes(eel_0063)}
     for afeid in KOMBI_2220_FDE3_AFFECTED_EEL_IDS:
         if afeid == 0x0063:
             continue
         reporter.check_cancelled()
-        eel_size = int(eel_ids[afeid])
-        vaddr0 = KOMBI_EEL_VIRTUAL_BASE | (afeid << 8) | 0x00
-        try:
-            raw_rec = _read_chunked_0x23(link, vaddr0, eel_size, chunk_size=128)
-        except Exception:
-            vaddr2 = KOMBI_EEL_VIRTUAL_BASE | (afeid << 8) | 0x02
-            try:
-                payload = _read_chunked_0x23(link, vaddr2, eel_size - 2, chunk_size=128)
-                raw_rec = struct.pack("<H", eel_size) + payload
-            except Exception:
-                if "nvm_block_delta" not in prof:
-                    _discover_kombi_nvm_block_delta(link, prof, reporter=reporter)
-                nvm_blk = _kombi_nvm_block_for_eel(prof, afeid)
-                nvm_len = _kombi_staged_eel_payload_len(afeid, eel_ids)
-                kombi_nvm_reload_block(link, nvm_blk, strict=True)
-                staged_payload = _read_chunked_0x23(link, staging_addr, nvm_len, chunk_size=128)
-                padded_payload = bytes(staged_payload).ljust(eel_size - 2, b"\xff")[: eel_size - 2]
-                raw_rec = struct.pack("<H", eel_size) + padded_payload
-        records[afeid] = raw_rec
+        records[afeid] = _read_single_kombi_eel_record_in_session(link, prof, afeid, reporter=reporter)
     return records
 
 
@@ -3193,7 +3211,10 @@ def kombi_temporary_immo_mode0(
                 saved_fde3_records[afeid] = bytes(r68_mut)
             else:
                 saved_fde3_records[afeid] = bytes(rec_b)
-        _validate_eel63_subblock_crcs(saved_fde3_records[0x0063])
+        _validate_eel63_subblock_crcs(
+            saved_fde3_records[0x0063],
+            allow_unverified_aux=backup_dflash is None,
+        )
 
     def _restore_fde3_block(afeid: int, *, keep_mode0: bool = False, best_effort_reload: bool = False) -> None:
         rec_orig = saved_fde3_records.get(afeid)
@@ -4874,9 +4895,15 @@ def _kombi_register_own_locked_0x9911_key_in_eel67(
                 _discover_live_kombi_eel_layout(link, prof, reporter=reporter)
             eel_ids: dict[int, int] = dict(prof["eel_ids"])
             r67_base = int(prof["ram_eel67_addr"])
-            affected = _read_fde3_affected_records_in_session(link, prof, reporter=reporter)
-            rec_67 = bytearray(affected[0x0067])
-            rec_68 = affected[0x0068]
+            needs_fde3 = prof.get("immo_mode0_unlock_method") == "fde3_sl7_restore"
+            if needs_fde3:
+                affected = _read_fde3_affected_records_in_session(link, prof, reporter=reporter)
+                rec_67 = bytearray(affected[0x0067])
+                rec_68 = affected[0x0068]
+            else:
+                affected = {}
+                rec_67 = bytearray(_read_single_kombi_eel_record_in_session(link, prof, 0x0067, reporter=reporter))
+                rec_68 = _read_single_kombi_eel_record_in_session(link, prof, 0x0068, reporter=reporter)
             if len(rec_67) < 39 or len(rec_68) < 0x40:
                 return False
             exp_crc_a = rec_68[0x38:0x3C]
@@ -4897,11 +4924,13 @@ def _kombi_register_own_locked_0x9911_key_in_eel67(
             if len(r67_payload) > 0x23:
                 r67_payload[0x23] = 0x00  # clear failed-UHF slot mask set by aborted Job 8 so B128B00 does not latch
             cur_mode = rec_68[0x4B] if len(rec_68) > 0x4B and rec_68[0x4B] in (2, 3, 4, 5) else 3
-            full_records = dict(affected)
-            for eid, sz in eel_ids.items():
-                if eid not in full_records:
-                    full_records[eid] = struct.pack("<H", sz) + (b"\xff" * (sz - 2))
-            backup_df = build_kombi_eel_dflash(full_records, eel_ids=eel_ids)
+            backup_df: bytes | None = None
+            if needs_fde3:
+                full_records = dict(affected)
+                for eid, sz in eel_ids.items():
+                    if eid not in full_records:
+                        full_records[eid] = struct.pack("<H", sz) + (b"\xff" * (sz - 2))
+                backup_df = build_kombi_eel_dflash(full_records, eel_ids=eel_ids)
             if "nvm_block_delta" not in prof:
                 _discover_kombi_nvm_block_delta(link, prof, reporter=reporter)
             with kombi_temporary_immo_mode0(
@@ -5000,7 +5029,7 @@ def kombi_finish_coil_key_learning(
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
     """Step 3 of LF coil key learning on V850E2 `17 Kombi VDD`: finalize `mode -> 1` via `80 00/01` or ODIS `Mode 3` `02 <N>` (+ `80 02`)."""
-    from contitool.can.fpke import _try_exit_learning_via_02e1_02
+    from contitool.can.fpke import _enter_coil_session_1003, _try_exit_learning_via_02e1_02
 
     if not link.via_gateway:
         link.start_keepalive()
@@ -5025,7 +5054,7 @@ def kombi_finish_coil_key_learning(
         else (saved_pair[1] if saved_pair else restore_key_flags)
     )
 
-    link.request_uds(b"\x10\x03", 0x50, timeout=2.0)
+    _enter_coil_session_1003(link, timeout=2.0)
     param = 0x01 if sync_channel3 else 0x00
     req = build_fpke_02e1_request(0x80, param)
     used_fallback_80_00 = False
@@ -5077,9 +5106,15 @@ def kombi_finish_coil_key_learning(
             _discover_live_kombi_eel_layout(link, prof, reporter=reporter)
         eel_ids: dict[int, int] = dict(prof["eel_ids"])
         kessy_off = int(prof["eel68_kessy_payload_offset"])
-        affected = _read_fde3_affected_records_in_session(link, prof, reporter=reporter)
-        rec_67 = bytearray(affected[0x0067])
-        rec_68 = bytearray(affected[0x0068])
+        needs_fde3_exit = prof.get("immo_mode0_unlock_method") == "fde3_sl7_restore"
+        if needs_fde3_exit:
+            affected = _read_fde3_affected_records_in_session(link, prof, reporter=reporter)
+            rec_67 = bytearray(affected[0x0067])
+            rec_68 = bytearray(affected[0x0068])
+        else:
+            affected = {}
+            rec_67 = bytearray(_read_single_kombi_eel_record_in_session(link, prof, 0x0067, reporter=reporter))
+            rec_68 = bytearray(_read_single_kombi_eel_record_in_session(link, prof, 0x0068, reporter=reporter))
         validate_record(rec_67[2:], getattr(link, "_coil_progress", None))
         if len(rec_67) >= 0x26:
             learned_cnt = rec_67[0x23] & 0x0F
@@ -5109,11 +5144,13 @@ def kombi_finish_coil_key_learning(
             or prof.get("immo_mode0_unlock_method") == "fde3_sl7_restore"
         )
         r68_plen = _kombi_staged_eel_payload_len(0x0068, eel_ids) if staged_68_exit else (len(rec_68) - 2)
-        full_records = dict(affected)
-        for eid, sz in eel_ids.items():
-            if eid not in full_records:
-                full_records[eid] = struct.pack("<H", sz) + (b"\xff" * (sz - 2))
-        backup_df = build_kombi_eel_dflash(full_records, eel_ids=eel_ids)
+        backup_df: bytes | None = None
+        if needs_fde3_exit:
+            full_records = dict(affected)
+            for eid, sz in eel_ids.items():
+                if eid not in full_records:
+                    full_records[eid] = struct.pack("<H", sz) + (b"\xff" * (sz - 2))
+            backup_df = build_kombi_eel_dflash(full_records, eel_ids=eel_ids)
         if "nvm_block_delta" not in prof:
             _discover_kombi_nvm_block_delta(link, prof, reporter=reporter)
         with kombi_temporary_immo_mode0(
@@ -5230,8 +5267,19 @@ def kombi_finish_coil_key_learning(
         )
         prof = _get_link_kombi_profile(link)
         kessy_off = int(prof["eel68_kessy_payload_offset"])
-        affected = _read_fde3_affected_records_in_session(link, prof, reporter=reporter)
-        rec_68 = bytearray(affected[0x0068])
+        needs_fde3_kessy = prof.get("immo_mode0_unlock_method") == "fde3_sl7_restore"
+        backup_kessy_df: bytes | None = None
+        if needs_fde3_kessy:
+            affected = _read_fde3_affected_records_in_session(link, prof, reporter=reporter)
+            rec_68 = bytearray(affected[0x0068])
+            eel_ids_k = dict(prof["eel_ids"])
+            full_k = dict(affected)
+            for eid_k, sz_k in eel_ids_k.items():
+                if eid_k not in full_k:
+                    full_k[eid_k] = struct.pack("<H", sz_k) + (b"\xff" * (sz_k - 2))
+            backup_kessy_df = build_kombi_eel_dflash(full_k, eel_ids=eel_ids_k)
+        else:
+            rec_68 = bytearray(_read_single_kombi_eel_record_in_session(link, prof, 0x0068, reporter=reporter))
         if 2 + kessy_off < len(rec_68):
             cur_b = rec_68[2 + kessy_off]
             restore_mask = 0x80 if prof["sw_profile"] == "2220" else 0xC0
@@ -5248,6 +5296,7 @@ def kombi_finish_coil_key_learning(
             with kombi_temporary_immo_mode0(
                 link,
                 restore_mode=1,
+                backup_dflash=backup_kessy_df,
                 guard_learning=True,
                 skip_restore_eids=frozenset({0x0068}),
                 reporter=reporter,

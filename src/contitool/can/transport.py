@@ -193,21 +193,21 @@ def _tune_gs_usb_bus(bus: Any) -> None:
     rx_lock = threading.Lock()
     tx_lock = threading.Lock()
     echo_lock = threading.Lock()
-    rx_stash: collections.deque[Any] = collections.deque()
+    rx_stash: collections.deque[Any] = collections.deque(maxlen=4096)
     pending_echoes = 0
 
     def _drain_ready_echoes_locked() -> None:
         nonlocal pending_echoes
-        budget = GS_USB_ECHO_DRAIN_TRIGGER * 2
-        while budget > 0:
+        max_polls = 128
+        polls = 0
+        while polls < max_polls:
             with echo_lock:
                 if pending_echoes <= GS_USB_ECHO_DRAIN_TARGET:
                     break
-            budget -= 1
+            polls += 1
             msg, _filtered = orig_recv_internal(0.001)
             if msg is None:
-                with echo_lock:
-                    pending_echoes = 0
+                # Frames may still be queued on the 500 kbit/s CAN wire; keep pending_echoes intact (#456).
                 break
             if not getattr(msg, "is_rx", True):
                 with echo_lock:
@@ -237,13 +237,11 @@ def _tune_gs_usb_bus(bus: Any) -> None:
         with rx_lock:
             if rx_stash:
                 return rx_stash.popleft(), False
-            echo_budget = 64
+            echo_budget = 512
             while echo_budget > 0:
                 rem = max(0.001, deadline - time.monotonic()) if has_deadline else 0.0
                 msg, filtered = orig_recv_internal(rem)
                 if msg is None:
-                    with echo_lock:
-                        pending_echoes = 0
                     return None, filtered
                 if not getattr(msg, "is_rx", True):
                     with echo_lock:
@@ -1017,7 +1015,15 @@ class J533CanLink:
             self.UDS_TX_ID,
             bytes([0x10 | (length >> 8), length & 0xFF]) + payload[:6],
         )
+        is_paced_raw_bus = (
+            getattr(self.bus, "serialPortOrig", None) is not None
+            or bool(getattr(self.bus, "_contitool_gs_usb_tuned", False))
+            or getattr(self.bus, "gs_usb", None) is not None
+        )
         block_size, st_min = self.receive_flow_control()
+        if st_min == 0 and is_paced_raw_bus:
+            # Give ECU periodic CAN-TP TX confirmation time to arm RX for CF #1 after queuing FC (#456).
+            time.sleep(0.00045)
         seq = 1
         offset = 6
         sent = 0
@@ -1049,11 +1055,13 @@ class J533CanLink:
                 seq = (seq + 1) & 0x0F
                 offset += len(chunk)
                 sent += 1
-                eff_delay = delay if delay > 0 else (0.00035 if getattr(self.bus, "serialPortOrig", None) is not None else 0.0)
+                eff_delay = delay if delay > 0 else (0.00035 if is_paced_raw_bus else 0.0)
                 if eff_delay > 0 and offset < length:
                     time.sleep(eff_delay)
             if block_size and sent == block_size and offset < length:
                 block_size, st_min = self.receive_flow_control()
+                if st_min == 0 and is_paced_raw_bus:
+                    time.sleep(0.00045)
                 sent = 0  # BS applies to this block only. The sequence number spans the whole PDU.
                 delay = self._st_min_seconds(st_min)
 

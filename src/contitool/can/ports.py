@@ -317,7 +317,12 @@ def discover_adapters() -> list[FoundAdapter]:
         found.append(FoundAdapter("dpdu", api["name"], title, f"D-PDU {version} · {api['name']}",
                                   driver=api["version"]))
     for d in discover_j2534():
-        problem = "" if d.usable else tr("can.ports.bits_bit_driver_not_usable", bits=d.bits)
+        if d.usable:
+            problem = ""
+        elif getattr(d, "missing", False) or d.bits is None:
+            problem = tr("can.ports.j2534_driver_dll_missing")
+        else:
+            problem = tr("can.ports.bits_bit_driver_not_usable", bits=d.bits)
         found.append(FoundAdapter("j2534", d.name, d.name, " · ".join(filter(None, ("J2534", d.vendor))), problem))
     found.extend(discover_gs_usb())
     can_log = logging.getLogger("can")
