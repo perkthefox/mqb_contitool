@@ -1,5 +1,10 @@
 # Changelog / История изменений
 
+## Unreleased
+
+- 🇷🇺 **Прокрутка больше не меняет значения:** колесо мыши и тачпад над полем со стрелками, ползунком или закрытым списком прокручивают страницу, даже если поле выбрано. Открытый список прокручивается как раньше.
+- 🇬🇧 **Scrolling no longer changes values:** the mouse wheel and touchpad over an up/down box, a slider or a closed drop-down list move the page, even when the box is selected. An open list scrolls as before.
+
 ## 2.3.0-rc63 — 2026-12-28
 
 > [!IMPORTANT]
