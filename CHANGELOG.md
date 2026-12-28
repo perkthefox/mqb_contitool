@@ -1,19 +1,61 @@
 # Changelog / История изменений
 
-## Unreleased
+## 2.3.0-rc62 — 2026-12-28
 
-- 🇷🇺 **17 Kombi (V850E2) — больше приборок (`#470`):** адреса буферов известны сразу, без поиска по RAM: `3G0920798A` SW `0480`, `5GE920870` (e-Golf) SW `2300`, `5E0920751D` (Škoda) SW `8311`. `3G0920798A` SW `0480` добавлена в проверенные (чтение `SL 7`, сброс `B2000`).
-- 🇷🇺 **17 Kombi (V850E2) — повторное чтение после перезапуска ContiTool (`#470`):** если `SL 7` ещё открыт, а адрес буфера этой версии неизвестен, он теперь ищется в RAM. Раньше чтение прерывалось ошибкой `FD11 ID … CRC-32`.
-- 🇷🇺 **19 J533 — ПО `6383` (e-Golf): `KSCHUTZ` и загрузчик `SA2` (`#437`, `#438`, `#439`):** исправлена ложная «неизвестная модификация (`NOT_FOUND`)» в «Адаптации IKA/CP» для сборок с callback по адресам `0x0009xxxx`, а число повторов скрипта `SA2` (`11` или `12`) теперь читается из `CodeFlash` самого блока (с автоматическим перебором `11 ↔ 12` при `7F 27 35`, если `CodeFlash` ещё не был прочитан).
-- 🇷🇺 **19 J533 — диагностический фильтр (`22 539B` / `22 539C`) и его сброс (`#441`–`#444`, `#454`):** статус фильтра читается из самого шлюза при сканировании шины и перед чтением Kombi `SL 7` (контакт капота BCM `1961` остаётся запасным вариантом); добавлена страница «Диагностический фильтр» с историей выключений и кнопкой «Выключить и очистить историю» в EEPROM.
-- 🇷🇺 **19 J533 — запись внешней EEPROM (`ST M95640`, `#445`–`#449`):** добавлены RAM-апплет постраничной записи, CLI `can write-eeprom -i Eeprom.bin --yes` и кнопка «Записать файл EEPROM…» на странице «EEPROM и OPBT» с обязательным бэкапом, проверкой `FAZIT`/`VCRN`, номера детали, версии ПО, `CRC-16` и полной верификацией чтения.
-- 🇷🇺 **19 J533 — прогноз запаса хода электромобиля (`ZDC #3`, `0x3080`) и импорт ODIS (`#440`, `#453`):** блок `0x3080` подписан, добавлен редактор датасета `5J00`, а импорт ODIS XML теперь принимает байты `0x35,0x4A,…` и загружает все блоки из многоблочного файла.
-- 🇬🇧 **17 Kombi (V850E2) — more clusters (`#470`):** staging buffers known without a RAM search: `3G0920798A` SW `0480`, `5GE920870` (e-Golf) SW `2300`, `5E0920751D` (Škoda) SW `8311`. `3G0920798A` SW `0480` is added to the verified versions (`SL 7` read, `B2000` reset).
-- 🇬🇧 **17 Kombi (V850E2) — reading again after a restart of ContiTool (`#470`):** when `SL 7` is still open and the staging buffer of the software is unknown, it is now searched in RAM. Before, the read stopped with `FD11 ID … CRC-32 mismatch`.
-- 🇬🇧 **19 J533 — SW `6383` (e-Golf): `KSCHUTZ` and FBL `SA2` rounds (`#437`, `#438`, `#439`):** fixed the false "unknown modification (`NOT_FOUND`)" in IKA/CP adaptation for builds placing the callback at `0x0009xxxx`, and read the `SA2` loop count (`11` or `12`) from the ECU's own `CodeFlash` (with automatic `11 ↔ 12` fallback on `7F 27 35` when no `CodeFlash` backup is available).
-- 🇬🇧 **19 J533 — diagnostic filter (`22 539B` / `22 539C`) and clear (`#441`–`#444`, `#454`):** gateway diagnostic filter status is queried directly during bus scan and Kombi `SL 7` preflight (keeping BCM bonnet contact `1961` as fallback); added the "Diagnostic filter" page with deactivation history and "Turn off and clear history" EEPROM action.
-- 🇬🇧 **19 J533 — external EEPROM (`ST M95640`) programming (`#445`–`#449`):** added a 32-byte page-writer RAM applet, CLI `can write-eeprom -i Eeprom.bin --yes`, and "Write EEPROM file…" button on the EEPROM & OPBT page with mandatory backup, `FAZIT`/`VCRN`/part/SW/`CRC-16` checks, and full readback verification.
-- 🇬🇧 **19 J533 — electric range prediction (`ZDC #3`, `0x3080`) and ODIS import (`#440`, `#453`):** named block `0x3080`, added the `5J00` range prediction editor, and fixed ODIS XML import to accept `0x35,0x4A,…` byte notation and multi-block files.
+> [!IMPORTANT]
+> **RC62** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC62** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC61
+
+- **19 J533 — запись внешней EEPROM `ST M95640` (`#445`, `#446`, `#447`, `#448`, `#449`):**
+  - Добавлен RH850 RAM-апплет постраничной записи 32-байтных страниц (`WREN`, проверка `WEL`, `WRITE`, опрос `WIP`, отказ при защите `BP1:BP0` и восстановление `Port 10` / `CSIH1`).
+  - Добавлены `can_write_eeprom()`, CLI-команда `can write-eeprom -i Eeprom.bin --yes` и кнопка **«Записать файл EEPROM…»** на странице «EEPROM и OPBT»: обязательный бэкап, сверка `FAZIT`/`VCRN` по соседним `Cflash.bin`/`Dflash.bin`, проверка номера детали, версии ПО и `CRC-16`, запись только изменившихся страниц и полный readback.
+- **19 J533 — диагностический фильтр шлюза (`22 539B` / `22 539C`) и его сброс (`#441`, `#442`, `#443`, `#444`, `#454`):**
+  - При сканировании шины и перед чтением `17 Kombi` (`SL 7`) проверяется сам диагностический фильтр шлюза (`22 539B`), а контакт капота `09 BCM` (`22 1961`) остаётся запасным вариантом.
+  - Добавлена отдельная вкладка **«Диагностический фильтр»** со статусом, историей выключений (`22 539C`) и кнопкой **«Выключить и очистить историю»**, которая за одну сессию RAM-loader сохраняет EEPROM, сбрасывает фильтр в состояние «не активировался» (сохраняя лимиты км), очищает историю и проверяет запись чтением назад.
+- **19 J533 — ПО `6383` (e-Golf): `KSCHUTZ` и загрузчик `SA2` (`#437`, `#438`, `#439`):**
+  - Исправлена ложная «неизвестная модификация (`NOT_FOUND`)» в «Адаптации IKA/CP» для сборок с callback по адресам `0x0009xxxx`.
+  - Число повторов скрипта `SA2` (`11` или `12`) теперь читается из `CodeFlash` самого блока (в том числе при смещении в boot-области), а при отсутствии `CodeFlash` (например, при прошивке FRF) используется автоматический повтор `11 ↔ 12` при ответе `7F 27 35`.
+- **19 J533 — прогноз запаса хода электромобиля (`ZDC #3`, `0x3080`) и импорт ODIS (`#440`, `#453`):**
+  - Блок параметрии `0x3080` подписан, добавлен редактор датасета `5J00` (пороги предупреждения о малом запасе хода, масса, сглаживание, ограничения мощности, источник данных маршрута).
+  - Импорт файлов ODIS XML теперь принимает запись байтов `0x35,0x4A,…` и загружает все блоки из многоблочного файла.
+- **17 Kombi (V850E2) — больше приборок и повторное чтение при открытом `SL 7` (`#470`):**
+  - Добавлены известные адреса буферов для `3G0920798A` SW `0480` (включена в проверенные), `5GE920870` (e-Golf) SW `2300` и `5E0920751D` (Škoda) SW `8311`.
+  - Исправлено повторное чтение после перезапуска ContiTool при ещё открытом `SL 7` на прошивках с неизвестным адресом буфера (запускается поиск в RAM с проверкой CRC-32).
+- **D-PDU / `VAS6154A` — multi-URID allowlist priming (`#421`):**
+  - Официально влит PR с поддержкой multi-URID allowlist priming для `VAS6154A` (`VW_PDUAPI_27.2`), расширением allowlist в RAM-мосте `J533` и пробой шлюза на холодном старте `FPK_E`.
+
+#### Благодарности
+
+- Огромное спасибо **[@magna413](https://github.com/magna413)** за масштабный вклад — 16 тщательно проработанных и проверенных на реальном железе PR (`#437`–`#449`, `#453`, `#454`, `#470`): запись внешней EEPROM `M95640`, диагностический фильтр и его сброс, поддержку e-Golf SW `6383` (`KSCHUTZ`, `SA2`, редактор `ZDC #3`), исправление импорта ODIS и поддержку новых приборок `17 Kombi`!
+- Большое спасибо **[@pokucis](https://github.com/pokucis)** за исследование и реализацию multi-URID allowlist priming для `VAS6154A` (`#421`), благодаря чему RAM-мост `J533` заработал на primed-адаптерах `VAS6154A`!
+
+### 🇬🇧 Changes since RC61
+
+- **19 J533 — external `ST M95640` EEPROM programming (`#445`, `#446`, `#447`, `#448`, `#449`):**
+  - Added a firmware-independent RH850 RAM applet for 32-byte EEPROM page writes (`WREN`, `WEL` check, `WRITE`, `WIP` polling, `BP1:BP0` write-protect guard, and full `Port 10` / `CSIH1` register restore).
+  - Added `can_write_eeprom()`, CLI `can write-eeprom -i Eeprom.bin --yes`, and the **"Write EEPROM file…"** button on the EEPROM & OPBT page with mandatory backup, `FAZIT`/`VCRN` ownership checks against sibling `Cflash.bin`/`Dflash.bin`, part/SW/`CRC-16` validation, changed-page-only writes, and full readback verification.
+- **19 J533 — gateway diagnostic filter (`22 539B` / `22 539C`) and clear (`#441`, `#442`, `#443`, `#444`, `#454`):**
+  - Bus scan and `17 Kombi` (`SL 7`) preflight now query the gateway's own diagnostic filter (`22 539B`), keeping the `09 BCM` bonnet contact (`22 1961`) as fallback.
+  - Added a dedicated **"Diagnostic filter"** page showing status, deactivation history (`22 539C`), and a **"Turn off and clear history"** action that backs up the EEPROM, resets the filter to never activated (preserving distance limits), clears history, and verifies readback in a single RAM-loader session.
+- **19 J533 — SW `6383` (e-Golf): `KSCHUTZ` and FBL `SA2` rounds (`#437`, `#438`, `#439`):**
+  - Fixed the false "unknown modification (`NOT_FOUND`)" in IKA/CP adaptation for builds placing the callback at `0x0009xxxx`.
+  - Reads the FBL `SA2` loop count (`11` or `12`) from the ECU's own `CodeFlash` (including shifted boot-area offsets), with automatic `11 ↔ 12` retry on `7F 27 35` when no `CodeFlash` backup is available (e.g. FRF flashing).
+- **19 J533 — electric range prediction (`ZDC #3`, `0x3080`) and ODIS import (`#440`, `#453`):**
+  - Named dataset block `0x3080` and added the `5J00` range prediction editor (low-range warning thresholds, vehicle mass, consumption smoothing, power limits, and route data source).
+  - Fixed ODIS XML import to accept `0x35,0x4A,…` byte notation and import all `<PARAMETER_DATA>` blocks from multi-block files.
+- **17 Kombi (V850E2) — more clusters and re-reading while `SL 7` is open (`#470`):**
+  - Added known staging buffer addresses for `3G0920798A` SW `0480` (added to verified versions), `5GE920870` (e-Golf) SW `2300`, and `5E0920751D` (Škoda) SW `8311`.
+  - Fixed re-reading after restarting ContiTool while `SL 7` is still open on clusters with unknown staging addresses by falling back to RAM search with CRC-32 validation.
+- **D-PDU / `VAS6154A` — multi-URID allowlist priming (`#421`):**
+  - Merged the multi-URID allowlist priming PR for `VAS6154A` (`VW_PDUAPI_27.2`), enabling `J533` RAM-bridge target RX allowlist expansion and cold-start gateway probing for `FPK_E`.
+
+#### Acknowledgments
+
+- Huge thanks to **[@magna413](https://github.com/magna413)** for an extraordinary set of 16 well-tested, hardware-verified pull requests (`#437`–`#449`, `#453`, `#454`, `#470`): external `M95640` EEPROM writing, gateway diagnostic filter UI and EEPROM clear, e-Golf SW `6383` support (`KSCHUTZ`, `SA2`, `ZDC #3` range editor), ODIS multi-block import, and additional `17 Kombi` cluster support!
+- Many thanks to **[@pokucis](https://github.com/pokucis)** for researching and implementing multi-URID allowlist priming on `VAS6154A` (`#421`), unlocking `J533` RAM-bridge operations on primed `VAS6154A` adapters!
 
 ## 2.3.0-rc61 — 2026-12-27
 
