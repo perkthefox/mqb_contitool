@@ -1,5 +1,26 @@
 # Changelog / История изменений
 
+## 2.3.0-rc63 — 2026-12-28
+
+> [!IMPORTANT]
+> **RC63** — тестовая сборка ветки 2.3. Для повседневной работы с J533 доступна [стабильная версия v2.2.1a](https://github.com/perkthefox/mqb_contitool/releases/latest). Перед записью сохраните резервную копию своего блока.
+>
+> **RC63** is a preview of the 2.3 branch. For daily J533 work, [v2.2.1a remains the stable release](https://github.com/perkthefox/mqb_contitool/releases/latest). Back up your ECU before writing.
+
+### 🇷🇺 Что изменилось после RC62
+
+- **13 ARS4B Radar (`2Q0 907 572`) — устранена спорадическая «Защита компонентов» (`U110100`) в блоке подушек `15 Airbag` (`J234`) после патча `CP OFF`:**
+  - В патче `cp_off` закрыта ветка инициации KS2-авторизации в автомате `SM3` (`SM3_WAIT_KS_READY`, `e2 XX -> e8 XX` на проверке `KS_IsReady()`): радар больше не инициирует обмены `40 01 03` на `0x17FE0157` и не отправляет шлюзу `19 J533` отказ `7F 80 02 35` (`NRC 0x35`), из-за которого `J533` помечал слот `2` статусом `AUTH FAILED (3)`, переводил общее состояние `KS_GetOverallSystemState()` в `3` и при периодической переавторизации (~60 с / начало движения) отправлял `15 Airbag` заведомо невалидный MAC (`op = 8`), немедленно вызывавший `U110100` в подушках. При опросе со стороны `J533` радар отвечает штатным `7F 80 01 21` (статус слота `2`, без каскада на другие блоки и без ошибок в `19 J533`), при этом `SM3_IsInitialized()` и `KS_Ready` по-прежнему выставляются в `1`.
+  - Исправлен ранний возврат `CP_IsActive()` (`cp_is_active_va - 0x10`: `48 23 -> 48 03`, `se_li r3, 2 -> se_li r3, 0`), из-за которого при заглушенном `CP_Main` функции `CP_IsActive()` / `Ks_GetCpState()` возвращали `2` (`NOT_INITIALIZED`) вместо `0` (`CP_INACTIVE`).
+  - Оба исправления динамически находятся на всех версиях ПО `2Q0 907 572` (Gen1 `0155–X371` и Gen2 `P380–0401`), не затрагивают режим только `SWaP` (`cp_off=False`) и автоматически обновляют ранее пропатченные до RC63 дампы при повторном патче и прошивке.
+
+### 🇬🇧 Changes since RC62
+
+- **13 ARS4B Radar (`2Q0 907 572`) — fixed sporadic Component Protection (`U110100`) in `15 Airbag` (`J234`) after `CP OFF` patching:**
+  - Disabled unsolicited KS2 authentication initiation in the radar's `SM3` state machine (`SM3_WAIT_KS_READY`, `e2 XX -> e8 XX` on the `KS_IsReady()` check) whenever `cp_off` is active: the radar no longer sends `40 01 03` on `0x17FE0157` or replies with `7F 80 02 35` (`NRC 0x35`) on key mismatch, which previously caused `19 J533` to mark ACC slot 2 `AUTH FAILED (3)`, flip `KS_GetOverallSystemState()` to `3`, and send deliberately invalid `80 02` MACs (`op = 8`) to dependent Verbund slaves such as `15 Airbag` during periodic re-authentication (~60 s / start of driving). If polled by `J533`, the radar now stays in its built-in `7F 80 01 21` NACK handler (recorded by `J533` as slot status `2`, with no gateway DTC and no cascade to other ECUs) while still completing `SM3_IsInitialized() == 1` / `KS_Ready == 1`.
+  - Fixed the `CP_IsActive()` early-return branch (`cp_is_active_va - 0x10`: `48 23 -> 48 03`, `se_li r3, 2 -> se_li r3, 0`) so `CP_IsActive()` / `Ks_GetCpState()` returns `0` (`CP_INACTIVE`) instead of `2` (`NOT_INITIALIZED`) when `CP_Main` is stubbed.
+  - Both patches resolve dynamically across all Gen1 (`0155–X371`) and Gen2 (`P380–0401`) `2Q0 907 572` firmware builds, leave `SWaP`-only (`cp_off=False`) stock images untouched, and automatically upgrade pre-RC63 `cp_off` images when re-patched and reflashed.
+
 ## 2.3.0-rc62 — 2026-12-28
 
 > [!IMPORTANT]
