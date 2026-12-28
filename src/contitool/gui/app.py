@@ -15,6 +15,7 @@ from contitool.can import dpdu
 from contitool.gui.language import LANGUAGE_SETTING as _LANG_SETTING
 from contitool.gui.language import QtTranslations, save_ui_lang
 from contitool.gui.main_window import MainWindow
+from contitool.gui.scroll_guard import install_scroll_guard
 from contitool.gui.theme import apply_theme, build_app_icon
 from contitool.i18n import lang_from_locale, normalize_lang_code, set_lang
 
@@ -66,6 +67,7 @@ def _ensure_app() -> QApplication:
         _QT_TRANSLATIONS = QtTranslations(app)
     _QT_TRANSLATIONS.bind()
     apply_theme(app)
+    install_scroll_guard(app)
     return app
 
 
