@@ -116,11 +116,13 @@ def build_hybrid_cave(cave_vaddr: int, return_vaddr: int) -> bytes:
 
 
 def find_kschutz_hook_sites(app_bytes: bytes) -> list[int]:
-    """Locate the 4-byte instruction slot (+0x10) in KSCHUTZ NvM key-load callback."""
+    """Locate the 4-byte instruction slot (+0x10) in KSCHUTZ NvM key-load callback.
+
+    The `mov` after it holds the callback's own address: 0x0008xxxx in most builds, 0x0009xxxx in SW 6383 (e-Golf)."""
     pattern = re.compile(
         rb"\x21\x06..\xdf\xfe\x01\x87\x11\x00\x62\x82\xda\x0d\x01\xf0"
         rb"(....)"
-        rb"\x30\x06..\x08\x00\x8c\x7b",
+        rb"\x30\x06..[\x08\x09]\x00\x8c\x7b",
         re.DOTALL,
     )
     return [m.start(1) for m in pattern.finditer(app_bytes)]
