@@ -156,7 +156,7 @@ class SimulatedRh850FaciMcu:
             bytes.fromhex("53594E4C4F542D30312001FF10002000050607FFFFFFFFFFFFFFFFFFFFFFFFFF")
         )
 
-        # Port 10 & CSIH1 + external 8 KB ST M95640 SPI EEPROM (read-only peripheral model)
+        # Port 10 & CSIH1 + external 8 KB ST M95640 SPI EEPROM (writes only with `eeprom_writable`)
         self.port10_regs: dict[int, int] = {
             0xFFC10028: 0x0800,  # P10 (P10.11 CS# idle high)
             0xFFC10328: 0xFFFF,  # PM10
@@ -180,6 +180,13 @@ class SimulatedRh850FaciMcu:
         self.csih1_brs0 = 0x0000
         self.eeprom_rdsr = 0x8C
         self.eeprom_miso_stuck_zero = False
+        self.eeprom_writable = False  # set by EEPROM write tests; anywhere else a write opcode is a bug
+        self.eeprom_ignore_wren = False
+        self.eeprom_busy_polls = 3  # RDSR reads that still show WIP after a page write
+        self.eeprom_page_writes: list[int] = []
+        self._eeprom_wip = 0
+        self._eeprom_wel = False
+        self._eeprom_latch = bytearray()
         self.eeprom = bytearray(b"\xff" * 0x2000)
         self.eeprom[0x00:0x5E] = b"\x00" * 94
         self.eeprom[0x1C:0x20] = b"5504"
@@ -427,6 +434,10 @@ class SimulatedRh850FaciMcu:
             if cs_now_low and not self._spi_cs_low:
                 self._spi_phase = "CMD"
             elif not cs_now_low:
+                if self._spi_phase == "WREN":
+                    self._eeprom_wel = not self.eeprom_ignore_wren
+                elif self._spi_phase == "WR_DATA" and self._eeprom_latch:
+                    self._program_m95640_page()
                 self._spi_phase = "IDLE"
             self._spi_cs_low = cs_now_low
             return
@@ -463,8 +474,16 @@ class SimulatedRh850FaciMcu:
         if self.eeprom_miso_stuck_zero or not self._spi_cs_low:
             return 0x00
         if self._spi_phase == "CMD":
-            assert tx not in (0x01, 0x02, 0x06), f"Illegal SPI write/WREN opcode 0x{tx:02X} sent to M95640!"
-            if tx == 0x05:
+            assert tx != 0x01, "The status register must never be written!"
+            assert self.eeprom_writable or tx not in (0x02, 0x06), f"Illegal SPI write opcode 0x{tx:02X} sent to M95640!"
+            assert tx == 0x05 or not self._eeprom_wip, f"M95640 is busy, opcode 0x{tx:02X} would be ignored!"
+            if tx == 0x06:
+                self._spi_phase = "WREN"
+            elif tx == 0x02:
+                assert self._eeprom_wel, "WRITE without WREN!"
+                self._eeprom_latch = bytearray()
+                self._spi_phase = "WR_HI"
+            elif tx == 0x05:
                 self._spi_phase = "RDSR"
             elif tx == 0x03:
                 self._spi_phase = "ADDR_HI"
@@ -472,7 +491,23 @@ class SimulatedRh850FaciMcu:
                 raise AssertionError(f"Unexpected M95640 SPI command 0x{tx:02X}")
             return 0xFF
         if self._spi_phase == "RDSR":
-            return self.eeprom_rdsr
+            busy = self._eeprom_wip > 0
+            if busy:
+                self._eeprom_wip -= 1
+            return self.eeprom_rdsr | (0x02 if self._eeprom_wel or busy else 0) | (0x01 if busy else 0)
+        if self._spi_phase == "WREN":
+            raise AssertionError("WREN must be a single byte")
+        if self._spi_phase == "WR_HI":
+            self._spi_addr = (tx & 0x1F) << 8
+            self._spi_phase = "WR_LO"
+            return 0xFF
+        if self._spi_phase == "WR_LO":
+            self._spi_addr |= tx & 0xFF
+            self._spi_phase = "WR_DATA"
+            return 0xFF
+        if self._spi_phase == "WR_DATA":
+            self._eeprom_latch.append(tx)
+            return 0xFF
         if self._spi_phase == "ADDR_HI":
             self._spi_addr = (tx & 0x1F) << 8
             self._spi_phase = "ADDR_LO"
@@ -486,6 +521,15 @@ class SimulatedRh850FaciMcu:
             self._spi_addr = (self._spi_addr + 1) & 0x1FFF
             return b_out
         return 0xFF
+
+    def _program_m95640_page(self) -> None:
+        """CS# high after WRITE: the 32-byte page is programmed, addresses wrap inside it, WEL clears."""
+        page = self._spi_addr & ~0x1F
+        for i, val in enumerate(self._eeprom_latch):
+            self.eeprom[page | ((self._spi_addr + i) & 0x1F)] = val
+        self.eeprom_page_writes.append(page)
+        self._eeprom_wip = self.eeprom_busy_polls
+        self._eeprom_wel = False
 
     def _handle_faci_cmd(self, width: int, val: int) -> None:
         if width == 1 and val == 0x50:

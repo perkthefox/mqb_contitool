@@ -31,6 +31,7 @@ _NAV_SYMBOLS = {
     "zdc": "tune",
     "dataset": "tune",
     "dtc": "alert",
+    "filter": "shield",
     "boot": "chip",
     "hw": "gateway",
     "secrets": "file",
