@@ -1535,7 +1535,7 @@ def can_identify(
     result: dict[str, Any] = {
         "responding": False,
         "ident": [],
-        "ecu_kind": norm_target if norm_target in ("fpke", "kombi", "bcm", "mrr", "ars4b", "elv") else "j533",
+        "ecu_kind": norm_target if norm_target in ("fpke", "kombi", "bcm", "mrr", "ars4b", "elv", "rvc") else "j533",
     }
     in_fbl = False
     probed_fpke = False

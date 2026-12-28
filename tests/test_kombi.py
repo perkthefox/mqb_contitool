@@ -657,7 +657,7 @@ def test_gui_single_17_selector_and_kombi_workspace_routing(tmp_path: Path) -> N
     _app, win = create_window()
     try:
         # Only one 17 selector card on StartScreen ('fpke' card covers both FPK_E and Kombi VDD; passport determines handler)
-        assert set(win.start_screen._target_cards.keys()) == {"all", "j533", "fpke", "bcm", "mrr", "elv"}
+        assert set(win.start_screen._target_cards.keys()) == {"all", "j533", "fpke", "bcm", "mrr", "elv", "rvc"}
         card_17 = win.start_screen._target_cards["fpke"]
         assert "FPK_E / Kombi" in card_17.lbl_meta.text()
 

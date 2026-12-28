@@ -158,7 +158,7 @@ class _RecentRow(QPushButton):
 class StartScreen(QWidget):
     """Entry points for live diagnosis, backup recovery and offline work."""
 
-    scan_bus_requested = Signal(str)  # target_kind ("all", "j533", "fpke", "bcm", "mrr", "elv")
+    scan_bus_requested = Signal(str)  # target_kind ("all", "j533", "fpke", "bcm", "mrr", "elv", "rvc")
     read_can_requested = Signal()
     restore_requested = Signal()
     open_files_requested = Signal()
@@ -332,6 +332,7 @@ class StartScreen(QWidget):
             "bcm": tr("common.read_09_bcm"),
             "mrr": tr("ui.start.read_13_radar"),
             "elv": tr("common.read_2b_elv"),
+            "rvc": tr("ui.rear_camera.read"),
         }
         self.btn_scan.setText(tr("ui.start.scan_bus"))
         self.btn_scan.setVisible(scan)

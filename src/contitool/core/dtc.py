@@ -8,6 +8,7 @@ from contitool.core.dtc_elv import ELV_DTCS
 from contitool.core.dtc_fpke import FPKE_DTCS
 from contitool.core.dtc_j533 import J533_DTCS
 from contitool.core.dtc_mrr import MRR_DTCS
+from contitool.core.dtc_rvc import RVC_DTCS
 from contitool.i18n import localized, source_pair, tr
 
 # ISO 14229-1 DTC status bits, as they read to a technician
@@ -86,6 +87,15 @@ def describe_elv(code: int) -> tuple[str, str]:
     if hit is None:
         return sae_code(code), tr("core.dtc.unknown_2b_elv_trouble_code")
     return hit[0] or sae_code(code), tr(f"dtc.elv.{code:06x}")
+
+
+def describe_rvc(code: int) -> tuple[str, str]:
+    """(ODIS display code, description) for the MQB 6C rear view camera (5Q0 980 556)."""
+    hit = RVC_DTCS.get(code)
+    if hit is None:
+        return sae_code(code), tr("core.dtc.unknown_6c_camera_trouble_code")
+    display, kind, signal = hit
+    return display or sae_code(code), tr(f"core.dtc.rvc_{kind}", signal=signal)
 
 
 def group(status: int) -> str:

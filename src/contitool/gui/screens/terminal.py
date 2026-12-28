@@ -350,6 +350,7 @@ class TerminalScreen(QWidget):
         self.cmb_target.addItem("", ("70E", "778"))
         self.cmb_target.addItem("", ("757", "7C1"))
         self.cmb_target.addItem("", ("731", "79B"))
+        self.cmb_target.addItem("", ("769", "7D3"))
         self.cmb_target.currentIndexChanged.connect(self._on_target_changed)
         self.ed_tx = self._id_edit("710")
         self.ed_rx = self._id_edit("77A")
@@ -386,7 +387,7 @@ class TerminalScreen(QWidget):
 
     def set_target_ecu(self, kind: str) -> None:
         """Select default UDS IDs for gateway (`j533`), instrument cluster (`fpke`/`kombi`), BCM (`bcm`), ACC radar (`mrr`/`ars4b`), or ELV (`elv`)."""
-        idx_map = {"j533": 0, "fpke": 1, "kombi": 1, "bcm": 2, "mrr": 3, "ars4b": 3, "elv": 4}
+        idx_map = {"j533": 0, "fpke": 1, "kombi": 1, "bcm": 2, "mrr": 3, "ars4b": 3, "elv": 4, "rvc": 5}
         idx = idx_map.get(kind.strip().lower(), 0)
         self.cmb_target.setCurrentIndex(idx)
         self._on_target_changed(idx)
@@ -497,6 +498,7 @@ class TerminalScreen(QWidget):
         self.cmb_target.setItemText(2, tr("ui.terminal.bcm_70e_778"))
         self.cmb_target.setItemText(3, tr("ui.terminal.radar_13_757_7c1"))
         self.cmb_target.setItemText(4, tr("ui.terminal.elv_2b_731_79b"))
+        self.cmb_target.setItemText(5, tr("ui.terminal.camera_6c_769_7d3"))
         self.lbl_id.setText("ID")
         self.lbl_data_frame.setText(tr("ui.terminal.data_preset"))
         self.lbl_tx.setText(tr("ui.terminal.request"))

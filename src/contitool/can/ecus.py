@@ -22,7 +22,7 @@ from contitool.can.bridge import (
 )
 from contitool.can.diag_filter import read_diag_filter_status, report_diag_filter_status
 from contitool.can.transport import J533CanLink, UnexpectedUdsResponse
-from contitool.i18n import localized, source_text, tr
+from contitool.i18n import localized, source_pair, source_text, tr
 from contitool.progress import NULL_REPORTER, OperationReporter
 
 
@@ -159,6 +159,21 @@ ECU_SPECS: tuple[EcuSpec, ...] = (
         needs_direct_wake=True,
         full_support=True,
     ),
+    EcuSpec(
+        kind="rvc",
+        diag_addr="6C",
+        uds_tx_id=0x769,
+        uds_rx_id=0x7D3,
+        name_ru=source_text("labels.can.ecus.rear_view_camera_6c", "ru"),
+        name_en=source_text("labels.can.ecus.rear_view_camera_6c", "en"),
+        short_ru=source_text("labels.can.ecus.camera_6c", "ru"),
+        short_en=source_text("labels.can.ecus.camera_6c", "en"),
+        is_gateway=False,
+        gateway_channel=4,  # Infotainment CAN
+        needs_bridge_for_memory=True,
+        needs_direct_wake=True,
+        full_support=True,
+    ),
 )
 
 ECU_SPEC_BY_KIND: dict[str, EcuSpec] = {s.kind: s for s in ECU_SPECS}
@@ -212,6 +227,10 @@ def slave_support_info(kind: str, ident: list[dict[str, str]]) -> dict[str, Any]
         from contitool.core.elv import elv_detect_profile
 
         return elv_detect_profile(ident)
+    if kind == "rvc":
+        from contitool.core.rvc import rvc_support_info
+
+        return rvc_support_info(ident)
     return None
 
 
@@ -318,7 +337,16 @@ class DiscoveredEcu:
             sup_disp = slave_support_info(self.kind, self.ident) or {}
             if fpke_is_non_continental(self.ident) or sup_disp.get("fpk_basic_entry"):
                 return tr("labels.targets.instrument_cluster")
+        if self.ident_only:
+            return tr("labels.targets.areaview")
         return self.spec.short_name
+
+    @property
+    def ident_only(self) -> bool:
+        """A known unit without any operation yet: shown, but nothing is offered."""
+        from contitool.core.rvc import is_areaview
+
+        return self.kind == "rvc" and is_areaview(self.did_value("F187"))
 
     @property
     def bus_label(self) -> str:
@@ -412,6 +440,14 @@ class DiscoveredEcu:
                     else "can.ecus.direct_komfort_can_full_access_32_kb"
                 )
             return tr("common.direct_can_uds_only")
+        if self.kind == "rvc":
+            if self.ident_only:
+                return tr("can.rvc.ident_only")
+            if not self.can_read_memory:
+                return tr("can.ecus.via_gateway_uds_only") if self.via_gateway else tr("common.direct_can_uds_only")
+            if self.via_gateway:
+                return tr("can.ecus.via_j533_gateway_ram_bridge_ch_ch", ch=self.gateway_channel)
+            return tr("common.direct_can")
         return tr("common.uds")
 
     def to_ident_dict(self) -> dict[str, Any]:
@@ -482,6 +518,12 @@ class BusScanResult:
         }
 
 
+CAMERA_IDENT_DIDS = (
+    (0xF1A0, *source_pair("labels.can.rvc.dataset_number")),
+    (0xF1A1, *source_pair("labels.can.rvc.dataset_version")),
+)
+
+
 def _read_ident_dids(
     link: J533CanLink,
     *,
@@ -503,7 +545,8 @@ def _read_ident_dids(
     fast_test_bus = bus_mod.startswith("test") or link_mod.startswith("test")
     cluster_eel_wedged = False
     ident: list[dict[str, str]] = []
-    for did, ru, en in ECU_IDENT_DIDS:
+    camera = getattr(link, "UDS_TX_ID", None) == 0x769
+    for did, ru, en in (*ECU_IDENT_DIDS, *(CAMERA_IDENT_DIDS if camera else ())):
         if is_cluster_uds and cluster_eel_wedged and did in FPKE_ONDEMAND_EEL_IDENT_DIDS:
             continue
         if keepalive_direct_fpke:
@@ -646,7 +689,7 @@ def _apply_slave_support(ecu: DiscoveredEcu) -> DiscoveredEcu:
         if ecu.kind in ("fpke", "kombi") and (sup.get("non_continental") or sup.get("fpk_basic_entry")):
             ecu.capabilities = tuple(cap for cap in ecu.capabilities if cap not in ("memory", "bridge_memory"))
             ecu.memory_unavailable_reason = ecu.support_warning
-        elif ecu.kind == "mrr" and sup.get("xcp_supported") is False:
+        elif (ecu.kind == "mrr" and sup.get("xcp_supported") is False) or (ecu.kind == "rvc" and not sup["verified"]):
             ecu.capabilities = tuple(cap for cap in ecu.capabilities if cap not in ("memory", "bridge_memory"))
             ecu.memory_unavailable_reason = ecu.support_warning
     return ecu
@@ -995,6 +1038,30 @@ def _build_slave_ecu_raw(
             capabilities=("uds", "dtc", "terminal"),
         )
 
+    if spec.kind == "rvc":
+        from contitool.core.rvc import is_areaview, rvc_can_dump
+
+        memory = gateway_bridge_capable if via_gateway else raw_ok
+        extra = (("memory", "bridge_memory") if via_gateway else ("memory",)) if memory else ()
+        part = next((str(item.get("value") or "") for item in ident if item.get("did") == "F187"), "")
+        if is_areaview(part):
+            memory, extra = False, ()
+        if memory and rvc_can_dump(part):
+            extra += ("dump",)  # stays when the software is unknown
+        return DiscoveredEcu(
+            kind="rvc",
+            diag_addr=spec.diag_addr,
+            uds_tx_id=spec.uds_tx_id,
+            uds_rx_id=spec.uds_rx_id,
+            ident=ident,
+            via_gateway=via_gateway,
+            gateway_channel=spec.gateway_channel if via_gateway else None,
+            bridge_available=via_gateway and gateway_bridge_capable,
+            in_fbl=in_fbl,
+            memory_unavailable_reason=None if memory else tr("can.rvc.uds_only"),
+            capabilities=("uds",) if is_areaview(part) else ("uds", *extra, "dtc", "terminal"),
+        )
+
     # Any future UDS-only / planned ECU
     return DiscoveredEcu(
         kind=spec.kind,
@@ -1033,6 +1100,7 @@ def can_scan_bus(
     from contitool.can.workflows import (
         _j2534_wrapper_bus,
         _j2534_wrapper_problem,
+        _can_send_direct_wake,
         _probe_bcm_uds_with_wake,
         _probe_elv_uds_with_wake,
         _probe_fpke_uds_with_wake,
@@ -1288,6 +1356,13 @@ def can_scan_bus(
                 elif spec.kind == "elv":
                     ok_s, fbl_s = _probe_elv_uds_with_wake(link, bus=bus, interface=interface, reporter=reporter)
                     ka_direct = False
+                elif spec.kind == "rvc":
+                    from contitool.can.rvc import probe_rvc_with_wake
+
+                    ok_s, fbl_s = probe_rvc_with_wake(
+                        link, may_wake=target_kind == "rvc" and _can_send_direct_wake(link, interface, bus=bus)
+                    )
+                    ka_direct = False
                 else:
                     ok_s, fbl_s = _probe_uds_1003(
                         link,
@@ -1334,7 +1409,7 @@ def can_scan_bus(
                 if ecu.support_warning:
                     reporter.warning(ecu.support_warning)
 
-        ext29_ecus = [e for e in ecus if e.kind in ("bcm", "mrr", "ars4b", "elv") and e.can_read_memory]
+        ext29_ecus = [e for e in ecus if e.kind in ("bcm", "mrr", "ars4b", "elv", "rvc") and e.can_read_memory]
         if interface == "dpdu" and ext29_ecus:
             names = ", ".join(f"[{e.diag_addr}] {e.spec.short_name}" for e in ext29_ecus)
             note = tr("can.ecus.warning_sending_29_bit_extended_can_frames", names=names)

@@ -3672,6 +3672,72 @@ def cmd_elv(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_rvc(args: argparse.Namespace) -> int:
+    """Calibration of the `6C` rear view camera."""
+    import json
+
+    from contitool.can.rvc import can_rvc_calibrate, can_rvc_dump, can_rvc_status
+    from contitool.can.workflows import default_session_dir
+    from contitool.core.rvc import RVC_TYPICAL_ANGLES, rvc_check_angles
+
+    action = args.rvc_action
+    given = (args.alpha, args.beta, args.gamma)
+    angles: tuple[float, float, float] | None = None
+    restore: bytes | None = None
+    if action == "angles":
+        if args.model and all(v is None for v in given):
+            angles = RVC_TYPICAL_ANGLES[args.model]
+        elif not args.model and None not in given:
+            angles = given
+        else:
+            raise ValueError(tr("cli.rvc.needs_angles"))
+        rvc_check_angles(*angles, args.height)
+    elif action == "restore":
+        if not args.input:
+            raise ValueError(tr("cli.rvc.needs_input"))
+        restore = clean_user_path(args.input).read_bytes()
+    if action in ("angles", "restore", "clear-fault") and not args.yes:
+        raise ValueError(tr("cli.rvc.needs_yes"))
+
+    _apply_allow_dpdu_driver(args)
+    disp = _make_cli_display(args)
+    rep = disp.create_reporter()
+    try:
+        if action == "status":
+            res = can_rvc_status(args.port or "", interface=args.interface, reporter=rep)
+        elif action == "dump":
+            res = can_rvc_dump(
+                args.port or "",
+                default_session_dir(clean_user_path(args.output_dir) if args.output_dir else None, "camera_6c_dump"),
+                interface=args.interface,
+                via_gateway=args.via_gateway,
+                gateway_channel=args.gateway_channel,
+                reporter=rep,
+            )
+        else:
+            base_out = clean_user_path(args.output_dir) if args.output_dir else None
+            session = default_session_dir(base_out, "camera_6c")
+            res = can_rvc_calibrate(
+                args.port or "",
+                session,
+                angles=angles,
+                height=args.height,
+                restore=restore,
+                clear_fault=action == "clear-fault" or bool(args.clear_fault and action in ("angles", "restore")),
+                interface=args.interface,
+                log_path=session / "can_trace.jsonl",
+                via_gateway=args.via_gateway,
+                gateway_channel=args.gateway_channel,
+                reporter=rep,
+            )
+            if angles is not None or restore is not None:
+                rep.warning(tr("cli.rvc.check_lines"))
+    finally:
+        disp.finish()
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = ArgumentParser(
         prog="contitool",
@@ -3895,7 +3961,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_can.add_argument("--interface", choices=iface_choices, default="slcan")
     p_can.add_argument(
         "--target",
-        choices=("all", "j533", "fpke", "kombi", "bcm", "mrr", "ars4b", "elv"),
+        choices=("all", "j533", "fpke", "kombi", "bcm", "mrr", "ars4b", "elv", "rvc"),
         default="all",
         help=tr("cli.main.target_ecu_can_scan_all_j533_fpke"),
     )
@@ -4380,6 +4446,31 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=tr("cli.main.allow_unverified_installed_d_pdu_driver_version"),
     )
     p_elv.set_defaults(func=cmd_elv)
+
+    p_rvc = _add("rvc", tr("cli.rvc.command"))
+    p_rvc.add_argument(
+        "rvc_action", choices=("status", "backup", "dump", "angles", "restore", "clear-fault"), help=tr("cli.rvc.action")
+    )
+    p_rvc.add_argument("--port", help=tr("cli.main.can_adapter_port"))
+    p_rvc.add_argument("--interface", choices=iface_choices, default="slcan")
+    p_rvc.add_argument("--via-gateway", action="store_true", help=tr("cli.rvc.via_gateway"))
+    p_rvc.add_argument(
+        "--gateway-channel", type=int, choices=(0, 1, 2, 4, 5), default=4, help=tr("cli.rvc.gateway_channel")
+    )
+    for angle in ("alpha", "beta", "gamma"):
+        p_rvc.add_argument(f"--{angle}", type=float, help=tr("cli.rvc.angle"))
+    p_rvc.add_argument("--model", choices=("arteon", "kodiaq", "passat", "superb", "tiguan"), help=tr("cli.rvc.model"))
+    p_rvc.add_argument("--height", type=float, help=tr("cli.rvc.height"))
+    p_rvc.add_argument("-i", "--input", help=tr("cli.rvc.input"))
+    p_rvc.add_argument("--clear-fault", action="store_true", help=tr("cli.rvc.clear_fault"))
+    p_rvc.add_argument("-y", "--yes", action="store_true", help=tr("cli.rvc.confirm"))
+    p_rvc.add_argument("--output-dir", help=tr("cli.main.base_session_output_directory"))
+    p_rvc.add_argument(
+        "--allow-dpdu-driver",
+        action="store_true",
+        help=tr("cli.main.allow_unverified_installed_d_pdu_driver_version"),
+    )
+    p_rvc.set_defaults(func=cmd_rvc)
 
     return ap
 

@@ -1252,7 +1252,7 @@ def test_elv_c1_c6_h10_h11_gui_restore_report_and_cli_guards(tmp_path: Path) -> 
             dlg.close()
 
         # StartScreen 3x2 grid: 6 cards arranged in 2 rows x 3 cols without clipping
-        assert len(win.start_screen._target_cards) == 6
+        assert len(win.start_screen._target_cards) == 7
         assert win.start_screen._target_cards["elv"].lbl_name.text() == "Steering Lock ELV"
 
         # H10: UDS-only elv_report.json folder opens cleanly in ElvScreen
