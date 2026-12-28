@@ -97,3 +97,15 @@ def test_the_window_marks_changes_and_blocks_wrong_values(monkeypatch: pytest.Mo
     assert dialog.result_dataset is not None and dialog.result_dataset.image[0x22] == 70
     dialog.deleteLater()
     QApplication.processEvents()
+
+
+def test_pictures_are_saved_and_loaded_in_the_colours_of_the_screen(tmp_path):
+    """The camera stores blue, green, red: 10 24 E6 is the red line next to the car."""
+    from contitool.core import rvc_dataset_blocks as blocks
+
+    picture = {"offset": "0", "palette": [["#000000", 0], ["#1024e6", 15], ["#42beff", 5], ["#42beff", 5]], "shape": ["0:1 1:2 2:3 3:1"]}
+    png = tmp_path / "0.png"
+    assert blocks.png_write(png, picture)
+    clear, red, _, orange, *_ = blocks.png_read(png)[0]
+    assert clear[3] == 0 and red == (0xE6, 0x24, 0x10, 255) and orange == (0xFF, 0xBE, 0x42, 85)
+    assert not blocks.picture_from_png(picture, png)  # loading it unchanged changes nothing

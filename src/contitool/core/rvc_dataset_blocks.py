@@ -769,9 +769,14 @@ def shape_rows(d):
     return out
 
 
+def shown_colour(c):
+    """Palette text "#bbggrr" -> R, G, B bytes. The camera stores blue first: only so the line next to the car is red."""
+    return bytes.fromhex(c[1:])[::-1]
+
+
 def png_write(path, d):
     """Colour numbers and palette of a picture as PNG. Outside the stored rows = transparent."""
-    pal = [bytes.fromhex(c[1:]) + bytes([o * 17]) for c, o in d["palette"]]
+    pal = [shown_colour(c) + bytes([o * 17]) for c, o in d["palette"]]
     clear = 0 if pal[0][3] == 0 else len(pal)
     pal += [bytes(4)] * (clear == len(pal))
     data = [b"".join(bytes([c]) * l for c, l in row) for row in shape_rows(d)]
@@ -820,7 +825,7 @@ def png_read(path):
 
 def picture_from_png(d, path):
     """New shape for picture d if the PNG shows something else than d does now."""
-    keys = [(*bytes.fromhex(c[1:]), o) for c, o in d["palette"]]
+    keys = [(*shown_colour(c), o) for c, o in d["palette"]]
     clear, rows_ = next((i for i, q in enumerate(keys) if q[3] == 0), None), []
     for y, line in enumerate(png_read(path)):
         row = []
@@ -841,8 +846,10 @@ def picture_from_png(d, path):
             raise ValueError("%s: row %d has transparent pixels, but this picture has no transparent colour" % (path, y))
         rows_.append(row or [[clear, 1]])
 
+    same = [clear if q[3] == 0 else keys.index(q) for q in keys]  # a palette may hold one colour twice
+
     def pixels(rs):
-        return [b"".join(bytes([c]) * l for c, l in q).rstrip(b"" if clear is None else bytes([clear])) for q in rs]
+        return [b"".join(bytes([same[c]]) * l for c, l in q).rstrip(b"" if clear is None else bytes([clear])) for q in rs]
 
     if pixels(rows_) == pixels(shape_rows(d)):
         return False
@@ -883,7 +890,7 @@ def decode(img, s, e, kind, z):
         n = b[0] | b[1] << 8
         wh = int.from_bytes(b[2:5], "little")
         v = int.from_bytes(b[5:-2], "little")
-        c = (v & 15) + 1                         # colours: R, G, B bytes and 4 bits of opacity
+        c = (v & 15) + 1                         # colours: B, G, R bytes and 4 bits of opacity
         if 4 + 28 * c > (len(b) - 7) * 8:
             return {"x": wh & 0xFFF, "y": wh >> 12, "length": n, "data": b[5:-2].hex()}
         pal = [v >> 4 + 28 * i & 0xFFFFFFF for i in range(c)]
@@ -1004,7 +1011,7 @@ def encode(d, img):
                 raise ValueError("picture at %s: at most 16 colours" % d["offset"])
             for rgb, opacity in d["palette"]:
                 if not re.fullmatch("#[0-9a-fA-F]{6}", rgb) or not 0 <= opacity <= 15:
-                    raise ValueError("picture at %s: colour is [\"#rrggbb\", 0 to 15]" % d["offset"])
+                    raise ValueError("picture at %s: colour is [\"#bbggrr\", 0 to 15]" % d["offset"])
                 v |= (int.from_bytes(bytes.fromhex(rgb[1:]), "little") | opacity << 24) << at
                 at += 28
             if "shape" in d:
