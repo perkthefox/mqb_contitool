@@ -2218,6 +2218,115 @@ def _locate_ars4b_cp_init_getter(
     return None
 
 
+def _locate_ars4b_cp_is_active_early(
+    image: bytes | bytearray | memoryview,
+    prof: Ars4bSwProfile,
+    *,
+    base: int = ARS4B_APP_BASE,
+) -> dict[str, Any] | None:
+    """Locate the `CP_IsActive()` early return (`se_li r3, 2` @ `cp_is_active_va - 0x10`).
+
+    When `CP_Main` is stubbed to `se_blr`, `RAM_CP_ACTION` stays equal to `&CP_Main`, so the stock early
+    branch returns `2` (`NOT_INITIALIZED`) before reaching `prof.cp_is_active_va`. Patching `48 23` -> `48 03`
+    (`se_li r3, 0`) makes `CP_IsActive()` / `Ks_GetCpState()` return `0` (`CP_INACTIVE`) on both paths.
+    """
+    raw = bytes(image)
+    ca_off = app_offset(prof.cp_is_active_va, base=base)
+    if ca_off < 0x14 or ca_off > len(raw):
+        return None
+    if (
+        raw[ca_off - 0x14 : ca_off - 0x10] != b"\x0d\x03\xe2\x03"
+        or raw[ca_off - 0x0E : ca_off - 0x0C] != b"\xe8\x0b"
+        or raw[ca_off - 0x04 : ca_off] != b"\x70\x00\xb8\x1e"
+    ):
+        return None
+    pos = ca_off - 0x10
+    cur = raw[pos : pos + 2]
+    stock = b"\x48\x23"
+    patched = b"\x48\x03"
+    if cur == patched:
+        st = "patched"
+    elif cur == stock:
+        st = "stock"
+    else:
+        st = "unexpected"
+    return {
+        "va": base + pos,
+        "offset": pos,
+        "current": cur,
+        "stock": stock,
+        "patched": patched,
+        "state": st,
+    }
+
+
+_ARS4B_KS_AUTH_INIT_RE = re.compile(rb"\x00\xc3\x2a\x13(..)\x70\xa0\x00\xc8", re.DOTALL)
+_ARS4B_KS_AUTH_4001_RE = re.compile(rb"\x70[\x08\x28\x48\x68\x88\xa8\xc8\xe8]\x00\x01")
+
+
+def _locate_ars4b_ks_auth_init_gate(
+    image: bytes | bytearray | memoryview,
+    prof: Ars4bSwProfile,
+    *,
+    base: int = ARS4B_APP_BASE,
+) -> dict[str, Any] | None:
+    """Locate the `SM3_WAIT_KS_READY` branch guarding unsolicited KS2 `40 01 03` auth initiation.
+
+    In stock firmware (and pre-rc63 `cp_off` patches), once `KS_Ready` becomes `1`, `SM3` sends `40 01 03`
+    on `0x17FE0157` to `19 J533`, then rejects the gateway's `80 02` MAC with `7F 80 02 35` (`NRC 0x35`)
+    whenever the radar's IKA does not match the vehicle's `J533`. `J533` then marks ACC slot 2 `status = 3`
+    (`AUTH FAILED`), causing `KS_GetOverallSystemState()` to return `3` and making `J533` send deliberately
+    invalid `80 02` MACs (`op = 8`) to dependent Verbund slaves such as `15 Airbag` (`U110100`).
+
+    Changing the conditional `se_bne epilogue` (`e2 XX`) to an unconditional `se_b epilogue` (`e8 XX`) keeps
+    `SM3_IsInitialized() == 1` (`KS_Ready == 1`), prevents the radar from initiating `40 01`, and keeps `SM3`
+    parked in its built-in `7F 80 01 21 <seq>` NACK handler (which `J533` records as `status = 2`, never `3`).
+    """
+    raw = bytes(image)
+    cm_off = app_offset(prof.cp_main_va, base=base)
+    if cm_off < 0 or cm_off >= len(raw):
+        return None
+    win_lo = cm_off & ~1
+    win_hi = min(len(raw), cm_off + 0x2500)
+    window = raw[win_lo:win_hi]
+    hits: list[int] = []
+    for m in _ARS4B_KS_AUTH_INIT_RE.finditer(window):
+        if m.start() % 2 != 0:
+            continue
+        pos = win_lo + m.start() + 4
+        if pos < 0x70 or pos + 10 > len(raw):
+            continue
+        w_bl = int.from_bytes(raw[pos - 8 : pos - 4], "big")
+        if _decode_vle_e_bl(base + pos - 8, w_bl) is None:
+            continue
+        pre = raw[pos - 0x70 : pos - 4]
+        if b"\x70\x0f\xe7\x80" not in pre or b"\x70\x00\xc1\x21" not in pre:
+            continue
+        post = raw[pos + 6 : min(len(raw), pos + 0x50)]
+        if _ARS4B_KS_AUTH_4001_RE.search(post) is None:
+            continue
+        hits.append(pos)
+    if len(hits) != 1:
+        return None
+    pos = hits[0]
+    cur = raw[pos : pos + 2]
+    disp = cur[1]
+    if cur[0] == 0xE8 and 0 < disp < 0x80:
+        st = "patched"
+    elif cur[0] == 0xE2 and 0 < disp < 0x80:
+        st = "stock"
+    else:
+        st = "unexpected"
+    return {
+        "va": base + pos,
+        "offset": pos,
+        "current": cur,
+        "stock": bytes([0xE2, disp]),
+        "patched": bytes([0xE8, disp]),
+        "state": st,
+    }
+
+
 def _scan_ars4b_cp_error_window(
     raw: bytes,
     win_lo: int,
@@ -2369,6 +2478,10 @@ def inspect_app_patch(image: bytes | bytearray | memoryview) -> dict[str, Any]:
     res["xcp_gate_state"] = "unlocked" if xcp_lock is None else str(xcp_lock["state"])
     cp_init = _locate_ars4b_cp_init_getter(mv, prof)
     res["cp_init_getter_state"] = "absent" if cp_init is None else str(cp_init["state"])
+    cp_active_early = _locate_ars4b_cp_is_active_early(mv, prof)
+    res["cp_active_early_state"] = "absent" if cp_active_early is None else str(cp_active_early["state"])
+    ks_auth_init = _locate_ars4b_ks_auth_init_gate(mv, prof)
+    res["ks_auth_init_state"] = "absent" if ks_auth_init is None else str(ks_auth_init["state"])
     sw_sync = _locate_ars4b_swap_table_sync(mv, prof)
     res["swap_table_sync_state"] = "absent" if sw_sync is None else str(sw_sync["state"])
     cp_sites = locate_ars4b_cp_error_sites(mv)
@@ -2383,6 +2496,8 @@ def inspect_app_patch(image: bytes | bytearray | memoryview) -> dict[str, Any]:
             bool(res["cp_errors_suppressed"])
             or res["xcp_gate_state"] == "patched"
             or res["cp_init_getter_state"] == "patched"
+            or res["cp_active_early_state"] == "patched"
+            or res["ks_auth_init_state"] == "patched"
         )
     ):
         for pt in res.get("sites") or []:
@@ -2565,6 +2680,34 @@ def apply_app_patch(
                 gi_off = int(cp_init_getter["offset"])
                 out[gi_off : gi_off + 4] = bytes(cp_init_getter["patched_head"])
                 applied.append("CP_IsInitialized")
+        cp_active_early = _locate_ars4b_cp_is_active_early(out, prof, base=desc.base)
+        if cp_active_early is not None:
+            if cp_active_early["state"] == "unexpected":
+                raise ValueError(
+                    tr(
+                        "core.ars4b.unexpected_bytes_cp_is_active_early_0x_va_bytes",
+                        va=f"{int(cp_active_early['va']):08X}",
+                        bytes=bytes(cp_active_early["current"]).hex(),
+                    )
+                )
+            if cp_active_early["state"] == "stock":
+                ae_off = int(cp_active_early["offset"])
+                out[ae_off : ae_off + 2] = bytes(cp_active_early["patched"])
+                applied.append("CP_IsActive early return")
+        ks_auth_init = _locate_ars4b_ks_auth_init_gate(out, prof, base=desc.base)
+        if ks_auth_init is not None:
+            if ks_auth_init["state"] == "unexpected":
+                raise ValueError(
+                    tr(
+                        "core.ars4b.unexpected_bytes_ks_auth_init_gate_0x_va_bytes",
+                        va=f"{int(ks_auth_init['va']):08X}",
+                        bytes=bytes(ks_auth_init["current"]).hex(),
+                    )
+                )
+            if ks_auth_init["state"] == "stock":
+                ks_off = int(ks_auth_init["offset"])
+                out[ks_off : ks_off + 2] = bytes(ks_auth_init["patched"])
+                applied.append("KS2 auth-init gate")
     if suppress_cp_errors:
         cp_sites = locate_ars4b_cp_error_sites(out, base=desc.base)
         missing = [name for name, site in cp_sites.items() if not site["found"]]

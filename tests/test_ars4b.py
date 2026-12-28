@@ -3459,6 +3459,117 @@ def test_vfbl_ram_layout_ha_signed16_boundary_and_forge_launch_gate_autoconnect(
     assert slave.writes[-1] == (ha_fields["state"], b"\x02")
 
 
+def _with_cp_early_and_ks_auth_gate(prof: ars4b.Ars4bSwProfile) -> tuple[bytearray, int, int]:
+    """Augment `_synthetic_profile_image(prof)` with stock `CP_IsActive` early return and `SM3_WAIT_KS_READY`."""
+    img = _synthetic_profile_image(prof)
+    ca_off = ars4b.app_offset(prof.cp_is_active_va)
+    cm_off = ars4b.app_offset(prof.cp_main_va)
+
+    # CP_IsActive() early return (`se_cmpl r3, r0; se_bne +6; se_li r3, 2; se_b +0x16`) right before `ca_off - 0x0C`
+    img[ca_off - 0x14 : ca_off - 0x0C] = bytes.fromhex("0d03e2034823e80b")
+    early_off = ca_off - 0x10
+
+    # SM3_WAIT_KS_READY: 7F 80 01 21 NACK handler -> e_bl KS_IsReady -> se_extzb r3; se_cmpi r3, 1; se_bne +0x66
+    # -> e_li r5, 0xc8 ... e_li r5, 0x4001
+    delta = 0x147C if prof.cp_block_ram < 0x40100000 else 0x13A0
+    ks_head_off = cm_off + delta
+    nack_off = ks_head_off - 0x36
+    img[nack_off : nack_off + 4] = bytes.fromhex("700fe780")  # e_lis r0, 0x7f80
+    img[nack_off + 8 : nack_off + 12] = bytes.fromhex("7000c121")  # e_or2i r0, 0x121 -> 7F 80 01 21
+    img[ks_head_off - 4 : ks_head_off] = ars4b._encode_vle_e_bl(
+        ars4b.ARS4B_APP_BASE + ks_head_off - 4,
+        ars4b.ARS4B_APP_BASE + ks_head_off + 0x2000,
+    )
+    img[ks_head_off : ks_head_off + 10] = bytes.fromhex("00c32a13e23370a000c8")
+    img[ks_head_off + 0x22 : ks_head_off + 0x26] = bytes.fromhex("70a80001")  # e_li r5, 0x4001
+    ks_branch_off = ks_head_off + 4
+
+    crc = ars4b.block_crc32(img, ars4b.ARS4B_APP_CRC_FIELD_OFFSET)
+    struct.pack_into(">I", img, ars4b.ARS4B_APP_CRC_FIELD_OFFSET, crc)
+    return img, early_off, ks_branch_off
+
+
+def test_ars4b_cp_off_disables_ks2_auth_init_and_cp_is_active_early_return() -> None:
+    """Regression: 2Q0 CP OFF must stop unsolicited KS2 40 01 / 7F 80 02 35 (which tripped J533 -> Airbag U110100)
+    and fix CP_IsActive() early return (2 -> 0) without affecting SWaP-only (cp_off=False) images."""
+    for sw in ("0155", "0231", "0396", "0401", "X390"):
+        prof = ars4b.ARS4B_SW_PROFILES[sw]
+        stock, early_off, ks_off = _with_cp_early_and_ks_auth_gate(prof)
+
+        st0 = ars4b.inspect_app_patch(stock)
+        assert st0["cp_active_early_state"] == "stock"
+        assert st0["ks_auth_init_state"] == "stock"
+        assert st0["crc32_ok"] is True
+
+        # 1. SWaP-only (`cp_off=False`) MUST keep both sites untouched so genuine paired CP continues working.
+        swap_only, rep_sw = ars4b.apply_app_patch(stock, cp_off=False, swap_groups=(8, 3, 5, 7))
+        assert rep_sw["crc32_ok"] is True
+        assert swap_only[early_off : early_off + 2] == b"\x48\x23"
+        assert swap_only[ks_off : ks_off + 2] == b"\xe2\x33"
+        st_sw = ars4b.inspect_app_patch(swap_only)
+        assert st_sw["cp_active_early_state"] == "stock"
+        assert st_sw["ks_auth_init_state"] == "stock"
+
+        # 2. Full `cp_off=True` patches both sites and preserves descriptor CRC-32.
+        patched, rep_cp = ars4b.apply_app_patch(stock, cp_off=True, swap_groups=(8, 3, 5, 7))
+        assert rep_cp["crc32_ok"] is True
+        assert "CP_IsActive early return" in rep_cp["applied"]
+        assert "KS2 auth-init gate" in rep_cp["applied"]
+        assert patched[early_off : early_off + 2] == b"\x48\x03"
+        assert patched[ks_off : ks_off + 2] == b"\xe8\x33"
+        st_cp = ars4b.inspect_app_patch(patched)
+        assert st_cp["cp_active_early_state"] == "patched"
+        assert st_cp["ks_auth_init_state"] == "patched"
+        assert st_cp["crc32_ok"] is True
+
+        # 3. Idempotent re-patch succeeds cleanly.
+        repatched, rep_re = ars4b.apply_app_patch(patched, cp_off=True, swap_groups=(8, 0, 5, 0))
+        assert rep_re["crc32_ok"] is True
+        assert "CP_IsActive early return" not in rep_re["applied"]
+        assert "KS2 auth-init gate" not in rep_re["applied"]
+        assert repatched[early_off : early_off + 2] == b"\x48\x03"
+        assert repatched[ks_off : ks_off + 2] == b"\xe8\x33"
+
+        # 4. Pre-rc63 legacy `cp_off` image (CP_Main patched, early-return & KS2 gate still stock) upgrades cleanly
+        #    even when re-patching SWaP groups with `cp_off=False`.
+        legacy = bytearray(patched)
+        legacy[early_off : early_off + 2] = b"\x48\x23"
+        legacy[ks_off : ks_off + 2] = b"\xe2\x33"
+        legacy[ars4b.ARS4B_APP_COMPENSATION_OFFSET : ars4b.ARS4B_APP_COMPENSATION_OFFSET + 4] = (
+            ars4b.solve_crc_compensation(
+                bytes(legacy),
+                crc_offset=ars4b.ARS4B_APP_CRC_FIELD_OFFSET,
+                field_offset=ars4b.ARS4B_APP_COMPENSATION_OFFSET,
+            )
+        )
+        st_leg = ars4b.inspect_app_patch(legacy)
+        assert st_leg["cp_patched"] is True
+        assert st_leg["cp_active_early_state"] == "stock"
+        assert st_leg["ks_auth_init_state"] == "stock"
+
+        upgraded, rep_up = ars4b.apply_app_patch(legacy, cp_off=False, swap_groups=(8, 3, 5, 7))
+        assert rep_up["crc32_ok"] is True
+        assert "CP_IsActive early return" in rep_up["applied"]
+        assert "KS2 auth-init gate" in rep_up["applied"]
+        assert upgraded[early_off : early_off + 2] == b"\x48\x03"
+        assert upgraded[ks_off : ks_off + 2] == b"\xe8\x33"
+
+    # 5. Corrupted / unexpected bytes at either new site raise an explicit ValueError.
+    prof = ars4b.ARS4B_SW_PROFILES["0396"]
+    bad_early, early_off, _ks_off = _with_cp_early_and_ks_auth_gate(prof)
+    bad_early[early_off : early_off + 2] = b"\x48\x93"
+    assert ars4b.inspect_app_patch(bad_early)["cp_active_early_state"] == "unexpected"
+    with pytest.raises(ValueError, match="CP_IsActive"):
+        ars4b.apply_app_patch(bad_early, cp_off=True, swap_groups=(8, 3, 5, 7))
+
+    bad_ks, _early_off, ks_off = _with_cp_early_and_ks_auth_gate(prof)
+    bad_ks[ks_off : ks_off + 2] = b"\xe6\x33"
+    assert ars4b.inspect_app_patch(bad_ks)["ks_auth_init_state"] == "unexpected"
+    with pytest.raises(ValueError, match="KS2"):
+        ars4b.apply_app_patch(bad_ks, cp_off=True, swap_groups=(8, 3, 5, 7))
+
+
+
 
 
 
