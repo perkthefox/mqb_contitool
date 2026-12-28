@@ -219,6 +219,9 @@ KOMBI_KNOWN_STAGING_ADDRS: tuple[int, ...] = (
     KOMBI_RAM_STAGING_ADDR,       # 0xFEDD5508 (5NA920740B / 5NA920850B SW 0310)
     KOMBI_0312_RAM_STAGING_ADDR,  # 0xFEDD6138 (5F0920750E SW 0310 / 5F0920759E SW 0312)
     0xFEDDC3E0,                   # 0xFEDDC3E0 (5G1920895B SW 4191)
+    0xFEDDC1D4,                   # 0xFEDDC1D4 (3G0920798A SW 0480)
+    0xFEDCD7B8,                   # 0xFEDCD7B8 (5GE920870 SW 2300)
+    0xFEDD60D8,                   # 0xFEDD60D8 (5E0920751D SW 8311)
     0xFEDD5708,                   # 0xFEDD5708 (3V0920711 SW 6421 / 5F0920863 SW 6420 / 5G1920958A SW 4090/6420)
     0xFEDD4AE8,                   # 0xFEDD4AE8 (5G1920840A SW 6420)
     0xFEDD46A8,                   # 0xFEDD46A8 (5G1920658 / 5E0920951 SW 4270)
@@ -2004,6 +2007,16 @@ def kombi_read_all_eel_in_session(
                             )
                             verified_id = getattr(link, "_kombi_fd11_id_15b", None)
                             break
+        if verified_id is None and not saw_blank_20_ff:
+            # SL 7 can still be open from before a restart of this program. Then nobody has searched the staging
+            # buffer of unknown firmware yet. Search for the SL 7 record staged above, then stage the ID there:
+            # only an ID record with a valid CRC proves the address.
+            hit = _scan_ram_for_sl7_key(link, reporter=reporter)
+            for cand_stg in (hit[2], hit[2] - 0x28) if hit is not None else ():
+                with contextlib.suppress(UdsNegativeResponse, RuntimeError, OSError):
+                    link.request_uds(b"\x2e\xfd\x11\x0a\x00", 0x6E, timeout=1.5)
+                    if _accept_staged_id20(fpke_read_memory_0x23(link, cand_stg, 20, timeout=1.5), cand_stg):
+                        break
         if isinstance(verified_id, bytes) and len(verified_id) == 15:
             if verified_id == b"\xff" * 15:
                 blank_fd11_id = True
