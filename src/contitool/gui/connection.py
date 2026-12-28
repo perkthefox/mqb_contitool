@@ -546,7 +546,7 @@ class ConnectionDialog(Dialog):
         ecu_kind = str(res.get("ecu_kind") or "")
         unsupported = res.get("unsupported") or (
             ""
-            if ecu_kind in ("fpke", "kombi", "bcm", "mrr", "ars4b", "elv")
+            if ecu_kind in ("fpke", "kombi", "bcm", "mrr", "ars4b", "elv", "rvc")
             else unsupported_ecu_reason(res.get("ident", []))
         )
         if unsupported:
@@ -560,6 +560,7 @@ class ConnectionDialog(Dialog):
             "mrr": " [13 ACC]",
             "ars4b": " [13 ACC ARS4-B]",
             "elv": " [2B ELV]",
+            "rvc": " [6C RVC]",
         }.get(ecu_kind, "")
         if res.get("adapter_warning"):
             msg = "⚠ " + tr("ui.connection.ecu_answers") + tag + (f": {found}" if found else "")

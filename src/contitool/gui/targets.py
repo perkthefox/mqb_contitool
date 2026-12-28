@@ -1,4 +1,4 @@
-"""Display data for the bus and the five direct connection choices."""
+"""Display data for the bus and the direct connection choices."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ class Target:
         bitrate = tr("common.500_kbit_s")
         if self.code == "all":
             return f"Diagnosis CAN   ·   {bitrate}"
-        network = {"mrr": "Extended CAN", "elv": "Komfort CAN"}.get(self.code, tr("common.direct_can"))
+        network = {"mrr": "Extended CAN", "elv": "Komfort CAN", "rvc": "Infotainment CAN"}.get(self.code, tr("common.direct_can"))
         return f"{network}   ·   {bitrate}   ·   {self.can_ids}"
 
 
@@ -44,5 +44,6 @@ TARGETS = (
     Target("bcm", "09", "bcm", "labels.targets.central_electrics", "BCM J519", "0x70E / 0x778"),
     Target("mrr", "13", "radar", "labels.targets.acc_radar", "MRR / ARS4B", "0x757 / 0x7C1"),
     Target("elv", "2B", "steering", "labels.targets.steering_lock_elv", "J764", "0x731 / 0x79B"),
+    Target("rvc", "6C", "camera", "labels.targets.rear_camera", "5Q0980556", "0x769 / 0x7D3"),
 )
 BY_CODE = {target.code: target for target in TARGETS}

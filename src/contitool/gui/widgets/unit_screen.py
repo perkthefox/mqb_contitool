@@ -45,6 +45,8 @@ _NAV_SYMBOLS = {
     "status": "wave",
     "immo": "key",
     "adapt": "link",
+    "angles": "tune",
+    "block": "file",
 }
 
 Field = tuple[str, str] | tuple[str, str, str]

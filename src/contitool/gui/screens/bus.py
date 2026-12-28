@@ -58,6 +58,7 @@ class BusScreen(QWidget):
     open_mrr_workspace_requested = Signal(object)  # DiscoveredEcu
     open_ars4b_workspace_requested = Signal(object)  # DiscoveredEcu
     open_elv_workspace_requested = Signal(object)  # DiscoveredEcu
+    open_rvc_workspace_requested = Signal()
     open_terminal_requested = Signal(object)  # DiscoveredEcu
     back_requested = Signal()
     note = Signal(str)
@@ -82,6 +83,7 @@ class BusScreen(QWidget):
         self.mrr_loaded: bool = False
         self.ars4b_loaded: bool = False
         self.elv_loaded: bool = False
+        self.rvc_loaded: bool = False
         self._faults: dict[str, ScanFaults] = {}
         self._fault_requests: dict[str, object] = {}
         self._fault_adapter = (conn.interface, conn.port)
@@ -136,6 +138,7 @@ class BusScreen(QWidget):
         mrr_loaded: bool = False,
         ars4b_loaded: bool = False,
         elv_loaded: bool = False,
+        rvc_loaded: bool = False,
     ) -> None:
         if (
             self.j533_loaded != j533_loaded
@@ -145,6 +148,7 @@ class BusScreen(QWidget):
             or self.mrr_loaded != mrr_loaded
             or self.ars4b_loaded != ars4b_loaded
             or self.elv_loaded != elv_loaded
+            or self.rvc_loaded != rvc_loaded
         ):
             self.j533_loaded = j533_loaded
             self.fpke_loaded = fpke_loaded
@@ -153,6 +157,7 @@ class BusScreen(QWidget):
             self.mrr_loaded = mrr_loaded
             self.ars4b_loaded = ars4b_loaded
             self.elv_loaded = elv_loaded
+            self.rvc_loaded = rvc_loaded
             self.refresh()
 
     def selected_target_kind(self) -> str:
@@ -361,6 +366,8 @@ class BusScreen(QWidget):
             fields.append(("CODING (0600)", vals["0600"]))
         if vals.get("F17C"):
             fields.append(("FAZIT", vals["F17C"]))
+        if vals.get("F1A0"):
+            fields.append((tr("labels.can.rvc.dataset_number"), f"{vals['F1A0']} {vals.get('F1A1', '')}".strip()))
 
 
         fields.append(("CAN ID", f"0x{ecu.uds_tx_id:03X} / 0x{ecu.uds_rx_id:03X}"))
@@ -382,8 +389,12 @@ class BusScreen(QWidget):
             grid.addWidget(value, line * 2 + 1, col)
             grid.setColumnStretch(col, 1)
         sec.body.addLayout(grid)
-        self._add_workspace_actions(sec, ecu, busy)
+        if not ecu.ident_only:
+            self._add_workspace_actions(sec, ecu, busy)
         layout.addWidget(sec)
+        if ecu.ident_only:
+            layout.addStretch(1)
+            return card
         dtc = Section()
         dtc.set_text(tr("common.fault_codes_dtc"))
         faults = self._faults.get(ecu.diag_addr)
@@ -416,7 +427,7 @@ class BusScreen(QWidget):
 
         btn_dtc = button(
             tr("common.read_fault_codes"),
-            "PrimaryBtn" if ecu.kind not in ("j533", "fpke", "kombi", "bcm", "mrr", "ars4b", "elv") else "",
+            "PrimaryBtn" if ecu.kind not in ("j533", "fpke", "kombi", "bcm", "mrr", "ars4b", "elv", "rvc") else "",
             slot=lambda e=ecu: self._read_ecu_dtcs(e), symbol="wave",
         )
         btn_dtc.setEnabled(not busy)
@@ -565,6 +576,18 @@ class BusScreen(QWidget):
             )
             btn_open_elv.setEnabled(not busy)
             left_actions.append(btn_open_elv)
+        elif ecu.kind == "rvc":
+            btn_read_rvc = button(
+                tr("ui.rear_camera.read"),
+                "PrimaryBtn",
+                slot=lambda e=ecu: self.read_ecu_requested.emit(e),
+            )
+            btn_read_rvc.setEnabled(not busy and not ecu.unsupported_reason)
+            left_actions.append(btn_read_rvc)
+            if self.rvc_loaded:
+                btn_open_rvc = button(tr("ui.rear_camera.open"), slot=self.open_rvc_workspace_requested.emit)
+                btn_open_rvc.setEnabled(not busy)
+                left_actions.append(btn_open_rvc)
         if ecu.kind not in ("j533", "fpke", "kombi"):
             btn_term = button(
                 tr("common.can_terminal"),

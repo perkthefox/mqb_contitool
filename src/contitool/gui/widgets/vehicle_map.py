@@ -38,6 +38,7 @@ _MARKERS = {
     "bcm": _Marker(0.64, 0.70, 0.77, False, "BCM"),
     "mrr": _Marker(0.085, 0.69, 0.19, False, "ACC"),
     "elv": _Marker(0.55, 0.40, 0.83, True, "ELV"),
+    "rvc": _Marker(0.978, 0.45, 0.92, False, "RVC"),  # tailgate
 }
 
 

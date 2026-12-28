@@ -140,8 +140,9 @@ OBJT_PROTOCOL, OBJT_BUSTYPE, OBJT_COMPARAM, OBJT_PINTYPE = 0x8021, 0x8022, 0x802
 # Fallback for adapters whose firmware refuses RawMode: one link per request/response id pair, described the way
 # ODIS describes its own (bus + protocol + pins, resource PDU_ID_UNDEF) with the ids set in the URID table.
 NONRAW_PAIRS = ((0x710, 0x77A), (0x6F0, 0x6F1))  # diagnostics, then the factory RAM-loader
-# Known slave ECU UDS pairs behind J533 (17 Kombi / FPK_E, 09 BCM / J519, 13 ACC Radar / MRRevo14F, 2B ELV / J764).
-SLAVE_UDS_PAIRS = ((0x714, 0x77E), (0x70E, 0x778), (0x757, 0x7C1), (0x731, 0x79B))
+# Known slave ECU UDS pairs behind J533 (17 Kombi / FPK_E, 09 BCM / J519, 13 ACC Radar / MRRevo14F, 2B ELV / J764,
+# 6C rear view camera).
+SLAVE_UDS_PAIRS = ((0x714, 0x77E), (0x70E, 0x778), (0x757, 0x7C1), (0x731, 0x79B), (0x769, 0x7D3))
 # Non-UDS raw CAN request/response pairs that also need CAN1 priming on primed D-PDU VCIs (e.g. 2B ELV WFS5 0x01B -> 0x01A).
 PRIME_RAW_PAIRS = ((0x01B, 0x01A),)
 # All 11-bit pairs known to ContiTool, programmed together into a primed VCI's RX allowlist when supported.

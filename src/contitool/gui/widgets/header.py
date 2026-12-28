@@ -27,6 +27,7 @@ UNIT_LABELS = {
     "mrr": "13 MRR",
     "ars4b": "13 ARS4B",
     "elv": "2B ELV",
+    "rvc": "6C RVC",
 }
 
 

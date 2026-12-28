@@ -1,5 +1,12 @@
 # Changelog / История изменений
 
+## Unreleased
+
+- 🇷🇺 **6C камера заднего вида (`5Q0980556`, SW `0231`) — новый блок:** статус калибровки, резервная копия, коды неисправностей с текстом, чтение датасета и полный дамп, углы камеры, редактор датасета (сохраняет новый файл ODIS). Также `contitool rvc`. Запись углов и сохранённого блока проверена только на имитации камеры; запись датасета выключена.
+- 🇷🇺 **6C Area View (`5Q0907556`)** распознаётся и показывается с идентификацией, кодировкой и номером датасета, без других функций.
+- 🇬🇧 **6C rear view camera (`5Q0980556`, SW `0231`) — new unit:** calibration status, backup, fault codes with text, dataset read and full dump, camera angles, dataset editor (saves a new ODIS file). Also as `contitool rvc`. Writing angles and a saved block is tested on a simulated camera only; writing a dataset is switched off.
+- 🇬🇧 **6C Area View (`5Q0907556`)** is recognised and shown with its identification, coding and dataset number, nothing else yet.
+
 ## 2.3.0-rc63 — 2026-12-28
 
 > [!IMPORTANT]

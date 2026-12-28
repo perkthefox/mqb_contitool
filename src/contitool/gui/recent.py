@@ -91,8 +91,10 @@ def summarize_recent_folder(folder: Path) -> dict[str, Any]:
                             break
                 except (OSError, UnicodeDecodeError, json.JSONDecodeError):
                     pass
+    is_rvc = "camera_report.json" in file_sizes or part_num.startswith("5Q0980556")
     is_kombi = (
         not is_mrr
+        and not is_rvc
         and not is_elv
         and (
             "kombi_report.json" in file_sizes
@@ -106,6 +108,7 @@ def summarize_recent_folder(folder: Path) -> dict[str, Any]:
     )
     is_fpke = (
         not is_mrr
+        and not is_rvc
         and not is_elv
         and not is_kombi
         and (
@@ -118,6 +121,7 @@ def summarize_recent_folder(folder: Path) -> dict[str, Any]:
     )
     is_j533 = (
         not is_mrr
+        and not is_rvc
         and not is_elv
         and not is_kombi
         and not is_fpke
@@ -152,6 +156,8 @@ def summarize_recent_folder(folder: Path) -> dict[str, Any]:
         tags.append("EE 8K")
     if any("opbt" in n for n in file_sizes):
         tags.append("OPBT")
+    if is_rvc:
+        tags.append("CAL" if "camera_bank0.bin" in file_sizes else "UDS")
     if is_mrr and not tags and ("mrr_keys.json" in file_sizes or "mrr_read_report.json" in file_sizes):
         tags.append("UDS")
     if is_elv and not tags and ("elv_report.json" in file_sizes or "elv_backup_report.json" in file_sizes):
@@ -164,6 +170,8 @@ def summarize_recent_folder(folder: Path) -> dict[str, Any]:
 
     if is_elv:
         addr, tone = "2B", "warn"
+    elif is_rvc:
+        addr, tone = "6C", "info"
     elif is_mrr or "ars4b_report.json" in file_sizes or part_num.startswith("2Q0907572"):
         addr, tone = "13", "info"
     elif is_fpke or is_kombi:

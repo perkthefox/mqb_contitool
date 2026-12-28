@@ -30,12 +30,13 @@ class EcuFoundDialog(Dialog):
         is_mrr = ecu_kind == "mrr"
         is_ars4b = ecu_kind == "ars4b"
         is_elv = ecu_kind == "elv" or is_elv_ident(ident.get("ident") or [])
+        is_rvc = ecu_kind == "rvc"
         mem_unavail = str(ident.get("memory_unavailable_reason") or "")
         unsupported = str(
             ident.get("unsupported")
             or (
                 ""
-                if (is_kombi or is_bcm or is_mrr or is_ars4b or is_elv)
+                if (is_kombi or is_bcm or is_mrr or is_ars4b or is_elv or is_rvc)
                 else (unsupported_ecu_reason(ident.get("ident", [])) or "")
             )
         )
@@ -60,6 +61,7 @@ class EcuFoundDialog(Dialog):
             and not is_mrr
             and not is_ars4b
             and not is_elv
+            and not is_rvc
         )
         self.unsupported = unsupported
         self.restore_chosen = False
@@ -268,6 +270,21 @@ class EcuFoundDialog(Dialog):
             else:
                 elv_hint = tr("ui.dialog.identified.adapter_only_uds_status_dtcs_adaptation_known")
             self.body.addWidget(hint(elv_hint))
+            self.btn_ok = button(tr("common.read_ecu"), "PrimaryBtn", slot=self.accept)
+            self.finish(ok=self.btn_ok)
+        elif is_rvc and (slave_support_info("rvc", ident.get("ident") or []) or {}).get("ident_only"):
+            self.btn_ok = None  # nothing to read yet
+            self.finish(cancel_text=tr("common.close"))
+        elif is_rvc:
+            memory = "memory" in set(ident.get("capabilities") or ())
+            if mem_unavail and not memory and mem_unavail != support_warning:
+                info_box = Callout("info")
+                info_box.label.setText(mem_unavail)
+                self.body.addWidget(info_box)
+            if memory:
+                self.body.addWidget(hint(tr("ui.rear_camera.read_hint")))
+                if ident.get("via_gateway"):
+                    self.body.addWidget(hint(tr("ui.rear_camera.gateway_hint")))
             self.btn_ok = button(tr("common.read_ecu"), "PrimaryBtn", slot=self.accept)
             self.finish(ok=self.btn_ok)
         elif is_bcm:
