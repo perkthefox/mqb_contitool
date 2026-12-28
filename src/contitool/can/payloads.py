@@ -507,13 +507,25 @@ def fbl_sa2_rounds(cflash: bytes | None) -> int | None:
     """Loop count of the SA2 script in this ECU's CodeFlash; `None` without a boot area or for an unknown script."""
     if not cflash:
         return None
-    pos = FBL_SA2_SCRIPT_OFFSET + len(_FBL_SA2_SCRIPT_HEAD)
+    head_len, tail_len = len(_FBL_SA2_SCRIPT_HEAD), len(_FBL_SA2_SCRIPT_TAIL)
+    pos = FBL_SA2_SCRIPT_OFFSET + head_len
     if (
-        bytes(cflash[FBL_SA2_SCRIPT_OFFSET:pos]) != _FBL_SA2_SCRIPT_HEAD
-        or bytes(cflash[pos + 1 : pos + 1 + len(_FBL_SA2_SCRIPT_TAIL)]) != _FBL_SA2_SCRIPT_TAIL
+        bytes(cflash[FBL_SA2_SCRIPT_OFFSET:pos]) == _FBL_SA2_SCRIPT_HEAD
+        and bytes(cflash[pos + 1 : pos + 1 + tail_len]) == _FBL_SA2_SCRIPT_TAIL
     ):
-        return None
-    return cflash[pos] or None
+        return cflash[pos] or None
+    boot = bytes(cflash[:0xC200])
+    hits: list[int] = []
+    search_from = 0
+    while True:
+        idx = boot.find(_FBL_SA2_SCRIPT_HEAD, search_from)
+        if idx == -1:
+            break
+        r_pos = idx + head_len
+        if boot[r_pos + 1 : r_pos + 1 + tail_len] == _FBL_SA2_SCRIPT_TAIL and boot[r_pos]:
+            hits.append(boot[r_pos])
+        search_from = idx + 1
+    return hits[0] if len(hits) == 1 else None
 
 
 def fbl_sa2_rounds_by_sw(sw_ver: str) -> int:

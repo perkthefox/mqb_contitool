@@ -80,6 +80,11 @@ def test_range_dialog(synth_dflash) -> None:
     dlg.btn_adv.setChecked(True)
     dlg._spins["warn_on_km"].setValue(80)
     assert dlg._spins["warn_off_km"].value() == 80  # never below the first limit
+    # Typing a lower off-limit directly and saving without blurring must settle both spinboxes before reading
+    dlg._spins["warn_off_km"].lineEdit().setText("25")
+    settled = parse_range_block(dlg.result_dflash())
+    assert (settled.warn_on_km, settled.warn_off_km) == (25, 25)
+    dlg._spins["warn_on_km"].setValue(80)
     dlg.cmb_route.setCurrentIndex(0)
     dlg.chk_warn.setChecked(False)
     out = dlg.result_dflash()

@@ -1072,7 +1072,7 @@ class EcuScreen(UnitScreen):
             [
                 (tr("ui.ecu.filter_function"), tr("ui.ecu.filter_activated") if st.active else tr("ui.ecu.filter_not_activated")),
                 (tr("ui.ecu.filter_now"), tr("ui.ecu.filter_on") if st.filter_on else tr("ui.ecu.filter_off")),
-                (tr("ui.ecu.filter_km_left"), f"{st.km_left} km"),
+                (tr("ui.ecu.filter_km_left"), tr("ui.ecu.filter_km_value", km=st.km_left)),
                 (tr("ui.ecu.filter_reason"), reason(st.reason)),
             ],
         )
@@ -1081,7 +1081,11 @@ class EcuScreen(UnitScreen):
         elif not history:
             self._text(lay, tr("ui.ecu.filter_history_empty"))
         else:
-            self._table(lay, tr("ui.ecu.filter_history"), [(ev.when, reason(ev.reason), f"{ev.km} km") for ev in history])
+            self._table(
+                lay,
+                tr("ui.ecu.filter_history"),
+                [(ev.when, reason(ev.reason), tr("ui.ecu.filter_km_value", km=ev.km)) for ev in history],
+            )
 
     def _page_boot(self, lay: QVBoxLayout) -> None:
         st = self._head(lay, "boot")

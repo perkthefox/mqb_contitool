@@ -1640,8 +1640,9 @@ class RangeEditorDialog(Dialog):
 
     def result_dflash(self) -> bytes:
         cfg = copy.copy(self._cfg)
-        for attr, spn in self._spins.items():
+        for spn in self._spins.values():
             spn.interpretText()
+        for attr, spn in self._spins.items():
             setattr(cfg, attr, spn.value())
         if self.chk_warn.isChecked() != bool(cfg.warn_enabled):
             cfg.warn_enabled = int(self.chk_warn.isChecked())

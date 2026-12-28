@@ -7561,6 +7561,7 @@
     "ui.ecu.filter_history_empty": "История пуста.",
     "ui.ecu.filter_history_not_read": "Шлюз не выдал читаемую историю. Подробности в журнале.",
     "ui.ecu.filter_km_left": "Остаток пробега",
+    "ui.ecu.filter_km_value": "{km} км",
     "ui.ecu.filter_not_activated": "Не активирована",
     "ui.ecu.filter_now": "Фильтр",
     "ui.ecu.filter_off": "Выключен",

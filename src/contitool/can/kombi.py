@@ -2293,13 +2293,15 @@ def _preflight_warn_diag_filter(link: Any, *, reporter: OperationReporter = NULL
         link.UDS_TX_ID = _GW_UDS_TX_ID
         link.UDS_RX_ID = _GW_UDS_RX_ID
         with contextlib.suppress(Exception):
-            link.UDS_FC_PAD = 0xAA
+            link.UDS_FC_PAD = 0x55
         status = read_diag_filter_status(link, timeout=0.5)
         if status is not None:
             report_diag_filter_status(status, reporter=reporter)
             return
         link.UDS_TX_ID = _BCM_UDS_TX_ID
         link.UDS_RX_ID = _BCM_UDS_RX_ID
+        with contextlib.suppress(Exception):
+            link.UDS_FC_PAD = 0xAA
         bonnet = b""
         try:
             bonnet = link.request_uds(did_req, 0x62, timeout=0.5)[3:]

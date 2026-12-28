@@ -7561,6 +7561,7 @@
     "ui.ecu.filter_history_empty": "Geçmiş boş.",
     "ui.ecu.filter_history_not_read": "Ağ geçidi okunabilir bir geçmiş vermedi. Ayrıntılar günlükte.",
     "ui.ecu.filter_km_left": "Kalan mesafe",
+    "ui.ecu.filter_km_value": "{km} km",
     "ui.ecu.filter_not_activated": "Etkinleştirilmemiş",
     "ui.ecu.filter_now": "Filtre",
     "ui.ecu.filter_off": "Kapalı",

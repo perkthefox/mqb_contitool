@@ -3443,6 +3443,7 @@ def _program_application_uds(
     *,
     signature_128b: bytes | None = None,
     sa2_rounds: int | None = None,
+    allow_sa2_round_retry: bool = False,
     reporter: OperationReporter = NULL_REPORTER,
 ) -> dict[str, Any]:
     """Program 1,523,200-byte FD_0DATA (`0x0000C200..0x0017FFFF`) via standard VAG FBL UDS.
@@ -3479,9 +3480,24 @@ def _program_application_uds(
         if len(seed_resp) != 6:
             raise RuntimeError(f"Unexpected FBL 27 11 seed response: {seed_resp.hex()}")
         seed = int.from_bytes(seed_resp[2:6], "big")
+        tried_rounds = sa2_rounds or FBL_SA2_DEFAULT_ROUNDS
         if seed != 0:
-            key = fbl_sa2(seed, sa2_rounds or FBL_SA2_DEFAULT_ROUNDS)
-            link.request_uds(b"\x27\x12" + key.to_bytes(4, "big"), 0x67, timeout=3.0)
+            key = fbl_sa2(seed, tried_rounds)
+            try:
+                link.request_uds(b"\x27\x12" + key.to_bytes(4, "big"), 0x67, timeout=3.0)
+            except UdsNegativeResponse as exc:
+                alt_rounds = 12 if tried_rounds == 11 else (11 if tried_rounds == 12 else None)
+                if not allow_sa2_round_retry or alt_rounds is None or exc.sid != 0x27 or exc.nrc != 0x35:
+                    raise
+                seed_resp2 = _fbl_seed(link, reporter)
+                if len(seed_resp2) != 6:
+                    raise exc from None
+                seed2 = int.from_bytes(seed_resp2[2:6], "big")
+                if seed2 != 0:
+                    alt_key = fbl_sa2(seed2, alt_rounds)
+                    link.request_uds(b"\x27\x12" + alt_key.to_bytes(4, "big"), 0x67, timeout=3.0)
+                tried_rounds = alt_rounds
+        info["sa2_rounds"] = tried_rounds
         info["security_unlocked"] = True
 
         # Mandatory 9-byte VAG fingerprint (DID 0xF15A: BCD YY MM DD + 6-byte tester serial). The bootloader keeps
@@ -3947,11 +3963,13 @@ def can_write_cflash(
                         )
                         result["flash_commands_sent"] = True
                         try:
+                            cf_sa2_rounds = fbl_sa2_rounds(physical_before)
                             result["uds_programming"] = _program_application_uds(
                                 link,
                                 bytes(app),
                                 signature_128b=signature_128b,
-                                sa2_rounds=fbl_sa2_rounds(physical_before),
+                                sa2_rounds=cf_sa2_rounds,
+                                allow_sa2_round_retry=(cf_sa2_rounds is None),
                                 reporter=reporter,
                             )
                         except FblEraseFailedError as erase_exc:
@@ -4565,11 +4583,13 @@ def _restore_app_over_uds(
         except LINK_ERRORS:
             # A RAM-loader left running (after the engineering bootloader went in) does not speak UDS: leave it.
             _reset_to_application(link, reporter=reporter, allow_fbl=True)
+        restore_sa2_rounds = fbl_sa2_rounds(image)
         return _program_application_uds(
             link,
             bytes(app),
             signature_128b=signature_128b,
-            sa2_rounds=fbl_sa2_rounds(image),
+            sa2_rounds=restore_sa2_rounds,
+            allow_sa2_round_retry=(restore_sa2_rounds is None),
             reporter=reporter,
         )
 
@@ -4673,6 +4693,7 @@ def can_flash_frf(
                     frf.app,
                     signature_128b=frf.signature,
                     sa2_rounds=sa2_rounds or fbl_sa2_rounds_by_sw(str(ecu.get("F189", "")).strip()),
+                    allow_sa2_round_retry=(sa2_rounds is None),
                     reporter=reporter,
                 )
             except FblEraseFailedError as exc:

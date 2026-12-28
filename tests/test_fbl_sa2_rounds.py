@@ -98,3 +98,55 @@ def test_count_assumed_from_the_software_version() -> None:
     assert fbl_sa2_rounds_by_sw("6383") == 12
     for sw in ("5463", "5388", "", "6", "63A3"):
         assert fbl_sa2_rounds_by_sw(sw) == 11
+
+
+def test_shifted_script_offset_in_boot_area_is_found() -> None:
+    script = _CLEAR * 2 + _SET + _CLEAR * 4 + _SET + bytes([0x68, 12]) + bytes.fromhex("84803614234a058704000200494c")
+    shifted = (b"\xff" * (FBL_SA2_SCRIPT_OFFSET + 0x40) + script).ljust(0xC200, b"\xff")
+    assert fbl_sa2_rounds(shifted) == 12
+    # Two matching scripts in boot area is ambiguous -> refused
+    ambiguous = bytearray(shifted)
+    ambiguous[0x9000 : 0x9000 + len(script)] = script
+    assert fbl_sa2_rounds(bytes(ambiguous)) is None
+
+
+@pytest.mark.parametrize(("initial", "expected_alt"), [(11, 12), (12, 11)])
+def test_guessed_rounds_retry_alternate_count_on_invalid_key(
+    monkeypatch: pytest.MonkeyPatch, initial: int, expected_alt: int
+) -> None:
+    from contitool.can.transport import UdsNegativeResponse
+
+    class _Stop(Exception):
+        pass
+
+    sent_keys: list[int] = []
+    seed = 0x04E1B341
+
+    class _Link:
+        def request_uds(self, req: bytes, expected_sid: int | None = None, **_kw) -> bytes:
+            if req[:2] == b"\x27\x12":
+                key = int.from_bytes(req[2:6], "big")
+                sent_keys.append(key)
+                if key == fbl_sa2(seed, initial):
+                    raise UdsNegativeResponse(0x27, 0x35, b"\x7f\x27\x35")
+                assert key == fbl_sa2(seed, expected_alt)
+                return b"\x67\x12"
+            raise _Stop
+
+    monkeypatch.setattr(workflows, "_enter_fbl_uds_programming", lambda *_a, **_kw: None)
+    monkeypatch.setattr(workflows, "_fbl_seed", lambda *_a, **_kw: b"\x67\x11" + seed.to_bytes(4, "big"))
+
+    # Without allow_sa2_round_retry (proven from CodeFlash), 7F 27 35 propagates immediately
+    with pytest.raises(UdsNegativeResponse):
+        workflows._program_application_uds(
+            _Link(), b"\x00" * workflows.APP_SIZE, sa2_rounds=initial, allow_sa2_round_retry=False  # type: ignore[arg-type]
+        )
+    assert sent_keys == [fbl_sa2(seed, initial)]
+
+    # With allow_sa2_round_retry (heuristic / missing boot area), tries the alternate count and proceeds
+    sent_keys.clear()
+    with pytest.raises(_Stop):
+        workflows._program_application_uds(
+            _Link(), b"\x00" * workflows.APP_SIZE, sa2_rounds=initial, allow_sa2_round_retry=True  # type: ignore[arg-type]
+        )
+    assert sent_keys == [fbl_sa2(seed, initial), fbl_sa2(seed, expected_alt)]

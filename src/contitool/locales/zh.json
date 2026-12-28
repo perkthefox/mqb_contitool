@@ -7561,6 +7561,7 @@
     "ui.ecu.filter_history_empty": "历史记录为空。",
     "ui.ecu.filter_history_not_read": "网关未返回可读取的历史记录。详情见日志。",
     "ui.ecu.filter_km_left": "剩余里程",
+    "ui.ecu.filter_km_value": "{km} km",
     "ui.ecu.filter_not_activated": "未激活",
     "ui.ecu.filter_now": "过滤器",
     "ui.ecu.filter_off": "关闭",

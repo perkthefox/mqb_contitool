@@ -7561,6 +7561,7 @@
     "ui.ecu.filter_history_empty": "The history is empty.",
     "ui.ecu.filter_history_not_read": "The gateway did not give a readable history. Details are in the log.",
     "ui.ecu.filter_km_left": "Distance left",
+    "ui.ecu.filter_km_value": "{km} km",
     "ui.ecu.filter_not_activated": "Not activated",
     "ui.ecu.filter_now": "Filter",
     "ui.ecu.filter_off": "Off",
