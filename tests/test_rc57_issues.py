@@ -49,9 +49,12 @@ from test_dpdu import FakePduApi
 # ────────────────────────────── #434: CanHacker write_timeout stability ──────────────────────────────
 
 
-def test_canhacker_keeps_serial_write_timeout_constant_across_single_and_batch_sends() -> None:
-    """#434: pyserial reconfigures the Windows COM port (SetCommState) whenever write_timeout changes;
-    normal send() and send_batch() calls must not toggle ser.write_timeout between 3.5 and 15.0."""
+def test_canhacker_keeps_serial_write_timeout_constant_across_requests_and_sends() -> None:
+    """#434: pyserial reconfigures the Windows COM port (SetCommState) whenever write_timeout changes, which
+    stalls the STM32 USB-CDC VCP (dropping e.g. the 0x08 DEVICE_OPEN handshake). Handshake requests and
+    send()/send_batch() must leave the port's `WRITE_TIMEOUT` untouched."""
+    from contitool.can.canhacker import CMD_DEVICE_OPEN
+
     bus = _bare_bus()
     reconfigs: list[float | None] = []
 
@@ -59,6 +62,7 @@ def test_canhacker_keeps_serial_write_timeout_constant_across_single_and_batch_s
         def __init__(self) -> None:
             self._wt: float | None = WRITE_TIMEOUT
             self.writes: list[bytes] = []
+            self.on_write: Any = None
 
         @property
         def write_timeout(self) -> float | None:
@@ -72,6 +76,8 @@ def test_canhacker_keeps_serial_write_timeout_constant_across_single_and_batch_s
 
         def write(self, data: bytes) -> int:
             self.writes.append(bytes(data))
+            if self.on_write is not None:
+                self.on_write(bytes(data))
             return len(data)
 
         def close(self) -> None:
@@ -80,19 +86,23 @@ def test_canhacker_keeps_serial_write_timeout_constant_across_single_and_batch_s
     bus.ser = TrackingSerial()
     bus.terminator = False
     bus._is_shutdown = False
+    bus._bus_opened = False
+
+    # Pre-open handshake: request() with its 1.0 s response timeout must not rewrite the port write timeout.
+    bus.ser.on_write = lambda data: bus._dispatch(CMD_DEVICE_OPEN | 0x80, data[1], 0, b"")
+    bus.request(CMD_DEVICE_OPEN, payload=struct.pack("<I", 0x01000001))
+    bus.ser.on_write = None
 
     msg = can.Message(arbitration_id=0x710, is_extended_id=False, data=b"\x02\x10\x03\xaa\xaa\xaa\xaa\xaa")
     bus.send(msg, timeout=3.5)
+    bus.send(msg, timeout=1.0)  # transport.FRAME_SEND_TIMEOUT
     batch_msgs = [
         can.Message(arbitration_id=0x710, is_extended_id=False, data=b"\x21" + bytes(7)) for _ in range(40)
     ]
     bus.send_batch(batch_msgs, timeout=15.0)
+    bus.send_batch(batch_msgs[:1], timeout=5.0)  # transport.BLOCK_SEND_TIMEOUT
+    bus.send_batch(batch_msgs[:1], timeout=0.25)
     assert reconfigs == []
-
-    # An explicit sub-3.5s caller timeout is still honored and restored lazily on the next standard send.
-    bus.send_batch([can.Message(arbitration_id=0x710, is_extended_id=False, data=b"\x22" + bytes(7))], timeout=0.25)
-    bus.send(msg, timeout=10.0)
-    assert reconfigs == [0.25, WRITE_TIMEOUT]
     bus.shutdown()
 
 

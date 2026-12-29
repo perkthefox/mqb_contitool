@@ -89,7 +89,7 @@ CHANNEL_TYPES = {0x00: "NONE", 0x01: "CAN", 0x02: "CANFD", 0x10: "LIN"}
 
 CANHACKER_VID, CANHACKER_PID = 0x0483, 0x5740  # STM32 virtual COM port of canhacker.ru adapters
 CANHACKER_BAUDRATE = 115_200
-WRITE_TIMEOUT = 3.5  # Match FRAME_SEND_TIMEOUT so normal frame and sub-batch writes never reconfigure the VCP port
+WRITE_TIMEOUT = 3.5  # Fixed at port open: changing `ser.write_timeout` later reconfigures the Windows VCP port
 
 # Applied by `CanHackerBus` when it is opened without an explicit value: the GUI's terminator checkbox keeps these
 # in sync for the running process, so a saved connection opens the channel already terminated.
@@ -288,9 +288,10 @@ class CanHackerBus(can.BusABC):
                     self._device_close()
                 self._device_open()
             if open_channel:
-                self._open_channel(self.channel_no, bitrate, mode="normal")
                 if self._terminator:
                     try:
+                        # CHANNEL_CONFIG belongs to the closed channel: set it before CHANNEL_OPEN so the
+                        # adapter never drives an unterminated bus (which floods BUS_ERROR frames).
                         self.set_terminator(self.channel_no, True)
                     except CarBusError as exc:
                         raise can.CanInitializationError(tr(
@@ -298,6 +299,7 @@ class CanHackerBus(can.BusABC):
                             channel_no=self.channel_no,
                             exc=exc,
                         )) from exc
+                self._open_channel(self.channel_no, bitrate, mode="normal")
         except BaseException:
             self.shutdown()
             raise
@@ -358,14 +360,13 @@ class CanHackerBus(can.BusABC):
         with contextlib.suppress(queue.Full):
             self._rx_queue.put_nowait(None)
 
-    def _write_serial(self, data: bytes, timeout: float | None = None) -> None:
+    def _write_serial(self, data: bytes) -> None:
+        # Never touch `ser.write_timeout` here: pyserial's setter calls `_reconfigure_port()` (`SetCommState`),
+        # which stalls the STM32 USB-CDC VCP and drops the adapter's reply (e.g. the 0x08 DEVICE_OPEN handshake
+        # or an ISO-TP block mid-transfer). The port keeps the `WRITE_TIMEOUT` it was opened with.
         with self._wlock:
             self._check_io(closing=data[0] == CMD_DEVICE_CLOSE)
             try:
-                # Changing this value on every frame reconfigures the Windows COM port.
-                limit = WRITE_TIMEOUT if (timeout is None or timeout >= WRITE_TIMEOUT) else timeout
-                if self.ser.write_timeout != limit:
-                    self.ser.write_timeout = limit
                 written = self.ser.write(data)
                 if written != len(data):
                     raise serial.SerialTimeoutException(f"{written}/{len(data)} B")
@@ -374,25 +375,20 @@ class CanHackerBus(can.BusABC):
                 self._fail_io(CanHackerWriteError, detail)
                 raise CanHackerWriteError(detail) from exc
 
-    def _write_packet(self, cmd: int, seq: int, flags: int, payload: bytes, timeout: float | None = None) -> None:
+    def _write_packet(self, cmd: int, seq: int, flags: int, payload: bytes) -> None:
         if cmd in EXT_HEADER_CMDS:
             hdr = bytes((cmd, seq)) + struct.pack("<HH", flags, len(payload))
         else:
             if len(payload) > 255:
                 raise ValueError("payload > 255 for a short header")
             hdr = bytes((cmd, seq, flags & 0xFF, len(payload)))
-        self._write_serial(hdr + payload, timeout)
+        self._write_serial(hdr + payload)
 
     def request(self, cmd: int, flags: int = 0, payload: bytes = b"", timeout: float = 1.0) -> tuple[int, int, bytes]:
         ev = threading.Event()
         seq = self._next_seq((ev, cmd, 0, b""))
         try:
-            sub_timeout = (
-                timeout
-                if (timeout is not None and timeout < WRITE_TIMEOUT and not getattr(self, "_bus_opened", False))
-                else None
-            )
-            self._write_packet(cmd, seq, flags, payload, sub_timeout)
+            self._write_packet(cmd, seq, flags, payload)
             if not ev.wait(timeout):
                 raise CarBusError(tr("can.canhacker.timeout_waiting_command_0x_cmd", cmd=f'{cmd:02X}'))
             self._check_io(closing=cmd == CMD_DEVICE_CLOSE)
@@ -599,7 +595,7 @@ class CanHackerBus(can.BusABC):
         raw_id = msg.arbitration_id & (0x1FFFFFFF if msg.is_extended_id else 0x7FF)
         payload = struct.pack("<IIII", mflags, 0, raw_id, len(msg.data)) + bytes(msg.data)
         try:
-            self._write_packet(CMD_MESSAGE, self._next_seq(), (self.channel_no & 0x07) << 13, payload, timeout)
+            self._write_packet(CMD_MESSAGE, self._next_seq(), (self.channel_no & 0x07) << 13, payload)
         except BaseException as exc:
             _session_log.record_bus_event(
                 "tx_err",
@@ -617,10 +613,8 @@ class CanHackerBus(can.BusABC):
         if not msgs:
             return
         bus_tag = getattr(self, "_trace_tag", "canhacker")
-        # Keep `ser.write_timeout` at `WRITE_TIMEOUT` (3.5 s) across 16-frame sub-batches instead of raising it to
-        # `BLOCK_SEND_TIMEOUT` (15 s): pyserial's `write_timeout` setter calls `_reconfigure_port()` (`SetCommMask` +
-        # `SetCommState`), which stalls STM32 USB-CDC VCP TX mid-ISO-TP transfer on Windows (#434).
-        sub_timeout = timeout if (timeout is not None and timeout < WRITE_TIMEOUT) else None
+        # `ser.write_timeout` stays at `WRITE_TIMEOUT` across 16-frame sub-batches; `timeout` is enforced by the
+        # deadline below so the VCP port is never reconfigured mid-ISO-TP transfer on Windows (#434).
         deadline = None if timeout is None else (time.monotonic() + max(0.0, timeout))
         max_sub = 16
         for start in range(0, len(msgs), max_sub):
@@ -647,7 +641,7 @@ class CanHackerBus(can.BusABC):
                     + payload
                 )
             try:
-                self._write_serial(b"".join(blobs), sub_timeout)
+                self._write_serial(b"".join(blobs))
             except BaseException as exc:
                 _session_log.record_bus_event(
                     "tx_err",

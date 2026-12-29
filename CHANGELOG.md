@@ -1,5 +1,10 @@
 # Changelog / История изменений
 
+## Unreleased
+
+- 🇷🇺 **CAN Hacker 3.x — восстановлено подключение (регресс rc57):** `write_timeout` COM-порта больше не переключается между `3.5` и `1.0` с; раньше смена перезапускала VCP STM32, и адаптер переставал отвечать уже на `0x08` (`Таймаут ответа на команду 0x08`). Встроенный терминатор 120 Ом теперь включается до `CHANNEL_OPEN` — канал открывается уже терминированным.
+- 🇬🇧 **CAN Hacker 3.x — connection restored (rc57 regression):** the COM port's `write_timeout` is no longer toggled between `3.5` and `1.0` s; changing it reinitialised the STM32 VCP and silenced the adapter on `0x08` (`Timeout waiting for command 0x08`). The built-in 120 Ω terminator is now enabled before `CHANNEL_OPEN`, so the channel opens already terminated.
+
 ## 2.3.0-rc63 — 2026-12-28
 
 > [!IMPORTANT]

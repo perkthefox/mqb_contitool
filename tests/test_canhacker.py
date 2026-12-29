@@ -154,7 +154,8 @@ def test_partial_serial_write_stops_the_stream_without_replay(batch) -> None:
         else:
             bus.send(msg, timeout=0.25)
     assert error.value.delivery_uncertain is True
-    assert bus.ser.write_timeout == 0.25
+    # The port-level write timeout is never rewritten: pyserial reconfigures (and stalls) the STM32 VCP on change.
+    assert bus.ser.write_timeout is None
     with pytest.raises(can.CanOperationError, match="CAN Hacker TX"):
         bus.send(msg)
     assert len(writes) == 1
@@ -409,6 +410,46 @@ def _set_terminator_direct(bus: CanHackerBus, channel_no: int, enabled: bool) ->
     state = 0x01 if enabled else 0x00
     hflags = ((channel_no & 0x0F) * 0x20) | FLAG_CONFIG_TERMINATOR
     bus._write_packet(CMD_CHANNEL_CONFIG, bus._next_seq(), hflags, bytes((state,)))
+
+
+def test_terminator_is_enabled_before_the_channel_opens(monkeypatch) -> None:
+    """CHANNEL_CONFIG applies to the closed channel: the terminator goes out before CHANNEL_OPEN."""
+    from contitool.can import canhacker
+
+    class AckSerial(FakeSerial):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__()
+            self.incoming = queue.Queue()
+
+        def read(self, n):
+            try:
+                return self.incoming.get(timeout=0.05)
+            except queue.Empty:
+                return b""
+
+        def write(self, data):
+            if data[0] == canhacker.CMD_SYNC:
+                self.incoming.put(bytes.fromhex("5a 00 5a 00"))
+            else:
+                self.incoming.put(bytes((data[0] | 0x80, data[1], 0, 0)))
+            return super().write(data)
+
+    monkeypatch.setattr(canhacker.serial, "Serial", AckSerial)
+    monkeypatch.setattr(canhacker, "_defaults_loaded", True)
+    monkeypatch.setattr(canhacker, "default_terminator", True)
+    with canhacker.CanHackerBus("COM8", channel_no=1) as bus:
+        pass
+    writes = list(bus.ser.writes)
+    cmds = [w[0] for w in writes]
+    assert cmds == [
+        canhacker.CMD_SYNC,
+        canhacker.CMD_DEVICE_OPEN,
+        canhacker.CMD_CHANNEL_CONFIG,
+        canhacker.CMD_CHANNEL_OPEN,
+        canhacker.CMD_DEVICE_CLOSE,
+    ]
+    term = writes[2]
+    assert term[2] == 0x25 and term[4:] == b"\x01"
 
 
 def test_is_canhacker_serial() -> None:
